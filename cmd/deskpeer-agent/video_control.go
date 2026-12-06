@@ -227,6 +227,8 @@ func (s *liveSession) detectRelayTransport(peer *session.Peer) {
 				"remote_port", pair.Remote.Port,
 			)
 			if changed {
+				s.resetAdaptiveBitrateCeiling()
+				s.videoBitrateScale.Store(100)
 				s.requestVideoReconfigure()
 				s.sendVideoPolicy()
 			}

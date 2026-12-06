@@ -8,16 +8,19 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 // Policy stores persistent local host preferences shared between the desktop
 // settings UI and deskpeer-agent.
 type Policy struct {
-	Version              int   `json:"version"`
-	PrivacyCurtain       bool  `json:"privacy_curtain"`
-	AutoUnlock           bool  `json:"auto_unlock,omitempty"`
-	AutoLockOnDisconnect bool  `json:"auto_lock_on_disconnect,omitempty"`
-	UpdatedAt            int64 `json:"updated_at,omitempty"`
+	Version              int    `json:"version"`
+	PrivacyCurtain       bool   `json:"privacy_curtain"`
+	AutoUnlock           bool   `json:"auto_unlock,omitempty"`
+	AutoLockOnDisconnect bool   `json:"auto_lock_on_disconnect,omitempty"`
+	DefaultShell         string `json:"default_shell,omitempty"`
+	UpdatedAt            int64  `json:"updated_at,omitempty"`
 }
 
 func PolicyPath() string {
@@ -62,7 +65,12 @@ func LoadPolicy(path string) (Policy, error) {
 	if strings.TrimSpace(path) == "" {
 		return Policy{}, errors.New("host policy path is required")
 	}
-	data, err := os.ReadFile(path)
+	var data []byte
+	err := winlock.WithActiveConsoleUserFS(func() error {
+		var rErr error
+		data, rErr = os.ReadFile(path)
+		return rErr
+	})
 	if errors.Is(err, os.ErrNotExist) {
 		return Policy{Version: Version}, nil
 	}
@@ -76,6 +84,7 @@ func LoadPolicy(path string) (Policy, error) {
 	if policy.Version == 0 {
 		policy.Version = Version
 	}
+	policy.DefaultShell = strings.ToLower(strings.TrimSpace(policy.DefaultShell))
 	return policy, nil
 }
 
@@ -84,6 +93,12 @@ func SavePolicy(path string, policy Policy) error {
 		return errors.New("host policy path is required")
 	}
 	policy.Version = Version
+	policy.DefaultShell = strings.ToLower(strings.TrimSpace(policy.DefaultShell))
 	policy.UpdatedAt = time.Now().UTC().Unix()
-	return writeJSON(path, ".host-policy-*.tmp", policy)
+	return winlock.WithActiveConsoleUserFS(func() error {
+		if err := winlock.RejectReparsePointPath(path); err != nil {
+			return fmt.Errorf("unsafe host policy path: %w", err)
+		}
+		return writeJSONProtected(path, ".host-policy-*.tmp", policy)
+	})
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ func (cs *controllerSession) telemetryLoop() {
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
 	prevRenderedFrames := cs.renderedFrameCount.Load()
+	prevRoundedRTT := -1
 	for {
 		select {
 		case <-cs.done:
@@ -77,13 +79,21 @@ func (cs *controllerSession) telemetryLoop() {
 					}
 				}
 			}
+			curRoundedRTT := -1
+			if snap.RTTMs > 0 {
+				curRoundedRTT = int(math.Round(snap.RTTMs))
+			}
+			rttChanged := (cs.isAgentMode() || cs.isHeadlessMode() || cs.isShellMode() || cs.isFilesMode()) && curRoundedRTT > 0 && curRoundedRTT != prevRoundedRTT
+			if curRoundedRTT > 0 {
+				prevRoundedRTT = curRoundedRTT
+			}
 			if statusText != "" {
 				cs.updateSessionUI(func() {
 					if cs.app.session == cs {
 						cs.status = statusText
 					}
 				})
-			} else if open || fpsChanged {
+			} else if open || fpsChanged || rttChanged {
 				cs.updateSessionUI(func() {})
 			}
 		}

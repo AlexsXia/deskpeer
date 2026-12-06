@@ -111,6 +111,57 @@ public enum AgentSendError: Error, Equatable, Sendable {
     }
 }
 
+public enum AgentErrorText {
+    public static func localized(code: String?, fallback: String?) -> String {
+        let normCode = code?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        switch normCode {
+        case "disabled":
+            return CoreL10n.t("目标设备已关闭远程 Agent CLI 或禁止访客访问，请在电脑端检查设置。")
+        case "forbidden":
+            return CoreL10n.t("当前会话没有执行该操作的权限。")
+        case "frame_too_large":
+            return CoreL10n.t("远端返回的单帧数据过大，已拦截该消息。")
+        case "conversation_not_allowed":
+            return CoreL10n.t("无法续接该历史会话，请新建对话后重试。")
+        case "pty_input_backpressure":
+            return CoreL10n.t("终端输入队列繁忙，请稍候再试。")
+        case "no_allowed_roots":
+            return CoreL10n.t("被控端尚未配置允许的工作目录。")
+        case "workspace_not_allowed":
+            return CoreL10n.t("所选目录不在被控端允许的工作目录白名单内。")
+        case "agent_not_allowed":
+            return CoreL10n.t("所选 Agent CLI 未启用或不在白名单内。")
+        case "stream_not_supported":
+            return CoreL10n.t("当前 Agent CLI 不支持结构化对话模式，请切换至终端模式。")
+        case "pty_not_supported":
+            return CoreL10n.t("当前 Agent CLI 不支持交互终端模式，请切换至对话模式。")
+        case "run_already_active":
+            return CoreL10n.t("当前已有正在执行的任务，请等待完成或先停止。")
+        case "pty_not_active":
+            return CoreL10n.t("远程终端尚未启动或已退出，请重启终端后重试。")
+        case "no_active_console_user":
+            return CoreL10n.t("被控端当前没有活动的桌面登录用户，无法启动远程会话。")
+        case "too_many_requests":
+            return CoreL10n.t("请求过于频繁，请稍候重试。")
+        case "invalid_workspace":
+            return CoreL10n.t("工作目录路径无效或不存在，请检查路径后重试。")
+        case "policy_error":
+            return CoreL10n.t("无法加载目标设备的 Agent CLI 策略配置，请检查电脑端配置后重试。")
+        case "agent_not_enabled":
+            return CoreL10n.t("目标设备尚未开启远程 Agent CLI 模式，请在电脑端“设置 → 安全与托管”中开启后重试。")
+        case "invalid_message":
+            return CoreL10n.t("消息格式无效，请升级两侧 DeskPeer 后重试。")
+        case "pty_resize_failed":
+            return CoreL10n.t("调整远程终端窗口尺寸失败。")
+        case "invalid_pty_input":
+            return CoreL10n.t("发送的终端输入数据无效。")
+        default:
+            let trimmed = fallback?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? CoreL10n.t("远程 Agent CLI 发生错误") : trimmed
+        }
+    }
+}
+
 public struct AgentSessionState: Equatable, Sendable {
     public var catalogLoaded: Bool
     public var agents: [AgentDescriptor]
@@ -126,11 +177,14 @@ public struct AgentSessionState: Equatable, Sendable {
     public var dirsByPath: [String: [AgentDirEntry]]
     public var browsingDir: String
     public var isLoadingDirs: Bool
+    public var pendingListDirsRequestId: String?
     public var isRefreshingCatalog: Bool
     public var addingRootPath: String?
     public var messages: [AgentChatMessage]
     public var activeRunId: String?
     public var discardedRunIds: Set<String>
+    var discardedRunOrder: [String]
+    var staleListDirsRequestIds: [String]
     public var ptyGeneration: UInt64
     public var ptyReady: Bool
     public var ptyExited: Bool
@@ -169,7 +223,8 @@ public struct AgentSessionState: Equatable, Sendable {
         ptyLines: [String] = [],
         ptyTitle: String = "",
         statusBanner: String? = nil,
-        errorBanner: String? = nil
+        errorBanner: String? = nil,
+        pendingListDirsRequestId: String? = nil
     ) {
         self.catalogLoaded = catalogLoaded
         self.agents = agents
@@ -185,11 +240,14 @@ public struct AgentSessionState: Equatable, Sendable {
         self.dirsByPath = dirsByPath
         self.browsingDir = browsingDir
         self.isLoadingDirs = isLoadingDirs
+        self.pendingListDirsRequestId = pendingListDirsRequestId
         self.isRefreshingCatalog = isRefreshingCatalog
         self.addingRootPath = addingRootPath
         self.messages = messages
         self.activeRunId = activeRunId
         self.discardedRunIds = discardedRunIds
+        self.discardedRunOrder = Array(discardedRunIds)
+        self.staleListDirsRequestIds = []
         self.ptyGeneration = ptyGeneration
         self.ptyReady = ptyReady
         self.ptyExited = ptyExited
@@ -226,8 +284,12 @@ public struct AgentSessionState: Equatable, Sendable {
     }
 
     public var currentDirEntries: [AgentDirEntry] {
-        let key = browsingDir.isEmpty ? selectedCwd : browsingDir
-        return dirsByPath[key] ?? []
+        let raw = browsingDir.isEmpty ? selectedCwd : browsingDir
+        let key = AgentPathHelper.normalizedKey(raw)
+        if !key.isEmpty, let found = dirsByPath[key] {
+            return found
+        }
+        return dirsByPath[raw] ?? []
     }
 }
 
@@ -235,8 +297,25 @@ public enum AgentStreamReducer {
     public static let maxToolOutputBytes = 64 * 1024
     public static let maxThinkingBytes = 128 * 1024
     public static let maxMessageTextBytes = 512 * 1024
+    public static let maxDiscardedRunIds = 32
+    private static let maxStaleListDirsRequestIds = 16
     private static let truncationPrefix = "…(truncated)\n"
     private static let truncationSuffix = "\n…(truncated)"
+
+    public static func beginListDirs(state: AgentSessionState, cwd: String, requestId: String) -> AgentSessionState {
+        let trimmed = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return state }
+        var next = state
+        let req = requestId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let prev = next.pendingListDirsRequestId, !prev.isEmpty, prev != req {
+            recordStaleListDirsRequestId(prev, in: &next)
+        }
+        next.browsingDir = trimmed
+        next.isLoadingDirs = true
+        next.pendingListDirsRequestId = req.isEmpty ? nil : req
+        next.errorBanner = nil
+        return next
+    }
 
     public static func reduce(state: AgentSessionState, message: AgentMessage) -> AgentSessionState {
         var next = state
@@ -250,12 +329,26 @@ public enum AgentStreamReducer {
             next.isRefreshingCatalog = false
             next.addingRootPath = nil
             next.errorBanner = nil
+            if next.interactionMode == .pty && next.hasSelectableAgent && !next.selectedCwd.isEmpty {
+                next.ptyError = nil
+            }
 
         case AgentMessage.typeDirs:
+            let msgReqId = message.requestId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !msgReqId.isEmpty {
+                if next.staleListDirsRequestIds.contains(msgReqId) {
+                    return next
+                }
+                if let pending = next.pendingListDirsRequestId, !pending.isEmpty, pending != msgReqId {
+                    return next
+                }
+            }
             next.isLoadingDirs = false
+            next.pendingListDirsRequestId = nil
             let dirKey = (message.cwd?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? next.browsingDir
             if !dirKey.isEmpty {
-                next.dirsByPath[dirKey] = message.dirs ?? []
+                let normKey = AgentPathHelper.normalizedKey(dirKey)
+                next.dirsByPath[normKey.isEmpty ? dirKey : normKey] = message.dirs ?? []
                 if next.browsingDir.isEmpty {
                     next.browsingDir = dirKey
                 }
@@ -286,17 +379,32 @@ public enum AgentStreamReducer {
 
         case AgentMessage.typeError:
             let rawRunId = message.runId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let msgReqId = message.requestId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !rawRunId.isEmpty && next.discardedRunIds.contains(rawRunId) {
                 return next
             }
-            let errText = message.error?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolved = (errText?.isEmpty == false) ? errText! : CoreL10n.t("远程 Agent CLI 发生错误")
-            next.isLoadingDirs = false
+            if rawRunId.isEmpty && !msgReqId.isEmpty && next.staleListDirsRequestIds.contains(msgReqId) {
+                return next
+            }
+            let resolved = AgentErrorText.localized(code: message.errorCode, fallback: message.error)
+            if rawRunId.isEmpty && !msgReqId.isEmpty {
+                if let pending = next.pendingListDirsRequestId, !pending.isEmpty {
+                    if pending == msgReqId {
+                        next.isLoadingDirs = false
+                        next.pendingListDirsRequestId = nil
+                    }
+                } else {
+                    next.isLoadingDirs = false
+                }
+            } else if rawRunId.isEmpty {
+                next.isLoadingDirs = false
+                next.pendingListDirsRequestId = nil
+            }
             next.isRefreshingCatalog = false
             next.addingRootPath = nil
             next.errorBanner = resolved
             if !rawRunId.isEmpty {
-                next.discardedRunIds.insert(rawRunId)
+                recordDiscardedRunId(rawRunId, in: &next)
                 if let idx = next.messages.lastIndex(where: { $0.role == .assistant && $0.runId == rawRunId }) {
                     next.messages[idx].isStreaming = false
                     next.messages[idx].statusText = ""
@@ -320,6 +428,7 @@ public enum AgentStreamReducer {
     public static func appendUserPrompt(state: AgentSessionState, runId: String, prompt: String) -> AgentSessionState {
         var next = state
         next.discardedRunIds.remove(runId)
+        next.discardedRunOrder.removeAll { $0 == runId }
         let aid = state.selectedAgentId
         let aname = resolvedAgentDisplayName(in: state, agentId: aid)
         let userMsg = AgentChatMessage(
@@ -360,7 +469,10 @@ public enum AgentStreamReducer {
         discardActiveRunInPlace(&next, messageError: nil)
         clearPtyStateInPlace(&next)
         next.ptyGeneration &+= 1
+        next.dirsByPath = [:]
         next.isLoadingDirs = false
+        next.pendingListDirsRequestId = nil
+        next.staleListDirsRequestIds.removeAll()
         next.isRefreshingCatalog = false
         next.addingRootPath = nil
         next.errorBanner = nil
@@ -417,7 +529,7 @@ public enum AgentStreamReducer {
         var next = state
         let trimmed = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return next }
-        if next.selectedCwd != trimmed {
+        if !AgentPathHelper.pathsEqual(next.selectedCwd, trimmed) {
             discardActiveRunInPlace(&next, messageError: nil)
             next.selectedCwd = trimmed
             next.browsingDir = trimmed
@@ -451,6 +563,9 @@ public enum AgentStreamReducer {
         }
         let previousMode = next.interactionMode
         discardActiveRunInPlace(&next, messageError: nil)
+        for msg in next.messages where !msg.runId.isEmpty {
+            recordDiscardedRunId(msg.runId, in: &next)
+        }
         if !targetAgentId.isEmpty {
             next.selectedAgentId = targetAgentId
             if let agent = next.agents.first(where: { $0.id == targetAgentId }) {
@@ -480,6 +595,9 @@ public enum AgentStreamReducer {
     public static func startNewConversation(state: AgentSessionState) -> AgentSessionState {
         var next = state
         discardActiveRunInPlace(&next, messageError: nil)
+        for msg in next.messages where !msg.runId.isEmpty {
+            recordDiscardedRunId(msg.runId, in: &next)
+        }
         next.conversationId = ""
         next.messages = []
         next.activeRunId = nil
@@ -518,9 +636,42 @@ public enum AgentStreamReducer {
         }
     }
 
+    private static func recordDiscardedRunId(_ runId: String, in state: inout AgentSessionState) {
+        let trimmed = runId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if state.discardedRunIds.contains(trimmed) {
+            state.discardedRunOrder.removeAll { $0 == trimmed }
+            state.discardedRunOrder.append(trimmed)
+            return
+        }
+        state.discardedRunIds.insert(trimmed)
+        state.discardedRunOrder.append(trimmed)
+        while state.discardedRunOrder.count > maxDiscardedRunIds {
+            let oldest = state.discardedRunOrder.removeFirst()
+            state.discardedRunIds.remove(oldest)
+        }
+        while state.discardedRunIds.count > maxDiscardedRunIds {
+            if let victim = state.discardedRunIds.first(where: { $0 != trimmed }) {
+                state.discardedRunIds.remove(victim)
+            } else {
+                break
+            }
+        }
+    }
+
+    private static func recordStaleListDirsRequestId(_ requestId: String, in state: inout AgentSessionState) {
+        let trimmed = requestId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        state.staleListDirsRequestIds.removeAll { $0 == trimmed }
+        state.staleListDirsRequestIds.append(trimmed)
+        if state.staleListDirsRequestIds.count > maxStaleListDirsRequestIds {
+            state.staleListDirsRequestIds.removeFirst(state.staleListDirsRequestIds.count - maxStaleListDirsRequestIds)
+        }
+    }
+
     private static func discardActiveRunInPlace(_ state: inout AgentSessionState, messageError: String?) {
         guard let active = state.activeRunId, !active.isEmpty else { return }
-        state.discardedRunIds.insert(active)
+        recordDiscardedRunId(active, in: &state)
         if let idx = state.messages.lastIndex(where: { $0.role == .assistant && $0.runId == active }) {
             state.messages[idx].isStreaming = false
             state.messages[idx].statusText = ""
@@ -533,15 +684,19 @@ public enum AgentStreamReducer {
     }
 
     private static func applyCatalog(_ catalog: AgentCatalog, to state: inout AgentSessionState) {
+        let prevAgentId = state.selectedAgentId
+        let prevCwd = state.selectedCwd
+        let prevRoots = state.allowedRoots
         let pendingRoot = state.addingRootPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         state.catalogLoaded = true
         state.agents = catalog.agents
         state.allowedRoots = catalog.allowedRoots
         state.discoveredWorkspaces = catalog.discoveredWorkspaces
         state.canManageRoots = catalog.canManageRoots
-        if !catalog.recentSessions.isEmpty || state.recentSessions.isEmpty {
-            state.recentSessions = catalog.recentSessions
-        }
+        state.recentSessions = catalog.recentSessions
+        state.dirsByPath = [:]
+        state.pendingListDirsRequestId = nil
+        state.isLoadingDirs = false
 
         let currentValid = !state.selectedAgentId.isEmpty &&
             catalog.agents.contains(where: { $0.id == state.selectedAgentId && $0.isSelectable })
@@ -570,10 +725,18 @@ public enum AgentStreamReducer {
             state.selectedCwd = ""
             state.browsingDir = ""
         } else {
-            if !pendingRoot.isEmpty &&
-                catalog.allowedRoots.contains(where: { AgentPathHelper.isPath(pendingRoot, withinRoot: $0) }) {
-                state.selectedCwd = pendingRoot
-                state.browsingDir = pendingRoot
+            if !pendingRoot.isEmpty,
+               let matchedRoot = AgentPathHelper.matchAuthorizedRoot(
+                   prevRoots: prevRoots,
+                   nextRoots: catalog.allowedRoots,
+                   requestedPath: pendingRoot
+               ) {
+                let targetCwd = (!AgentPathHelper.pathsEqual(pendingRoot, matchedRoot) &&
+                    AgentPathHelper.isPath(pendingRoot, withinRoot: matchedRoot))
+                    ? pendingRoot
+                    : matchedRoot
+                state.selectedCwd = targetCwd
+                state.browsingDir = targetCwd
             } else {
                 let currentCwdValid = !state.selectedCwd.isEmpty &&
                     catalog.allowedRoots.contains(where: { AgentPathHelper.isPath(state.selectedCwd, withinRoot: $0) })
@@ -591,28 +754,44 @@ public enum AgentStreamReducer {
                 }
             }
         }
+
+        let agentChanged = (state.selectedAgentId != prevAgentId)
+        let cwdChanged = !AgentPathHelper.pathsEqual(state.selectedCwd, prevCwd)
+        if agentChanged || cwdChanged {
+            state.conversationId = ""
+        }
     }
 
     private static func applyStreamEvent(_ ev: AgentStreamEvent, runId rawRunId: String?, to state: inout AgentSessionState) {
-        if let rawRunId, !rawRunId.isEmpty, state.discardedRunIds.contains(rawRunId) {
+        let trimmedRawRunId = rawRunId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmedRawRunId.isEmpty && state.discardedRunIds.contains(trimmedRawRunId) {
             return
         }
         let resolvedRunId: String
-        if let rawRunId, !rawRunId.isEmpty {
-            resolvedRunId = rawRunId
+        if !trimmedRawRunId.isEmpty {
+            resolvedRunId = trimmedRawRunId
         } else if let active = state.activeRunId, !active.isEmpty {
             resolvedRunId = active
         } else {
-            resolvedRunId = "run-\(state.messages.count)"
+            return
         }
         if state.discardedRunIds.contains(resolvedRunId) {
+            return
+        }
+        if let active = state.activeRunId, !active.isEmpty, resolvedRunId != active {
             return
         }
 
         let msgIndex: Int
         if let existing = state.messages.lastIndex(where: { $0.role == .assistant && $0.runId == resolvedRunId }) {
+            if state.activeRunId == nil && !state.messages[existing].isStreaming {
+                return
+            }
             msgIndex = existing
         } else {
+            guard let active = state.activeRunId, !active.isEmpty, active == resolvedRunId else {
+                return
+            }
             let aid = state.selectedAgentId
             let aname = resolvedAgentDisplayName(in: state, agentId: aid)
             state.messages.append(
@@ -758,13 +937,14 @@ public enum AgentStreamReducer {
                 state.messages[msgIndex].error = ev.error
             }
             finishRunningTools(in: &state.messages[msgIndex], failed: ev.exitCode != 0 || !ev.error.isEmpty)
+            recordDiscardedRunId(resolvedRunId, in: &state)
             if state.activeRunId == resolvedRunId {
                 state.activeRunId = nil
             }
 
         case AgentStreamEvent.kindError:
             let errText = !ev.error.isEmpty ? ev.error : (!ev.text.isEmpty ? ev.text : CoreL10n.t("远程 Agent CLI 执行失败"))
-            state.discardedRunIds.insert(resolvedRunId)
+            recordDiscardedRunId(resolvedRunId, in: &state)
             state.messages[msgIndex].isStreaming = false
             state.messages[msgIndex].statusText = ""
             state.messages[msgIndex].error = errText
@@ -938,6 +1118,81 @@ public enum AgentMarkdownSplitter {
 }
 
 public enum AgentPathHelper {
+    public static func normalizedKey(_ rawPath: String) -> String {
+        var trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.hasPrefix("\\\\?\\UNC\\") || trimmed.hasPrefix("\\\\?\\unc\\") {
+            trimmed = "\\\\" + String(trimmed.dropFirst(8))
+        } else if trimmed.hasPrefix("\\\\?\\") {
+            trimmed = String(trimmed.dropFirst(4))
+        }
+        if isWindowsPath(trimmed) {
+            var norm = trimmed.replacingOccurrences(of: "/", with: "\\")
+            if norm.hasPrefix("\\\\") {
+                let tail = String(norm.dropFirst(2))
+                norm = "\\\\" + collapseSeparators(tail, separator: "\\")
+            } else {
+                norm = collapseSeparators(norm, separator: "\\")
+            }
+            norm = trimTrailingSeparators(norm)
+            if norm.count == 2 && norm.last == ":" {
+                norm += "\\"
+            }
+            return norm.lowercased()
+        } else {
+            let collapsed = collapseSeparators(trimmed, separator: "/")
+            return trimTrailingSeparators(collapsed)
+        }
+    }
+
+    public static func pathsEqual(_ lhs: String, _ rhs: String) -> Bool {
+        normalizedKey(lhs) == normalizedKey(rhs)
+    }
+
+    public static func matchAuthorizedRoot(
+        prevRoots: [String],
+        nextRoots: [String],
+        requestedPath: String
+    ) -> String? {
+        let req = requestedPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !req.isEmpty, !nextRoots.isEmpty else { return nil }
+        if let exact = nextRoots.first(where: { pathsEqual($0, req) }) {
+            return exact
+        }
+        let newlyAdded = nextRoots.filter { candidate in
+            !prevRoots.contains(where: { pathsEqual($0, candidate) })
+        }
+        if newlyAdded.count == 1 {
+            return newlyAdded[0]
+        }
+        if !newlyAdded.isEmpty {
+            let reqLast = lastComponent(of: req).lowercased()
+            if !reqLast.isEmpty,
+               let byName = newlyAdded.first(where: { lastComponent(of: $0).lowercased() == reqLast }) {
+                return byName
+            }
+            if let containing = newlyAdded
+                .filter({ isPath(req, withinRoot: $0) })
+                .max(by: { normalizedKey($0).count < normalizedKey($1).count }) {
+                return containing
+            }
+            return newlyAdded.last
+        }
+        if let containing = nextRoots
+            .filter({ isPath(req, withinRoot: $0) })
+            .max(by: { normalizedKey($0).count < normalizedKey($1).count }) {
+            return containing
+        }
+        let reqLast = lastComponent(of: req).lowercased()
+        if !reqLast.isEmpty {
+            let matches = nextRoots.filter { lastComponent(of: $0).lowercased() == reqLast }
+            if matches.count == 1 {
+                return matches[0]
+            }
+        }
+        return nil
+    }
+
     public static func lastComponent(of rawPath: String) -> String {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
@@ -951,14 +1206,11 @@ public enum AgentPathHelper {
     }
 
     public static func isPath(_ rawPath: String, withinRoot rawRoot: String) -> Bool {
-        let path = trimTrailingSeparators(rawPath.trimmingCharacters(in: .whitespacesAndNewlines))
-        let root = trimTrailingSeparators(rawRoot.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard !path.isEmpty, !root.isEmpty else { return false }
-        let isWindows = root.contains("\\") || (root.count >= 2 && root[root.index(after: root.startIndex)] == ":")
-        let normPath = isWindows ? path.replacingOccurrences(of: "/", with: "\\").lowercased() : path
-        let normRoot = isWindows ? root.replacingOccurrences(of: "/", with: "\\").lowercased() : root
+        let normPath = normalizedKey(rawPath)
+        let normRoot = normalizedKey(rawRoot)
+        guard !normPath.isEmpty, !normRoot.isEmpty else { return false }
         if normPath == normRoot { return true }
-        let sep = isWindows ? "\\" : "/"
+        let sep = isWindowsPath(normRoot) ? "\\" : "/"
         if normRoot.hasSuffix(sep) {
             return normPath.hasPrefix(normRoot)
         }
@@ -981,7 +1233,7 @@ public enum AgentPathHelper {
         } else {
             candidate = prefix
         }
-        guard candidate != stripped else { return nil }
+        guard !pathsEqual(candidate, stripped) else { return nil }
         for root in roots {
             if isPath(candidate, withinRoot: root) {
                 return candidate
@@ -990,10 +1242,45 @@ public enum AgentPathHelper {
         return nil
     }
 
+    private static func isWindowsPath(_ path: String) -> Bool {
+        if path.hasPrefix("\\\\") || path.hasPrefix("//") || path.contains("\\") {
+            return true
+        }
+        if path.count >= 2 {
+            let first = path[path.startIndex]
+            let second = path[path.index(after: path.startIndex)]
+            if second == ":" && ((first >= "A" && first <= "Z") || (first >= "a" && first <= "z")) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func collapseSeparators(_ path: String, separator: Character) -> String {
+        var out = ""
+        out.reserveCapacity(path.count)
+        var prevWasSep = false
+        for ch in path {
+            if ch == separator {
+                if !prevWasSep {
+                    out.append(ch)
+                    prevWasSep = true
+                }
+            } else {
+                out.append(ch)
+                prevWasSep = false
+            }
+        }
+        return out
+    }
+
     private static func trimTrailingSeparators(_ path: String) -> String {
         var s = path
         while s.count > 1, let last = s.last, (last == "/" || last == "\\") {
             if s.count == 3 && s[s.index(s.startIndex, offsetBy: 1)] == ":" {
+                break
+            }
+            if s == "\\\\" {
                 break
             }
             s.removeLast()

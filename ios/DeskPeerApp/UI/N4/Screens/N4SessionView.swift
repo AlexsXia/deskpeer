@@ -8,6 +8,8 @@ struct N4SessionView: View {
     let engine: WebRTCSessionEngine
     @ObservedObject var chromeStore: SessionChromeStore
     let agentStore: SessionAgentStore
+    let terminalStore: SessionTerminalStore
+    let fileStore: SessionFileManagerStore
     let telemetry: SessionTelemetryStore
     let onSensitivityChange: (Double) -> Void
     let onHapticsChange: (Bool) -> Void
@@ -38,6 +40,7 @@ struct N4SessionView: View {
     @State private var controlsVisible = false
     @State private var keyboardOpen = false
     @State private var activeDrawer: N4SessionDrawer = .none
+    @State private var showFileManager = false
     @State private var showHint = true
     @State private var dockOnRight = true
     @State private var dockYFraction = 0.42
@@ -45,32 +48,17 @@ struct N4SessionView: View {
     @State private var dockTouchSeq = 0
 
     init(
-        engine: WebRTCSessionEngine,
-        chromeStore: SessionChromeStore,
-        agentStore: SessionAgentStore,
-        telemetry: SessionTelemetryStore,
-        initialPointerMode: String,
-        initialSensitivity: Double,
-        initialHaptics: Bool,
-        onSensitivityChange: @escaping (Double) -> Void,
-        onHapticsChange: @escaping (Bool) -> Void,
-        onCodecChange: @escaping (VideoCodec) -> Void = { _ in },
-        onEncoderSpeedChange: @escaping (EncoderSpeed) -> Void = { _ in },
-        onBitrateChange: @escaping (Int) -> Void = { _ in },
-        onRetryWithTurn: @escaping () -> Void,
-        onDisconnect: @escaping () -> Void
+        engine: WebRTCSessionEngine, chromeStore: SessionChromeStore, agentStore: SessionAgentStore, terminalStore: SessionTerminalStore, fileStore: SessionFileManagerStore, telemetry: SessionTelemetryStore,
+        initialPointerMode: String, initialSensitivity: Double, initialHaptics: Bool,
+        onSensitivityChange: @escaping (Double) -> Void, onHapticsChange: @escaping (Bool) -> Void,
+        onCodecChange: @escaping (VideoCodec) -> Void = { _ in }, onEncoderSpeedChange: @escaping (EncoderSpeed) -> Void = { _ in },
+        onBitrateChange: @escaping (Int) -> Void = { _ in }, onRetryWithTurn: @escaping () -> Void, onDisconnect: @escaping () -> Void
     ) {
-        self.engine = engine
-        self.chromeStore = chromeStore
-        self.agentStore = agentStore
-        self.telemetry = telemetry
-        self.onSensitivityChange = onSensitivityChange
-        self.onHapticsChange = onHapticsChange
-        self.onCodecChange = onCodecChange
-        self.onEncoderSpeedChange = onEncoderSpeedChange
-        self.onBitrateChange = onBitrateChange
-        self.onRetryWithTurn = onRetryWithTurn
-        self.onDisconnect = onDisconnect
+        self.engine = engine; self.chromeStore = chromeStore; self.agentStore = agentStore
+        self.terminalStore = terminalStore; self.fileStore = fileStore; self.telemetry = telemetry
+        self.onSensitivityChange = onSensitivityChange; self.onHapticsChange = onHapticsChange
+        self.onCodecChange = onCodecChange; self.onEncoderSpeedChange = onEncoderSpeedChange
+        self.onBitrateChange = onBitrateChange; self.onRetryWithTurn = onRetryWithTurn; self.onDisconnect = onDisconnect
         self._pointerMode = State(initialValue: initialPointerMode == "virtual_mouse" ? .virtualMouse : .directTouch)
         self._sensitivity = State(initialValue: initialSensitivity)
         self._hapticEnabled = State(initialValue: initialHaptics)
@@ -81,6 +69,10 @@ struct N4SessionView: View {
         let chrome = chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
         if chrome.agentMode {
             N4AgentSessionView(engine: engine, chromeStore: chromeStore, agentStore: agentStore, telemetry: telemetry, onRetryWithTurn: onRetryWithTurn, onDisconnect: onDisconnect)
+        } else if chrome.filesMode {
+            N4FileManagerView(presentation: .standalone, engine: engine, chromeStore: chromeStore, fileStore: fileStore, telemetry: telemetry, onRetryWithTurn: onRetryWithTurn, onDisconnect: onDisconnect)
+        } else if chrome.shellMode || chrome.headlessMode {
+            N4TerminalSessionView(engine: engine, chromeStore: chromeStore, terminalStore: terminalStore, telemetry: telemetry, onRetryWithTurn: onRetryWithTurn, onDisconnect: onDisconnect)
         } else {
             desktopSessionBody(chrome: chrome)
         }
@@ -158,7 +150,15 @@ struct N4SessionView: View {
             )
         }
         .preferredColorScheme(.dark)
-        .statusBarHidden(chrome.phase == .connected && !controlsVisible)
+        .statusBarHidden(chrome.phase == .connected && !controlsVisible && !showFileManager)
+        .fullScreenCover(isPresented: $showFileManager) {
+            N4FileManagerView(
+                presentation: .overlay(onClose: { showFileManager = false }),
+                engine: engine, chromeStore: chromeStore, fileStore: fileStore,
+                telemetry: telemetry, onRetryWithTurn: onRetryWithTurn, onDisconnect: onDisconnect
+            )
+            .environment(\.n4Palette, n4)
+        }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             AppOrientationController.shared.apply(sessionOrientation: sessionOrientation)
@@ -356,6 +356,7 @@ struct N4SessionView: View {
                             onShowAllWindows: { engine.triggerSystemAction(InputMappings.systemActionShowAllWindows) },
                             onShowDesktop: { engine.triggerSystemAction(InputMappings.systemActionShowDesktop) },
                             onKeyboard: { controlsVisible = false; keyboardOpen = true },
+                            onFiles: { controlsVisible = false; keyboardOpen = false; showFileManager = true },
                             onMonitor: { activeDrawer = .monitors },
                             onQuality: { activeDrawer = .quality },
                             onGestures: { activeDrawer = .gestures },

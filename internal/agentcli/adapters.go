@@ -570,6 +570,27 @@ func (c customAdapter) SupportsStream() bool {
 
 func (customAdapter) SupportsPTY() bool { return true }
 
+func isKnownPromptValueLongFlag(flag string) bool {
+	switch strings.ToLower(strings.TrimSpace(flag)) {
+	case "--prompt", "--message", "--query", "--input", "--text", "--instruction", "--task", "--ask":
+		return true
+	default:
+		return false
+	}
+}
+
+func isKnownBooleanLongFlag(flag string) bool {
+	switch strings.ToLower(strings.TrimSpace(flag)) {
+	case "--verbose", "--json", "--quiet", "--debug", "--stream", "--print",
+		"--no-color", "--yes", "--non-interactive", "--headless", "--raw",
+		"--plain", "--markdown", "--no-stream", "--fast", "--deep",
+		"--include-partial-messages", "--skip-git-repo-check", "--full-auto", "--sandbox":
+		return true
+	default:
+		return false
+	}
+}
+
 func (c customAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (string, []string, error) {
 	if !c.SupportsStream() {
 		return "", nil, ErrStreamNotSupported
@@ -582,9 +603,15 @@ func (c customAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (
 	if err != nil {
 		return "", nil, err
 	}
-	args := make([]string, 0, len(agent.PromptArgs)+2)
+	extra, err := validateExtraArgs(agent.ExtraArgs)
+	if err != nil {
+		return "", nil, err
+	}
+	args := make([]string, 0, len(agent.PromptArgs)+len(extra)+2)
 	replaced := false
-	for _, arg := range agent.PromptArgs {
+	extraAppended := false
+	leadingDash := strings.HasPrefix(prompt, "-")
+	for i, arg := range agent.PromptArgs {
 		if strings.ContainsRune(arg, 0) {
 			return "", nil, errors.New("prompt_args contains NUL byte")
 		}
@@ -593,31 +620,89 @@ func (c customAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (
 			replaced = true
 			continue
 		}
+		if arg == "--" {
+			if !extraAppended && len(extra) > 0 {
+				args = append(args, extra...)
+				extraAppended = true
+			}
+			args = append(args, arg)
+			continue
+		}
 		if arg == "{{prompt}}" {
 			replaced = true
+			hasTrailing := i < len(agent.PromptArgs)-1
+			prev := ""
 			if len(args) > 0 {
-				prev := args[len(args)-1]
-				switch {
-				case prev == "--":
+				prev = args[len(args)-1]
+			}
+			switch {
+			case prev == "--":
+				args = append(args, prompt)
+			case strings.HasPrefix(prev, "-") && strings.Contains(prev, "="):
+				// Bound flag (e.g. --format=json): prompt is positional.
+				if !leadingDash {
 					args = append(args, prompt)
-				case strings.HasPrefix(prev, "--") && !strings.Contains(prev, "="):
-					// Bind long flag with '=' so leading '-' prompts cannot be
-					// parsed as independent CLI options.
-					args[len(args)-1] = prev + "=" + prompt
-				case strings.HasPrefix(prev, "-"):
-					if strings.HasPrefix(prompt, "-") {
+				} else if !hasTrailing {
+					if !extraAppended && len(extra) > 0 {
+						args = append(args, extra...)
+						extraAppended = true
+					}
+					args = append(args, "--", prompt)
+				} else {
+					return "", nil, ErrPromptOptionInjection
+				}
+			case strings.HasPrefix(prev, "--"):
+				if isKnownPromptValueLongFlag(prev) {
+					if leadingDash {
+						args[len(args)-1] = prev + "=" + prompt
+					} else {
+						args = append(args, prompt)
+					}
+				} else if !leadingDash {
+					// Preserve boolean flags (e.g. --verbose, --json) intact without turning them into --verbose=...
+					args = append(args, prompt)
+				} else if isKnownBooleanLongFlag(prev) {
+					if !hasTrailing {
+						if !extraAppended && len(extra) > 0 {
+							args = append(args, extra...)
+							extraAppended = true
+						}
+						args = append(args, "--", prompt)
+					} else {
+						return "", nil, ErrPromptOptionInjection
+					}
+				} else {
+					return "", nil, ErrPromptOptionInjection
+				}
+			case strings.HasPrefix(prev, "-"):
+				if leadingDash {
+					return "", nil, ErrPromptOptionInjection
+				}
+				args = append(args, prompt)
+			default:
+				if !hasTrailing {
+					if !extraAppended && len(extra) > 0 {
+						args = append(args, extra...)
+						extraAppended = true
+					}
+					if leadingDash {
+						args = append(args, "--", prompt)
+					} else {
+						args = append(args, prompt)
+					}
+				} else {
+					if leadingDash {
 						return "", nil, ErrPromptOptionInjection
 					}
 					args = append(args, prompt)
-				default:
-					args = append(args, "--", prompt)
 				}
-			} else {
-				args = append(args, "--", prompt)
 			}
 			continue
 		}
 		args = append(args, arg)
+	}
+	if !extraAppended && len(extra) > 0 {
+		args = append(args, extra...)
 	}
 	if !replaced {
 		args = append(args, "--", prompt)
@@ -630,12 +715,17 @@ func (customAdapter) BuildPTYCmd(agent DetectedAgent, _ CommandRequest) (string,
 	if err != nil {
 		return "", nil, err
 	}
-	args := make([]string, 0, len(agent.PTYArgs))
+	extra, err := validateExtraArgs(agent.ExtraArgs)
+	if err != nil {
+		return "", nil, err
+	}
+	args := make([]string, 0, len(agent.PTYArgs)+len(extra))
 	for _, arg := range agent.PTYArgs {
 		if strings.ContainsRune(arg, 0) {
 			return "", nil, errors.New("pty_args contains NUL byte")
 		}
 		args = append(args, arg)
 	}
+	args = append(args, extra...)
 	return bin, args, nil
 }

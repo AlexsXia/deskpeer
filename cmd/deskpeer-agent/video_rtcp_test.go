@@ -130,8 +130,21 @@ func TestBitrateAdaptationResetsStreakAndEnforcesCooldown(t *testing.T) {
 		t.Fatalf("downscale bypassed severe cooldown: scale=%d", got)
 	}
 
-	// After the 15s upscale cooldown, recovery requires 8 low-loss reports.
+	// After the 15s upscale cooldown, recovery stays held below the 85%
+	// congestion ceiling (no useless +2% FFmpeg restart right back into 100%).
 	session.lastBitrateChange.Store(time.Now().Add(-16 * time.Second).UnixNano())
+	for i := 0; i < rtcpLowLossReportsRequired; i++ {
+		session.adjustVideoBitrate(0)
+	}
+	if got := int(session.videoBitrateScale.Load()); got != 83 {
+		t.Fatalf("scale bounced back into congestion wall before relax window: %d, want 83", got)
+	}
+
+	// Once the 90s ceiling relax window elapses without congestion, recovery
+	// requires 8 low-loss reports and steps smoothly up to ceiling+10 (95%).
+	session.bitrateMu.Lock()
+	session.lastCongestionAt = time.Now().Add(-(rtcpBitrateCeilingRelaxWindow + time.Second))
+	session.bitrateMu.Unlock()
 	for i := 0; i < rtcpLowLossReportsRequired-1; i++ {
 		session.adjustVideoBitrate(0)
 	}
@@ -139,8 +152,78 @@ func TestBitrateAdaptationResetsStreakAndEnforcesCooldown(t *testing.T) {
 		t.Fatalf("upscale happened before %d low-loss reports: scale=%d", rtcpLowLossReportsRequired, got)
 	}
 	session.adjustVideoBitrate(0)
+	if got := int(session.videoBitrateScale.Load()); got != 95 {
+		t.Fatalf("scale after %d low-loss reports and relax window = %d, want 95", rtcpLowLossReportsRequired, got)
+	}
+}
+
+func TestAdaptiveBitrateCeilingPreventsSawtoothOscillation(t *testing.T) {
+	session := &liveSession{videoChanged: make(chan struct{}, 8)}
+	session.videoBitrateScale.Store(100)
+	session.videoFrameSent.Store(true)
+	session.videoFrameAt.Store(time.Now().Add(-10 * time.Second).UnixNano())
+	session.videoSettings.Store(&protocol.VideoSettings{
+		Width:          1920,
+		Height:         1080,
+		FPS:            60,
+		MaxBitrateKbps: 100_000,
+	})
+
+	// High-bitrate PLI storm at 100% (37.3 Mbps) halves scale to 50% and records
+	// an 85% congestion ceiling so recovery stops below the failing 100% wall.
+	for i := 0; i < rtcpPLIStormThreshold; i++ {
+		session.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
+		session.requestKeyframe()
+	}
+	if got := int(session.videoBitrateScale.Load()); got != 50 {
+		t.Fatalf("scale after PLI storm = %d, want 50", got)
+	}
+	<-session.videoChanged
+
+	// Clean reports recover 50 -> 67 -> 85 (capped at ceiling), then hold steady
+	// with zero further FFmpeg restarts during the 90s stability window.
+	session.lastBitrateChange.Store(time.Now().Add(-20 * time.Second).UnixNano())
+	for i := 0; i < rtcpLowLossReportsRequired; i++ {
+		session.adjustVideoBitrate(0)
+	}
+	if got := int(session.videoBitrateScale.Load()); got != 67 {
+		t.Fatalf("first recovery step = %d, want 67", got)
+	}
+	<-session.videoChanged
+
+	session.lastBitrateChange.Store(time.Now().Add(-20 * time.Second).UnixNano())
+	for i := 0; i < rtcpLowLossReportsRequired; i++ {
+		session.adjustVideoBitrate(0)
+	}
+	if got := int(session.videoBitrateScale.Load()); got != 85 {
+		t.Fatalf("second recovery step = %d, want ceiling 85", got)
+	}
+	<-session.videoChanged
+
+	// Even after another 20s and many clean reports, scale must stay pinned at 85
+	// without re-triggering FFmpeg restarts into the 100% wall.
+	session.lastBitrateChange.Store(time.Now().Add(-20 * time.Second).UnixNano())
+	for i := 0; i < rtcpLowLossReportsRequired*2; i++ {
+		session.adjustVideoBitrate(0)
+	}
+	if got := int(session.videoBitrateScale.Load()); got != 85 {
+		t.Fatalf("scale oscillated past ceiling: %d, want 85", got)
+	}
+	select {
+	case <-session.videoChanged:
+		t.Fatal("unexpected encoder restart while holding at congestion ceiling")
+	default:
+	}
+
+	// Resetting ceiling (e.g. transport switch or user bitrate change) allows
+	// full 100% recovery again.
+	session.resetAdaptiveBitrateCeiling()
+	session.lastBitrateChange.Store(time.Now().Add(-20 * time.Second).UnixNano())
+	for i := 0; i < rtcpLowLossReportsRequired; i++ {
+		session.adjustVideoBitrate(0)
+	}
 	if got := int(session.videoBitrateScale.Load()); got != 100 {
-		t.Fatalf("scale after %d low-loss reports = %d, want 100", rtcpLowLossReportsRequired, got)
+		t.Fatalf("scale after ceiling reset = %d, want 100", got)
 	}
 }
 

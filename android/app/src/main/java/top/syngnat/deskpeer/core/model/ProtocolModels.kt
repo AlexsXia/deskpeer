@@ -13,9 +13,15 @@ import java.util.Base64
 object SessionKind {
     const val DESKTOP = "desktop"
     const val AGENT = "agent"
+    const val SHELL = "shell"
+    const val FILES = "files"
 
-    fun normalize(value: String?): String =
-        if (value?.trim().equals(AGENT, ignoreCase = true)) AGENT else DESKTOP
+    fun normalize(value: String?): String = when {
+        value?.trim().equals(AGENT, ignoreCase = true) -> AGENT
+        value?.trim().equals(SHELL, ignoreCase = true) -> SHELL
+        value?.trim().equals(FILES, ignoreCase = true) -> FILES
+        else -> DESKTOP
+    }
 }
 
 object Wire {
@@ -41,13 +47,18 @@ object Wire {
 
     const val SESSION_KIND_DESKTOP = SessionKind.DESKTOP
     const val SESSION_KIND_AGENT = SessionKind.AGENT
+    const val SESSION_KIND_SHELL = SessionKind.SHELL
+    const val SESSION_KIND_FILES = SessionKind.FILES
     const val CAPABILITY_AGENT_CLI = "agent_cli"
+    const val CAPABILITY_SHELL = "shell"
+    const val CAPABILITY_FILES = "files"
 
     const val CHANNEL_CONTROL = "control"
     const val CHANNEL_INPUT = "input"
     const val CHANNEL_POINTER = "pointer"
     const val CHANNEL_CLIPBOARD = "clipboard"
     const val CHANNEL_FILES = "files"
+    const val CHANNEL_FS = "fs"
     const val CHANNEL_AUDIO_SYSTEM = "audio-system"
     const val CHANNEL_AUDIO_MIC = "audio-mic"
     const val CHANNEL_TERMINAL = "terminal"
@@ -56,7 +67,10 @@ object Wire {
 
     const val CONTROL_TERMINAL_MODE = "terminal.mode"
     const val CONTROL_AGENT_MODE = "agent.mode"
+    const val CONTROL_FILES_MODE = "files.mode"
+    const val CONTROL_FILE_PROGRESS = "file.progress"
     const val ERROR_CODE_AGENT_CLI = "agent_cli_failed"
+    const val ERROR_CODE_FILE_TRANSFER = "file_transfer_failed"
 
     const val AGENT_MAX_MESSAGE_BYTES = 58 * 1024
     const val AGENT_MAX_PTY_CHUNK = 42 * 1024
@@ -98,6 +112,8 @@ object Wire {
     const val TERMINAL_MSG_CLOSE = "close"
     const val TERMINAL_MSG_EXIT = "exit"
     const val TERMINAL_MSG_ERROR = "error"
+    const val TERMINAL_MSG_SHELLS = "shells"
+    const val TERMINAL_MSG_SET_DEFAULT = "set_default"
 
     const val TERMINAL_DEFAULT_COLS = 100
     const val TERMINAL_DEFAULT_ROWS = 30
@@ -389,7 +405,13 @@ data class SessionAcceptPayload(
     @SerialName("video_codec") val videoCodec: String? = null,
     @SerialName("nat_type") val natType: String? = null,
     @SerialName("nat_port_step") val natPortStep: Int? = null,
-)
+) {
+    val isShellSession: Boolean
+        get() = SessionKind.normalize(sessionKind) == SessionKind.SHELL
+
+    val isFilesSession: Boolean
+        get() = SessionKind.normalize(sessionKind) == SessionKind.FILES
+}
 
 @Serializable
 data class SignalPayload(
@@ -468,6 +490,32 @@ data class Permissions(
             mouse = false,
             keyboard = false,
             agentCli = true,
+        )
+
+        fun shellOnly(): Permissions = Permissions(
+            screen = false,
+            mouse = false,
+            keyboard = false,
+            clipboard = true,
+            clipboardFiles = false,
+            files = false,
+            audioSystem = false,
+            audioMic = false,
+            terminal = true,
+            agentCli = false,
+        )
+
+        fun filesOnly(): Permissions = Permissions(
+            screen = false,
+            mouse = false,
+            keyboard = false,
+            clipboard = false,
+            clipboardFiles = false,
+            files = true,
+            audioSystem = false,
+            audioMic = false,
+            terminal = false,
+            agentCli = false,
         )
     }
 }
@@ -589,16 +637,33 @@ data class AgentMessage(
 }
 
 @Serializable
+data class ShellProfile(
+    val id: String = "",
+    val name: String = "",
+    val path: String = "",
+    @SerialName("is_default") val isDefault: Boolean = false,
+)
+
+@Serializable
 data class TerminalMessage(
     val type: String,
+    @SerialName("request_id") val requestId: String? = null,
     val data: String? = null,
     val cols: Int? = null,
     val rows: Int? = null,
     val code: Int? = null,
     val shell: String? = null,
+    @SerialName("shell_id") val shellId: String? = null,
+    @SerialName("default_shell") val defaultShell: String? = null,
+    val shells: List<ShellProfile>? = null,
+    @SerialName("can_manage_shells") val canManageShells: Boolean? = null,
     val error: String? = null,
+    @SerialName("error_code") val errorCode: String? = null,
 ) {
     companion object {
+        const val MIN_COLS = Wire.TERMINAL_MIN_COLS
+        const val MIN_ROWS = Wire.TERMINAL_MIN_ROWS
+
         fun clampSize(cols: Int, rows: Int): Pair<Int, Int> {
             val clampedCols = when {
                 cols <= 0 -> Wire.TERMINAL_DEFAULT_COLS
@@ -648,6 +713,12 @@ data class ControlMessage(
     val permissions: Permissions? = null,
     val action: String? = null,
     @SerialName("system_actions") val systemActions: List<String>? = null,
+    @SerialName("file_id") val fileId: String? = null,
+    @SerialName("file_name") val fileName: String? = null,
+    @SerialName("file_path") val filePath: String? = null,
+    @SerialName("file_done") val fileDone: Boolean? = null,
+    val sent: Long? = null,
+    val total: Long? = null,
 )
 
 @Serializable

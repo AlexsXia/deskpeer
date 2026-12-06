@@ -135,6 +135,31 @@ func TestCanAutoStepDownEncoderSpeedGuards(t *testing.T) {
 	if canAutoStepDownEncoderSpeed("", "av1_nvenc", "") {
 		t.Fatal("hardware encoder should not step down")
 	}
+	// Steady raw-pipe native backends (dxgi/sck/cgdisplay) feed nominal FPS so
+	// libvpx-vp9 / libvpx CAN step down when software encoding cannot keep up.
+	for _, backend := range []string{"dxgi", "sck", "cgdisplay"} {
+		if !canAutoStepDownEncoderSpeedForBackend("", "libvpx-vp9", protocol.EncoderSpeedQuality, backend) {
+			t.Fatalf("steady native backend %q should allow libvpx-vp9 step-down", backend)
+		}
+	}
+	if canAutoStepDownEncoderSpeedForBackend("", "libvpx-vp9", protocol.EncoderSpeedQuality, "avfoundation") {
+		t.Fatal("sparse avfoundation backend must not step down libvpx-vp9")
+	}
+}
+
+func TestAutoEncoderSpeedForChromaWeights444Load(t *testing.T) {
+	// Apple Silicon 1080p60 4:2:0 uses quality, while 4:4:4 (double chroma
+	// planes, ~65 fps ceiling at cpu-used=7) steps straight to balanced (cpu-used=8).
+	if got := autoEncoderSpeedForChroma(1920, 1080, 60, 10, "arm64", false); got != protocol.EncoderSpeedQuality {
+		t.Fatalf("arm64 1080p60 4:2:0 = %q, want quality", got)
+	}
+	if got := autoEncoderSpeedForChroma(1920, 1080, 60, 10, "arm64", true); got != protocol.EncoderSpeedBalanced {
+		t.Fatalf("arm64 1080p60 4:4:4 = %q, want balanced", got)
+	}
+	// Explicit manual quality still wins even in 4:4:4 mode.
+	if got := resolveEncoderSpeedForHostWithChroma(protocol.EncoderSpeedQuality, 1920, 1080, 60, 0, 10, "arm64", true); got != protocol.EncoderSpeedQuality {
+		t.Fatalf("manual quality 4:4:4 = %q, want quality", got)
+	}
 }
 
 func TestApplyVideoSettingsResetsDowngradesAndReconfiguresOnSpeedChange(t *testing.T) {

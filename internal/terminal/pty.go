@@ -17,7 +17,8 @@ var (
 )
 
 type Options struct {
-	Shell string
+	Shell     string
+	ShellArgs []string
 	// Command executes a specific binary directly with Args instead of
 	// launching an interactive login shell via ResolveShell.
 	Command string
@@ -175,8 +176,9 @@ func ResolveShell(explicit string) string {
 }
 
 func buildTerminalEnv(extra []string) []string {
-	base := os.Environ()
-	merged := make([]string, 0, len(base)+len(extra)+4)
+	base := SanitizeChildEnv(os.Environ())
+	cleanExtra := SanitizeChildEnv(extra)
+	merged := make([]string, 0, len(base)+len(cleanExtra)+4)
 	hasTerm := false
 	hasColorTerm := false
 	hasLang := false
@@ -204,7 +206,7 @@ func buildTerminalEnv(extra []string) []string {
 	if !hasLang && runtime.GOOS != "windows" {
 		merged = append(merged, "LANG=C.UTF-8")
 	}
-	merged = append(merged, extra...)
+	merged = append(merged, cleanExtra...)
 	return merged
 }
 
@@ -223,6 +225,9 @@ func resolveExecTarget(opts Options) (command string, args []string, dir string,
 		}
 	} else {
 		command = ResolveShell(opts.Shell)
+		if len(opts.ShellArgs) > 0 {
+			args = append([]string(nil), opts.ShellArgs...)
+		}
 	}
 
 	dir = strings.TrimSpace(opts.Dir)

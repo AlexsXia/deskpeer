@@ -129,7 +129,10 @@ func (p *StreamParser) parseCodexItem(item map[string]any, phase string) []proto
 		if summary == "" {
 			summary = summarizeAny(item["changes"])
 		}
-		output := getString(item, "aggregated_output", "output", "result")
+		output := getString(item, "aggregated_output", "output")
+		if output == "" {
+			output = extractContentText(firstNonNil(item["result"], item["output"]))
+		}
 		switch phase {
 		case "started":
 			if id != "" {
@@ -165,9 +168,13 @@ func (p *StreamParser) parseCodexItem(item map[string]any, phase string) []proto
 				deltaOut = p.codexDelta(id+":tool_out", output)
 			}
 			status := strings.ToLower(getString(item, "status"))
-			success := status != "failed" && status != "error"
+			hasErr := hasErrorField(item)
+			success := status != "failed" && status != "error" && status != "declined" && status != "cancelled" && status != "canceled" && !hasErr
 			if code, ok := getOptionalInt(item, "exit_code"); ok {
 				success = success && code == 0
+			}
+			if deltaOut == "" && hasErr {
+				deltaOut = extractContentText(item["error"])
 			}
 			var out []protocol.AgentStreamEvent
 			if id == "" || !p.seenToolStart[id] {

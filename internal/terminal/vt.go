@@ -59,6 +59,7 @@ type Screen struct {
 	scrollTop     int
 	scrollBottom  int
 	altScreen     bool
+	appCursorKeys bool
 	mainBuf       *savedScreenBuffer
 	title         string
 	state         vtState
@@ -87,6 +88,7 @@ func (s *Screen) resetGrid() {
 	s.scrollTop = 0
 	s.scrollBottom = s.rows - 1
 	s.altScreen = false
+	s.appCursorKeys = false
 	s.mainBuf = nil
 }
 
@@ -153,6 +155,15 @@ func (s *Screen) AltScreen() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.altScreen
+}
+
+// ApplicationCursorKeys reports whether DECCKM (\x1b[?1h / \x1b[?1l) is
+// currently enabled so arrow keys should encode as SS3 (\x1bOA..\x1bOD)
+// instead of CSI (\x1b[A..\x1b[D).
+func (s *Screen) ApplicationCursorKeys() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.appCursorKeys
 }
 
 func (s *Screen) Write(raw []byte) {
@@ -426,6 +437,8 @@ func (s *Screen) dispatchDECPrivateMode(rawParams string, cmd rune) {
 	params := parseCSIParams(rawParams)
 	for _, mode := range params {
 		switch mode {
+		case 1:
+			s.appCursorKeys = enable
 		case 1049:
 			if enable {
 				s.enterAltScreen(true, true)

@@ -23,16 +23,17 @@ const (
 // CLI into normalized protocol.AgentStreamEvent values. Non-JSON lines degrade
 // gracefully into text_delta events without aborting the stream.
 type StreamParser struct {
-	kind                   string
-	sawJSON                bool
-	sawPlainText           bool
-	sawTurnDone            bool
-	conversationID         string
-	claudeStreamedText     bool
-	claudeStreamedThinking bool
-	claudeToolByIndex      map[int]string
-	seenToolStart          map[string]bool
-	codexStreamedLen       map[string]int
+	kind                    string
+	sawJSON                 bool
+	sawPlainText            bool
+	sawTurnDone             bool
+	conversationID          string
+	confirmedConversationID bool
+	claudeStreamedText      bool
+	claudeStreamedThinking  bool
+	claudeToolByIndex       map[int]string
+	seenToolStart           map[string]bool
+	codexStreamedLen        map[string]int
 }
 
 // NewStreamParser creates a per-run parser for the specified agent kind.
@@ -49,6 +50,19 @@ func NewStreamParser(kind string) *StreamParser {
 // the stream, if any.
 func (p *StreamParser) ConversationID() string {
 	return p.conversationID
+}
+
+// ConfirmedConversationID reports whether the CLI itself explicitly emitted a
+// conversation/session/thread ID during this run (as opposed to a pre-seeded
+// requested ID).
+func (p *StreamParser) ConfirmedConversationID() bool {
+	return p.confirmedConversationID
+}
+
+func (p *StreamParser) seedConversationID(id string) {
+	if trimmed := strings.TrimSpace(id); trimmed != "" {
+		p.conversationID = trimmed
+	}
 }
 
 // SawTurnDone reports whether the CLI explicitly emitted a turn_done/result
@@ -124,6 +138,7 @@ func (p *StreamParser) captureConversationID(candidates ...string) (string, bool
 		if c != "" {
 			changed := p.conversationID != c
 			p.conversationID = c
+			p.confirmedConversationID = true
 			return c, changed
 		}
 	}
@@ -375,6 +390,28 @@ func extractErrorMessage(obj map[string]any) string {
 	return "agent error"
 }
 
+func hasErrorField(obj map[string]any) bool {
+	if obj == nil {
+		return false
+	}
+	raw, ok := obj["error"]
+	if !ok || raw == nil {
+		return false
+	}
+	switch v := raw.(type) {
+	case string:
+		return strings.TrimSpace(v) != ""
+	case bool:
+		return v
+	case map[string]any:
+		return len(v) > 0
+	case []any:
+		return len(v) > 0
+	default:
+		return true
+	}
+}
+
 func extractContentText(val any) string {
 	switch c := val.(type) {
 	case nil:
@@ -387,6 +424,10 @@ func extractContentText(val any) string {
 			if m, ok := item.(map[string]any); ok {
 				if t := getString(m, "text", "content", "output", "summary"); t != "" {
 					parts = append(parts, t)
+				} else if nested, ok := m["content"]; ok && nested != nil {
+					if t := extractContentText(nested); t != "" {
+						parts = append(parts, t)
+					}
 				}
 			} else if s, ok := item.(string); ok && s != "" {
 				parts = append(parts, s)
@@ -394,8 +435,18 @@ func extractContentText(val any) string {
 		}
 		return strings.Join(parts, "\n")
 	case map[string]any:
-		if t := getString(c, "text", "content", "output", "summary"); t != "" {
+		if t := getString(c, "text", "content", "output", "summary", "message"); t != "" {
 			return t
+		}
+		for _, k := range []string{"content", "output", "result"} {
+			if nested, ok := c[k]; ok && nested != nil {
+				switch nested.(type) {
+				case []any, map[string]any:
+					if t := extractContentText(nested); t != "" {
+						return t
+					}
+				}
+			}
 		}
 		b, err := json.Marshal(c)
 		if err == nil {

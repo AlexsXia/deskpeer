@@ -45,6 +45,18 @@ public enum SignalErrorFormatter {
         if lower.contains("agent cli policy could not be loaded") {
             return CoreL10n.t("无法加载目标设备的 Agent CLI 策略配置，请检查电脑端配置后重试。")
         }
+        if lower.contains("remote shell mode is not enabled") ||
+            lower.contains("shell mode is disabled") ||
+            lower.contains("remote terminal is disabled") {
+            return CoreL10n.t("目标设备尚未开启远程 Shell 模式，请在电脑端检查安全设置后重试。")
+        }
+        if lower.contains("external guest access to shell is disabled") ||
+            lower.contains("external guest access to remote shell is disabled") {
+            return CoreL10n.t("目标设备已禁止外部访客访问远程 Shell，请登录同一账号或在电脑端开启权限。")
+        }
+        if lower.contains("file transfer is disabled") {
+            return CoreL10n.t("目标设备已关闭文件传输权限，请在电脑端开启后重试。")
+        }
         return trimmed
     }
 }

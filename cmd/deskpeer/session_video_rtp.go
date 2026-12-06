@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -108,6 +109,7 @@ func (cs *controllerSession) syncVideoDecoderLocked() {
 		mode := cs.decoderMode
 		transport := cs.videoTransport
 		width, height := cs.videoSettings.Width, cs.videoSettings.Height
+		chroma444 := cs.videoChroma444Active.Load()
 		track := cs.videoTracks[codec]
 		running := cs.videoDecoderStarted
 		matches := running &&
@@ -115,7 +117,8 @@ func (cs *controllerSession) syncVideoDecoderLocked() {
 			cs.videoDecoderMode == mode &&
 			cs.videoDecoderTransport == transport &&
 			cs.videoDecoderWidth == width &&
-			cs.videoDecoderHeight == height
+			cs.videoDecoderHeight == height &&
+			cs.videoDecoderChroma444 == chroma444
 		cs.mu.Unlock()
 
 		if closed || fallback || codec == protocol.VideoCodecAuto || track == nil || width <= 0 || height <= 0 {
@@ -146,16 +149,19 @@ func (cs *controllerSession) startVideoDecoderLocked() {
 	}
 	mode := normalizeDesktopDecoderMode(cs.decoderMode)
 	blocked := cs.hardwareDecodeBlocked[codec]
+	chroma444 := cs.videoChroma444Active.Load()
 	cs.mu.Unlock()
 	hardwareDevice := ""
 	hardwareAvailable := false
-	if mode != desktopDecoderModeSoftware && !blocked {
+	// Hardware decode paths (d3d11va/videotoolbox/vaapi/dxva2) target 4:2:0 NV12
+	// surfaces and either reject 4:4:4 profiles or downsample chroma via hwdownload.
+	if mode != desktopDecoderModeSoftware && !blocked && !chroma444 {
 		hardwareDevice, hardwareAvailable = desktopHardwareDecodeDevice(codec)
 	}
 	hardwareDevice, allowStart := resolveDesktopDecoderBackend(mode, blocked, hardwareDevice, hardwareAvailable)
 	cs.mu.Lock()
 	track = cs.videoTracks[codec]
-	if cs.closed.Load() || cs.videoFallbackPending.Load() || cs.videoDecoderStarted || track == nil || cs.activeVideoCodec != codec || normalizeDesktopDecoderMode(cs.decoderMode) != mode || cs.videoSettings.Width <= 0 || cs.videoSettings.Height <= 0 {
+	if cs.closed.Load() || cs.videoFallbackPending.Load() || cs.videoDecoderStarted || track == nil || cs.activeVideoCodec != codec || normalizeDesktopDecoderMode(cs.decoderMode) != mode || cs.videoChroma444Active.Load() != chroma444 || cs.videoSettings.Width <= 0 || cs.videoSettings.Height <= 0 {
 		cs.mu.Unlock()
 		return
 	}
@@ -178,6 +184,7 @@ func (cs *controllerSession) startVideoDecoderLocked() {
 	cs.videoDecoderTransport = cs.videoTransport
 	cs.videoDecoderWidth = width
 	cs.videoDecoderHeight = height
+	cs.videoDecoderChroma444 = chroma444
 	cs.videoDecoderCancel = cancel
 	cs.videoDecoderDone = done
 	cs.mu.Unlock()
@@ -205,6 +212,7 @@ func (cs *controllerSession) stopVideoDecoderLocked() {
 	cs.videoDecoderTransport = ""
 	cs.videoDecoderWidth = 0
 	cs.videoDecoderHeight = 0
+	cs.videoDecoderChroma444 = false
 	cs.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -235,6 +243,7 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 			cs.videoDecoderTransport = ""
 			cs.videoDecoderWidth = 0
 			cs.videoDecoderHeight = 0
+			cs.videoDecoderChroma444 = false
 			cs.videoDecoderCancel = nil
 			cs.videoDecoderDone = nil
 		}
@@ -562,11 +571,18 @@ func videoDecoderArgsForCodec(codec protocol.VideoCodec, useLibdav1d bool) []str
 }
 
 func videoDecoderArgsForCodecWithHardware(codec protocol.VideoCodec, useLibdav1d bool, hardwareDevice string) []string {
+	threads := decoderThreads()
+	if hardwareDevice != "" {
+		// Multi-threaded frame submission on d3d11va/videotoolbox queues multiple
+		// GPU surfaces before emitting frame 1, adding decode latency and surface
+		// pool stalls. Submit synchronously with a single host thread instead.
+		threads = 1
+	}
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin",
 		"-probesize", "32768", "-analyzeduration", "0", "-fpsprobesize", "0", "-max_error_rate", "1", "-flags", "low_delay",
 		"-max_pixels", fmt.Sprintf("%d", maxY4MPixels),
-		"-threads", strconv.Itoa(decoderThreads()),
+		"-threads", strconv.Itoa(threads),
 	}
 	if hardwareDevice != "" {
 		args = append(args,
@@ -574,8 +590,13 @@ func videoDecoderArgsForCodecWithHardware(codec protocol.VideoCodec, useLibdav1d
 			"-hwaccel_output_format", hardwareOutputFormat(hardwareDevice),
 			"-c:v", string(codec),
 		)
-	} else if codec == protocol.VideoCodecAV1 && useLibdav1d {
-		args = append(args, "-c:v", "libdav1d")
+	} else {
+		if codec == protocol.VideoCodecVP9 || codec == protocol.VideoCodecVP8 {
+			args = append(args, "-thread_type", "slice")
+		}
+		if codec == protocol.VideoCodecAV1 && useLibdav1d {
+			args = append(args, "-c:v", "libdav1d")
+		}
 	}
 	args = append(args,
 		"-f", "ivf", "-i", "pipe:0",
@@ -955,8 +976,43 @@ func convertYUV444ToRGBA(dst, yPlane, uPlane, vPlane []byte, width, height int, 
 	if pixels <= 0 || len(dst) < pixels*4 || len(yPlane) < pixels || len(uPlane) < pixels || len(vPlane) < pixels {
 		return
 	}
+	workers := 1
+	if pixels >= 640*360 && height >= 4 {
+		workers = min(max(runtime.GOMAXPROCS(0), 1), 4)
+	}
+	if workers <= 1 {
+		convertYUV444RangeToRGBA(dst, yPlane, uPlane, vPlane, 0, pixels, fullRange)
+		return
+	}
+	rowsPerWorker := (height + workers - 1) / workers
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		startRow := w * rowsPerWorker
+		if startRow >= height {
+			break
+		}
+		endRow := min(startRow+rowsPerWorker, height)
+		startPx := startRow * width
+		endPx := endRow * width
+		wg.Add(1)
+		go func(start, end int) {
+			defer wg.Done()
+			convertYUV444RangeToRGBA(dst, yPlane, uPlane, vPlane, start, end, fullRange)
+		}(startPx, endPx)
+	}
+	wg.Wait()
+}
+
+func convertYUV444RangeToRGBA(dst, yPlane, uPlane, vPlane []byte, start, end int, fullRange bool) {
+	if start >= end {
+		return
+	}
+	_ = dst[end*4-1]
+	_ = yPlane[end-1]
+	_ = uPlane[end-1]
+	_ = vPlane[end-1]
 	if fullRange {
-		for i := 0; i < pixels; i++ {
+		for i := start; i < end; i++ {
 			yy := int32(yPlane[i]) << 16
 			uu := int32(uPlane[i]) - 128
 			vv := int32(vPlane[i]) - 128
@@ -971,7 +1027,7 @@ func convertYUV444ToRGBA(dst, yPlane, uPlane, vPlane []byte, width, height int, 
 		}
 		return
 	}
-	for i := 0; i < pixels; i++ {
+	for i := start; i < end; i++ {
 		yy := int32(yPlane[i]) - 16
 		if yy < 0 {
 			yy = 0

@@ -11,6 +11,7 @@ import (
 type sessionStageStatus struct {
 	Visible       bool
 	TargetName    string
+	ForceRelay    bool
 	TransportTag  string
 	TransportTone badgeTone
 	StatusTone    badgeTone
@@ -23,7 +24,7 @@ type sessionStageStatus struct {
 }
 
 func buildSessionStageStatus(cs *controllerSession, appStatus, appErr string) sessionStageStatus {
-	if cs != nil && (cs.firstFrameReady.Load() || cs.isHeadlessReady() || cs.isAgentReady()) {
+	if cs != nil && (cs.firstFrameReady.Load() || cs.isHeadlessReady() || cs.isAgentReady() || cs.isFilesReady()) {
 		return sessionStageStatus{Visible: false}
 	}
 
@@ -59,6 +60,7 @@ func buildSessionStageStatus(cs *controllerSession, appStatus, appErr string) se
 		out.TargetName = name
 	}
 	if cs.forceRelay || cs.videoRelayActive.Load() {
+		out.ForceRelay = true
 		out.TransportTag = "TURN"
 		out.TransportTone = badgeAccent
 	}
@@ -121,6 +123,10 @@ func buildSessionStageStatus(cs *controllerSession, appStatus, appErr string) se
 			out.Title = tr(rawStatus)
 			if cs.isAgentMode() {
 				out.Detail = tr("Encrypted channel is ready. Loading remote Agent CLI workspace…")
+			} else if cs.isShellMode() || cs.isHeadlessMode() {
+				out.Detail = tr("Encrypted channel is ready. Starting remote shell…")
+			} else if cs.isFilesMode() {
+				out.Detail = tr("Encrypted channel is ready. Loading remote file system…")
 			} else {
 				out.Detail = tr("Encrypted channel is ready. Waiting for the remote host to send the screen.")
 			}
@@ -129,6 +135,10 @@ func buildSessionStageStatus(cs *controllerSession, appStatus, appErr string) se
 			out.Title = tr(rawStatus)
 			if cs.isAgentMode() {
 				out.Detail = tr("Establishing encrypted Agent CLI session…")
+			} else if cs.isShellMode() {
+				out.Detail = tr("Establishing encrypted Remote Shell session…")
+			} else if cs.isFilesMode() {
+				out.Detail = tr("Establishing encrypted File Transfer session…")
 			} else {
 				out.Detail = tr("Waiting for the remote screen to render…")
 			}
@@ -143,7 +153,7 @@ func buildSessionStageStatus(cs *controllerSession, appStatus, appErr string) se
 	return out
 }
 
-func renderSessionStageOverlay(c *ui.Context, p palette, st sessionStageStatus, onAction func()) {
+func renderSessionStageOverlay(c *ui.Context, p palette, st sessionStageStatus, onAction func(), onRetryTURN func()) {
 	if !st.Visible {
 		return
 	}
@@ -213,10 +223,15 @@ func renderSessionStageOverlay(c *ui.Context, p palette, st sessionStageStatus, 
 							})
 						})
 				}
-				if onAction != nil {
-					ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Padding(4, 0, 0, 0).Children(func() {
+				if onAction != nil || (!st.ForceRelay && onRetryTURN != nil) {
+					ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Padding(4, 0, 0, 0).Children(func() {
 						ui.Box(c).Grow(1)
-						secondaryButton(c, p, st.ActionLabel, nil, false, onAction)
+						if !st.ForceRelay && onRetryTURN != nil {
+							primaryButton(c, p, "Retry via TURN", nil, false, onRetryTURN)
+						}
+						if onAction != nil {
+							secondaryButton(c, p, st.ActionLabel, nil, false, onAction)
+						}
 					})
 				}
 			})

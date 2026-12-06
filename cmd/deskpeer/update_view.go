@@ -450,13 +450,13 @@ func (a *app) updateProgressCard(c *ui.Context, p palette) {
 	caption := tr("Downloading…")
 	title := trf("Downloading %d%%", percent)
 	detail := tr("Preparing download…")
-	barProgress := progress
 	if a.updates.phase == updateInstalling {
 		label = "…"
 		caption = tr("Installing")
 		title = tr("Installing update…")
 		detail = tr("Keep DeskPeer open while the update is installed.")
 	} else if a.updates.phase == updateReady {
+		progress = 1
 		label = "100%"
 		caption = tr("Ready")
 		title = tr("Ready to restart")
@@ -465,7 +465,6 @@ func (a *app) updateProgressCard(c *ui.Context, p palette) {
 		label = "…"
 		caption = tr("Preparing")
 		title = tr("Downloading update")
-		barProgress = -1
 	} else if a.updates.total > 0 {
 		detail = trf("Downloading %s of %s", updateSize(a.updates.downloaded), updateSize(a.updates.total))
 		if a.updates.speed > 0 {
@@ -475,26 +474,21 @@ func (a *app) updateProgressCard(c *ui.Context, p palette) {
 			}
 		}
 	}
-	ui.Column(c).
+	ui.Row(c).
 		WidthPercent(100).
 		Padding(12).
-		Gap(9).
+		Gap(12).
+		AlignItems(ui.Center).
 		Shrink(0).
 		Background(p.AccentSoft).
 		Border(1, p.AccentSoftBorder).
 		Radius(12).
 		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(12).Children(func() {
-				circularProgressRing(c, p, 82, float32(progress), p.Accent, label, caption)
-				ui.Column(c).Grow(1).Gap(3).Children(func() {
-					ui.Text(c, title).FontSize(12).FontWeight(700).TextColor(p.Text)
-					ui.Text(c, detail).FontSize(10).LineHeight(1.4).TextColor(p.TextMuted)
-				})
+			circularProgressRing(c, p, 82, float32(progress), p.Accent, label, caption)
+			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+				ui.Text(c, title).FontSize(12).FontWeight(700).TextColor(p.Text)
+				ui.Text(c, detail).FontSize(10).LineHeight(1.4).TextColor(p.TextMuted)
 			})
-			ui.Progress(c, barProgress).Height(4).Label(tr("Update download progress"))
-			if a.updates.phase == updateInstalling {
-				ui.Progress(c, -1).Height(4).Label(tr("Update installation progress"))
-			}
 		})
 }
 

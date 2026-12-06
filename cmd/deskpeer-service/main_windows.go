@@ -153,9 +153,13 @@ func installService(args []string) error {
 		}
 	}
 
+	ownerSID := strings.TrimSpace(cfg.OwnerSID)
+	if ownerSID == "" {
+		ownerSID = activeConsoleUserSID(windows.WTSGetActiveConsoleSessionId())
+	}
 	runArgs := []string{"run", "--agent", cfg.AgentPath, "--config", cfg.ConfigPath}
-	if strings.TrimSpace(cfg.OwnerSID) != "" {
-		runArgs = append(runArgs, "--owner-sid", strings.TrimSpace(cfg.OwnerSID))
+	if ownerSID != "" && isValidSIDString(ownerSID) {
+		runArgs = append(runArgs, "--owner-sid", ownerSID)
 	}
 	service, err := manager.CreateService(serviceName, executable, mgr.Config{
 		DisplayName: "DeskPeer Agent Service",

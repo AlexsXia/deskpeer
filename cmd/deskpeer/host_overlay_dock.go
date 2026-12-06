@@ -176,7 +176,7 @@ func (a *app) collapseHostSessionOverlay() {
 }
 
 func (a *app) toggleHostShieldExpanded() {
-	if a.hostSession.IsAgentCLI() {
+	if a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() {
 		a.hostShieldExpanded = false
 		return
 	}
@@ -371,10 +371,17 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 
 	hc := c.Preferences().HighContrast
 	isAgent := a.hostSession.IsAgentCLI()
+	isShell := a.hostSession.IsShell()
+	isFiles := a.hostSession.IsFiles()
+	nonDesktop := isAgent || isShell || isFiles
 	dot, _, iconColor, borderColor, badgeBG := a.hostOverlayStatusVisual(p, hc)
 	titleKey := "Remote session active"
 	if isAgent {
 		titleKey = "Remote Agent CLI active"
+	} else if isShell {
+		titleKey = "Remote Shell active"
+	} else if isFiles {
+		titleKey = "Remote File Transfer active"
 	} else if a.hostSession.Paused {
 		titleKey = "Remote mouse & keyboard input paused"
 	}
@@ -412,8 +419,14 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 
 		// Action toolbar rows
 		ui.Column(c).WidthPercent(100).Padding(10, 12).Gap(8).Children(func() {
-			if isAgent {
-				tText(c, "Whitelisted AI CLIs in allowed workspaces · No screen/input/shell").FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
+			if nonDesktop {
+				scopeDesc := "Whitelisted AI CLIs in allowed workspaces · No screen/input/shell"
+				if isShell {
+					scopeDesc = "Interactive command-line shell · No screen/mouse/keyboard/files"
+				} else if isFiles {
+					scopeDesc = "Browse and transfer files · No screen/mouse/keyboard/shell"
+				}
+				tText(c, scopeDesc).FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
 				ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
 					sessionToolButton(c, p, a.hostSessionDisconnectLabel(), false, true, a.hostSessionDisconnecting, a.disconnectHostSession).
 						Grow(1).Basis(0).MinWidth(0).Justify(ui.Center).Height(32)
@@ -445,7 +458,7 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 		})
 
 		// On-demand Shield Panel (Privacy Curtain, Local Input Priority, Permissions, Audit Feed)
-		if !isAgent && a.hostShieldExpanded {
+		if !nonDesktop && a.hostShieldExpanded {
 			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 			ui.Column(c).Grow(1).WidthPercent(100).Padding(10, 12).Gap(8).Children(func() {
 				if privacycurtain.Supported() {

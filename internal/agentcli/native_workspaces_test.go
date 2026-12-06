@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"syngnat.top/deskpeer/internal/protocol"
 )
@@ -79,10 +80,13 @@ func TestDiscoverNativeWorkspacesAndHistoryMergeForFakeHome(t *testing.T) {
 	}
 
 	// 3. Claude ~/.claude/projects/<encoded>/*.jsonl fallback session
+	claudeProjPath := filepath.Join(home, ".claude", "projects", "enc-a", "claude-proj-only.jsonl")
 	claudeProjLine := fmt.Sprintf(`{"cwd":%q,"sessionId":"claude-proj-only","summary":"Project transcript fallback","timestamp":"2026-12-06T01:00:00Z"}`+"\n", wsAllowedA)
-	if err := os.WriteFile(filepath.Join(home, ".claude", "projects", "enc-a", "claude-proj-only.jsonl"), []byte(claudeProjLine), 0o600); err != nil {
+	if err := os.WriteFile(claudeProjPath, []byte(claudeProjLine), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	claudeProjTime, _ := time.Parse(time.RFC3339, "2026-12-06T01:00:00Z")
+	_ = os.Chtimes(claudeProjPath, claudeProjTime, claudeProjTime)
 
 	// 4. Codex ~/.codex/config.toml
 	codexTOML := fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"\n[projects.%q]\ntrust_level = \"trusted\"\n", wsSharedAllowed, wsDeleted)
@@ -123,9 +127,12 @@ func TestDiscoverNativeWorkspacesAndHistoryMergeForFakeHome(t *testing.T) {
 			"base_instructions": largePadding,
 		},
 	})
-	if err := os.WriteFile(filepath.Join(home, ".codex", "sessions", "2026", "12", "06", "rollout-1.jsonl"), append(codexSess1, '\n'), 0o600); err != nil {
+	rollout1Path := filepath.Join(home, ".codex", "sessions", "2026", "12", "06", "rollout-1.jsonl")
+	if err := os.WriteFile(rollout1Path, append(codexSess1, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	rollout1Time, _ := time.Parse(time.RFC3339, "2026-12-06T02:55:00Z")
+	_ = os.Chtimes(rollout1Path, rollout1Time, rollout1Time)
 	codexSessSecret, _ := json.Marshal(map[string]any{
 		"timestamp": "2026-12-06T03:55:00Z",
 		"type":      "session_meta",

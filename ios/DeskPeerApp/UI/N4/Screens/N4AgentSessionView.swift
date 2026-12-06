@@ -175,7 +175,7 @@ struct N4AgentSessionView: View {
     }
 
     private var emptyWorkspaceBanner: some View {
-        let canAuthorize = agentState.canManageRoots && !agentState.discoveredWorkspaces.isEmpty
+        let canAuthorize = agentState.canManageRoots
         return HStack(spacing: N4TokensGen.spaceS2) {
             Image(systemName: "folder.badge.questionmark")
                 .font(.system(size: 13, weight: .semibold))

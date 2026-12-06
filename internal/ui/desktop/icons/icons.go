@@ -73,6 +73,13 @@ const (
 	AllWindows
 	ShowDesktop
 	Terminal
+	ArrowLeft
+	ArrowUp
+	ChevronUp
+	File
+	HardDrive
+	FolderPlus
+	Edit
 	maxIconSentinel
 )
 
@@ -135,6 +142,13 @@ var registry = map[Name]*ui.SVG{
 	AllWindows:    wrapStrokeSVG(`<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="12.5" x2="21" y2="12.5"/><line x1="13" y1="4" x2="13" y2="12.5"/><line x1="9" y1="12.5" x2="9" y2="20"/><line x1="15" y1="12.5" x2="15" y2="20"/>`),
 	ShowDesktop:   wrapStrokeSVG(`<rect x="3" y="3.5" width="18" height="12.5" rx="2"/><path d="M8.5 20.5h7"/><path d="M12 16v4.5"/><circle cx="7.5" cy="7.5" r="0.85" fill="currentColor" stroke="none"/><circle cx="11" cy="7.5" r="0.85" fill="currentColor" stroke="none"/><circle cx="7.5" cy="11.2" r="0.85" fill="currentColor" stroke="none"/><circle cx="11" cy="11.2" r="0.85" fill="currentColor" stroke="none"/>`),
 	Terminal:      wrapStrokeSVG(`<rect x="3" y="4" width="18" height="16" rx="2.2"/><polyline points="7.5 9.5 10.5 12.2 7.5 15"/><line x1="12.5" y1="15" x2="16.5" y2="15"/>`),
+	ArrowLeft:     wrapStrokeSVG(`<path d="M19.5 12h-15"/><path d="M11 6l-6.5 6 6.5 6"/>`),
+	ArrowUp:       wrapStrokeSVG(`<path d="M12 19.5v-15"/><path d="M6 11l6-6.5 6 6.5"/>`),
+	ChevronUp:     wrapStrokeSVG(`<polyline points="6 15 12 9 18 15"/>`),
+	File:          wrapStrokeSVG(`<path d="M14 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5L14 3.5z"/><polyline points="14 3.5 14 8.5 19 8.5"/>`),
+	HardDrive:     wrapStrokeSVG(`<line x1="3.5" y1="12" x2="20.5" y2="12"/><path d="M5.4 5.5 3.5 12v6a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-6l-1.9-6.5A2 2 0 0 0 16.7 4H7.3a2 2 0 0 0-1.9 1.5z"/><circle cx="7.5" cy="16" r="0.8" fill="currentColor" stroke="none"/><circle cx="11" cy="16" r="0.8" fill="currentColor" stroke="none"/>`),
+	FolderPlus:    wrapStrokeSVG(`<path d="M3.5 6.5a2 2 0 0 1 2-2h4.2l2 2.2h6.8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V6.5z"/><path d="M12 10.5v5"/><path d="M9.5 13h5"/>`),
+	Edit:          wrapStrokeSVG(`<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>`),
 }
 
 func SVG(name Name) *ui.SVG {

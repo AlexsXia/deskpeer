@@ -1,0 +1,406 @@
+package top.syngnat.deskpeer.core.session
+
+import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import android.provider.OpenableColumns
+import top.syngnat.deskpeer.core.model.FileTransferPaths
+import top.syngnat.deskpeer.core.model.FileTransferWire
+import top.syngnat.deskpeer.core.model.FsEntry
+import top.syngnat.deskpeer.core.model.FsRoot
+import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
+import java.io.InputStream
+import java.nio.file.Files
+import java.util.Locale
+
+data class LocalListResult(
+    val resolvedPath: String,
+    val parentPath: String,
+    val entries: List<FsEntry>,
+    val error: String? = null,
+)
+
+data class LocalTransferItem(
+    val relPath: String,
+    val size: Long,
+    val isDir: Boolean = false,
+    val localPath: String = "",
+    val openStream: (() -> InputStream)? = null,
+)
+
+data class ExternalUploadSource(
+    val name: String,
+    val size: Long,
+    val openStream: () -> InputStream,
+)
+
+interface LocalFsProvider {
+    fun defaultDownloadDir(): File
+    fun listRoots(): List<FsRoot>
+    fun hasSharedStorageAccess(): Boolean
+    fun listDir(path: String): LocalListResult
+    fun makeDir(parentPath: String, name: String): Result<FsEntry>
+    fun renamePath(path: String, newName: String): Result<String>
+    fun deletePaths(paths: List<String>): Result<Unit>
+    fun collectUploadItems(paths: List<String>): Result<Pair<List<LocalTransferItem>, Long>>
+    fun createEmptySubDirs(baseDir: File, relPaths: List<String>): Result<Unit>
+}
+
+open class JvmLocalFsProvider(
+    private val downloadDir: File,
+    private val extraRoots: () -> List<FsRoot> = { emptyList() },
+    private val sharedAccessCheck: () -> Boolean = { true },
+) : LocalFsProvider {
+
+    override fun defaultDownloadDir(): File {
+        if (!downloadDir.exists()) downloadDir.mkdirs()
+        return downloadDir
+    }
+
+    override fun hasSharedStorageAccess(): Boolean = sharedAccessCheck()
+
+    override fun listRoots(): List<FsRoot> {
+        val roots = mutableListOf(
+            FsRoot(id = "all_disks", label = "All", path = "", kind = "all"),
+        )
+        val seen = LinkedHashSet<String>().apply { add("") }
+        fun addRoot(root: FsRoot) {
+            val clean = runCatching { File(root.path).canonicalPath }.getOrDefault(root.path)
+            if (clean.isEmpty() || !seen.add(clean)) return
+            val dir = File(root.path)
+            if (dir.isDirectory && dir.listFiles() != null) {
+                roots.add(root.copy(path = dir.absolutePath))
+            }
+        }
+        extraRoots().forEach(::addRoot)
+        val dl = defaultDownloadDir()
+        addRoot(FsRoot(id = "deskpeer_downloads", label = "DeskPeer", path = dl.absolutePath, kind = "quick"))
+        return roots
+    }
+
+    override fun listDir(path: String): LocalListResult {
+        val trimmed = path.trim()
+        if (trimmed.isEmpty()) {
+            val entries = listRoots()
+                .filter { it.path.isNotEmpty() }
+                .map { root ->
+                    val f = File(root.path)
+                    FsEntry(
+                        name = root.label,
+                        path = root.path,
+                        isDir = true,
+                        size = root.totalBytes,
+                        modTime = (f.lastModified() / 1000L).coerceAtLeast(0L),
+                    )
+                }
+            return LocalListResult(resolvedPath = "", parentPath = "", entries = entries)
+        }
+        val dir = File(trimmed)
+        if (!dir.exists() || !dir.isDirectory) {
+            return LocalListResult(
+                resolvedPath = dir.absolutePath,
+                parentPath = parentFor(dir),
+                entries = emptyList(),
+                error = "Directory is unavailable",
+            )
+        }
+        val children = dir.listFiles()
+            ?: return LocalListResult(
+                resolvedPath = dir.absolutePath,
+                parentPath = parentFor(dir),
+                entries = emptyList(),
+                error = "Permission denied",
+            )
+        val entries = children.map { child ->
+            val isDir = child.isDirectory
+            FsEntry(
+                name = child.name,
+                path = child.absolutePath,
+                isDir = isDir,
+                size = if (isDir) 0L else child.length().coerceAtLeast(0L),
+                modTime = (child.lastModified() / 1000L).coerceAtLeast(0L),
+                hidden = child.name.startsWith("."),
+                readOnly = !child.canWrite(),
+            )
+        }.sortedWith(
+            compareByDescending<FsEntry> { it.isDir }
+                .thenBy { it.name.lowercase(Locale.US) }
+                .thenBy { it.name },
+        )
+        return LocalListResult(
+            resolvedPath = dir.absolutePath,
+            parentPath = parentFor(dir),
+            entries = entries,
+        )
+    }
+
+    override fun makeDir(parentPath: String, name: String): Result<FsEntry> {
+        val trimmedParent = parentPath.trim()
+        if (trimmedParent.isEmpty()) return Result.failure(IllegalArgumentException("Select a folder first"))
+        val safe = runCatching { FileTransferPaths.safeName(name) }.getOrElse { return Result.failure(it) }
+        val target = File(trimmedParent, safe)
+        if (target.exists()) return Result.failure(IOException("A file or folder with that name already exists"))
+        if (!target.mkdir()) return Result.failure(IOException("Failed to create folder"))
+        return Result.success(
+            FsEntry(
+                name = safe,
+                path = target.absolutePath,
+                isDir = true,
+                modTime = (target.lastModified() / 1000L).coerceAtLeast(0L),
+            ),
+        )
+    }
+
+    override fun renamePath(path: String, newName: String): Result<String> {
+        val trimmed = path.trim()
+        val protected = protectedPaths()
+        if (trimmed.isEmpty() || FileTransferPaths.isProtectedRootPath(trimmed, protected)) {
+            return Result.failure(IllegalArgumentException("Cannot rename this path"))
+        }
+        val safe = runCatching { FileTransferPaths.safeName(newName) }.getOrElse { return Result.failure(it) }
+        val src = File(trimmed)
+        val parent = src.parentFile ?: return Result.failure(IllegalArgumentException("Cannot rename root path"))
+        val dst = File(parent, safe)
+        if (src.absolutePath == dst.absolutePath) return Result.success(dst.absolutePath)
+        if (dst.exists()) return Result.failure(IOException("A file or folder with that name already exists"))
+        if (!src.renameTo(dst)) return Result.failure(IOException("Failed to rename item"))
+        return Result.success(dst.absolutePath)
+    }
+
+    override fun deletePaths(paths: List<String>): Result<Unit> {
+        if (paths.isEmpty()) return Result.failure(IllegalArgumentException("No paths selected"))
+        val protected = protectedPaths()
+        for (raw in paths) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || FileTransferPaths.isProtectedRootPath(trimmed, protected)) {
+                return Result.failure(IllegalArgumentException("Refusing to delete protected path"))
+            }
+            val target = File(trimmed)
+            if (target.exists() && !target.deleteRecursively()) {
+                return Result.failure(IOException("Failed to delete ${target.name}"))
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    override fun collectUploadItems(paths: List<String>): Result<Pair<List<LocalTransferItem>, Long>> {
+        if (paths.isEmpty()) return Result.failure(IllegalArgumentException("No files selected"))
+        val items = mutableListOf<LocalTransferItem>()
+        var totalBytes = 0L
+
+        for (raw in paths) {
+            val file = File(raw.trim())
+            if (!file.exists()) return Result.failure(IOException("File not found: ${file.name}"))
+            val baseName = runCatching { FileTransferPaths.safeName(file.name) }.getOrElse { return Result.failure(it) }
+            if (file.isFile) {
+                val len = file.length()
+                if (len > FileTransferWire.MAX_FILE_SIZE) {
+                    return Result.failure(IllegalArgumentException("$baseName exceeds 2 GiB limit"))
+                }
+                totalBytes += len
+                if (items.size + 1 > FileTransferWire.MAX_FOLDER_TRANSFER_FILES) {
+                    return Result.failure(IllegalArgumentException("Too many files in transfer batch"))
+                }
+                if (totalBytes > FileTransferWire.MAX_FOLDER_TRANSFER_BYTES) {
+                    return Result.failure(IllegalArgumentException("Transfer batch exceeds 8 GiB limit"))
+                }
+                items.add(
+                    LocalTransferItem(
+                        relPath = baseName,
+                        size = len,
+                        isDir = false,
+                        localPath = file.absolutePath,
+                        openStream = { FileInputStream(file) },
+                    ),
+                )
+                continue
+            }
+            if (!file.isDirectory) continue
+            var foundAny = false
+            val stack = ArrayDeque<Pair<File, String>>()
+            stack.add(file to baseName)
+            while (stack.isNotEmpty()) {
+                val (dir, relPrefix) = stack.removeFirst()
+                val children = dir.listFiles()?.sortedBy { it.name.lowercase(Locale.US) } ?: continue
+                if (children.isEmpty()) {
+                    foundAny = true
+                    items.add(LocalTransferItem(relPath = relPrefix, size = 0L, isDir = true, localPath = dir.absolutePath))
+                    continue
+                }
+                for (child in children) {
+                    if (isSymlink(child)) continue
+                    val childRel = runCatching {
+                        FileTransferPaths.safeRelPath("$relPrefix/${child.name}")
+                    }.getOrNull() ?: continue
+                    if (child.isDirectory) {
+                        stack.add(child to childRel)
+                    } else if (child.isFile) {
+                        val len = child.length()
+                        if (len > FileTransferWire.MAX_FILE_SIZE) {
+                            return Result.failure(IllegalArgumentException("$childRel exceeds 2 GiB limit"))
+                        }
+                        totalBytes += len
+                        if (items.size + 1 > FileTransferWire.MAX_FOLDER_TRANSFER_FILES) {
+                            return Result.failure(IllegalArgumentException("Too many files in transfer batch"))
+                        }
+                        if (totalBytes > FileTransferWire.MAX_FOLDER_TRANSFER_BYTES) {
+                            return Result.failure(IllegalArgumentException("Transfer batch exceeds 8 GiB limit"))
+                        }
+                        foundAny = true
+                        items.add(
+                            LocalTransferItem(
+                                relPath = childRel,
+                                size = len,
+                                isDir = false,
+                                localPath = child.absolutePath,
+                                openStream = { FileInputStream(child) },
+                            ),
+                        )
+                    }
+                }
+            }
+            if (!foundAny) {
+                items.add(LocalTransferItem(relPath = baseName, size = 0L, isDir = true, localPath = file.absolutePath))
+            }
+        }
+        if (items.isEmpty()) {
+            return Result.failure(IllegalArgumentException("No transferable files found"))
+        }
+        return Result.success(items to totalBytes)
+    }
+
+    override fun createEmptySubDirs(baseDir: File, relPaths: List<String>): Result<Unit> {
+        val rootCanon = runCatching {
+            if (!baseDir.exists()) baseDir.mkdirs()
+            baseDir.canonicalFile
+        }.getOrElse { return Result.failure(it) }
+        for (raw in relPaths) {
+            val clean = runCatching { FileTransferPaths.safeRelPath(raw) }.getOrElse { return Result.failure(it) }
+            var target = baseDir
+            for (seg in clean.split('/')) {
+                target = File(target, seg)
+            }
+            val targetCanon = target.canonicalFile
+            if (targetCanon != rootCanon && !targetCanon.path.startsWith(rootCanon.path + File.separator)) {
+                return Result.failure(SecurityException("empty dir escapes target directory"))
+            }
+            if (!target.exists() && !target.mkdirs()) {
+                return Result.failure(IOException("Failed to create folder $clean"))
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    protected open fun protectedPaths(): Set<String> {
+        val set = LinkedHashSet<String>()
+        set.add(defaultDownloadDir().absolutePath)
+        listRoots().forEach { if (it.path.isNotEmpty()) set.add(it.path) }
+        return set
+    }
+
+    private fun parentFor(dir: File): String {
+        val parent = dir.parentFile ?: return ""
+        val parentPath = parent.absolutePath
+        if (parentPath == dir.absolutePath) return ""
+        return if (parent.listFiles() != null) parentPath else ""
+    }
+
+    private fun isSymlink(file: File): Boolean = runCatching {
+        Files.isSymbolicLink(file.toPath())
+    }.getOrDefault(false)
+}
+
+class AndroidLocalFsProvider(
+    context: Context,
+) : JvmLocalFsProvider(
+    downloadDir = resolveAndroidDownloadDir(context),
+    extraRoots = { buildAndroidRoots(context) },
+    sharedAccessCheck = {
+        runCatching {
+            val ext = Environment.getExternalStorageDirectory()
+            ext != null && ext.isDirectory && ext.listFiles() != null
+        }.getOrDefault(false)
+    },
+) {
+    companion object {
+        fun resolveAndroidDownloadDir(context: Context): File {
+            val publicDl = runCatching {
+                @Suppress("DEPRECATION")
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            }.getOrNull()
+            if (publicDl != null && publicDl.isDirectory && publicDl.canWrite()) {
+                val deskpeerPublic = File(publicDl, "DeskPeer")
+                if (deskpeerPublic.exists() || deskpeerPublic.mkdirs()) {
+                    if (deskpeerPublic.canWrite()) return deskpeerPublic
+                }
+            }
+            val appExternal = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+            val fallback = File(appExternal, "DeskPeer")
+            if (!fallback.exists()) fallback.mkdirs()
+            return fallback
+        }
+
+        private fun buildAndroidRoots(context: Context): List<FsRoot> {
+            val out = mutableListOf<FsRoot>()
+            val appDl = resolveAndroidDownloadDir(context)
+            val ext = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
+            if (ext != null && ext.isDirectory && ext.listFiles() != null) {
+                out.add(
+                    FsRoot(
+                        id = "internal",
+                        label = "Internal",
+                        path = ext.absolutePath,
+                        kind = "drive",
+                        totalBytes = ext.totalSpace,
+                        freeBytes = ext.freeSpace,
+                    ),
+                )
+            }
+            @Suppress("DEPRECATION")
+            val candidates = listOf(
+                Triple("downloads", "Downloads", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)),
+                Triple("dcim", "DCIM", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM)),
+                Triple("documents", "Documents", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)),
+                Triple("pictures", "Pictures", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)),
+            )
+            for ((id, label, dir) in candidates) {
+                if (dir != null && dir.isDirectory && dir.listFiles() != null) {
+                    out.add(FsRoot(id = id, label = label, path = dir.absolutePath, kind = "quick"))
+                }
+            }
+            out.add(FsRoot(id = "deskpeer_downloads", label = "DeskPeer", path = appDl.absolutePath, kind = "quick"))
+            return out
+        }
+
+        fun resolveExternalSources(context: Context, uris: List<Uri>): List<ExternalUploadSource> {
+            val resolver = context.contentResolver
+            return uris.mapNotNull { uri ->
+                var displayName = ""
+                var size = -1L
+                runCatching {
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (nameIdx >= 0) displayName = cursor.getString(nameIdx).orEmpty()
+                            val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                            if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+                        }
+                    }
+                }
+                val fallbackName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "file" } ?: "file"
+                val safeName = runCatching { FileTransferPaths.safeName(displayName.ifBlank { fallbackName }) }
+                    .getOrDefault("file_${System.currentTimeMillis()}")
+                ExternalUploadSource(
+                    name = safeName,
+                    size = size,
+                    openStream = {
+                        resolver.openInputStream(uri)
+                            ?: throw IOException("Unable to read selected file: $safeName")
+                    },
+                )
+            }
+        }
+    }
+}

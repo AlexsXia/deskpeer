@@ -50,6 +50,10 @@ func (a *app) applyHostApproval(state hostsession.ApprovalState, open bool) {
 		a.hostApprovalError = ""
 		if state.IsAgentCLI() {
 			a.hostApprovalPermissions = protocol.AgentOnlyPermissions()
+		} else if state.IsShell() {
+			a.hostApprovalPermissions = protocol.ShellOnlyPermissions()
+		} else if state.IsFiles() {
+			a.hostApprovalPermissions = protocol.FilesOnlyPermissions()
 		} else {
 			a.hostApprovalPermissions = state.Permissions.OrAllWhenEmpty()
 		}
@@ -70,9 +74,15 @@ func (a *app) hostApprovalModal(c *ui.Context, p palette) {
 	}
 	submitting := a.hostApprovalSubmitting
 	isAgent := a.hostApproval.IsAgentCLI()
+	isShell := a.hostApproval.IsShell()
+	isFiles := a.hostApproval.IsFiles()
 	dialogLabel := tr("Remote control request")
 	if isAgent {
 		dialogLabel = tr("Remote Agent CLI request")
+	} else if isShell {
+		dialogLabel = tr("Remote Shell request")
+	} else if isFiles {
+		dialogLabel = tr("Remote File Transfer request")
 	}
 	ui.Overlay(c, func() {
 		ui.Box(c).
@@ -94,15 +104,15 @@ func (a *app) hostApprovalModal(c *ui.Context, p palette) {
 					Shadow(0, 20, 52, 0, ui.RGBA(0, 0, 0, 0.45)).
 					Children(func() {
 						ui.Row(c).WidthPercent(100).HeightPercent(100).Children(func() {
-							approvalBrandPanel(c, p, isAgent)
-							approvalContentPanel(c, a, p, submitting, isAgent)
+							approvalBrandPanel(c, p, isAgent, isShell, isFiles)
+							approvalContentPanel(c, a, p, submitting, isAgent, isShell, isFiles)
 						})
 					})
 			})
 	})
 }
 
-func approvalBrandPanel(c *ui.Context, _ palette, isAgent bool) {
+func approvalBrandPanel(c *ui.Context, _ palette, isAgent, isShell, isFiles bool) {
 	obsidianTop := ui.Hex("#241B2B")
 	obsidianBot := ui.Hex("#141117")
 	rose := ui.Hex("#F0A66D")
@@ -142,6 +152,12 @@ func approvalBrandPanel(c *ui.Context, _ palette, isAgent bool) {
 				if isAgent {
 					tText(c, "Remote Agent CLI request").FontSize(22).FontWeight(700).LineHeight(1.22).TextColor(textPrimary)
 					tText(c, "Another device wants to run whitelisted AI CLIs in your allowed workspaces.").FontSize(11).LineHeight(1.5).TextColor(textMuted)
+				} else if isShell {
+					tText(c, "Remote Shell request (video-free command line)").FontSize(20).FontWeight(700).LineHeight(1.25).TextColor(textPrimary)
+					tText(c, "Another device wants to open an interactive command-line shell on this PC without screen sharing.").FontSize(11).LineHeight(1.5).TextColor(textMuted)
+				} else if isFiles {
+					tText(c, "Remote File Transfer request").FontSize(22).FontWeight(700).LineHeight(1.22).TextColor(textPrimary)
+					tText(c, "Another device wants to browse and transfer files on this PC without screen sharing or input control.").FontSize(11).LineHeight(1.5).TextColor(textMuted)
 				} else {
 					tText(c, "Remote control request").FontSize(22).FontWeight(700).LineHeight(1.22).TextColor(textPrimary)
 					tText(c, "Another device wants to connect securely and control this PC.").FontSize(11).LineHeight(1.5).TextColor(textMuted)
@@ -172,7 +188,7 @@ func approvalBrandPanel(c *ui.Context, _ palette, isAgent bool) {
 		})
 }
 
-func approvalContentPanel(c *ui.Context, a *app, p palette, submitting, isAgent bool) {
+func approvalContentPanel(c *ui.Context, a *app, p palette, submitting, isAgent, isShell, isFiles bool) {
 	callerName := a.hostApproval.ControllerName
 	if callerName == "" {
 		callerName = tr("Device") + " " + approvalShortID(a.hostApproval.ControllerID)
@@ -245,6 +261,34 @@ func approvalContentPanel(c *ui.Context, a *app, p palette, submitting, isAgent 
 						tText(c, "Remote Agent CLI scope").FontSize(12).FontWeight(700).TextColor(p.Accent)
 						tText(c, "Whitelisted AI CLIs in allowed workspaces · No screen/input/shell").FontSize(11.5).LineHeight(1.45).TextColor(p.Text)
 					})
+			} else if isShell {
+				tText(c, "Allow this device to open a Remote Shell?").FontSize(18).FontWeight(700).TextColor(p.Text)
+				ui.Box(c).Height(10).Shrink(0)
+				ui.Column(c).
+					WidthPercent(100).
+					Padding(12, 14).
+					Gap(6).
+					Background(p.AccentSoft).
+					Border(1, p.AccentSoftBorder).
+					Radius(12).
+					Children(func() {
+						tText(c, "Remote Shell scope").FontSize(12).FontWeight(700).TextColor(p.Accent)
+						tText(c, "Interactive command-line shell · No screen/mouse/keyboard/files").FontSize(11.5).LineHeight(1.45).TextColor(p.Text)
+					})
+			} else if isFiles {
+				tText(c, "Allow this device to transfer files?").FontSize(18).FontWeight(700).TextColor(p.Text)
+				ui.Box(c).Height(10).Shrink(0)
+				ui.Column(c).
+					WidthPercent(100).
+					Padding(12, 14).
+					Gap(6).
+					Background(p.AccentSoft).
+					Border(1, p.AccentSoftBorder).
+					Radius(12).
+					Children(func() {
+						tText(c, "Remote File Transfer scope").FontSize(12).FontWeight(700).TextColor(p.Accent)
+						tText(c, "Browse and transfer files · No screen/mouse/keyboard/shell").FontSize(11.5).LineHeight(1.45).TextColor(p.Text)
+					})
 			} else {
 				tText(c, "Allow this device to control this PC?").FontSize(18).FontWeight(700).TextColor(p.Text)
 				ui.Box(c).Height(6).Shrink(0)
@@ -284,6 +328,14 @@ func approvalContentPanel(c *ui.Context, a *app, p palette, submitting, isAgent 
 				ui.Box(c).Grow(1)
 				if isAgent {
 					primaryButton(c, p, "Allow Agent CLI", arrowRightSVG, submitting, func() {
+						a.decideHostApproval(true)
+					}).Height(36)
+				} else if isShell {
+					primaryButton(c, p, "Allow Remote Shell", arrowRightSVG, submitting, func() {
+						a.decideHostApproval(true)
+					}).Height(36)
+				} else if isFiles {
+					primaryButton(c, p, "Allow File Transfer", arrowRightSVG, submitting, func() {
 						a.decideHostApproval(true)
 					}).Height(36)
 				} else {
@@ -344,6 +396,14 @@ func (a *app) decideHostApproval(allow bool) {
 		a.decideHostApprovalWith(allow, protocol.AgentOnlyPermissions(), false)
 		return
 	}
+	if a.hostApproval.IsShell() {
+		a.decideHostApprovalWith(allow, protocol.ShellOnlyPermissions(), false)
+		return
+	}
+	if a.hostApproval.IsFiles() {
+		a.decideHostApprovalWith(allow, protocol.FilesOnlyPermissions(), false)
+		return
+	}
 	a.decideHostApprovalWith(allow, a.hostApprovalPermissions.Normalized(), a.hostApprovalTrust)
 }
 
@@ -358,6 +418,12 @@ func (a *app) decideHostApprovalWith(allow bool, perms protocol.Permissions, tru
 	var resolvedPerms protocol.Permissions
 	if a.hostApproval.IsAgentCLI() {
 		resolvedPerms = protocol.AgentOnlyPermissions()
+		trust = false
+	} else if a.hostApproval.IsShell() {
+		resolvedPerms = protocol.ShellOnlyPermissions()
+		trust = false
+	} else if a.hostApproval.IsFiles() {
+		resolvedPerms = protocol.FilesOnlyPermissions()
 		trust = false
 	} else {
 		resolvedPerms = perms.Normalized()

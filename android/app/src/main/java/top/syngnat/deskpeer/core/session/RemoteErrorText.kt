@@ -74,16 +74,32 @@ internal fun remoteErrorStringRes(
 internal fun agentErrorStringRes(code: String?): Int? = when (code?.trim()?.lowercase()) {
     "disabled" -> R.string.agent_error_code_disabled
     "forbidden" -> R.string.agent_error_code_forbidden
-    "frame_too_large" -> R.string.agent_error_prompt_too_large
+    "frame_too_large" -> R.string.agent_error_code_frame_too_large
     "conversation_not_allowed" -> R.string.agent_error_code_conversation_not_allowed
     "pty_input_backpressure" -> R.string.agent_error_code_pty_backpressure
     "no_allowed_roots" -> R.string.agent_error_code_no_allowed_roots
     "workspace_not_allowed" -> R.string.agent_error_code_workspace_not_allowed
+    "invalid_workspace" -> R.string.agent_error_code_invalid_workspace
     "agent_not_allowed" -> R.string.agent_error_code_agent_not_allowed
+    "agent_not_enabled" -> R.string.agent_error_code_agent_not_enabled
     "stream_not_supported" -> R.string.agent_error_code_stream_not_supported
     "pty_not_supported" -> R.string.agent_error_code_pty_not_supported
     "run_already_active" -> R.string.agent_error_code_run_already_active
     "pty_not_active" -> R.string.agent_error_code_pty_not_active
+    "pty_resize_failed" -> R.string.agent_error_code_pty_resize_failed
+    "invalid_pty_input" -> R.string.agent_error_code_invalid_pty_input
+    "too_many_requests" -> R.string.agent_error_code_too_many_requests
+    "policy_error" -> R.string.agent_error_code_policy_error
+    "invalid_message" -> R.string.agent_error_code_invalid_message
+    "no_active_console_user" -> R.string.agent_error_code_no_active_console_user
+    else -> null
+}
+
+internal fun terminalErrorStringRes(code: String?): Int? = when (code?.trim()?.lowercase()) {
+    "forbidden" -> R.string.terminal_error_code_forbidden
+    "invalid_shell", "shell_not_found" -> R.string.terminal_error_code_invalid_shell
+    "disabled" -> R.string.terminal_error_code_disabled
+    "policy_error" -> R.string.terminal_error_code_policy_error
     "no_active_console_user" -> R.string.agent_error_code_no_active_console_user
     else -> null
 }

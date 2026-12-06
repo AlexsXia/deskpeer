@@ -177,3 +177,92 @@ func TestResolveWindowsNpmShimRejectsUnsafeBatchFiles(t *testing.T) {
 		t.Fatalf("missing node.exe err = %v, want ErrUnsupportedWindowsShim", err)
 	}
 }
+
+func TestResolveWindowsNpmShimYarnParentNodeModulesAndSafeFlags(t *testing.T) {
+	base := t.TempDir()
+	nodeDir := filepath.Join(base, "node")
+	if err := os.MkdirAll(nodeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nodeExe := filepath.Join(nodeDir, "node.exe")
+	if err := os.WriteFile(nodeExe, []byte("MZ"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realNode, _ := filepath.EvalSymlinks(nodeExe)
+
+	// 1. Yarn-style ..\node_modules\... with safe --no-warnings --no-deprecation flags.
+	yarnBin := filepath.Join(base, "Yarn", "bin")
+	yarnScript := filepath.Join(base, "Yarn", "node_modules", "@anthropic-ai", "claude-code", "cli.js")
+	for _, d := range []string{yarnBin, filepath.Dir(yarnScript)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(yarnScript, []byte("console.log('ok')\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	realYarnScript, _ := filepath.EvalSymlinks(yarnScript)
+
+	yarnShim := filepath.Join(yarnBin, "claude.cmd")
+	yarnContent := "SET \"_prog=node\"\r\n\"%_prog%\" --no-warnings --no-deprecation \"%dp0%\\..\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n"
+	if err := os.WriteFile(yarnShim, []byte(yarnContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gotNode, gotArgs, err := ResolveWindowsNpmShim(yarnShim, []string{nodeDir})
+	if err != nil {
+		t.Fatalf("Yarn shim failed: %v", err)
+	}
+	wantArgs := []string{"--no-warnings", "--no-deprecation", realYarnScript}
+	if gotNode != realNode || !reflect.DeepEqual(gotArgs, wantArgs) {
+		t.Fatalf("Yarn shim = (%q, %#v), want (%q, %#v)", gotNode, gotArgs, realNode, wantArgs)
+	}
+
+	// 2. Local node_modules/.bin/codex.cmd -> ..\pkg\bin\codex.js
+	nmBin := filepath.Join(base, "proj", "node_modules", ".bin")
+	nmScript := filepath.Join(base, "proj", "node_modules", "@openai", "codex", "bin", "codex.js")
+	for _, d := range []string{nmBin, filepath.Dir(nmScript)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(nmScript, []byte("console.log('ok')\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	realNMScript, _ := filepath.EvalSymlinks(nmScript)
+
+	nmShim := filepath.Join(nmBin, "codex.cmd")
+	nmContent := "SET \"_prog=node\"\r\n\"%_prog%\" --no-warnings \"%dp0%\\..\\@openai\\codex\\bin\\codex.js\" %*\r\n"
+	if err := os.WriteFile(nmShim, []byte(nmContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gotNode, gotArgs, err = ResolveWindowsNpmShim(nmShim, []string{nodeDir})
+	if err != nil {
+		t.Fatalf("node_modules/.bin shim failed: %v", err)
+	}
+	if gotNode != realNode || !reflect.DeepEqual(gotArgs, []string{"--no-warnings", realNMScript}) {
+		t.Fatalf("node_modules/.bin shim = (%q, %#v), want (%q, [%q, %q])", gotNode, gotArgs, realNode, "--no-warnings", realNMScript)
+	}
+
+	// 3. Reject unsafe Node flags (-e, --eval, -r, --require, --inspect) and multi-parent traversal.
+	badShims := []struct {
+		name    string
+		content string
+	}{
+		{"eval_flag", "SET \"_prog=node\"\r\n\"%_prog%\" --eval \"%dp0%\\..\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n"},
+		{"short_e_flag", "SET \"_prog=node\"\r\n\"%_prog%\" -e \"%dp0%\\..\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n"},
+		{"require_flag", "SET \"_prog=node\"\r\n\"%_prog%\" --require \"%dp0%\\..\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n"},
+		{"double_dotdot", "SET \"_prog=node\"\r\n\"%_prog%\" \"%dp0%\\..\\..\\node_modules\\evil.js\" %*\r\n"},
+		{"mid_dotdot", "SET \"_prog=node\"\r\n\"%_prog%\" \"%dp0%\\..\\node_modules\\a\\..\\..\\evil.js\" %*\r\n"},
+	}
+	for _, tc := range badShims {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(yarnBin, tc.name+".cmd")
+			if err := os.WriteFile(p, []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := ResolveWindowsNpmShim(p, []string{nodeDir}); !errors.Is(err, ErrUnsupportedWindowsShim) {
+				t.Fatalf("unsafe shim %s must be rejected, got err=%v", tc.name, err)
+			}
+		})
+	}
+}

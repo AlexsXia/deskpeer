@@ -140,6 +140,8 @@ func (a *app) buildN4SettingsState() uibridge.SettingsState {
 		UnlockCredError:         a.unlockCredErr,
 		SettingsStatus:          a.settingsStatus,
 		SettingsError:           a.settingsErr,
+		HostShells:              a.buildBridgeHostShellOptions(),
+		HostDefaultShell:        a.hostDefaultShell,
 		AgentCLI:                a.buildBridgeAgentCLISettingsState(),
 
 		MacPermsBusy:   a.macPermissionsBusy,
@@ -159,6 +161,8 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 				a.refreshTURNNodesAsync(false)
 				a.loadCustomICEAsync(false)
 			} else if a.settingsCategory == 4 {
+				a.loadAgentCLISettings()
+				a.refreshHostShellOptions()
 				a.detectAgentCLIsAsync(false)
 			}
 		},
@@ -287,7 +291,8 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 			a.checkMacPermissions(true)
 			_ = key
 		},
-		AgentCLI: a.buildBridgeAgentCLISettingsActions(),
+		SetHostDefaultShell: a.setPersistentHostDefaultShell,
+		AgentCLI:            a.buildBridgeAgentCLISettingsActions(),
 	}
 }
 
@@ -305,9 +310,15 @@ func (a *app) buildN4HostState() uibridge.HostState {
 	}
 	perms := a.hostApprovalPermissions
 	approvalAgent := a.hostApproval.IsAgentCLI()
+	approvalShell := a.hostApproval.IsShell()
+	approvalFiles := a.hostApproval.IsFiles()
 	activeAgent := a.hostSession.IsAgentCLI()
+	activeShell := a.hostSession.IsShell()
+	activeFiles := a.hostSession.IsFiles()
+	approvalNonDesktop := approvalAgent || approvalShell || approvalFiles
+	activeNonDesktop := activeAgent || activeShell || activeFiles
 	var approvalPerms []uibridge.HostPermissionToggle
-	if !approvalAgent {
+	if !approvalNonDesktop {
 		approvalPerms = []uibridge.HostPermissionToggle{
 			{Key: "screen", Label: tr("View screen"), Enabled: true, Locked: true},
 			{Key: "input", Label: tr("Mouse & keyboard"), Enabled: perms.Mouse || perms.Keyboard},
@@ -320,6 +331,8 @@ func (a *app) buildN4HostState() uibridge.HostState {
 	return uibridge.HostState{
 		Active:              a.hostSessionActive,
 		IsAgentCLI:          activeAgent,
+		IsShell:             activeShell,
+		IsFiles:             activeFiles,
 		ControllerName:      caller,
 		ControllerOS:        a.hostApproval.ControllerOS,
 		ControllerEmail:     a.hostApproval.ControllerEmail,
@@ -330,16 +343,18 @@ func (a *app) buildN4HostState() uibridge.HostState {
 		Paused:              a.hostSession.Paused,
 		Disconnecting:       a.hostSessionDisconnecting,
 		DisconnectLabel:     a.hostSessionDisconnectLabel(),
-		ShieldExpanded:      !activeAgent && a.hostShieldExpanded,
+		ShieldExpanded:      !activeNonDesktop && a.hostShieldExpanded,
 		PrivacyCurtain:      a.hostSession.PrivacyCurtain,
 		PrivacySupported:    privacyCurtainSupported(),
 		LocalInputPriority:  a.hostSession.LocalInputPriority,
 		ApprovalOpen:        a.hostApprovalOpen,
 		ApprovalIsAgentCLI:  approvalAgent,
+		ApprovalIsShell:     approvalShell,
+		ApprovalIsFiles:     approvalFiles,
 		ApprovalSubmitting:  a.hostApprovalSubmitting,
 		ApprovalError:       a.hostApprovalError,
 		ApprovalExpiresSec:  expSec,
-		ApprovalTrustDevice: !approvalAgent && a.hostApprovalTrust,
+		ApprovalTrustDevice: !approvalNonDesktop && a.hostApprovalTrust,
 		ApprovalPerms:       approvalPerms,
 	}
 }
@@ -355,7 +370,7 @@ func (a *app) buildN4HostActions() uibridge.HostActions {
 		ToggleLocalPriority: a.toggleHostLocalPriority,
 		Disconnect:          a.disconnectHostSession,
 		ToggleApprovalPerm: func(key string, on bool) {
-			if a.hostApproval.IsAgentCLI() {
+			if a.hostApproval.IsAgentCLI() || a.hostApproval.IsShell() || a.hostApproval.IsFiles() {
 				return
 			}
 			switch key {
@@ -373,7 +388,7 @@ func (a *app) buildN4HostActions() uibridge.HostActions {
 			}
 		},
 		SetApprovalTrust: func(v bool) {
-			if a.hostApproval.IsAgentCLI() {
+			if a.hostApproval.IsAgentCLI() || a.hostApproval.IsShell() || a.hostApproval.IsFiles() {
 				a.hostApprovalTrust = false
 				return
 			}
@@ -381,7 +396,7 @@ func (a *app) buildN4HostActions() uibridge.HostActions {
 		},
 		ApproveFull: func() { a.decideHostApproval(true) },
 		ApproveViewOnly: func() {
-			if a.hostApproval.IsAgentCLI() {
+			if a.hostApproval.IsAgentCLI() || a.hostApproval.IsShell() || a.hostApproval.IsFiles() {
 				return
 			}
 			viewOnly := protocol.Permissions{Screen: true}

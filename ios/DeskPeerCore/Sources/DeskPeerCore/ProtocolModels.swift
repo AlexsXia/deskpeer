@@ -25,13 +25,21 @@ public enum Wire {
 
     public static let sessionKindDesktop = "desktop"
     public static let sessionKindAgent = "agent"
+    public static let sessionKindShell = "shell"
+    public static let sessionKindFiles = "files"
     public static let capabilityAgentCLI = "agent_cli"
+    public static let capabilityShell = "shell"
+    public static let capabilityFiles = "files"
+
+    public static let terminalMsgShells = "shells"
+    public static let terminalMsgSetDefault = "set_default"
 
     public static let channelControl = "control"
     public static let channelInput = "input"
     public static let channelPointer = "pointer"
     public static let channelClipboard = "clipboard"
     public static let channelFiles = "files"
+    public static let channelFS = "fs"
     public static let channelAudioSystem = "audio-system"
     public static let channelAudioMic = "audio-mic"
     public static let channelTerminal = "terminal"
@@ -39,7 +47,10 @@ public enum Wire {
 
     public static let controlTerminalMode = "terminal.mode"
     public static let controlAgentMode = "agent.mode"
+    public static let controlFilesMode = "files.mode"
+    public static let controlFileProgress = "file.progress"
     public static let errorCodeAgentCLI = "agent_cli_failed"
+    public static let errorCodeFileTransfer = "file_transfer_failed"
 
     public static func newId() -> String {
         var bytes = [UInt8](repeating: 0, count: 16)
@@ -64,11 +75,21 @@ public enum Wire {
 
 public enum SessionKind: String, Codable, Equatable, CaseIterable, Sendable {
     case desktop = "desktop"
+    case files = "files"
     case agent = "agent"
+    case shell = "shell"
 
     public static func normalize(_ value: String?) -> SessionKind {
-        let trimmed = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return trimmed == SessionKind.agent.rawValue ? .agent : .desktop
+        switch (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case SessionKind.files.rawValue:
+            return .files
+        case SessionKind.agent.rawValue:
+            return .agent
+        case SessionKind.shell.rawValue:
+            return .shell
+        default:
+            return .desktop
+        }
     }
 }
 
@@ -78,6 +99,7 @@ public enum DataChannelLabels {
     public static let pointer = Wire.channelPointer
     public static let clipboard = Wire.channelClipboard
     public static let files = Wire.channelFiles
+    public static let fs = Wire.channelFS
     public static let audioSystem = Wire.channelAudioSystem
     public static let audioMic = Wire.channelAudioMic
     public static let terminal = Wire.channelTerminal
@@ -87,6 +109,8 @@ public enum DataChannelLabels {
 public enum ControlMessageType {
     public static let terminalMode = Wire.controlTerminalMode
     public static let agentMode = Wire.controlAgentMode
+    public static let filesMode = Wire.controlFilesMode
+    public static let fileProgress = Wire.controlFileProgress
 }
 
 public struct Envelope: Codable, Sendable {
@@ -925,6 +949,36 @@ public struct Permissions: Codable, Equatable, Sendable {
         )
     }
 
+    public static func shellOnly() -> Permissions {
+        Permissions(
+            screen: false,
+            mouse: false,
+            keyboard: false,
+            clipboard: true,
+            clipboardFiles: false,
+            files: false,
+            audioSystem: false,
+            audioMic: false,
+            terminal: true,
+            agentCLI: false
+        )
+    }
+
+    public static func filesOnly() -> Permissions {
+        Permissions(
+            screen: false,
+            mouse: false,
+            keyboard: false,
+            clipboard: false,
+            clipboardFiles: false,
+            files: true,
+            audioSystem: false,
+            audioMic: false,
+            terminal: false,
+            agentCLI: false
+        )
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         screen = try c.decodeIfPresent(Bool.self, forKey: .screen) ?? false
@@ -1062,6 +1116,14 @@ public struct SessionAcceptPayload: Codable, Sendable {
 
     public var isAgentSession: Bool {
         SessionKind.normalize(sessionKind) == .agent
+    }
+
+    public var isShellSession: Bool {
+        SessionKind.normalize(sessionKind) == .shell
+    }
+
+    public var isFilesSession: Bool {
+        SessionKind.normalize(sessionKind) == .files
     }
 
     public init(from decoder: Decoder) throws {
@@ -1269,13 +1331,23 @@ public struct ControlMessage: Codable, Sendable {
     public var codecs: [String]?
     public var message: String?
     public var code: String?
+    public var fileId: String?
+    public var fileName: String?
+    public var filePath: String?
+    public var fileDone: Bool?
+    public var sent: Int64?
+    public var total: Int64?
     public var permissions: Permissions?
     public var action: String?
     public var systemActions: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case type, monitors, enabled, video, transport, relay, codec, codecs, message, code, permissions, action
+        case type, monitors, enabled, video, transport, relay, codec, codecs, message, code, sent, total, permissions, action
         case monitorId = "monitor_id"
+        case fileId = "file_id"
+        case fileName = "file_name"
+        case filePath = "file_path"
+        case fileDone = "file_done"
         case systemActions = "system_actions"
     }
 
@@ -1291,6 +1363,12 @@ public struct ControlMessage: Codable, Sendable {
         codecs: [String]? = nil,
         message: String? = nil,
         code: String? = nil,
+        fileId: String? = nil,
+        fileName: String? = nil,
+        filePath: String? = nil,
+        fileDone: Bool? = nil,
+        sent: Int64? = nil,
+        total: Int64? = nil,
         permissions: Permissions? = nil,
         action: String? = nil,
         systemActions: [String]? = nil
@@ -1306,6 +1384,12 @@ public struct ControlMessage: Codable, Sendable {
         self.codecs = codecs
         self.message = message
         self.code = code
+        self.fileId = fileId
+        self.fileName = fileName
+        self.filePath = filePath
+        self.fileDone = fileDone
+        self.sent = sent
+        self.total = total
         self.permissions = permissions
         self.action = action
         self.systemActions = systemActions
@@ -1324,6 +1408,12 @@ public struct ControlMessage: Codable, Sendable {
         codecs = try c.decodeIfPresent([String].self, forKey: .codecs)
         message = try c.decodeIfPresent(String.self, forKey: .message)
         code = try c.decodeIfPresent(String.self, forKey: .code)
+        fileId = try c.decodeIfPresent(String.self, forKey: .fileId)
+        fileName = try c.decodeIfPresent(String.self, forKey: .fileName)
+        filePath = try c.decodeIfPresent(String.self, forKey: .filePath)
+        fileDone = try c.decodeIfPresent(Bool.self, forKey: .fileDone)
+        sent = try c.decodeIfPresent(Int64.self, forKey: .sent)
+        total = try c.decodeIfPresent(Int64.self, forKey: .total)
         permissions = try c.decodeIfPresent(Permissions.self, forKey: .permissions)
         action = try c.decodeIfPresent(String.self, forKey: .action)
         systemActions = try c.decodeIfPresent([String].self, forKey: .systemActions)
@@ -1375,6 +1465,38 @@ public struct InputEvent: Codable, Sendable {
     }
 }
 
+public struct ShellProfile: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    public let path: String?
+    public let isDefault: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, path
+        case isDefault = "is_default"
+    }
+
+    public init(
+        id: String,
+        name: String,
+        path: String? = nil,
+        isDefault: Bool? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.path = path
+        self.isDefault = isDefault
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        path = try c.decodeIfPresent(String.self, forKey: .path)
+        isDefault = try c.decodeIfPresent(Bool.self, forKey: .isDefault)
+    }
+}
+
 public struct TerminalMessage: Codable, Equatable, Sendable {
     public static let typeOpen = "open"
     public static let typeReady = "ready"
@@ -1384,6 +1506,8 @@ public struct TerminalMessage: Codable, Equatable, Sendable {
     public static let typeClose = "close"
     public static let typeExit = "exit"
     public static let typeError = "error"
+    public static let typeShells = Wire.terminalMsgShells
+    public static let typeSetDefault = Wire.terminalMsgSetDefault
 
     public let type: String
     public let data: String?
@@ -1392,9 +1516,20 @@ public struct TerminalMessage: Codable, Equatable, Sendable {
     public let code: Int?
     public let shell: String?
     public let error: String?
+    public let requestId: String?
+    public let shellId: String?
+    public let defaultShell: String?
+    public let shells: [ShellProfile]?
+    public let canManageShells: Bool?
+    public let errorCode: String?
 
     enum CodingKeys: String, CodingKey {
-        case type, data, cols, rows, code, shell, error
+        case type, data, cols, rows, code, shell, error, shells
+        case requestId = "request_id"
+        case shellId = "shell_id"
+        case defaultShell = "default_shell"
+        case canManageShells = "can_manage_shells"
+        case errorCode = "error_code"
     }
 
     public init(
@@ -1404,7 +1539,13 @@ public struct TerminalMessage: Codable, Equatable, Sendable {
         rows: Int? = nil,
         code: Int? = nil,
         shell: String? = nil,
-        error: String? = nil
+        error: String? = nil,
+        requestId: String? = nil,
+        shellId: String? = nil,
+        defaultShell: String? = nil,
+        shells: [ShellProfile]? = nil,
+        canManageShells: Bool? = nil,
+        errorCode: String? = nil
     ) {
         self.type = type
         self.data = data
@@ -1413,6 +1554,12 @@ public struct TerminalMessage: Codable, Equatable, Sendable {
         self.code = code
         self.shell = shell
         self.error = error
+        self.requestId = requestId
+        self.shellId = shellId
+        self.defaultShell = defaultShell
+        self.shells = shells
+        self.canManageShells = canManageShells
+        self.errorCode = errorCode
     }
 
     public init(from decoder: Decoder) throws {
@@ -1424,6 +1571,12 @@ public struct TerminalMessage: Codable, Equatable, Sendable {
         code = try c.decodeIfPresent(Int.self, forKey: .code)
         shell = try c.decodeIfPresent(String.self, forKey: .shell)
         error = try c.decodeIfPresent(String.self, forKey: .error)
+        requestId = try c.decodeIfPresent(String.self, forKey: .requestId)
+        shellId = try c.decodeIfPresent(String.self, forKey: .shellId)
+        defaultShell = try c.decodeIfPresent(String.self, forKey: .defaultShell)
+        shells = try c.decodeIfPresent([ShellProfile].self, forKey: .shells)
+        canManageShells = try c.decodeIfPresent(Bool.self, forKey: .canManageShells)
+        errorCode = try c.decodeIfPresent(String.self, forKey: .errorCode)
     }
 }
 

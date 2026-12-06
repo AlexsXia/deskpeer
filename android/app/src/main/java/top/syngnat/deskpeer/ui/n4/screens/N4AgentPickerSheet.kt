@@ -47,6 +47,7 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentDescriptor
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
 import top.syngnat.deskpeer.core.session.AgentSessionState
+import top.syngnat.deskpeer.core.session.pathsEqual
 import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
@@ -72,15 +73,20 @@ fun N4AgentPickerSheet(
     val n4 = LocalN4Palette.current
     var activeTab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
 
-    LaunchedEffect(activeTab) {
-        when (activeTab) {
-            1 -> {
-                val targetDir = state.browsingDir.ifBlank {
-                    state.selectedCwd.ifBlank { state.allowedRoots.firstOrNull().orEmpty() }
-                }
-                if (targetDir.isNotBlank()) onListDirs(targetDir)
+    LaunchedEffect(activeTab, state.browsingDir, state.dirsLoadedFor) {
+        if (activeTab == 1) {
+            val targetDir = state.browsingDir.ifBlank {
+                state.selectedCwd.ifBlank { state.allowedRoots.firstOrNull().orEmpty() }
             }
-            2 -> onRefreshHistory()
+            if (targetDir.isNotBlank() && !state.dirsLoading && !pathsEqual(state.dirsLoadedFor, targetDir)) {
+                onListDirs(targetDir)
+            }
+        }
+    }
+
+    LaunchedEffect(activeTab) {
+        if (activeTab == 2) {
+            onRefreshHistory()
         }
     }
 

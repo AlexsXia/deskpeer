@@ -61,6 +61,24 @@ func AgentOnlyPermissions() Permissions {
 	}
 }
 
+// ShellOnlyPermissions returns the strictly scoped capability set for a remote
+// shell session: interactive PTY shell + clipboard, with zero screen/input/files/audio/agent_cli.
+func ShellOnlyPermissions() Permissions {
+	return Permissions{
+		Clipboard: true,
+		Terminal:  true,
+	}
+}
+
+// FilesOnlyPermissions returns the strictly scoped capability set for a
+// pure file-transfer session: bidirectional filesystem browsing & file
+// transfer only, with zero screen/input/audio/clipboard/terminal/agent_cli.
+func FilesOnlyPermissions() Permissions {
+	return Permissions{
+		Files: true,
+	}
+}
+
 func (p Permissions) IsZero() bool {
 	return p == Permissions{}
 }

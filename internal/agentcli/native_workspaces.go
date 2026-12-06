@@ -198,10 +198,15 @@ func DiscoverNativeSessions(home string, policy Policy, agentID string, limit in
 
 func scanNativeHome(home string, wantWorkspaces, wantSessions bool) *nativeDiscoveryResult {
 	res := newNativeDiscoveryResult()
-	scanClaudeMetadata(home, res, wantWorkspaces, wantSessions)
-	scanCodexMetadata(home, res, wantWorkspaces, wantSessions)
-	if wantWorkspaces {
-		scanAntigravityGeminiWorkspaces(home, res)
+	if err := withConsoleUserImpersonation(func() error {
+		scanClaudeMetadata(home, res, wantWorkspaces, wantSessions)
+		scanCodexMetadata(home, res, wantWorkspaces, wantSessions)
+		if wantWorkspaces {
+			scanAntigravityGeminiWorkspaces(home, res)
+		}
+		return nil
+	}); err != nil {
+		return newNativeDiscoveryResult()
 	}
 	return res
 }
@@ -226,12 +231,9 @@ func scanClaudeMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces,
 
 	historyPath := filepath.Join(home, ".claude", "history.jsonl")
 	if data, err := readBoundedTail(historyPath, maxNativeJSONLFileBytes); err == nil {
-		scanner := bufio.NewScanner(bytes.NewReader(data))
-		scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
-		for scanner.Scan() {
-			line := bytes.TrimSpace(scanner.Bytes())
+		scanLinesSkippingOversized(data, 512*1024, func(line []byte) {
 			if len(line) == 0 || line[0] != '{' {
-				continue
+				return
 			}
 			var row struct {
 				Project   string          `json:"project"`
@@ -240,7 +242,7 @@ func scanClaudeMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces,
 				Timestamp json.RawMessage `json:"timestamp"`
 			}
 			if err := json.Unmarshal(line, &row); err != nil {
-				continue
+				return
 			}
 			proj := strings.TrimSpace(row.Project)
 			sid := strings.TrimSpace(row.SessionID)
@@ -262,7 +264,7 @@ func scanClaudeMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces,
 					cur.title = sanitizeHistoryTitle(row.Display)
 				}
 			}
-		}
+		})
 	}
 
 	// Bounded fallback scan of ~/.claude/projects/<encoded>/*.jsonl headers for
@@ -312,27 +314,52 @@ func scanClaudeProjectSessionHeaders(
 	if err != nil {
 		return
 	}
+	type dirCandidate struct {
+		path  string
+		name  string
+		mtime int64
+	}
+	var dirs []dirCandidate
+	for _, de := range dirEntries {
+		if !de.IsDir() {
+			continue
+		}
+		var mtime int64
+		if info, iErr := de.Info(); iErr == nil {
+			mtime = info.ModTime().Unix()
+		}
+		dirs = append(dirs, dirCandidate{
+			path:  filepath.Join(projectsDir, de.Name()),
+			name:  de.Name(),
+			mtime: mtime,
+		})
+	}
+	sort.Slice(dirs, func(i, j int) bool {
+		if dirs[i].mtime != dirs[j].mtime {
+			return dirs[i].mtime > dirs[j].mtime
+		}
+		return dirs[i].name < dirs[j].name
+	})
+	if len(dirs) > maxClaudeProjectDirsScan {
+		dirs = dirs[:maxClaudeProjectDirsScan]
+	}
+
 	type fileCandidate struct {
 		path  string
 		mtime int64
 	}
 	var files []fileCandidate
-	dirCount := 0
-	for _, de := range dirEntries {
-		if !de.IsDir() {
-			continue
-		}
-		dirCount++
-		if dirCount > maxClaudeProjectDirsScan {
-			break
-		}
-		sub := filepath.Join(projectsDir, de.Name())
-		entries, err := os.ReadDir(sub)
+	for _, d := range dirs {
+		entries, err := os.ReadDir(d.path)
 		if err != nil {
 			continue
 		}
 		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+			name := e.Name()
+			if e.IsDir() || !strings.HasSuffix(name, ".jsonl") {
+				continue
+			}
+			if strings.HasPrefix(strings.ToLower(name), "agent-") {
 				continue
 			}
 			info, err := e.Info()
@@ -340,7 +367,7 @@ func scanClaudeProjectSessionHeaders(
 				continue
 			}
 			files = append(files, fileCandidate{
-				path:  filepath.Join(sub, e.Name()),
+				path:  filepath.Join(d.path, name),
 				mtime: info.ModTime().Unix(),
 			})
 		}
@@ -351,21 +378,33 @@ func scanClaudeProjectSessionHeaders(
 	}
 
 	for _, f := range files {
-		var cwd, sid, title string
+		var cwd, sid, summaryTitle, userTitle, slugTitle string
 		var ts int64
+		var isSidechain bool
 		scanBoundedHeadLines(f.path, maxNativeSessionFileBytes, 12, func(line []byte) bool {
 			if len(line) == 0 || line[0] != '{' {
 				return true
 			}
 			var hdr struct {
-				Cwd       string          `json:"cwd"`
-				SessionID string          `json:"sessionId"`
-				Summary   string          `json:"summary"`
-				Slug      string          `json:"slug"`
-				Timestamp json.RawMessage `json:"timestamp"`
+				Type        string          `json:"type"`
+				IsSidechain bool            `json:"isSidechain"`
+				IsMeta      bool            `json:"isMeta"`
+				Cwd         string          `json:"cwd"`
+				SessionID   string          `json:"sessionId"`
+				Summary     string          `json:"summary"`
+				Slug        string          `json:"slug"`
+				Timestamp   json.RawMessage `json:"timestamp"`
+				Message     *struct {
+					Role    string `json:"role"`
+					Content any    `json:"content"`
+				} `json:"message"`
 			}
 			if err := json.Unmarshal(line, &hdr); err != nil {
 				return true
+			}
+			if hdr.IsSidechain {
+				isSidechain = true
+				return false
 			}
 			if cwd == "" && strings.TrimSpace(hdr.Cwd) != "" {
 				cwd = strings.TrimSpace(hdr.Cwd)
@@ -373,19 +412,34 @@ func scanClaudeProjectSessionHeaders(
 			if sid == "" && strings.TrimSpace(hdr.SessionID) != "" {
 				sid = strings.TrimSpace(hdr.SessionID)
 			}
-			if title == "" {
-				if t := sanitizeHistoryTitle(hdr.Summary); t != "" {
-					title = t
-				} else if t := sanitizeHistoryTitle(hdr.Slug); t != "" {
-					title = t
+			if summaryTitle == "" {
+				summaryTitle = sanitizeHistoryTitle(hdr.Summary)
+			}
+			if slugTitle == "" {
+				slugTitle = sanitizeHistoryTitle(hdr.Slug)
+			}
+			if userTitle == "" && !hdr.IsMeta && hdr.Message != nil &&
+				(strings.EqualFold(hdr.Type, "user") || strings.EqualFold(hdr.Message.Role, "user")) {
+				if candidate := extractClaudePromptFallbackTitle(hdr.Message.Content); candidate != "" {
+					userTitle = candidate
 				}
 			}
 			if parsed := parseFlexibleTimestamp(hdr.Timestamp); parsed > ts {
 				ts = parsed
 			}
-			return cwd == "" || sid == ""
+			return cwd == "" || sid == "" || (summaryTitle == "" && userTitle == "")
 		})
-		if ts == 0 {
+		if isSidechain {
+			continue
+		}
+		title := summaryTitle
+		if title == "" {
+			title = userTitle
+		}
+		if title == "" {
+			title = slugTitle
+		}
+		if f.mtime > ts {
 			ts = f.mtime
 		}
 		if sid == "" {
@@ -413,6 +467,20 @@ func scanClaudeProjectSessionHeaders(
 			}
 		}
 	}
+}
+
+func extractClaudePromptFallbackTitle(content any) string {
+	text := strings.TrimSpace(extractContentText(content))
+	if text == "" {
+		return ""
+	}
+	lower := strings.ToLower(text)
+	if strings.HasPrefix(lower, "<local-command-") ||
+		strings.HasPrefix(lower, "<command-name>") ||
+		strings.HasPrefix(lower, "<system-reminder>") {
+		return ""
+	}
+	return sanitizeHistoryTitle(text)
 }
 
 func scanAntigravityGeminiWorkspaces(home string, res *nativeDiscoveryResult) {
@@ -474,7 +542,7 @@ func effectiveUserHomeDir() string {
 }
 
 func canonicalExistingDir(raw string) (string, bool) {
-	trimmed := strings.TrimSpace(raw)
+	trimmed := stripWindowsVerbatimPrefix(strings.TrimSpace(raw))
 	if trimmed == "" || strings.ContainsRune(trimmed, 0) || !filepath.IsAbs(trimmed) {
 		return "", false
 	}
@@ -484,12 +552,12 @@ func canonicalExistingDir(raw string) (string, bool) {
 		return "", false
 	}
 	if realPath, err := filepath.EvalSymlinks(cleaned); err == nil {
-		cleaned = filepath.Clean(realPath)
+		cleaned = filepath.Clean(stripWindowsVerbatimPrefix(realPath))
 	}
 	if abs, err := filepath.Abs(cleaned); err == nil {
-		cleaned = filepath.Clean(abs)
+		cleaned = filepath.Clean(stripWindowsVerbatimPrefix(abs))
 	}
-	return cleaned, true
+	return stripWindowsVerbatimPrefix(cleaned), true
 }
 
 func readBoundedHead(path string, maxBytes int64) ([]byte, error) {

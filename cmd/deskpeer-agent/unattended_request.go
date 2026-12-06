@@ -32,9 +32,14 @@ func (a *agent) handleUnattendedRequest(env protocol.Envelope, payload protocol.
 		return err
 	}
 	a.gate.SucceededAttemptFor(external)
+	if err := a.validateSessionKindRequest(env, payload); err != nil {
+		return err
+	}
 	sessionKind := protocol.NormalizeSessionKind(payload.SessionKind)
 	agentOnly := sessionKind == protocol.SessionKindAgent
-	if !external && !agentOnly {
+	shellOnly := sessionKind == protocol.SessionKindShell
+	filesOnly := sessionKind == protocol.SessionKindFiles
+	if !external && !agentOnly && !shellOnly && !filesOnly {
 		a.markSessionAutoUnlockTrusted(env.SessionID, env.DeviceID)
 	}
 	monitorIdx := -1
@@ -44,10 +49,16 @@ func (a *agent) handleUnattendedRequest(env protocol.Envelope, payload protocol.
 	perms := protocol.AllPermissions()
 	if agentOnly {
 		perms = protocol.AgentOnlyPermissions()
+	} else if shellOnly {
+		perms = protocol.ShellOnlyPermissions()
+	} else if filesOnly {
+		perms = protocol.FilesOnlyPermissions()
 	} else if payload.RequestedPermissions != nil {
 		perms = payload.RequestedPermissions.OrAllWhenEmpty()
 	}
-	perms = sanitizeClipboardFilesPermission(perms)
+	if !agentOnly && !shellOnly && !filesOnly {
+		perms = sanitizeClipboardFilesPermission(perms)
+	}
 	// Insert pending approval metadata BEFORE calling gate.Approve so a
 	// pipelined signal.offer arriving concurrently on controlQueue can never
 	// pass gate.Consume and observe missing pending metadata.

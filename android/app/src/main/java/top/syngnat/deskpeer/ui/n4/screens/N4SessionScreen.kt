@@ -1,9 +1,5 @@
 package top.syngnat.deskpeer.ui.n4.screens
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
-import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -42,9 +38,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -81,8 +74,11 @@ fun N4SessionScreen(
     if (state.agentMode && engine != null && state.phase == SessionPhase.CONNECTED) {
         N4AgentSessionScreen(viewModel, engine, onExit); return
     }
-    if (state.headlessMode && engine != null && state.phase == SessionPhase.CONNECTED) {
+    if ((state.headlessMode || state.shellMode) && engine != null && state.phase == SessionPhase.CONNECTED) {
         N4TerminalSessionView(viewModel, engine, onExit); return
+    }
+    if (state.filesMode && engine != null && state.phase == SessionPhase.CONNECTED) {
+        N4FileManagerScreen(engine = engine, isOverlay = false, onCloseOrExit = onExit); return
     }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -99,6 +95,7 @@ fun N4SessionScreen(
     var leftPadHeld by remember { mutableStateOf(false) }
     var orientation by rememberSaveable { mutableStateOf(SessionOrientation.DEFAULT) }
     var showKeyboard by rememberSaveable { mutableStateOf(false) }
+    var showFileManager by rememberSaveable { mutableStateOf(false) }
     var activeDrawer by remember { mutableStateOf(N4SessionDrawer.NONE) }
     var showHint by rememberSaveable { mutableStateOf(true) }
     var dockOnRight by rememberSaveable { mutableStateOf(true) }
@@ -112,6 +109,7 @@ fun N4SessionScreen(
 
     BackHandler {
         when {
+            showFileManager -> showFileManager = false
             activeDrawer != N4SessionDrawer.NONE -> activeDrawer = N4SessionDrawer.NONE
             showKeyboard -> showKeyboard = false
             controlsVisible -> controlsVisible = false
@@ -129,23 +127,11 @@ fun N4SessionScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    DisposableEffect(activity, state.agentMode) {
-        if (activity == null) return@DisposableEffect onDispose { }
-        val orig = activity.requestedOrientation
-        activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val ctrl = if (state.agentMode) null else WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-        ctrl?.hide(WindowInsetsCompat.Type.systemBars())
-        ctrl?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        onDispose {
-            activity.requestedOrientation = orig
-            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            ctrl?.show(WindowInsetsCompat.Type.systemBars())
-        }
-    }
-
-    LaunchedEffect(activity, orientation, state.agentMode) {
-        if (!state.agentMode) activity?.requestedOrientation = orientation.toAndroidRequestedOrientation()
-    }
+    N4SessionSystemChromeEffect(
+        activity = activity,
+        orientation = orientation,
+        nonVideoMode = state.agentMode || state.shellMode || state.filesMode,
+    )
     LaunchedEffect(controlsVisible, showKeyboard, dockTouchSeq) {
         if (controlsVisible || showKeyboard) {
             showHint = false
@@ -326,6 +312,7 @@ fun N4SessionScreen(
                             onShowAllWindows = { engine.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_ALL_WINDOWS) },
                             onShowDesktop = { engine.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_DESKTOP) },
                             onKeyboard = { controlsVisible = false; showKeyboard = true },
+                            onFiles = { controlsVisible = false; showKeyboard = false; showFileManager = true },
                             onMonitor = { activeDrawer = N4SessionDrawer.MONITORS },
                             onQuality = { activeDrawer = N4SessionDrawer.QUALITY },
                             onGestures = { activeDrawer = N4SessionDrawer.GESTURES },
@@ -390,10 +377,7 @@ fun N4SessionScreen(
         },
         onDismiss = { activeDrawer = N4SessionDrawer.NONE },
     )
-}
-
-internal tailrec fun Context.findN4Activity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findN4Activity()
-    else -> null
+    if (showFileManager && engine != null && state.phase == SessionPhase.CONNECTED) {
+        N4FileManagerScreen(engine = engine, isOverlay = true, onCloseOrExit = { showFileManager = false })
+    }
 }

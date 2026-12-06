@@ -63,14 +63,15 @@ type agent struct {
 	hostStatePath    string
 	hostCommandPath  string
 	hostPolicyPath   string
-	agentPolicyPath   string
-	agentHistoryPath  string
-	agentNativeHome   string
-	agentPolicyMu     sync.Mutex
-	agentDetectFn     func(context.Context, agentcli.Policy) []agentcli.DetectedAgent
-	agentDetectMu     sync.Mutex
-	agentDetectFlight map[string]*agentDetectCall
-	curtainMu       sync.Mutex
+	hostPolicyMu     sync.Mutex
+	agentPolicyPath  string
+	agentHistoryPath string
+	agentNativeHome  string
+	agentPolicyMu    sync.Mutex
+	agentDetectFn    func(context.Context, agentcli.Policy) []agentcli.DetectedAgent
+	shellDiscoverFn  func(defaultShellID string) []protocol.ShellProfile
+	terminalStartFn  func(cols, rows int, shellPath string, shellArgs []string) (*terminal.Session, error)
+	curtainMu        sync.Mutex
 	curtain         privacycurtain.Controller
 	lockScreen      func() error
 	prompter        consent.Prompter
@@ -236,11 +237,25 @@ type liveSession struct {
 	videoErrorOnce   sync.Once
 	hostPresenceOnce sync.Once
 	autoUnlockOnce   sync.Once
-	trusted          bool
-	headless         bool
-	agentOnly        bool
-	terminalMu       sync.Mutex
-	termSess         *terminal.Session
+	trusted             bool
+	headless            bool
+	agentOnly           bool
+	shellOnly           bool
+	filesOnly           bool
+	fsSendMu            sync.Mutex
+	fsDownloadMu        sync.Mutex
+	fsDownloadCancels   map[string]context.CancelFunc
+	terminalMu          sync.Mutex
+	termSendMu          sync.Mutex
+	termClosed          bool
+	termSess            *terminal.Session
+	termWriter          *agentPtyWriter
+	termGen             uint64
+	termReqID           string
+	termShellID         string
+	termOps             []termOp
+	termOpRunning       bool
+	termShellsPushed    atomic.Bool
 	agentMu             sync.Mutex
 	agentClosed         bool
 	agentRunner         *agentcli.Runner
@@ -253,6 +268,8 @@ type liveSession struct {
 	agentPtyReqID       string
 	agentPtyAgentID     string
 	agentPtyCwd         string
+	agentPtyRevoked     bool
+	agentRunInFlight    atomic.Bool
 	agentRunGen         uint64
 	agentCancelledRuns  map[string]struct{}
 	agentCancelledOrder []string
@@ -305,6 +322,8 @@ type liveSession struct {
 	bitrateMu           sync.Mutex
 	highLossStreak      int
 	lowLossStreak       int
+	bitrateCeilingScale int
+	lastCongestionAt    time.Time
 	lastKeyframeRequest atomic.Int64
 	pliMu               sync.Mutex
 	pliWindowStart      time.Time
@@ -954,9 +973,6 @@ func (a *agent) handleRequest(env protocol.Envelope) error {
 		a.sendReject(env, errSelfControlRejected)
 		return errors.New(errSelfControlRejected)
 	}
-	if err := a.validateAgentSessionRequest(env, payload); err != nil {
-		return err
-	}
 	a.warmUpNATProbeAsync()
 	transport := protocol.NormalizeSessionTransport(payload.Transport)
 	turnHost := protocol.NormalizeTURNHost(payload.TURNHost)
@@ -972,6 +988,10 @@ func (a *agent) handleRequest(env protocol.Envelope) error {
 	case protocol.SessionModeAttended:
 		return a.startAttendedApprovalWithPayload(env, payload)
 	case protocol.SessionModeTrusted:
+		if strings.HasPrefix(env.DeviceID, "guest-") {
+			a.sendReject(env, "External guests cannot use trusted mode.")
+			return errors.New("guest cannot use trusted mode")
+		}
 		return a.acceptTrustedRequestWithPayload(env, mode, payload)
 	case protocol.SessionModeUnattended:
 		return a.handleUnattendedRequest(env, payload, transport)
@@ -1327,12 +1347,20 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	cName, cOS, cEmail, cFP := a.peekPendingMeta(env.SessionID, env.DeviceID)
 	monitorIdx := a.peekPendingMonitor(env.SessionID, env.DeviceID)
 	agentOnly := sessionKind == protocol.SessionKindAgent
+	shellOnly := sessionKind == protocol.SessionKindShell
+	filesOnly := sessionKind == protocol.SessionKindFiles
 	trusted := a.takeSessionAutoUnlockTrusted(env.SessionID, env.DeviceID)
 	lsCtx, lsCancel := context.WithCancel(context.Background())
 	headless := isHeadlessAgentMode()
 	if agentOnly {
 		headless = true
 		permissions = protocol.AgentOnlyPermissions()
+	} else if shellOnly {
+		headless = true
+		permissions = protocol.ShellOnlyPermissions()
+	} else if filesOnly {
+		headless = true
+		permissions = protocol.FilesOnlyPermissions()
 	} else if headless {
 		permissions = intersectHeadlessPermissions(permissions)
 	} else {
@@ -1349,6 +1377,8 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		trusted:               trusted,
 		headless:              headless,
 		agentOnly:             agentOnly,
+		shellOnly:             shellOnly,
+		filesOnly:             filesOnly,
 		peer:                  peer,
 		permissions:           permissions,
 		ctx:                   lsCtx,
@@ -1359,6 +1389,10 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	}
 	if agentOnly {
 		ls.addHostAudit("session", "已建立端到端加密远程 Agent CLI 会话（无画面/无自由 Shell）")
+	} else if shellOnly {
+		ls.addHostAudit("session", "已建立端到端加密远程 Shell 终端会话（无画面）")
+	} else if filesOnly {
+		ls.addHostAudit("session", "已建立端到端加密文件传输会话（无画面）")
 	} else {
 		ls.addHostAudit("session", "已建立端到端加密远程控制会话")
 	}
@@ -1415,7 +1449,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if err := peer.SetRemoteOffer(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: payload.SDP}); err != nil {
 		return failOffer(ls, err)
 	}
-	if !ls.headless && !ls.agentOnly && (runtime.GOOS == "windows" || runtime.GOOS == "darwin" || runtime.GOOS == "linux") && strings.Contains(payload.SDP, "m=video") {
+	if !ls.headless && !ls.agentOnly && !ls.shellOnly && (runtime.GOOS == "windows" || runtime.GOOS == "darwin" || runtime.GOOS == "linux") && strings.Contains(payload.SDP, "m=video") {
 		support := detectVideoCodecSupportWithLogger(a.log)
 		ffmpeg := support.ffmpegPath
 		if ffmpeg == "" {
@@ -1565,6 +1599,10 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 				s.sendAgentMode()
 				return
 			}
+			if s.filesOnly {
+				s.sendFilesMode()
+				return
+			}
 			if s.headless {
 				s.sendTerminalMode()
 				return
@@ -1589,7 +1627,7 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			go s.close()
 		})
 	case protocol.DataChannelInput:
-		if s.agentOnly {
+		if s.agentOnly || s.shellOnly || s.filesOnly {
 			return
 		}
 		s.channelsMu.Lock()
@@ -1612,7 +1650,7 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			s.ensureInputQueue().push(event)
 		})
 	case protocol.DataChannelPointer:
-		if s.agentOnly {
+		if s.agentOnly || s.shellOnly || s.filesOnly {
 			return
 		}
 		s.channelsMu.Lock()
@@ -1633,7 +1671,7 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			s.ensureInputQueue().push(event)
 		})
 	case protocol.DataChannelClipboard:
-		if s.agentOnly {
+		if s.agentOnly || s.shellOnly || s.filesOnly {
 			return
 		}
 		s.channelsMu.Lock()
@@ -1649,7 +1687,7 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			s.handleClipboard(msg.Data)
 		})
 	case protocol.DataChannelFiles:
-		if s.agentOnly {
+		if s.agentOnly || s.shellOnly {
 			return
 		}
 		s.channelsMu.Lock()
@@ -1659,8 +1697,10 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 			s.handleFile(msg.Data)
 		})
+	case protocol.DataChannelFS:
+		s.attachFSChannel(dc)
 	case protocol.DataChannelAudioSystem:
-		if s.agentOnly {
+		if s.agentOnly || s.shellOnly || s.filesOnly {
 			return
 		}
 		s.channelsMu.Lock()
@@ -1672,7 +1712,7 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			}
 		})
 	case protocol.DataChannelAudioMic:
-		if s.agentOnly {
+		if s.agentOnly || s.shellOnly || s.filesOnly {
 			return
 		}
 		s.channelsMu.Lock()
@@ -1684,12 +1724,15 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			}
 		})
 	case protocol.DataChannelTerminal:
-		if s.agentOnly {
+		if s.agentOnly || s.filesOnly {
 			s.attachRejectedAgentOnlyTerminalChannel(dc)
 			return
 		}
 		s.attachTerminalChannel(dc)
 	case protocol.DataChannelAgent:
+		if s.filesOnly {
+			return
+		}
 		s.attachAgentChannel(dc)
 	}
 }
@@ -1787,7 +1830,7 @@ func (s *liveSession) localPreemptActive() bool {
 }
 
 func (s *liveSession) inputAllowed(eventType string) bool {
-	if s.agentOnly || s.paused.Load() || s.localPreemptActive() {
+	if s.agentOnly || s.shellOnly || s.paused.Load() || s.localPreemptActive() {
 		return false
 	}
 	perms := s.currentPermissions()
@@ -1808,7 +1851,7 @@ func (s *liveSession) sendPermissions() {
 	}
 	permissions := s.currentPermissions()
 	var sysActions []string
-	if !s.agentOnly {
+	if !s.agentOnly && !s.shellOnly {
 		sysActions = protocol.SupportedSystemActions()
 	}
 	_ = session.SendControl(control, protocol.ControlMessage{
@@ -1832,19 +1875,21 @@ func (s *liveSession) sendVideoPolicy() {
 	}
 	settings := s.currentVideoSettings()
 	relay := s.relayTransport.Load()
+	relayCapKbps := int(s.relayMaxBitrateKbps.Load())
 	codec := s.currentVideoCodec()
 	encoder, _ := s.selectVideoEncoder(codec)
+	chroma444 := effectiveChroma444WithRelayCap(settings, codec, encoder, relay, relayCapKbps)
 	chroma := ""
-	if effectiveChroma444(settings, codec, encoder, relay) {
+	if chroma444 {
 		chroma = protocol.ChromaSubsampling444
 	}
 	width, height := videoFrameSizeForCodec(settings, relay, codec)
 	transport := protocol.VideoTransport(codec)
-	fps := effectiveVideoFPS(codec, settings.FPS, width, height, relay, s.currentRefreshRate())
+	fps := effectiveVideoFPSWithRelayCap(codec, settings.FPS, width, height, relay, s.currentRefreshRate(), relayCapKbps)
 	if s.fileTransferActive() {
 		fps = min(fps, 15)
 	}
-	activeSpeed := s.activeEncoderSpeed(encoder, settings, width, height, fps)
+	activeSpeed := s.activeEncoderSpeedWithChroma(encoder, settings, width, height, fps, chroma444)
 	_ = session.SendControl(control, protocol.ControlMessage{
 		Type: protocol.ControlVideoStatus, Transport: transport, Relay: relay, Codec: codec, Codecs: codecs,
 		Video: &protocol.VideoSettings{
@@ -1865,7 +1910,7 @@ func (s *liveSession) handleControl(data []byte) {
 	if err != nil {
 		return
 	}
-	if s.agentOnly {
+	if s.agentOnly || s.shellOnly {
 		if message.Type == protocol.ControlError && s.agent != nil && s.agent.log != nil {
 			s.agent.log.Warn("controller reported error", "message", message.Message)
 		}
@@ -1943,7 +1988,7 @@ func (s *liveSession) handleControl(data []byte) {
 }
 
 func (s *liveSession) startAudio(source audio.Source) {
-	if s.agentOnly {
+	if s.agentOnly || s.shellOnly {
 		return
 	}
 	perms := s.currentPermissions()
@@ -2008,13 +2053,19 @@ func (s *liveSession) getOrCreateFileReceiver() (*filetransfer.Receiver, error) 
 	}
 	if s.fileRx == nil {
 		dir := downloadDir()
-		receiver, err := filetransfer.NewReceiver(dir)
+		var receiver *filetransfer.Receiver
+		err := winlock.WithActiveConsoleUserFS(func() error {
+			var rerr error
+			receiver, rerr = filetransfer.NewReceiver(dir)
+			return rerr
+		})
 		if err != nil {
 			if s.agent != nil && s.agent.log != nil {
 				s.agent.log.Error("file receiver", "dir", dir, "err", err)
 			}
 			return nil, err
 		}
+		receiver.SetDestResolver(s.resolveAgentUploadDestDir)
 		s.fileRx = receiver
 	}
 	return s.fileRx, nil
@@ -2031,7 +2082,7 @@ func (s *liveSession) sendFileError(isManifest bool, msg string) {
 }
 
 func (s *liveSession) handleFile(data []byte) {
-	if s.agentOnly {
+	if s.agentOnly || s.shellOnly {
 		return
 	}
 	if s.matchIgnoredClipboardFileFrame(data) {
@@ -2057,7 +2108,12 @@ func (s *liveSession) handleFile(data []byte) {
 		s.sendFileError(isManifest, "File transfer: "+err.Error())
 		return
 	}
-	event, err := receiver.Handle(data)
+	var event filetransfer.Event
+	err = winlock.WithActiveConsoleUserFS(func() error {
+		var herr error
+		event, herr = receiver.Handle(data)
+		return herr
+	})
 	if err != nil {
 		if errors.Is(err, filetransfer.ErrClipboardFilesDisabled) {
 			if clipID, ok := isClipboardFileManifest(data); ok {
@@ -2229,7 +2285,7 @@ func (s *liveSession) sendClipboardFiles(ctx context.Context, paths []string) {
 	defer s.sendFilesMu.Unlock()
 	filesCh := s.filesChannel()
 	perms := s.currentPermissions()
-	if ctx.Err() != nil || s.agentOnly || !perms.Clipboard || !s.clipboardEnabled.Load() || !perms.ClipboardFiles || !perms.Files || !s.filesReady.Load() || filesCh == nil {
+	if ctx.Err() != nil || s.agentOnly || s.shellOnly || !perms.Clipboard || !s.clipboardEnabled.Load() || !perms.ClipboardFiles || !perms.Files || !s.filesReady.Load() || filesCh == nil {
 		return
 	}
 	s.setOutgoingFileActive(true)
@@ -2316,7 +2372,7 @@ func clipboardHash(kind clipboard.Kind, data []byte) [32]byte {
 	return out
 }
 func (s *liveSession) startVideo() {
-	if s.headless || s.agentOnly {
+	if s.headless || s.agentOnly || s.shellOnly {
 		return
 	}
 	if len(s.videoTracks) == 0 || !s.videoRTP.Load() {
@@ -2419,6 +2475,15 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 		previous.Width != normalized.Width || previous.Height != normalized.Height ||
 		previous.FPS != normalized.FPS || previous.EncoderSpeed != normalized.EncoderSpeed {
 		s.encoderSpeedDowngrades.Store(0)
+	}
+	if previous == nil || !sameCodec || !sameMonitor ||
+		previous.MaxBitrateKbps != normalized.MaxBitrateKbps ||
+		previous.Width != normalized.Width || previous.Height != normalized.Height ||
+		previous.FPS != normalized.FPS {
+		s.resetAdaptiveBitrateCeiling()
+		if previous != nil && previous.MaxBitrateKbps != normalized.MaxBitrateKbps {
+			s.videoBitrateScale.Store(100)
+		}
 	}
 	if s.videoChanged != nil {
 		select {
@@ -2561,6 +2626,7 @@ func (s *liveSession) reportInputError(err error) {
 
 func (s *liveSession) close() {
 	s.cancelClipboardFiles()
+	s.cancelFSDownload("")
 	s.fileMu.Lock()
 	s.fileClosed = true
 	fileRx := s.fileRx

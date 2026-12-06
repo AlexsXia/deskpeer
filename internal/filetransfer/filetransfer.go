@@ -51,6 +51,9 @@ type Manifest struct {
 	BatchID    string    `json:"batch_id,omitempty"`
 	BatchIndex int       `json:"batch_index,omitempty"`
 	BatchCount int       `json:"batch_count,omitempty"`
+	DestDir    string    `json:"dest_dir,omitempty"`
+	RelPath    string    `json:"rel_path,omitempty"`
+	TransferID string    `json:"transfer_id,omitempty"`
 }
 
 type SendOptions struct {
@@ -58,6 +61,9 @@ type SendOptions struct {
 	BatchID    string
 	BatchIndex int
 	BatchCount int
+	DestDir    string
+	RelPath    string
+	TransferID string
 }
 
 type Complete struct {
@@ -201,6 +207,7 @@ func SendFileWithOptions(ctxDone <-chan struct{}, path string, send SendFunc, bu
 		ID: randomID(), Name: filepath.Base(path), Size: info.Size(),
 		SHA256: hex.EncodeToString(hash.Sum(nil)), Modified: info.ModTime().UTC(),
 		Purpose: options.Purpose, BatchID: options.BatchID, BatchIndex: options.BatchIndex, BatchCount: options.BatchCount,
+		DestDir: strings.TrimSpace(options.DestDir), RelPath: strings.TrimSpace(options.RelPath), TransferID: strings.TrimSpace(options.TransferID),
 	}
 	frame, err := EncodeManifest(manifest)
 	if err != nil {
@@ -365,6 +372,8 @@ func SendClipboardBatch(ctxDone <-chan struct{}, paths []string, send SendFunc, 
 
 type incoming struct {
 	manifest Manifest
+	destDir  string
+	fileName string
 	tempPath string
 	file     *os.File
 	received int64
@@ -385,6 +394,31 @@ type Receiver struct {
 	rejectedClipboard   map[string]struct{}
 	rejectedOrder       []string
 	allowClipboardFiles atomic.Bool
+	allowDestDir        atomic.Bool
+	destResolver        func(Manifest) (string, error)
+}
+
+// SetAllowDestDir controls whether non-clipboard manifests may specify an
+// explicit DestDir on the receiver (used by the host Agent when authorized
+// with Files permission). Defaults to false so controllers never trust a
+// remote peer to choose arbitrary local save directories.
+func (r *Receiver) SetAllowDestDir(allow bool) {
+	if r == nil {
+		return
+	}
+	r.allowDestDir.Store(allow)
+}
+
+// SetDestResolver registers a callback that chooses the destination directory
+// for an incoming non-clipboard manifest (for example mapping TransferID to a
+// controller-selected local folder or validating Windows service paths).
+func (r *Receiver) SetDestResolver(fn func(Manifest) (string, error)) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.destResolver = fn
+	r.mu.Unlock()
 }
 
 // SetAllowClipboardFiles controls whether PurposeClipboard file batches are
@@ -530,13 +564,58 @@ func (r *Receiver) start(manifest Manifest) (Event, error) {
 	if err != nil {
 		return Event{}, err
 	}
-	temp, err := os.CreateTemp(r.baseDir, ".deskpeer-*.part")
+	targetDir := r.baseDir
+	fileName := name
+	if manifest.Purpose != PurposeClipboard {
+		if r.destResolver != nil {
+			resolved, err := r.destResolver(manifest)
+			if err != nil {
+				return Event{}, err
+			}
+			if strings.TrimSpace(resolved) != "" {
+				targetDir = resolved
+			}
+		} else if destDir := strings.TrimSpace(manifest.DestDir); destDir != "" && r.allowDestDir.Load() {
+			cleanDest := filepath.Clean(destDir)
+			if !filepath.IsAbs(cleanDest) {
+				return Event{}, errors.New("destination directory must be absolute")
+			}
+			info, err := os.Stat(cleanDest)
+			if err != nil || !info.IsDir() {
+				return Event{}, errors.New("destination directory is unavailable")
+			}
+			targetDir = cleanDest
+		}
+		if rel := strings.TrimSpace(manifest.RelPath); rel != "" {
+			cleanRel, err := SafeRelPath(rel)
+			if err != nil {
+				return Event{}, err
+			}
+			parts := strings.Split(cleanRel, "/")
+			fileName = parts[len(parts)-1]
+			if len(parts) > 1 {
+				subParts := append([]string{targetDir}, parts[:len(parts)-1]...)
+				targetDir = filepath.Join(subParts...)
+				if err := os.MkdirAll(targetDir, 0o755); err != nil {
+					return Event{}, err
+				}
+			}
+		}
+	}
+	temp, err := os.CreateTemp(targetDir, ".deskpeer-*.part")
 	if err != nil {
 		return Event{}, err
 	}
 	hasher := sha256.New()
-	r.files[manifest.ID] = &incoming{manifest: manifest, tempPath: temp.Name(), file: temp, hasher: hasher}
-	return Event{Type: "start", Manifest: manifest, Path: filepath.Join(r.baseDir, name), Total: manifest.Size}, nil
+	r.files[manifest.ID] = &incoming{
+		manifest: manifest,
+		destDir:  targetDir,
+		fileName: fileName,
+		tempPath: temp.Name(),
+		file:     temp,
+		hasher:   hasher,
+	}
+	return Event{Type: "start", Manifest: manifest, Path: filepath.Join(targetDir, fileName), Total: manifest.Size}, nil
 }
 
 func (r *Receiver) cleanupIncoming(id string, state *incoming) {
@@ -598,12 +677,20 @@ func (r *Receiver) complete(complete Complete) (Event, error) {
 		_ = os.Remove(state.tempPath)
 		return Event{}, errors.New("file checksum mismatch")
 	}
-	name, err := SafeName(state.manifest.Name)
-	if err != nil {
-		_ = os.Remove(state.tempPath)
-		return Event{}, err
+	destDir := state.destDir
+	if destDir == "" {
+		destDir = r.baseDir
 	}
-	dest, err := linkOrRenameUnique(state.tempPath, r.baseDir, name)
+	name := state.fileName
+	if name == "" {
+		var err error
+		name, err = SafeName(state.manifest.Name)
+		if err != nil {
+			_ = os.Remove(state.tempPath)
+			return Event{}, err
+		}
+	}
+	dest, err := linkOrRenameUnique(state.tempPath, destDir, name)
 	if err != nil {
 		_ = os.Remove(state.tempPath)
 		return Event{}, err
@@ -644,8 +731,19 @@ func validateManifest(manifest Manifest) error {
 		if len(manifest.BatchID) != 32 || manifest.BatchCount < 1 || manifest.BatchCount > MaxClipboardFiles || manifest.BatchIndex < 0 || manifest.BatchIndex >= manifest.BatchCount {
 			return errors.New("clipboard batch metadata is invalid")
 		}
+		if strings.TrimSpace(manifest.DestDir) != "" || strings.TrimSpace(manifest.RelPath) != "" || strings.TrimSpace(manifest.TransferID) != "" {
+			return errors.New("clipboard transfer must not specify custom destination")
+		}
 	} else if manifest.BatchID != "" || manifest.BatchIndex != 0 || manifest.BatchCount != 0 {
 		return errors.New("batch metadata requires clipboard purpose")
+	}
+	if len(manifest.TransferID) > 64 {
+		return errors.New("transfer id is too long")
+	}
+	if strings.TrimSpace(manifest.RelPath) != "" {
+		if _, err := SafeRelPath(manifest.RelPath); err != nil {
+			return err
+		}
 	}
 	if len(manifest.ID) != 32 {
 		return errors.New("file id must be 32 hex characters")
@@ -661,6 +759,32 @@ func validateManifest(manifest Manifest) error {
 	}
 	_, err := SafeName(manifest.Name)
 	return err
+}
+
+// SafeRelPath validates a forward-slash relative path for folder uploads and
+// downloads (e.g. "project/src/main.go"). It rejects absolute paths,
+// backslashes, traversal segments, drive prefixes, and excessive nesting.
+func SafeRelPath(rel string) (string, error) {
+	rel = strings.TrimSpace(rel)
+	if rel == "" || strings.HasPrefix(rel, "/") || strings.HasSuffix(rel, "/") || strings.Contains(rel, `\`) {
+		return "", errors.New("invalid relative file path")
+	}
+	parts := strings.Split(rel, "/")
+	if len(parts) == 0 || len(parts) > 16 {
+		return "", errors.New("relative path exceeds maximum depth")
+	}
+	cleaned := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if strings.Contains(part, ":") {
+			return "", errors.New("invalid relative path segment")
+		}
+		safe, err := SafeName(part)
+		if err != nil {
+			return "", err
+		}
+		cleaned = append(cleaned, safe)
+	}
+	return strings.Join(cleaned, "/"), nil
 }
 
 func SafeName(name string) (string, error) {

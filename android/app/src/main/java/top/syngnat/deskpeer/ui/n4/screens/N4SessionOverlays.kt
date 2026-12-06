@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Monitor
@@ -195,6 +196,7 @@ fun N4SessionToolRail(
     onShowAllWindows: () -> Unit,
     onShowDesktop: () -> Unit,
     onKeyboard: () -> Unit,
+    onFiles: () -> Unit,
     onMonitor: () -> Unit,
     onQuality: () -> Unit,
     onGestures: () -> Unit,
@@ -228,6 +230,9 @@ fun N4SessionToolRail(
             N4RailButton(stringResource(R.string.session_tool_all_windows), Icons.Outlined.GridView, false, onShowAllWindows)
             N4RailButton(stringResource(R.string.session_tool_show_desktop), Icons.Outlined.DesktopWindows, false, onShowDesktop)
             N4RailButton(stringResource(R.string.session_tool_keyboard), Icons.Outlined.Keyboard, false, onKeyboard)
+        }
+        if (state.permissions.files) {
+            N4RailButton(stringResource(R.string.session_tool_files), Icons.Outlined.FolderCopy, false, onFiles)
         }
         N4RailButton(stringResource(R.string.session_tool_rotate), Icons.Outlined.ScreenRotation, false, onToggleOrientation)
         if (state.monitors.isNotEmpty()) {
@@ -297,16 +302,28 @@ fun N4SessionLifecycleOverlay(
             if (!isTerminal) {
                 CircularProgressIndicator(color = n4.stageAccent, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
                 val title = when (state.phase) {
-                    SessionPhase.WAITING_APPROVAL -> stringResource(R.string.session_waiting_title)
+                    SessionPhase.WAITING_APPROVAL -> stringResource(
+                        when {
+                            state.filesMode -> R.string.files_session_waiting_title
+                            state.shellMode -> R.string.shell_session_waiting_title
+                            else -> R.string.session_waiting_title
+                        },
+                    )
                     SessionPhase.NEGOTIATING -> stringResource(R.string.session_negotiating_title)
                     else -> stringResource(R.string.session_preparing)
                 }
                 Text(title, color = n4.stageText, fontSize = N4TokensGen.TextLg, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                val fallbackBodyRes = when {
+                    state.phase == SessionPhase.WAITING_APPROVAL && state.filesMode -> R.string.files_session_waiting_body
+                    state.phase == SessionPhase.WAITING_APPROVAL && state.shellMode -> R.string.shell_session_waiting_body
+                    state.filesMode -> R.string.files_session_negotiating_body
+                    state.agentMode -> R.string.agent_session_negotiating_body
+                    state.shellMode -> R.string.shell_session_negotiating_body
+                    else -> R.string.session_negotiating_body
+                }
                 Text(
                     text = state.warning?.takeIf { it.isNotBlank() }
-                        ?: state.statusDetail.ifBlank {
-                            stringResource(if (state.agentMode) R.string.agent_session_negotiating_body else R.string.session_negotiating_body)
-                        },
+                        ?: state.statusDetail.ifBlank { stringResource(fallbackBodyRes) },
                     color = if (!state.warning.isNullOrBlank()) n4.warning else n4.stageMuted,
                     fontSize = N4TokensGen.TextSm,
                     textAlign = TextAlign.Center,

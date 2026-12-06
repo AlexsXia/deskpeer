@@ -78,8 +78,9 @@ type app struct {
 	deviceSortByName bool
 	expandedDeviceID   string
 	connectMode             int
-	connectSessionKind      int // 0=desktop, 1=agent (Devices / Workbench)
-	quickConnectSessionKind int // 0=desktop, 1=agent (Remote Code / Guest dial)
+	connectSessionKind      int // 0=desktop, 1=agent, 2=shell, 3=files (Devices / Workbench)
+	quickConnectSessionKind int // 0=desktop, 1=agent, 2=shell, 3=files (Remote Code / Guest dial)
+	pendingShellID          string
 	transportMode           int
 	closeBehavior        int
 	closeToTray          bool
@@ -212,6 +213,8 @@ type app struct {
 	hostShieldExpanded     bool
 	hostPrivacyCurtain     bool
 	hostAutoUnlock         bool
+	hostDefaultShell       string
+	hostShells             []protocol.ShellProfile
 	unlockPassword         string
 	showUnlockPassword     bool
 	unlockCredConfigured   bool

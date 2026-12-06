@@ -65,4 +65,40 @@ public struct SessionBackgroundPolicy: Sendable {
     public static func shouldAutoReconnect(isGuest: Bool, hasPin: Bool) -> Bool {
         !isGuest || hasPin
     }
+
+    /// Evaluates whether the peer transport plus required session DataChannel
+    /// are healthy enough to resume in place after returning from background.
+    public static func isPeerConnectedForForeground(
+        peerConnected: Bool,
+        iceConnected: Bool,
+        agentMode: Bool,
+        agentChannelPresent: Bool,
+        agentChannelOpen: Bool,
+        shellOrHeadlessMode: Bool,
+        terminalChannelPresent: Bool,
+        terminalChannelOpen: Bool,
+        filesMode: Bool = false,
+        fsChannelPresent: Bool = false,
+        fsChannelOpen: Bool = false,
+        filesChannelPresent: Bool = false,
+        filesChannelOpen: Bool = false
+    ) -> Bool {
+        guard peerConnected && iceConnected else { return false }
+        if agentMode && agentChannelPresent && !agentChannelOpen {
+            return false
+        }
+        if !agentMode && filesMode {
+            if fsChannelPresent && !fsChannelOpen {
+                return false
+            }
+            if filesChannelPresent && !filesChannelOpen {
+                return false
+            }
+            return true
+        }
+        if !agentMode && shellOrHeadlessMode && terminalChannelPresent && !terminalChannelOpen {
+            return false
+        }
+        return true
+    }
 }

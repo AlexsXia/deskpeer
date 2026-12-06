@@ -39,7 +39,7 @@ func (a *app) clearGuestState() {
 
 func (a *app) selectNav(nav int) {
 	a.cancelQRPolling()
-	if nav != navQuickConnect {
+	if nav != navQuickConnect && (a.session == nil || !a.session.guestMode) {
 		a.clearGuestState()
 	}
 	a.activeNav = nav
@@ -50,6 +50,8 @@ func (a *app) selectNav(nav int) {
 	}
 	if nav == navSettings {
 		a.refreshAutostartStatusAsync()
+		a.loadAgentCLISettings()
+		a.refreshHostShellOptions()
 		if a.settingsCategory == settingsCatSecurity {
 			a.detectAgentCLIsAsync(false)
 		}

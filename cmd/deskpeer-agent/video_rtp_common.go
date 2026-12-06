@@ -149,7 +149,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 
 		chroma444 := effectiveChroma444WithRelayCap(settings, codec, encoder, relay, relayCapKbps)
 		hideCursor := s.effectiveHideRemoteCursor(settings)
-		encoderSpeed := s.activeEncoderSpeed(encoder, settings, width, height, fps)
+		encoderSpeed := s.activeEncoderSpeedWithChroma(encoder, settings, width, height, fps, chroma444)
 		procCtx, cancel := context.WithCancel(ctx)
 		stderr := &limitedLogBuffer{limit: 16 << 10}
 		allowNative := !s.disableNativeCapture.Load()
@@ -187,6 +187,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 
 		done := make(chan error, 2)
 		rtpSendQueue := make(chan []*rtp.Packet, 4)
+		streamPacer := newRTPStreamPacer(pacingBps, relayCapKbps, fps, relay)
 		pacerDone := make(chan struct{})
 		go func() {
 			defer close(pacerDone)
@@ -194,7 +195,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 				if procCtx.Err() != nil {
 					return
 				}
-				if err := writePacedRTP(procCtx, packets, pacingBps, fps, relay, track.WriteRTP); err != nil {
+				if err := streamPacer.writeFrame(procCtx, packets, track.WriteRTP); err != nil {
 					if procCtx.Err() == nil {
 						done <- err
 					}
@@ -245,7 +246,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			}
 		}()
 
-		monitorThroughput := canAutoStepDownEncoderSpeed(settings.EncoderSpeed, encoder, encoderSpeed)
+		monitorThroughput := canAutoStepDownEncoderSpeedForBackend(settings.EncoderSpeed, encoder, encoderSpeed, captureBackend)
 		throughputTracker := newEncoderThroughputTracker(fps)
 		watchdogDone := make(chan struct{})
 		go func() {
@@ -279,7 +280,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 						if downgrades > maxEncoderSpeedDowngrades {
 							s.encoderSpeedDowngrades.Store(maxEncoderSpeedDowngrades)
 						}
-						nextSpeed := s.activeEncoderSpeed(encoder, settings, width, height, fps)
+						nextSpeed := s.activeEncoderSpeedWithChroma(encoder, settings, width, height, fps, chroma444)
 						if logger := s.agent.loggerOrNil(); logger != nil {
 							logger.Warn("auto encoder speed stepped down due to low throughput", "encoder", encoder, "from", encoderSpeed, "to", nextSpeed, "target_fps", fps)
 						}

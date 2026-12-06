@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/webrtc/v4"
@@ -13,6 +16,7 @@ import (
 	"syngnat.top/deskpeer/internal/agentcli"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/session"
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 const (
@@ -34,6 +38,7 @@ const (
 )
 
 var (
+	agentBackpressureTimeout       = 5 * time.Second
 	errAgentPTYBackpressure        = errors.New("agent PTY input queue is full")
 	errAgentConversationNotAllowed = errors.New("external guests may only resume conversations started in the current session")
 )
@@ -56,32 +61,81 @@ func (a *agent) loadAgentCLIPolicy() (agentcli.Policy, error) {
 	return agentcli.LoadPolicy(a.effectiveAgentPolicyPath())
 }
 
+func appendCapabilityUnique(caps []string, capName string) []string {
+	for _, c := range caps {
+		if c == capName {
+			return caps
+		}
+	}
+	return append(caps, capName)
+}
+
+func hostSupportsRemoteShellFor(goos string, disabled bool) bool {
+	if disabled {
+		return false
+	}
+	switch goos {
+	case "windows", "darwin", "linux":
+		return true
+	default:
+		return false
+	}
+}
+
+func hostSupportsRemoteShell() bool {
+	return hostSupportsRemoteShellFor(runtime.GOOS, envFlag("DESKPEER_DISABLE_TERMINAL"))
+}
+
 func (a *agent) agentHelloCapabilities(base []string) []string {
 	caps := append([]string(nil), base...)
+	caps = appendCapabilityUnique(caps, protocol.CapabilityFiles)
+	if hostSupportsRemoteShell() {
+		caps = appendCapabilityUnique(caps, protocol.CapabilityShell)
+	}
 	policy, err := a.loadAgentCLIPolicy()
 	if err == nil && policy.Enabled {
-		for _, c := range caps {
-			if c == protocol.CapabilityAgentCLI {
-				return caps
-			}
-		}
-		caps = append(caps, protocol.CapabilityAgentCLI)
+		caps = appendCapabilityUnique(caps, protocol.CapabilityAgentCLI)
 	}
 	return caps
 }
 
 func (a *agent) agentHelloCapabilitiesForShare(base []string) []string {
 	caps := append([]string(nil), base...)
+	caps = appendCapabilityUnique(caps, protocol.CapabilityFiles)
+	if hostSupportsRemoteShell() {
+		caps = appendCapabilityUnique(caps, protocol.CapabilityShell)
+	}
 	policy, err := a.loadAgentCLIPolicy()
 	if err == nil && policy.Enabled && policy.AllowExternalGuest {
-		for _, c := range caps {
-			if c == protocol.CapabilityAgentCLI {
-				return caps
-			}
-		}
-		caps = append(caps, protocol.CapabilityAgentCLI)
+		caps = appendCapabilityUnique(caps, protocol.CapabilityAgentCLI)
 	}
 	return caps
+}
+
+func (a *agent) validateShellSessionRequest(env protocol.Envelope, req protocol.SessionRequestPayload) error {
+	if protocol.NormalizeSessionKind(req.SessionKind) != protocol.SessionKindShell {
+		return nil
+	}
+	if envFlag("DESKPEER_DISABLE_TERMINAL") {
+		a.sendReject(env, "Remote shell terminal is disabled on this device.")
+		return errors.New("remote shell terminal is disabled")
+	}
+	if !hostSupportsRemoteShell() {
+		a.sendReject(env, "Remote shell terminal is not supported on this operating system.")
+		return errors.New("remote shell terminal is unsupported")
+	}
+	return nil
+}
+
+func (a *agent) validateSessionKindRequest(env protocol.Envelope, req protocol.SessionRequestPayload) error {
+	switch protocol.NormalizeSessionKind(req.SessionKind) {
+	case protocol.SessionKindAgent:
+		return a.validateAgentSessionRequest(env, req)
+	case protocol.SessionKindShell:
+		return a.validateShellSessionRequest(env, req)
+	default:
+		return nil
+	}
 }
 
 // validateAgentSessionRequest enforces host policy before accepting or
@@ -279,126 +333,6 @@ func (s *liveSession) sendAgentError(reqID, runID, agentID, code, errText string
 	})
 }
 
-func (s *liveSession) waitAgentChannelBackpressure(dc *webrtc.DataChannel) bool {
-	if dc == nil || dc.ReadyState() != webrtc.DataChannelStateOpen {
-		return false
-	}
-	if dc.BufferedAmount() <= agentMaxBufferedBytes {
-		return true
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for dc.BufferedAmount() > agentMaxBufferedBytes {
-		if dc.ReadyState() != webrtc.DataChannelStateOpen || time.Now().After(deadline) {
-			return dc.ReadyState() == webrtc.DataChannelStateOpen
-		}
-		timer := time.NewTimer(10 * time.Millisecond)
-		select {
-		case <-s.done:
-			timer.Stop()
-			return false
-		case <-s.sessionContext().Done():
-			timer.Stop()
-			return false
-		case <-timer.C:
-		}
-	}
-	return dc.ReadyState() == webrtc.DataChannelStateOpen
-}
-
-func (s *liveSession) sendAgentMsg(msg protocol.AgentMessage) {
-	dc := s.agentChannel()
-	if dc == nil || dc.ReadyState() != webrtc.DataChannelStateOpen {
-		return
-	}
-	frames := splitAgentMessageToFit(msg, agentSafeFrameBytes)
-	s.agentSendMu.Lock()
-	defer s.agentSendMu.Unlock()
-	for _, wire := range frames {
-		if !s.waitAgentChannelBackpressure(dc) {
-			return
-		}
-		_ = dc.SendText(string(wire))
-	}
-}
-
-func splitAgentMessageToFit(msg protocol.AgentMessage, maxBytes int) [][]byte {
-	if wire, err := protocol.MarshalAgentMessage(msg); err == nil && len(wire) <= maxBytes {
-		return [][]byte{wire}
-	}
-	switch msg.Type {
-	case protocol.AgentMsgEvent:
-		if msg.Event != nil {
-			chunkCap := maxBytes / 2
-			for chunkCap >= 512 {
-				parts := agentcli.SplitStreamEvent(*msg.Event, chunkCap)
-				frames := make([][]byte, 0, len(parts))
-				allFit := true
-				for i := range parts {
-					sub := msg
-					evCopy := parts[i]
-					sub.Event = &evCopy
-					wire, err := protocol.MarshalAgentMessage(sub)
-					if err != nil || len(wire) > maxBytes {
-						allFit = false
-						break
-					}
-					frames = append(frames, wire)
-				}
-				if allFit {
-					return frames
-				}
-				chunkCap /= 2
-			}
-		}
-	case protocol.AgentMsgDirs:
-		trimmed := msg
-		for len(trimmed.Dirs) > 0 {
-			trimmed.Dirs = trimmed.Dirs[:len(trimmed.Dirs)/2]
-			if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
-				return [][]byte{wire}
-			}
-		}
-	case protocol.AgentMsgHistory:
-		trimmed := msg
-		for len(trimmed.Sessions) > 0 {
-			trimmed.Sessions = trimmed.Sessions[:len(trimmed.Sessions)/2]
-			if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
-				return [][]byte{wire}
-			}
-		}
-	case protocol.AgentMsgCatalog:
-		if msg.Catalog != nil {
-			catCopy := *msg.Catalog
-			trimmed := msg
-			trimmed.Catalog = &catCopy
-			for len(catCopy.RecentSessions) > 0 {
-				catCopy.RecentSessions = catCopy.RecentSessions[:len(catCopy.RecentSessions)/2]
-				if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
-					return [][]byte{wire}
-				}
-			}
-			for len(catCopy.DiscoveredWorkspaces) > 0 {
-				catCopy.DiscoveredWorkspaces = catCopy.DiscoveredWorkspaces[:len(catCopy.DiscoveredWorkspaces)/2]
-				if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
-					return [][]byte{wire}
-				}
-			}
-		}
-	}
-	fallback, err := protocol.MarshalAgentMessage(protocol.AgentMessage{
-		Type:      protocol.AgentMsgError,
-		RequestID: msg.RequestID,
-		RunID:     msg.RunID,
-		AgentID:   msg.AgentID,
-		ErrorCode: "frame_too_large",
-		Error:     "agent response exceeded frame size limit",
-	})
-	if err != nil {
-		return nil
-	}
-	return [][]byte{fallback}
-}
-
 func (s *liveSession) handleAgentMessage(raw []byte) {
 	if !s.agentOnly || !s.currentPermissions().AgentCLI || s.isAgentClosed() {
 		return
@@ -451,8 +385,17 @@ func (s *liveSession) handleAgentMessage(raw []byte) {
 			runID = protocol.NewID()
 		}
 		msg.RunID = runID
+		if !s.agentRunInFlight.CompareAndSwap(false, true) {
+			s.sendAgentError(msg.RequestID, runID, msg.AgentID, "run_already_active", agentcli.ErrRunAlreadyActive.Error())
+			return
+		}
 		runGen := s.captureAgentRunGen()
-		go s.handleAgentRun(msg, runGen)
+		go func() {
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { s.agentRunInFlight.Store(false) }) }
+			defer release()
+			s.handleAgentRun(msg, runGen, release)
+		}()
 	case protocol.AgentMsgCancel:
 		s.recordAgentCancelSync(msg.RunID)
 	case protocol.AgentMsgPtyOpen:
@@ -498,11 +441,12 @@ func (s *liveSession) sendAgentCatalog(requestID string, forceRefresh bool) {
 	detected := s.agent.detectAgentCLIs(ctx, policy, forceRefresh)
 	cancel()
 	var history []protocol.AgentHistoryItem
+	var discovered []protocol.AgentDiscoveredWorkspace
 	if !s.isExternalGuest() {
 		history = s.agent.agentHistoryStore().ListWithNative(policy, "", agentcli.MaxHistoryItems)
+		discovered = s.agent.discoverNativeWorkspaces(policy)
 	}
 	canManage := s.canManageAgentRoots()
-	discovered := s.agent.discoverNativeWorkspaces(policy)
 	catalog := agentcli.BuildCatalogWithWorkspaces(policy, detected, history, discovered, canManage, canManage)
 	s.sendAgentMsg(protocol.AgentMessage{
 		Type:      protocol.AgentMsgCatalog,
@@ -616,7 +560,7 @@ var (
 	errAgentCLIGuestDisabled = errors.New("External guest access to Agent CLI is disabled on this device.")
 )
 
-func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64) {
+func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, releaseInFlight func()) {
 	runner := s.ensureAgentRunner()
 	if runner == nil {
 		return
@@ -626,6 +570,9 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64) {
 		runID = protocol.NewID()
 	}
 	if s.isAgentRunCancelled(runID, runGen) {
+		if releaseInFlight != nil {
+			releaseInFlight()
+		}
 		if !s.isAgentClosed() {
 			s.sendAgentCancelledTurnDone(runID, msg.AgentID, msg.ConversationID)
 		}
@@ -642,26 +589,15 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64) {
 	}
 	runCtx, cleanupRun, ok := s.beginAgentPendingRun(runID, runGen)
 	if !ok {
+		if releaseInFlight != nil {
+			releaseInFlight()
+		}
 		if !s.isAgentClosed() {
 			s.sendAgentCancelledTurnDone(runID, resolvedAgent.ID, msg.ConversationID)
 		}
 		return
 	}
 	defer cleanupRun()
-
-	// Closing any active PTY happens inside runner.RunStream; clear the PTY
-	// writer reference early so concurrent pty_input does not race.
-	s.agentMu.Lock()
-	oldWriter := s.agentPtyWriter
-	s.agentPtyWriter = nil
-	s.agentPtyActiveEpoch = 0
-	s.agentPtyReqID = ""
-	s.agentPtyAgentID = ""
-	s.agentPtyCwd = ""
-	s.agentMu.Unlock()
-	if oldWriter != nil {
-		oldWriter.close()
-	}
 
 	s.addHostAudit("agent", fmt.Sprintf("正在远程使用 Agent CLI（%s）", resolvedAgent.ID))
 	s.publishHostPresence()
@@ -687,6 +623,36 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64) {
 		})
 	}
 
+	var runRevoked atomic.Bool
+	var turnDoneMu sync.Mutex
+	var pendingTurnDone *protocol.AgentStreamEvent
+
+	stopPolicyWatch := make(chan struct{})
+	policyWatchDone := make(chan struct{})
+	go func() {
+		defer close(policyWatchDone)
+		interval := agentPolicyWatchInterval
+		if interval <= 0 {
+			interval = 2 * time.Second
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopPolicyWatch:
+				return
+			case <-runCtx.Done():
+				return
+			case <-s.done:
+				return
+			case <-ticker.C:
+				if !s.checkAgentRunPolicy(msg.RequestID, runID, resolvedAgent.ID, realCwd, &runRevoked, false) {
+					return
+				}
+			}
+		}
+	}()
+
 	res, err := runner.RunStream(runCtx, agentcli.StreamRunRequest{
 		RunID:          runID,
 		Agent:          resolvedAgent,
@@ -696,15 +662,41 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64) {
 		ConversationID: msg.ConversationID,
 		Mode:           msg.Mode,
 		Model:          msg.Model,
+		OnPTYClosed: func() {
+			s.agentMu.Lock()
+			s.agentPtySeq++
+			s.agentPtyCutoffEpoch = s.agentPtySeq
+			s.agentPtyOps = nil
+			oldWriter := s.agentPtyWriter
+			s.agentPtyWriter = nil
+			s.agentPtyActiveEpoch = 0
+			s.agentPtyReqID = ""
+			s.agentPtyAgentID = ""
+			s.agentPtyCwd = ""
+			s.agentMu.Unlock()
+			if oldWriter != nil {
+				oldWriter.close()
+			}
+		},
 		OnEvent: func(ev protocol.AgentStreamEvent) {
-			if !s.checkAgentPolicyStillAllowedThrottled(msg.RequestID, resolvedAgent.ID, realCwd) {
+			if ev.Kind == protocol.AgentEventTurnDone {
+				evCopy := ev
+				turnDoneMu.Lock()
+				pendingTurnDone = &evCopy
+				turnDoneMu.Unlock()
 				return
 			}
-			if ev.ConversationID != "" {
-				recordConv(ev.ConversationID)
+			if runRevoked.Load() {
+				return
+			}
+			if !s.checkAgentRunPolicy(msg.RequestID, runID, resolvedAgent.ID, realCwd, &runRevoked, true) {
+				return
+			}
+			if s.isExternalGuest() && ev.Kind == protocol.AgentEventSessionInit && ev.ConversationID != "" {
+				s.recordGuestConvID(ev.ConversationID)
 			}
 			evCopy := ev
-			s.sendAgentMsg(protocol.AgentMessage{
+			s.sendAgentMsgCtx(runCtx, protocol.AgentMessage{
 				Type:    protocol.AgentMsgEvent,
 				RunID:   runID,
 				AgentID: resolvedAgent.ID,
@@ -712,16 +704,50 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64) {
 			})
 		},
 	})
+	close(stopPolicyWatch)
+	<-policyWatchDone
+
 	if err != nil {
+		if releaseInFlight != nil {
+			releaseInFlight()
+		}
+		if runRevoked.Load() {
+			if !s.isAgentClosed() {
+				s.sendAgentCancelledTurnDone(runID, resolvedAgent.ID, "")
+			}
+			return
+		}
 		if errors.Is(err, context.Canceled) && s.isAgentRunCancelled(runID, runGen) && !s.isAgentClosed() {
-			s.sendAgentCancelledTurnDone(runID, resolvedAgent.ID, msg.ConversationID)
+			s.sendAgentCancelledTurnDone(runID, resolvedAgent.ID, "")
 			return
 		}
 		s.sendAgentError(msg.RequestID, runID, resolvedAgent.ID, agentCLIErrorCode(err), err.Error())
 		return
 	}
-	if res.ConversationID != "" {
+
+	if res.ConversationID != "" && (res.ConfirmedConversationID || (!res.Cancelled && res.ExitCode == 0)) {
 		recordConv(res.ConversationID)
+	}
+
+	turnDoneMu.Lock()
+	finalTurnDone := pendingTurnDone
+	turnDoneMu.Unlock()
+
+	if releaseInFlight != nil {
+		releaseInFlight()
+	}
+	if finalTurnDone != nil && !s.isAgentClosed() {
+		if runRevoked.Load() && finalTurnDone.Status == "" {
+			finalTurnDone.Status = "cancelled"
+		}
+		s.sendAgentMsg(protocol.AgentMessage{
+			Type:    protocol.AgentMsgEvent,
+			RunID:   runID,
+			AgentID: resolvedAgent.ID,
+			Event:   finalTurnDone,
+		})
+	} else if runRevoked.Load() && !s.isAgentClosed() {
+		s.sendAgentCancelledTurnDone(runID, resolvedAgent.ID, res.ConversationID)
 	}
 }
 
@@ -754,8 +780,10 @@ func agentCLIErrorCode(err error) string {
 		return "run_already_active"
 	case errors.Is(err, agentcli.ErrPTYNotActive):
 		return "pty_not_active"
-	case errors.Is(err, agentcli.ErrNoActiveConsoleUser):
+	case errors.Is(err, agentcli.ErrNoActiveConsoleUser), errors.Is(err, winlock.ErrConsoleUserMismatch):
 		return "no_active_console_user"
+	case errors.Is(err, winlock.ErrReparsePointPath):
+		return "policy_error"
 	default:
 		return string(protocol.ErrorCodeAgentCLI)
 	}

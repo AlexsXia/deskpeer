@@ -161,3 +161,106 @@ func TestWritePacedRTPStopsOnCancel(t *testing.T) {
 		t.Fatalf("writePacedRTP kept writing after cancel: %d", written)
 	}
 }
+
+// coturnTokenBucket models coturn's max-bps policer (400000 B/s = 3.2 Mbps
+// with a tight 20 KB burst allowance, matching 43.139.148.5 production logs).
+type coturnTokenBucket struct {
+	rateBps    float64
+	burstBytes float64
+	tokens     float64
+	last       time.Time
+	sent, lost int
+}
+
+func (b *coturnTokenBucket) offer(at time.Time, wireBytes int) {
+	if !b.last.IsZero() && at.After(b.last) {
+		b.tokens += at.Sub(b.last).Seconds() * b.rateBps / 8
+		if b.tokens > b.burstBytes {
+			b.tokens = b.burstBytes
+		}
+	}
+	if b.last.IsZero() || at.After(b.last) {
+		b.last = at
+	}
+	b.sent++
+	if b.tokens < float64(wireBytes) {
+		b.lost++
+		return
+	}
+	b.tokens -= float64(wireBytes)
+}
+
+func TestRTPStreamPacerPreventsCoturnPolicerDrops(t *testing.T) {
+	const (
+		relayNodeMaxKbps = 3200
+		targetBps        = 2_400_000
+		fps              = 30
+		mtu              = 1200
+	)
+	pacer := newRTPStreamPacer(targetBps, relayNodeMaxKbps, fps, true)
+	if pacer.rateBps >= 3_200_000 {
+		t.Fatalf("tight-relay pacer rate = %d bps, want < 3200000", pacer.rateBps)
+	}
+	// If the user explicitly sets targetBps equal to relayCapBps, pacing must
+	// still drain at least the encoder's sustained wire rate (~1.08x) so it
+	// never backpressures FFmpeg stdout.
+	if got := rtpStreamPacingRateBps(3_200_000, 3200, true); got < 3_200_000*108/100 {
+		t.Fatalf("explicit-cap pacer rate = %d bps, want >= %d", got, 3_200_000*108/100)
+	}
+	bucket := &coturnTokenBucket{
+		rateBps:    3_200_000,
+		burstBytes: 20_000,
+		tokens:     20_000,
+	}
+
+	// Simulate 3 seconds of 30fps stream with 120 KB keyframes and 11 KB P-frames
+	// (including wire framing overhead) over a strict 3.2 Mbps / 20 KB coturn policer.
+	t0 := time.Unix(1_700_000_000, 0)
+	frameInterval := time.Second / time.Duration(fps)
+	var cursor time.Time
+	for frame := 0; frame < fps*3; frame++ {
+		frameBytes := 11_000
+		if frame%(fps*2) == 0 {
+			frameBytes = 120_000
+		}
+		arrival := t0.Add(time.Duration(frame) * frameInterval)
+		if arrival.After(cursor) {
+			cursor = arrival
+		}
+		for _, payloadBytes := range packetSizesForFrame(frameBytes, mtu) {
+			wireBytes := payloadBytes + 12 + rtpWireOverheadBytes
+			sendAt := pacer.schedulePacket(cursor, wireBytes)
+			if sendAt.After(cursor) {
+				cursor = sendAt
+			}
+			bucket.offer(cursor, wireBytes)
+		}
+	}
+	if bucket.lost != 0 {
+		t.Fatalf("coturn 3.2 Mbps policer dropped %d/%d packets (%.2f%%)",
+			bucket.lost, bucket.sent, 100*float64(bucket.lost)/float64(bucket.sent))
+	}
+}
+
+func TestRTPStreamPacerWriteFrameStopsOnCancel(t *testing.T) {
+	packets := make([]*rtp.Packet, 200)
+	for i := range packets {
+		packets[i] = &rtp.Packet{Payload: make([]byte, 1100)}
+	}
+	pacer := newRTPStreamPacer(1_800_000, 3200, 30, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	written := 0
+	err := pacer.writeFrame(ctx, packets, func(*rtp.Packet) error {
+		written++
+		if written == 5 {
+			cancel()
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("writeFrame err = %v, want context.Canceled", err)
+	}
+	if written >= len(packets) {
+		t.Fatalf("writeFrame kept writing after cancel: %d", written)
+	}
+}

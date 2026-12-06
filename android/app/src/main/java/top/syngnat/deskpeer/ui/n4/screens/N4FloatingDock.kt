@@ -1,5 +1,9 @@
 package top.syngnat.deskpeer.ui.n4.screens
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.view.WindowManager
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,11 +61,15 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import org.webrtc.RendererCommon
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.DockAnchor
 import top.syngnat.deskpeer.core.session.FloatingDockMath
 import top.syngnat.deskpeer.core.session.SessionEngine
+import top.syngnat.deskpeer.core.session.SessionOrientation
 import top.syngnat.deskpeer.ui.components.TextureViewRenderer
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
@@ -286,5 +295,35 @@ fun N4ZoomPill(
         ) {
             Icon(Icons.Outlined.Add, contentDescription = stringResource(R.string.accessibility_zoom_in), tint = n4.stageText, modifier = Modifier.size(16.dp))
         }
+    }
+}
+
+internal tailrec fun Context.findN4Activity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findN4Activity()
+    else -> null
+}
+
+@Composable
+internal fun N4SessionSystemChromeEffect(
+    activity: Activity?,
+    orientation: SessionOrientation,
+    nonVideoMode: Boolean,
+) {
+    DisposableEffect(activity, nonVideoMode) {
+        if (activity == null) return@DisposableEffect onDispose { }
+        val orig = activity.requestedOrientation
+        activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val ctrl = if (nonVideoMode) null else WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        ctrl?.hide(WindowInsetsCompat.Type.systemBars())
+        ctrl?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        onDispose {
+            activity.requestedOrientation = orig
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            ctrl?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+    LaunchedEffect(activity, orientation, nonVideoMode) {
+        if (!nonVideoMode) activity?.requestedOrientation = orientation.toAndroidRequestedOrientation()
     }
 }

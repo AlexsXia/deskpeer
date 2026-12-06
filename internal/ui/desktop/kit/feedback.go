@@ -108,7 +108,11 @@ func ModalOverlay(c *ui.Context, tok styles.Tokens, label string, dismissOnBackd
 		ZIndex(11).
 		PassThrough()
 	motion.ApplyModalTransition(dlgWrap, "modal-dlg:"+label, reduceMotion).Children(func() {
-		ui.Box(c).Role(ui.RoleDialog).Label(label).Children(body)
+		dlg := ui.Box(c).Role(ui.RoleDialog).Label(label)
+		if dismissOnBackdrop && onDismiss != nil && dlg.OverlayShortcut(0, ui.KeyEscape) {
+			onDismiss()
+		}
+		dlg.Children(body)
 	})
 }
 
@@ -139,6 +143,9 @@ func SideDrawerOverlay(c *ui.Context, tok styles.Tokens, label string, width flo
 		Padding(20).
 		Gap(14)
 	styles.ApplySurface(drawer, tok, styles.SurfaceModal, false, false)
+	if onClose != nil && drawer.OverlayShortcut(0, ui.KeyEscape) {
+		onClose()
+	}
 	motion.ApplyDrawerTransition(drawer, "drawer:"+label, reduceMotion).Children(body)
 }
 

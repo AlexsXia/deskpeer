@@ -81,7 +81,12 @@ func (cs *controllerSession) handleAgentStreamEvent(runID string, ev *protocol.A
 		as.statusBanner = txt
 	case protocol.AgentEventTurnDone:
 		msg.streaming = false
-		msg.statusText = ""
+		cancelled := strings.EqualFold(strings.TrimSpace(ev.Status), "cancelled")
+		if cancelled {
+			msg.statusText = tr("Cancelled")
+		} else {
+			msg.statusText = ""
+		}
 		if strings.TrimSpace(ev.ConversationID) != "" {
 			as.conversationID = strings.TrimSpace(ev.ConversationID)
 			requestHistory = true
@@ -102,7 +107,7 @@ func (cs *controllerSession) handleAgentStreamEvent(runID string, ev *protocol.A
 			msg.errorText = strings.TrimSpace(ev.Error)
 		}
 		finalStatus := "success"
-		if ev.ExitCode != 0 || msg.errorText != "" {
+		if cancelled || ev.ExitCode != 0 || msg.errorText != "" {
 			finalStatus = "error"
 		}
 		settleRunningToolsLocked(msg, finalStatus)
@@ -110,6 +115,7 @@ func (cs *controllerSession) handleAgentStreamEvent(runID string, ev *protocol.A
 			as.activeRunID = ""
 		}
 		as.statusBanner = ""
+		as.chatScrollSeq++
 	case protocol.AgentEventError:
 		errText := strings.TrimSpace(ev.Error)
 		if errText == "" {

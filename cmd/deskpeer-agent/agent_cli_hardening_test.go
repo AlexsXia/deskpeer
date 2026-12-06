@@ -632,31 +632,33 @@ done
 }
 
 func TestAgentDetectSingleflightCoalescesConcurrentConnectScans(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("Unix mock binary script runs on linux and darwin")
+	}
 	dir := t.TempDir()
+	counterFile := filepath.Join(dir, "probe.count")
+	mockBin := filepath.Join(dir, "mock-claude")
+	script := "#!/bin/sh\nsleep 0.15\necho 1 >> " + counterFile + "\necho 1.2.3\n"
+	if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	policyPath := filepath.Join(dir, "agent-cli-policy.json")
 	pol := agentcli.DefaultPolicy()
 	pol.Enabled = true
+	if err := pol.UpsertAgentOverride(agentcli.AgentConfig{
+		ID: agentcli.KindClaude, Kind: agentcli.KindClaude, Enabled: true, BinaryPath: mockBin,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := agentcli.SavePolicy(policyPath, pol); err != nil {
 		t.Fatal(err)
 	}
-	var calls atomic.Int32
-	started := make(chan struct{}, 2)
-	release := make(chan struct{})
+	agentcli.InvalidateDetectCache()
+	defer agentcli.InvalidateDetectCache()
+
 	ag := &agent{
 		agentPolicyPath: policyPath,
-		agentDetectFn: func(_ context.Context, _ agentcli.Policy) []agentcli.DetectedAgent {
-			calls.Add(1)
-			select {
-			case started <- struct{}{}:
-			default:
-			}
-			<-release
-			return []agentcli.DetectedAgent{{
-				ID: agentcli.KindAgy, Name: "Mock Agy", Kind: agentcli.KindAgy,
-				BinaryPath: "/bin/mock-agy", Available: true, Enabled: true,
-			}}
-		},
-		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		log:             slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
 	var wg sync.WaitGroup
@@ -665,18 +667,26 @@ func TestAgentDetectSingleflightCoalescesConcurrentConnectScans(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			res := ag.detectAgentCLIs(context.Background(), pol, false)
-			if len(res) != 1 || res[0].ID != agentcli.KindAgy {
+			var found bool
+			for _, item := range res {
+				if item.ID == agentcli.KindClaude && item.Available && item.Version == "1.2.3" {
+					found = true
+				}
+			}
+			if !found {
 				t.Errorf("unexpected coalesced result: %+v", res)
 			}
 		}()
 	}
-	<-started
-	time.Sleep(40 * time.Millisecond)
-	close(release)
 	wg.Wait()
 
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("concurrent detectAgentCLIs invoked detect %d times, want 1", got)
+	raw, err := os.ReadFile(counterFile)
+	if err != nil {
+		t.Fatalf("read counter file: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("concurrent detectAgentCLIs executed version probe %d times, want 1 via agentcli.DetectCached singleflight", len(lines))
 	}
 }
 
@@ -772,13 +782,8 @@ func TestAgentCatalogDiscoveredWorkspacesSecurityAddRootAndNativeHistory(t *test
 		if len(catMsg.Catalog.RecentSessions) != 0 {
 			t.Fatalf("guest must NEVER receive recent_sessions, got %+v", catMsg.Catalog.RecentSessions)
 		}
-		for _, ws := range catMsg.Catalog.DiscoveredWorkspaces {
-			if !ws.Allowed || ws.Path == realSecret {
-				t.Fatalf("SECURITY LEAK: guest received unallowed discovered workspace: %+v", ws)
-			}
-		}
-		if len(catMsg.Catalog.DiscoveredWorkspaces) != 1 || catMsg.Catalog.DiscoveredWorkspaces[0].Path != realAllowed {
-			t.Fatalf("guest discovered workspaces = %+v, want only [%s]", catMsg.Catalog.DiscoveredWorkspaces, realAllowed)
+		if len(catMsg.Catalog.DiscoveredWorkspaces) != 0 {
+			t.Fatalf("SECURITY LEAK: guest must NEVER receive host discovered_workspaces metadata, got %+v", catMsg.Catalog.DiscoveredWorkspaces)
 		}
 
 		sendAgentWire(t, dc, protocol.AgentMessage{

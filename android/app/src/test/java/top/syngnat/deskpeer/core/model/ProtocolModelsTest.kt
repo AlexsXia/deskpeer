@@ -372,4 +372,162 @@ class ProtocolModelsTest {
         assertTrue(addRootReq.contains("\"type\":\"add_root\""))
         assertTrue(addRootReq.contains("\"cwd\":\"/other/repo\""))
     }
+
+    @Test fun remoteShellModelsAndTerminalMessageExtensionsRoundTrip() {
+        assertEquals("shell", SessionKind.SHELL)
+        assertEquals(SessionKind.SHELL, SessionKind.normalize("shell"))
+        assertEquals(SessionKind.SHELL, SessionKind.normalize(" SHELL "))
+        assertEquals(SessionKind.AGENT, SessionKind.normalize("agent"))
+        assertEquals(SessionKind.DESKTOP, SessionKind.normalize("unknown"))
+        assertEquals(SessionKind.DESKTOP, SessionKind.normalize(null))
+
+        val shellPerms = Permissions.shellOnly()
+        assertFalse(shellPerms.screen)
+        assertFalse(shellPerms.mouse)
+        assertFalse(shellPerms.keyboard)
+        assertTrue(shellPerms.clipboard)
+        assertFalse(shellPerms.clipboardFiles)
+        assertFalse(shellPerms.files)
+        assertFalse(shellPerms.audioSystem)
+        assertFalse(shellPerms.audioMic)
+        assertTrue(shellPerms.terminal)
+        assertFalse(shellPerms.agentCli)
+
+        val shellAccept = Wire.json.decodeFromString<SessionAcceptPayload>(
+            """{"accepted":true,"headless":true,"session_kind":"shell"}""",
+        )
+        assertTrue(shellAccept.isShellSession)
+        val desktopAccept = Wire.json.decodeFromString<SessionAcceptPayload>(
+            """{"accepted":true,"session_kind":"desktop"}""",
+        )
+        assertFalse(desktopAccept.isShellSession)
+
+        // Extended TerminalMessage with shells, default_shell, can_manage_shells, request_id, shell_id, error_code
+        val shellsWire = """{"type":"shells","request_id":"req-1","default_shell":"pwsh","can_manage_shells":true,"shells":[{"id":"pwsh","name":"PowerShell 7","path":"C:\\Program Files\\PowerShell\\7\\pwsh.exe","is_default":true},{"id":"cmd","name":"Command Prompt","path":"C:\\Windows\\System32\\cmd.exe"}]}"""
+        val decodedShells = Wire.json.decodeFromString<TerminalMessage>(shellsWire)
+        assertEquals(Wire.TERMINAL_MSG_SHELLS, decodedShells.type)
+        assertEquals("req-1", decodedShells.requestId)
+        assertEquals("pwsh", decodedShells.defaultShell)
+        assertEquals(true, decodedShells.canManageShells)
+        assertEquals(2, decodedShells.shells?.size)
+        assertTrue(decodedShells.shells!![0].isDefault)
+        assertFalse(decodedShells.shells!![1].isDefault)
+        assertEquals("PowerShell 7", decodedShells.shells!![0].name)
+
+        // Omitted optional fields stay null / default safely
+        val legacyReady = Wire.json.decodeFromString<TerminalMessage>("""{"type":"ready","shell":"/bin/zsh","cols":80,"rows":24}""")
+        assertEquals(null, legacyReady.requestId)
+        assertEquals(null, legacyReady.shellId)
+        assertEquals(null, legacyReady.shells)
+        assertEquals(null, legacyReady.canManageShells)
+        assertEquals(null, legacyReady.errorCode)
+
+        val setDefaultJson = Wire.json.encodeToString(
+            TerminalMessage.serializer(),
+            TerminalMessage(type = Wire.TERMINAL_MSG_SET_DEFAULT, requestId = "req-2", shellId = "cmd"),
+        )
+        assertTrue(setDefaultJson.contains("\"type\":\"set_default\""))
+        assertTrue(setDefaultJson.contains("\"request_id\":\"req-2\""))
+        assertTrue(setDefaultJson.contains("\"shell_id\":\"cmd\""))
+        assertFalse(setDefaultJson.contains("null"))
+
+        val errDecoded = Wire.json.decodeFromString<TerminalMessage>(
+            """{"type":"error","request_id":"req-2","error_code":"forbidden","error":"Only owner can set default shell"}""",
+        )
+        assertEquals("forbidden", errDecoded.errorCode)
+        assertEquals("req-2", errDecoded.requestId)
+    }
+
+    @Test fun fileTransferSessionKindFsMessagesAndBinaryFramingRoundTrip() {
+        assertEquals("files", SessionKind.FILES)
+        assertEquals(SessionKind.FILES, SessionKind.normalize("files"))
+        assertEquals(SessionKind.FILES, SessionKind.normalize(" FILES "))
+        assertEquals("fs", Wire.CHANNEL_FS)
+        assertEquals("files.mode", Wire.CONTROL_FILES_MODE)
+        assertEquals("files", Wire.CAPABILITY_FILES)
+
+        val filesPerms = Permissions.filesOnly()
+        assertFalse(filesPerms.screen)
+        assertFalse(filesPerms.mouse)
+        assertFalse(filesPerms.keyboard)
+        assertFalse(filesPerms.clipboard)
+        assertFalse(filesPerms.clipboardFiles)
+        assertTrue(filesPerms.files)
+        assertFalse(filesPerms.audioSystem)
+        assertFalse(filesPerms.audioMic)
+        assertFalse(filesPerms.terminal)
+        assertFalse(filesPerms.agentCli)
+
+        val filesAccept = Wire.json.decodeFromString<SessionAcceptPayload>(
+            """{"accepted":true,"headless":true,"session_kind":"files"}""",
+        )
+        assertTrue(filesAccept.isFilesSession)
+        assertFalse(filesAccept.isShellSession)
+
+        val desktopAccept = Wire.json.decodeFromString<SessionAcceptPayload>(
+            """{"accepted":true,"session_kind":"desktop"}""",
+        )
+        assertFalse(desktopAccept.isFilesSession)
+
+        val progressCtrl = Wire.json.decodeFromString<ControlMessage>(
+            """{"type":"file.progress","file_id":"0123456789abcdef0123456789abcdef","file_name":"demo.txt","file_path":"/tmp/demo.txt","file_done":true,"sent":12,"total":12}""",
+        )
+        assertEquals(Wire.CONTROL_FILE_PROGRESS, progressCtrl.type)
+        assertEquals(true, progressCtrl.fileDone)
+        assertEquals("/tmp/demo.txt", progressCtrl.filePath)
+        assertEquals(12L, progressCtrl.sent)
+
+        // Go omitempty hello payload decoding
+        val helloWire = """{"type":"hello","ok":true,"platform":"windows","device_name":"OfficePC","separator":"\\","home_dir":"C:\\Users\\Alice","download_dir":"C:\\Users\\Alice\\Downloads\\DeskPeer","roots":[{"id":"all_disks","label":"All Disks","path":"","kind":"all"},{"id":"drive:C:","label":"C:","path":"C:\\","kind":"drive","total_bytes":500000000000,"free_bytes":120000000000}]}"""
+        val hello = FsMessage.decode(helloWire.toByteArray(Charsets.UTF_8))
+        assertTrue(hello.isOk)
+        assertEquals("windows", hello.platform)
+        assertEquals("OfficePC", hello.deviceName)
+        assertEquals("\\", hello.separator)
+        assertEquals(2, hello.roots?.size)
+        assertEquals(500000000000L, hello.roots!![1].totalBytes)
+
+        // Outgoing request omits unset null fields
+        val listReq = String(FsMessage(type = FileTransferWire.FS_MSG_LIST, requestId = "r1", path = "C:\\Users").encode(), Charsets.UTF_8)
+        assertTrue(listReq.contains("\"type\":\"list\""))
+        assertTrue(listReq.contains("\"request_id\":\"r1\""))
+        assertFalse(listReq.contains("\"ok\""))
+        assertFalse(listReq.contains("null"))
+
+        // Binary framing round-trip (manifest, chunk, complete, cancel)
+        val fid = "0123456789abcdef0123456789abcdef"
+        val sha = "a".repeat(64)
+        val manifest = FileManifest(
+            id = fid,
+            name = "report.pdf",
+            size = 5L,
+            sha256 = sha,
+            destDir = "/remote/inbox",
+            relPath = "sub/report.pdf",
+            transferId = "tr-1",
+        )
+        val manifestFrame = FileTransferCodec.encodeManifest(manifest)
+        assertEquals(FileTransferWire.FRAME_MANIFEST, manifestFrame[0])
+        val decManifest = FileTransferCodec.decode(manifestFrame) as DecodedFileFrame.Manifest
+        assertEquals(manifest, decManifest.manifest)
+
+        val payload = byteArrayOf(1, 2, 3, 4, 5)
+        val chunkFrame = FileTransferCodec.encodeChunk(fid, 1024L, payload)
+        assertEquals(FileTransferWire.FRAME_CHUNK, chunkFrame[0])
+        assertEquals(FileTransferWire.CHUNK_HEADER_SIZE + 5, chunkFrame.size)
+        val decChunk = FileTransferCodec.decode(chunkFrame) as DecodedFileFrame.Chunk
+        assertEquals(fid, decChunk.id)
+        assertEquals(1024L, decChunk.offset)
+        assertEquals(payload.toList(), decChunk.payload.toList())
+
+        val completeFrame = FileTransferCodec.encodeComplete(FileComplete(fid))
+        assertEquals(FileTransferWire.FRAME_COMPLETE, completeFrame[0])
+        assertEquals(fid, (FileTransferCodec.decode(completeFrame) as DecodedFileFrame.Complete).complete.id)
+
+        val cancelFrame = FileTransferCodec.encodeCancel(FileCancel(fid, "user canceled"))
+        assertEquals(FileTransferWire.FRAME_CANCEL, cancelFrame[0])
+        val decCancel = FileTransferCodec.decode(cancelFrame) as DecodedFileFrame.Cancel
+        assertEquals(fid, decCancel.cancel.id)
+        assertEquals("user canceled", decCancel.cancel.reason)
+    }
 }

@@ -83,11 +83,15 @@ func (a *agent) watchHostCommands(ctx context.Context) {
 	}
 }
 
+func (a *agent) resolvedHostPolicyPath() string {
+	return a.effectiveHostPolicyPath()
+}
+
 func (a *agent) sendFileFromHost(sessionID, path string) {
 	a.mu.Lock()
 	current := a.current
 	a.mu.Unlock()
-	if current == nil || current.id != sessionID || current.agentOnly {
+	if current == nil || current.id != sessionID || current.agentOnly || current.shellOnly {
 		return
 	}
 	go current.sendFileToController(path)
@@ -131,12 +135,13 @@ func shouldDeferPrivacyCurtainForAutoUnlock(policy hostsession.Policy, trusted b
 func (s *liveSession) startHostPresence() {
 	s.hostPresenceOnce.Do(func() {
 		s.hostStartedAt.Store(time.Now().UTC().Unix())
-		if s.agentOnly {
+		if s.agentOnly || s.shellOnly || s.filesOnly {
 			s.publishHostPresence()
 			go s.runHostPresenceLoop()
 			return
 		}
 		if s.ctx != nil {
+			go capture.WakeDisplay()
 			go capture.HoldDisplayAwake(s.ctx)
 		}
 		if policyPath := s.agent.effectiveHostPolicyPath(); policyPath != "" {
@@ -188,7 +193,7 @@ func (a *agent) setHostInputPaused(sessionID string, paused bool) {
 	a.mu.Lock()
 	current := a.current
 	a.mu.Unlock()
-	if current == nil || current.id != sessionID || current.agentOnly {
+	if current == nil || current.id != sessionID || current.agentOnly || current.shellOnly || current.filesOnly {
 		return
 	}
 	current.paused.Store(paused)
@@ -204,14 +209,14 @@ func (a *agent) setHostPrivacyCurtain(sessionID string, enabled bool) {
 	a.mu.Lock()
 	current := a.current
 	a.mu.Unlock()
-	if current == nil || current.id != sessionID || current.agentOnly {
+	if current == nil || current.id != sessionID || current.agentOnly || current.shellOnly || current.filesOnly {
 		return
 	}
 	a.applyPrivacyCurtain(current, enabled, false)
 }
 
 func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
-	if a == nil || s == nil || s.agentOnly {
+	if a == nil || s == nil || s.agentOnly || s.shellOnly || s.filesOnly {
 		return
 	}
 	if enabled {
@@ -403,7 +408,7 @@ func (a *agent) handleLocalPrivacyCurtainEscape(sessionID string) {
 	a.mu.Lock()
 	current := a.current
 	a.mu.Unlock()
-	if current == nil || current.id != sessionID || current.agentOnly {
+	if current == nil || current.id != sessionID || current.agentOnly || current.shellOnly || current.filesOnly {
 		return
 	}
 	current.privacyCurtain.Store(false)
@@ -443,7 +448,7 @@ func (a *agent) setHostLocalPriority(sessionID string, enabled bool) {
 	a.mu.Lock()
 	current := a.current
 	a.mu.Unlock()
-	if current == nil || current.id != sessionID || current.agentOnly {
+	if current == nil || current.id != sessionID || current.agentOnly || current.shellOnly || current.filesOnly {
 		return
 	}
 	current.localPriority.Store(enabled)
@@ -459,7 +464,7 @@ func (a *agent) updateHostPermissions(sessionID string, perms protocol.Permissio
 	a.mu.Lock()
 	current := a.current
 	a.mu.Unlock()
-	if current == nil || current.id != sessionID || current.agentOnly {
+	if current == nil || current.id != sessionID || current.agentOnly || current.shellOnly || current.filesOnly {
 		return
 	}
 	normalized := sanitizeClipboardFilesPermission(perms.Normalized())
@@ -528,6 +533,10 @@ func (s *liveSession) publishHostPresence() {
 	sessionKind := protocol.SessionKindDesktop
 	if s.agentOnly {
 		sessionKind = protocol.SessionKindAgent
+	} else if s.shellOnly {
+		sessionKind = protocol.SessionKindShell
+	} else if s.filesOnly {
+		sessionKind = protocol.SessionKindFiles
 	}
 	state := hostsession.State{
 		Active:                true,
@@ -577,7 +586,7 @@ func (a *agent) sessionClosed(s *liveSession) {
 		}
 		a.hostStateMu.Unlock()
 	}
-	if !hasActive && wasStarted && (s == nil || !s.agentOnly) && a.effectiveHostPolicyPath() != "" {
+	if !hasActive && wasStarted && (s == nil || (!s.agentOnly && !s.shellOnly)) && a.effectiveHostPolicyPath() != "" {
 		a.maybeAutoLockOnDisconnect(s.id)
 	}
 }

@@ -19,13 +19,16 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,13 +39,19 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -59,6 +68,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -76,12 +86,18 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.model.ShellProfile
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.TerminalKeys
+import top.syngnat.deskpeer.core.session.TerminalLayoutMath
+import top.syngnat.deskpeer.ui.n4.screens.resolveActiveShellLabel
 import top.syngnat.deskpeer.ui.theme.DeskPeer12TDarkPalette
 import top.syngnat.deskpeer.ui.theme.StageBlack
+
+private const val LEGACY_TERMINAL_RESIZE_DEBOUNCE_MS = 140L
 
 @Composable
 fun TerminalSessionView(
@@ -93,14 +109,26 @@ fun TerminalSessionView(
     val state by engine.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val clipboard = LocalClipboardManager.current
     val activity = remember(context) { context.findTerminalActivity() }
     val density = LocalDensity.current
     val outputScroll = rememberScrollState()
+    val horizontalOutputScroll = rememberScrollState()
     var command by rememberSaveable { mutableStateOf("") }
+    var ctrlLatched by remember { mutableStateOf(false) }
+    var showShellPicker by rememberSaveable { mutableStateOf(false) }
     var targetCols by remember { mutableIntStateOf(80) }
     var targetRows by remember { mutableIntStateOf(28) }
+    var followOutput by remember { mutableStateOf(true) }
 
-    BackHandler { onExit() }
+    val inputEnabled = !state.terminalExited
+    val fallbackShell = stringResource(R.string.terminal_shell_default_label)
+    val activeShellLabel = resolveActiveShellLabel(state, fallbackShell)
+    val switchShellDesc = stringResource(R.string.terminal_shell_switch_desc)
+
+    BackHandler {
+        if (showShellPicker) showShellPicker = false else onExit()
+    }
 
     DisposableEffect(activity) {
         if (activity == null) return@DisposableEffect onDispose { }
@@ -122,21 +150,36 @@ fun TerminalSessionView(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    LaunchedEffect(inputEnabled) {
+        if (!inputEnabled) ctrlLatched = false
+    }
+
     LaunchedEffect(targetCols, targetRows) {
+        delay(LEGACY_TERMINAL_RESIZE_DEBOUNCE_MS)
         viewModel.resizeTerminal(targetCols, targetRows)
     }
 
+    LaunchedEffect(outputScroll.value, outputScroll.isScrollInProgress) {
+        if (outputScroll.isScrollInProgress) {
+            followOutput = outputScroll.maxValue == 0 || (outputScroll.maxValue - outputScroll.value) <= 80
+        }
+    }
+
     val outputText = remember(state.terminalLines) { state.terminalLines.joinToString("\n") }
-    LaunchedEffect(outputText) {
-        outputScroll.scrollTo(outputScroll.maxValue)
+    LaunchedEffect(outputText, outputScroll.maxValue) {
+        if (followOutput && !outputScroll.isScrollInProgress) {
+            outputScroll.scrollTo(outputScroll.maxValue)
+        }
     }
 
     fun submitCommand() {
+        if (!inputEnabled) return
         if (command.isEmpty()) {
             viewModel.sendTerminalBytes(TerminalKeys.ENTER)
         } else {
             viewModel.sendTerminalText("$command\r")
             command = ""
+            followOutput = true
         }
     }
 
@@ -147,66 +190,111 @@ fun TerminalSessionView(
             .imePadding(),
     ) {
         // Top status bar
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(p.stageSurface)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = state.targetName,
+                            color = p.stageText,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        TerminalBadge(
+                            text = stringResource(if (state.shellMode) R.string.terminal_shell_badge else R.string.terminal_mode_badge),
+                            fg = p.stageAccent,
+                            bg = p.accentSoft,
+                            border = p.accentBorder,
+                        )
+                        val routeLabel = buildString {
+                            append(state.pathLabel.ifBlank { if (engine.isForceTurn) "TURN" else "P2P" })
+                            state.rttMs?.let { append(" · ${it}ms") }
+                        }
+                        TerminalBadge(text = routeLabel, fg = p.stageMuted, bg = p.stageRaised, border = p.stageBorder)
+                    }
+                    if (state.terminalTitle.isNotBlank() || (!state.shellMode && state.terminalShells.isEmpty())) {
+                        Text(
+                            text = state.terminalTitle.ifBlank {
+                                state.terminalShell.ifBlank { stringResource(R.string.terminal_connecting) }
+                            },
+                            color = p.stageMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (state.terminalExited) {
+                    TerminalIconButton(
+                        icon = Icons.Outlined.Refresh,
+                        contentDescription = stringResource(R.string.terminal_restart),
+                        tint = p.stageAccent,
+                        onClick = {
+                            followOutput = true
+                            viewModel.restartTerminal()
+                        },
+                    )
+                }
+                TerminalIconButton(
+                    icon = Icons.Outlined.DeleteSweep,
+                    contentDescription = stringResource(R.string.terminal_clear),
+                    tint = p.stageMuted,
+                    onClick = viewModel::clearTerminal,
+                )
+                TerminalIconButton(
+                    icon = Icons.Outlined.PowerSettingsNew,
+                    contentDescription = stringResource(R.string.accessibility_disconnect),
+                    tint = p.stageDanger,
+                    onClick = onExit,
+                )
+            }
+
+            if (state.terminalShells.isNotEmpty() || state.shellMode) {
+                val pillShape = RoundedCornerShape(10.dp)
+                val canPick = state.terminalShells.isNotEmpty()
                 Row(
+                    modifier = Modifier
+                        .clip(pillShape)
+                        .background(p.stageRaised)
+                        .border(1.dp, p.stageBorder, pillShape)
+                        .clickable(enabled = canPick, role = Role.Button) { showShellPicker = true }
+                        .semantics { contentDescription = switchShellDesc }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
+                    Icon(Icons.Outlined.Terminal, contentDescription = null, tint = p.stageAccent, modifier = Modifier.size(14.dp))
                     Text(
-                        text = state.targetName,
+                        text = activeShellLabel,
                         color = p.stageText,
-                        style = MaterialTheme.typography.titleSmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
                     )
-                    TerminalBadge(text = stringResource(R.string.terminal_mode_badge), fg = p.stageAccent, bg = p.accentSoft, border = p.accentBorder)
-                    val routeLabel = buildString {
-                        append(state.pathLabel.ifBlank { if (engine.isForceTurn) "TURN" else "P2P" })
-                        state.rttMs?.let { append(" · ${it}ms") }
+                    if (canPick) {
+                        Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, tint = p.stageMuted, modifier = Modifier.size(15.dp))
                     }
-                    TerminalBadge(text = routeLabel, fg = p.stageMuted, bg = p.stageRaised, border = p.stageBorder)
                 }
-                Text(
-                    text = state.terminalTitle.ifBlank {
-                        state.terminalShell.ifBlank { stringResource(R.string.terminal_connecting) }
-                    },
-                    color = p.stageMuted,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
-            if (state.terminalExited) {
-                TerminalIconButton(
-                    icon = Icons.Outlined.Refresh,
-                    contentDescription = stringResource(R.string.terminal_restart),
-                    tint = p.stageAccent,
-                    onClick = viewModel::restartTerminal,
-                )
-            }
-            TerminalIconButton(
-                icon = Icons.Outlined.DeleteSweep,
-                contentDescription = stringResource(R.string.terminal_clear),
-                tint = p.stageMuted,
-                onClick = viewModel::clearTerminal,
-            )
-            TerminalIconButton(
-                icon = Icons.Outlined.PowerSettingsNew,
-                contentDescription = stringResource(R.string.accessibility_disconnect),
-                tint = p.stageDanger,
-                onClick = onExit,
-            )
         }
         HorizontalDivider(color = p.stageBorder, thickness = 1.dp)
 
@@ -236,7 +324,14 @@ fun TerminalSessionView(
                     color = p.stageMuted,
                     style = MaterialTheme.typography.bodySmall,
                 )
-                TerminalKeyChip(label = stringResource(R.string.terminal_restart), accent = true, onClick = viewModel::restartTerminal)
+                TerminalKeyChip(
+                    label = stringResource(R.string.terminal_restart),
+                    accent = true,
+                    onClick = {
+                        followOutput = true
+                        viewModel.restartTerminal()
+                    },
+                )
             }
             HorizontalDivider(color = p.stageBorder, thickness = 1.dp)
         }
@@ -248,10 +343,14 @@ fun TerminalSessionView(
                 .weight(1f)
                 .onSizeChanged { size ->
                     if (size.width > 0 && size.height > 0) {
-                        val widthDp = with(density) { size.width.toDp().value } - 24f
-                        val heightDp = with(density) { size.height.toDp().value } - 20f
-                        targetCols = (widthDp / 7.8f).toInt().coerceIn(40, 160)
-                        targetRows = (heightDp / 18f).toInt().coerceIn(12, 60)
+                        val (cols, rows) = TerminalLayoutMath.calculateGridSize(
+                            widthPx = size.width,
+                            heightPx = size.height,
+                            density = density.density,
+                            fontScale = density.fontScale,
+                        )
+                        targetCols = cols
+                        targetRows = rows
                     }
                 }
                 .verticalScroll(outputScroll)
@@ -272,7 +371,10 @@ fun TerminalSessionView(
                         fontFamily = FontFamily.Monospace,
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
-                        modifier = Modifier.fillMaxWidth(),
+                        softWrap = false,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(horizontalOutputScroll),
                     )
                 }
             }
@@ -290,8 +392,17 @@ fun TerminalSessionView(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            TerminalKeyChip(
+                label = stringResource(R.string.terminal_key_ctrl),
+                accent = ctrlLatched,
+                enabled = inputEnabled,
+            ) { ctrlLatched = !ctrlLatched }
             TerminalKeys.quickKeys.forEach { (label, bytes) ->
-                TerminalKeyChip(label = label) { viewModel.sendTerminalBytes(bytes) }
+                TerminalKeyChip(label = label, enabled = inputEnabled) { viewModel.sendTerminalBytes(bytes) }
+            }
+            TerminalKeyChip(label = stringResource(R.string.terminal_key_paste), enabled = inputEnabled) {
+                val text = clipboard.getText()?.text
+                if (!text.isNullOrEmpty()) viewModel.sendTerminalText(text)
             }
             TerminalKeyChip(label = stringResource(R.string.terminal_key_clear)) { viewModel.clearTerminal() }
         }
@@ -311,8 +422,8 @@ fun TerminalSessionView(
                     .weight(1f)
                     .defaultMinSize(minHeight = 42.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(p.stageRaised)
-                    .border(1.dp, p.stageBorder, RoundedCornerShape(12.dp))
+                    .background(if (inputEnabled) p.stageRaised else StageBlack)
+                    .border(1.dp, if (ctrlLatched && inputEnabled) p.stageAccent else p.stageBorder, RoundedCornerShape(12.dp))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
@@ -326,16 +437,41 @@ fun TerminalSessionView(
                 }
                 BasicTextField(
                     value = command,
-                    onValueChange = { command = it },
+                    onValueChange = { next ->
+                        if (ctrlLatched && inputEnabled && next.length == command.length + 1 && next.startsWith(command)) {
+                            val ctrlBytes = TerminalKeys.ctrlByteForChar(next.last())
+                            if (ctrlBytes != null) {
+                                viewModel.sendTerminalBytes(ctrlBytes)
+                                ctrlLatched = false
+                                return@BasicTextField
+                            }
+                        }
+                        command = next
+                    },
+                    enabled = inputEnabled,
                     singleLine = true,
                     textStyle = TextStyle(
-                        color = p.stageText,
+                        color = if (inputEnabled) p.stageText else p.stageMuted,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 13.sp,
                     ),
                     cursorBrush = SolidColor(p.stageAccent),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { submitCommand() }),
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Send,
+                    ),
+                    keyboardActions = KeyboardActions(onSend = {
+                        if (ctrlLatched && inputEnabled && command.length == 1) {
+                            val ctrlBytes = TerminalKeys.ctrlByteForChar(command[0])
+                            if (ctrlBytes != null) {
+                                viewModel.sendTerminalBytes(ctrlBytes)
+                                ctrlLatched = false
+                                command = ""
+                                return@KeyboardActions
+                            }
+                        }
+                        submitCommand()
+                    }),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -344,14 +480,172 @@ fun TerminalSessionView(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(p.accentSoft)
-                    .border(1.dp, p.accentBorder, RoundedCornerShape(12.dp))
-                    .clickable(role = Role.Button, onClick = ::submitCommand)
+                    .background(if (inputEnabled) p.accentSoft else p.stageRaised)
+                    .border(1.dp, if (inputEnabled) p.accentBorder else p.stageBorder, RoundedCornerShape(12.dp))
+                    .clickable(enabled = inputEnabled, role = Role.Button, onClick = ::submitCommand)
                     .semantics { contentDescription = sendDesc },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, tint = p.stageAccent, modifier = Modifier.size(18.dp))
+                Icon(
+                    Icons.AutoMirrored.Outlined.Send,
+                    contentDescription = null,
+                    tint = if (inputEnabled) p.stageAccent else p.stageMuted,
+                    modifier = Modifier.size(18.dp),
+                )
             }
+        }
+    }
+
+    if (showShellPicker) {
+        LegacyShellPickerSheet(
+            shells = state.terminalShells,
+            activeShellId = state.terminalShellId,
+            defaultShellId = state.terminalDefaultShell,
+            canManageShells = state.canManageShells,
+            onSelectShell = { shellId ->
+                followOutput = true
+                viewModel.switchTerminalShell(shellId)
+            },
+            onSetDefaultShell = { shellId -> viewModel.setDefaultTerminalShell(shellId) },
+            onDismiss = { showShellPicker = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LegacyShellPickerSheet(
+    shells: List<ShellProfile>,
+    activeShellId: String,
+    defaultShellId: String,
+    canManageShells: Boolean,
+    onSelectShell: (String) -> Unit,
+    onSetDefaultShell: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val p = DeskPeer12TDarkPalette
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = p.stageSurface,
+        contentColor = p.stageText,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.terminal_shell_picker_title),
+                color = p.stageText,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = stringResource(R.string.terminal_shell_picker_subtitle),
+                color = p.stageMuted,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (shells.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.terminal_shell_empty),
+                    color = p.stageMuted,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(shells, key = { it.id }) { profile ->
+                        val isActive = profile.id.isNotBlank() && profile.id == activeShellId
+                        val isDefault = profile.isDefault || (defaultShellId.isNotBlank() && profile.id == defaultShellId)
+                        val rowShape = RoundedCornerShape(12.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(rowShape)
+                                .background(if (isActive) p.accentSoft else p.stageRaised)
+                                .border(1.dp, if (isActive) p.accentBorder else p.stageBorder, rowShape)
+                                .clickable(role = Role.Button) {
+                                    onSelectShell(profile.id)
+                                    onDismiss()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Terminal,
+                                contentDescription = null,
+                                tint = if (isActive) p.stageAccent else p.stageMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = profile.name.ifBlank { profile.id },
+                                        color = p.stageText,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (isDefault) {
+                                        TerminalBadge(
+                                            text = stringResource(R.string.terminal_shell_default_badge),
+                                            fg = p.success,
+                                            bg = p.stageSurface,
+                                            border = p.success,
+                                        )
+                                    }
+                                }
+                                if (profile.path.isNotBlank()) {
+                                    Text(
+                                        text = profile.path,
+                                        color = p.stageMuted,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (canManageShells && !isDefault) {
+                                val btnShape = RoundedCornerShape(8.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 32.dp)
+                                        .clip(btnShape)
+                                        .background(p.stageSurface)
+                                        .border(1.dp, p.stageBorder, btnShape)
+                                        .clickable(role = Role.Button) { onSetDefaultShell(profile.id) }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.terminal_shell_set_default),
+                                        color = p.stageAccent,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            if (isActive) {
+                                Icon(Icons.Outlined.Check, contentDescription = null, tint = p.stageAccent, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(20.dp))
         }
     }
 }
@@ -402,6 +696,7 @@ private fun TerminalIconButton(
 private fun TerminalKeyChip(
     label: String,
     accent: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val p = DeskPeer12TDarkPalette
@@ -409,15 +704,33 @@ private fun TerminalKeyChip(
         modifier = Modifier
             .defaultMinSize(minHeight = 36.dp)
             .clip(RoundedCornerShape(9.dp))
-            .background(if (accent) p.accentSoft else p.stageRaised)
-            .border(1.dp, if (accent) p.accentBorder else p.stageBorder, RoundedCornerShape(9.dp))
-            .clickable(role = Role.Button, onClick = onClick)
+            .background(
+                when {
+                    !enabled -> StageBlack
+                    accent -> p.accentSoft
+                    else -> p.stageRaised
+                },
+            )
+            .border(
+                1.dp,
+                when {
+                    !enabled -> p.stageBorder.copy(alpha = 0.5f)
+                    accent -> p.accentBorder
+                    else -> p.stageBorder
+                },
+                RoundedCornerShape(9.dp),
+            )
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            color = if (accent) p.stageAccent else p.stageText,
+            color = when {
+                !enabled -> p.stageMuted.copy(alpha = 0.5f)
+                accent -> p.stageAccent
+                else -> p.stageText
+            },
             fontFamily = FontFamily.Monospace,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,

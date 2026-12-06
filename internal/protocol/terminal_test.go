@@ -65,3 +65,48 @@ func TestSessionAcceptHeadlessOmitemptyBackCompat(t *testing.T) {
 		t.Fatalf("expected Headless=true, got %+v", parsed)
 	}
 }
+
+func TestTerminalMessageShellProfilesAndOmitemptyBackCompat(t *testing.T) {
+	// Legacy minimal frame must omit all new optional fields.
+	legacyWire, err := json.Marshal(TerminalMessage{Type: TerminalMsgOpen, Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"request_id", "shell_id", "default_shell", "shells", "can_manage_shells", "error_code"} {
+		if bytes.Contains(legacyWire, []byte(forbidden)) {
+			t.Fatalf("minimal TerminalMessage unexpectedly serialized %q: %s", forbidden, legacyWire)
+		}
+	}
+
+	// Shells catalog + set_default + error_code round-trip.
+	msg := TerminalMessage{
+		Type:            TerminalMsgShells,
+		RequestID:       "req-shell-1",
+		ShellID:         "pwsh",
+		DefaultShell:    "pwsh",
+		CanManageShells: true,
+		ErrorCode:       "shell_not_found",
+		Shells: []ShellProfile{
+			{ID: "pwsh", Name: "PowerShell 7", Path: `C:\Program Files\PowerShell\7\pwsh.exe`, IsDefault: true},
+			{ID: "cmd", Name: "Command Prompt (CMD)", Path: `C:\Windows\System32\cmd.exe`},
+		},
+	}
+	wire, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got TerminalMessage
+	if err := json.Unmarshal(wire, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Type != TerminalMsgShells || got.RequestID != "req-shell-1" || got.ShellID != "pwsh" ||
+		got.DefaultShell != "pwsh" || !got.CanManageShells || got.ErrorCode != "shell_not_found" {
+		t.Fatalf("round-trip mismatch: %+v", got)
+	}
+	if len(got.Shells) != 2 || got.Shells[0].ID != "pwsh" || !got.Shells[0].IsDefault || got.Shells[1].ID != "cmd" || got.Shells[1].IsDefault {
+		t.Fatalf("shells mismatch: %+v", got.Shells)
+	}
+	if TerminalMsgSetDefault != "set_default" {
+		t.Fatalf("TerminalMsgSetDefault = %q, want set_default", TerminalMsgSetDefault)
+	}
+}

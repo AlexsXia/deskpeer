@@ -80,6 +80,10 @@ const (
 	rtcpBitrateDownCooldown        = 8 * time.Second
 	rtcpSevereBitrateDownCooldown  = 5 * time.Second
 	rtcpBitrateUpCooldown          = 15 * time.Second
+	rtcpBitrateCeilingRelaxWindow  = 90 * time.Second
+	rtcpBitrateCeilingDropPct      = 85
+	rtcpBitrateCeilingProbeStep    = 10
+	rtcpMinUpscaleDelta            = 8
 	rtcpHighBitrateThresholdBps    = 32_000_000
 	rtcpPLIHighBitrateThresholdBps = 24_000_000
 	// rtcpEncoderSettleWindow ignores loss reports and PLIs right after each
@@ -89,6 +93,33 @@ const (
 	// the encoder started, restarting it and halving the bitrate.
 	rtcpEncoderSettleWindow = 3 * time.Second
 )
+
+func (s *liveSession) resetAdaptiveBitrateCeiling() {
+	if s == nil {
+		return
+	}
+	s.bitrateMu.Lock()
+	s.highLossStreak = 0
+	s.lowLossStreak = 0
+	s.bitrateCeilingScale = 0
+	s.lastCongestionAt = time.Time{}
+	s.bitrateMu.Unlock()
+}
+
+// recordCongestionCeilingLocked lowers the adaptive recovery ceiling below the
+// scale that just suffered packet loss or a high-bitrate PLI storm so ABR does
+// not sawtooth back into the same uplink wall every 15 seconds (killing and
+// restarting FFmpeg + capture on every bounce).
+func (s *liveSession) recordCongestionCeilingLocked(congestedScale int, now time.Time) {
+	if congestedScale <= 0 {
+		congestedScale = 100
+	}
+	ceiling := max(minVideoBitrateScale, min(congestedScale-1, congestedScale*rtcpBitrateCeilingDropPct/100))
+	if s.bitrateCeilingScale == 0 || ceiling < s.bitrateCeilingScale {
+		s.bitrateCeilingScale = ceiling
+	}
+	s.lastCongestionAt = now
+}
 
 // encoderSettled reports whether the current encoder run produced its first
 // frame at least rtcpEncoderSettleWindow ago.
@@ -151,6 +182,8 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 		return
 	}
 
+	nowTime := time.Now()
+	now := nowTime.UnixNano()
 	var cooldown time.Duration
 	if next < current {
 		s.highLossStreak++
@@ -165,6 +198,20 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 			return
 		}
 	} else {
+		ceiling := s.bitrateCeilingScale
+		if ceiling > 0 && ceiling < 100 && !s.lastCongestionAt.IsZero() && nowTime.Sub(s.lastCongestionAt) >= rtcpBitrateCeilingRelaxWindow {
+			ceiling = min(100, ceiling+rtcpBitrateCeilingProbeStep)
+		}
+		if ceiling > 0 && next > ceiling {
+			next = ceiling
+		}
+		// Avoid killing and restarting FFmpeg + capture for tiny upward tweaks
+		// (e.g. +2% near the ceiling); hold steady until a meaningful gain is
+		// available or full recovery (100%) is reached.
+		if next <= current || (next-current < rtcpMinUpscaleDelta && next < 100) {
+			s.highLossStreak = 0
+			return
+		}
 		s.lowLossStreak++
 		s.highLossStreak = 0
 		if s.lowLossStreak < rtcpLowLossReportsRequired {
@@ -173,7 +220,6 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 		cooldown = rtcpBitrateUpCooldown
 	}
 
-	now := time.Now().UnixNano()
 	last := s.lastBitrateChange.Load()
 	if last != 0 && now-last < int64(cooldown) {
 		return
@@ -183,9 +229,15 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 	}
 	s.highLossStreak = 0
 	s.lowLossStreak = 0
+	if next < current {
+		s.recordCongestionCeilingLocked(current, nowTime)
+	} else if s.bitrateCeilingScale > 0 && next > s.bitrateCeilingScale {
+		s.bitrateCeilingScale = next
+		s.lastCongestionAt = nowTime
+	}
 	if s.videoBitrateScale.CompareAndSwap(uint32(current), uint32(next)) {
 		if s.agent != nil {
-			s.agent.log.Info("adaptive video bitrate", "fraction_lost", fractionLost, "loss_percent", loss, "scale", next)
+			s.agent.log.Info("adaptive video bitrate", "fraction_lost", fractionLost, "loss_percent", loss, "scale", next, "ceiling", s.bitrateCeilingScale)
 		}
 		s.requestVideoReconfigure()
 	}
@@ -270,12 +322,14 @@ func (s *liveSession) requestKeyframe() {
 				s.lastBitrateChange.Store(now)
 				s.highLossStreak = 0
 				s.lowLossStreak = 0
+				s.recordCongestionCeilingLocked(current, nowTime)
 				if s.agent != nil {
 					s.agent.log.Warn(
 						"halving high video bitrate scale during sustained PLI storm",
 						"codec", s.currentVideoCodec(),
 						"prev_scale", current,
 						"next_scale", next,
+						"ceiling", s.bitrateCeilingScale,
 					)
 				}
 			}

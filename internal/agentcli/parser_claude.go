@@ -43,6 +43,7 @@ func (p *StreamParser) parseClaude(obj map[string]any) []protocol.AgentStreamEve
 			return nil
 		}
 		var out []protocol.AgentStreamEvent
+		var sawText, sawThinking bool
 		for _, rawBlock := range getSlice(msg, "content") {
 			block, ok := rawBlock.(map[string]any)
 			if !ok {
@@ -51,6 +52,7 @@ func (p *StreamParser) parseClaude(obj map[string]any) []protocol.AgentStreamEve
 			bType := strings.ToLower(getString(block, "type"))
 			switch bType {
 			case "text":
+				sawText = true
 				if text := getString(block, "text"); text != "" && !p.claudeStreamedText {
 					out = append(out, protocol.AgentStreamEvent{
 						Kind: protocol.AgentEventTextDelta,
@@ -58,6 +60,7 @@ func (p *StreamParser) parseClaude(obj map[string]any) []protocol.AgentStreamEve
 					})
 				}
 			case "thinking":
+				sawThinking = true
 				if thinking := getString(block, "thinking", "text"); thinking != "" && !p.claudeStreamedThinking {
 					out = append(out, protocol.AgentStreamEvent{
 						Kind: protocol.AgentEventThinkingDelta,
@@ -90,8 +93,12 @@ func (p *StreamParser) parseClaude(obj map[string]any) []protocol.AgentStreamEve
 				}
 			}
 		}
-		p.claudeStreamedText = false
-		p.claudeStreamedThinking = false
+		if sawText {
+			p.claudeStreamedText = false
+		}
+		if sawThinking {
+			p.claudeStreamedThinking = false
+		}
 		return out
 
 	case "user":

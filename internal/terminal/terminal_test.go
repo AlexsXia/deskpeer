@@ -465,3 +465,50 @@ func TestVTScreenCJKDoubleWidthLayoutAndWrapping(t *testing.T) {
 		t.Fatalf("resized split wide glyph = %q, want 19 'a's", lines[0])
 	}
 }
+
+func TestPTYStripsDeskPeerAndClaudeEnvAndPassesShellArgs(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("Unix PTY env sanitization test runs on linux and darwin")
+	}
+	t.Setenv("DESKPEER_PASSWORD", "top-secret-password")
+	t.Setenv("DESKPEER_SESSION_PATH", "/tmp/secret-session.json")
+	t.Setenv("CLAUDECODE", "1")
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+
+	sess, err := Start(Options{
+		Shell:     "/bin/sh",
+		ShellArgs: []string{"-c", `printf 'PW=%s|SP=%s|CC=%s|EP=%s|OK=1\n' "$DESKPEER_PASSWORD" "$DESKPEER_SESSION_PATH" "$CLAUDECODE" "$CLAUDE_CODE_ENTRYPOINT"`},
+		Env:       []string{"DESKPEER_EXTRA_SECRET=nope", "CLAUDECODE=still-nope"},
+		Cols:      80,
+		Rows:      24,
+	})
+	if err != nil {
+		t.Fatalf("Start PTY with ShellArgs failed: %v", err)
+	}
+	defer sess.Close()
+
+	var out strings.Builder
+	buf := make([]byte, 1024)
+	for {
+		n, rerr := sess.Read(buf)
+		if n > 0 {
+			out.Write(buf[:n])
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	code, werr := sess.Wait()
+	if werr != nil || code != 0 {
+		t.Fatalf("Wait() = (%d, %v), want (0, nil)", code, werr)
+	}
+	got := out.String()
+	if !strings.Contains(got, "PW=|SP=|CC=|EP=|OK=1") {
+		t.Fatalf("sensitive env vars leaked or ShellArgs failed; output:\n%s", got)
+	}
+	for _, secret := range []string{"top-secret-password", "secret-session.json", "nope"} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("secret %q leaked into child PTY output:\n%s", secret, got)
+		}
+	}
+}

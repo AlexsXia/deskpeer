@@ -67,6 +67,16 @@ func acquireActiveConsoleUserToken() (windows.Token, error) {
 	}
 	defer userToken.Close()
 
+	if winlock.IsRunningAsSystem() {
+		var consoleSID string
+		if tu, tuErr := userToken.GetTokenUser(); tuErr == nil && tu != nil && tu.User.Sid != nil {
+			consoleSID = tu.User.Sid.String()
+		}
+		if vErr := winlock.VerifyActiveConsoleUserSID(consoleSID); vErr != nil {
+			return 0, vErr
+		}
+	}
+
 	var primary windows.Token
 	if err := windows.DuplicateTokenEx(
 		userToken,
@@ -253,7 +263,7 @@ func startStreamProcessAsConsoleUser(absBin string, args []string, cwd string) (
 	var customEnvUTF16 []uint16
 	var envPtr *uint16
 	if userEnv, envErr := token.Environ(false); envErr == nil && len(userEnv) > 0 {
-		merged := mergePathIntoEnv(userEnv, candidateSearchDirs())
+		merged := mergePathIntoEnv(terminal.SanitizeChildEnv(userEnv), candidateSearchDirs())
 		customEnvUTF16 = buildWindowsMergedEnvUTF16(merged, nil)
 		if len(customEnvUTF16) > 0 {
 			envPtr = &customEnvUTF16[0]
@@ -544,7 +554,7 @@ func probeVersionDirectWithDirs(ctx context.Context, execBin string, execArgs []
 		combined = append(combined, extraDirs...)
 		extraDirs = combined
 	}
-	cmd.Env = mergePathIntoEnv(os.Environ(), extraDirs)
+	cmd.Env = mergePathIntoEnv(terminal.SanitizeChildEnv(os.Environ()), extraDirs)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		HideWindow:    true,
 		CreationFlags: createNoWindowFlag,

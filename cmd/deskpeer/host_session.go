@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -15,6 +16,7 @@ import (
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/privacycurtain"
 	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/terminal"
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
@@ -104,7 +106,9 @@ func (a *app) loadLocalHostPolicy() {
 	} else {
 		a.hostPrivacyCurtain = policy.PrivacyCurtain && privacyCurtainSupported()
 		a.hostAutoUnlock = policy.AutoUnlock
+		a.hostDefaultShell = strings.TrimSpace(policy.DefaultShell)
 	}
+	a.hostShells = terminal.DiscoverShells(a.hostDefaultShell)
 	a.unlockCredConfigured = winlock.HasCredential(winlock.CredentialPath())
 	a.winServiceStatus = a.refreshWindowsServiceStatus()
 	a.winVDDStatus = a.refreshWindowsVDDStatus()
@@ -236,6 +240,9 @@ func (a *app) hostSessionBanner(c *ui.Context, p palette) {
 	}
 	elapsed := hostSessionElapsed(a.hostSession)
 	isAgent := a.hostSession.IsAgentCLI()
+	isShell := a.hostSession.IsShell()
+	isFiles := a.hostSession.IsFiles()
+	nonDesktop := isAgent || isShell || isFiles
 	ui.Row(c).
 		WidthPercent(100).
 		Padding(7, 18).
@@ -251,6 +258,12 @@ func (a *app) hostSessionBanner(c *ui.Context, p palette) {
 				if isAgent {
 					bannerTitle = tr("Remote Agent CLI active")
 					sub = tr("Whitelisted AI CLIs in allowed workspaces · No screen/input/shell")
+				} else if isShell {
+					bannerTitle = tr("Remote Shell active")
+					sub = tr("Interactive command-line shell · No screen/mouse/keyboard/files")
+				} else if isFiles {
+					bannerTitle = tr("Remote File Transfer active")
+					sub = tr("Browse and transfer files · No screen/mouse/keyboard/shell")
 				} else if a.hostSession.Paused {
 					sub = tr("Remote mouse & keyboard input paused")
 				}
@@ -260,7 +273,7 @@ func (a *app) hostSessionBanner(c *ui.Context, p palette) {
 			if transport := hostSessionTransport(a.hostSession.Transport); transport != "" {
 				pillBadge(c, p, transport, badgeNeutral)
 			}
-			if !isAgent {
+			if !nonDesktop {
 				pauseLabel := "Pause Remote Input"
 				if a.hostSession.Paused {
 					pauseLabel = "Resume Remote Input"
@@ -296,7 +309,7 @@ func hostSessionElapsed(state hostsession.State) string {
 }
 
 func (a *app) toggleHostInputPause(pause bool) {
-	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() {
+	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() {
 		return
 	}
 	if err := hostsession.EnqueuePauseInput(hostsession.CommandQueueDir(hostsession.CommandPath()), a.hostSession.SessionID, pause); err != nil {
@@ -305,7 +318,7 @@ func (a *app) toggleHostInputPause(pause bool) {
 }
 
 func (a *app) toggleHostPrivacyCurtain(enable bool) {
-	if a.hostSession.IsAgentCLI() {
+	if a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() {
 		return
 	}
 	if enable && !privacyCurtainSupported() {
@@ -325,7 +338,7 @@ func (a *app) toggleHostPrivacyCurtain(enable bool) {
 }
 
 func (a *app) toggleHostLocalPriority(enable bool) {
-	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() {
+	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() {
 		return
 	}
 	if err := hostsession.EnqueueSetLocalPriority(hostsession.CommandQueueDir(hostsession.CommandPath()), a.hostSession.SessionID, enable); err != nil {
@@ -334,7 +347,7 @@ func (a *app) toggleHostLocalPriority(enable bool) {
 }
 
 func (a *app) updateHostLivePermissions(perms protocol.Permissions) {
-	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() {
+	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() {
 		return
 	}
 	if err := hostsession.EnqueueUpdatePermissions(hostsession.CommandQueueDir(hostsession.CommandPath()), a.hostSession.SessionID, perms); err != nil {
@@ -362,7 +375,7 @@ func hostSessionTransport(transport string) string {
 
 func (a *app) chooseHostFileToSend() {
 	sessionID := a.hostSession.SessionID
-	if !a.hostSessionActive || a.hostSessionDisconnecting || sessionID == "" || a.hostSession.IsAgentCLI() {
+	if !a.hostSessionActive || a.hostSessionDisconnecting || sessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() {
 		return
 	}
 	parent := a.hostSessionWin
@@ -442,6 +455,12 @@ func (a *app) showHostSessionNotification() {
 	if a.hostSession.IsAgentCLI() {
 		noteTitle = tr("Remote Agent CLI active")
 		noteBody = tr("Another device is running Remote Agent CLI on this PC. Open DeskPeer to stop it.")
+	} else if a.hostSession.IsShell() {
+		noteTitle = tr("Remote Shell active")
+		noteBody = tr("Another device is running a Remote Shell on this PC. Open DeskPeer to stop it.")
+	} else if a.hostSession.IsFiles() {
+		noteTitle = tr("Remote File Transfer active")
+		noteBody = tr("Another device is browsing and transferring files on this PC. Open DeskPeer to stop it.")
 	}
 	note := mygo.NewNotification(mygo.NotificationOptions{
 		ID:    hostSessionNotificationID,

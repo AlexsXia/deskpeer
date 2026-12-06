@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.0.62
+
+### 中文
+
+- 新增全端「左右展开双栏双向文件传输管理器」与独立「文件传输」会话模式（Desktop Classic 12T + N4 Ceramic、Android Classic + N4、iOS Classic + N4、Go 核心与被控端 Agent）：
+  - **双入口与四模式建连**：支持在远程桌面会话工具栏一键展开/收起双栏文件管理器（不中断画面流），并在设备列表与远控码页新增独立「文件传输（`session_kind="files"`）」模式（无视频/无音频/无键鼠控制，宿主机审批与悬浮条严格隔离）；
+  - **左右双栏高效交互**：桌面端与移动端宽屏/横屏采用 50/50 左右双栏布局（移动端窄屏竖屏切「本机 / 远端设备」双标签并保留双侧路径与勾选态），提供快捷入口/盘符胶囊、`↑ 上级`、可点击面包屑、实时筛选、多选批量上传/下载（支持文件夹递归与空目录保留）、新建/重命名/删除与底部可折叠传输队列；
+  - **双通道分离与安全边界**：新增独立 `fs` DataChannel（分片目录列举单帧 `≤ 52 KiB`）避免大文件传输阻塞浏览；Windows `LocalSystem` 服务模式下全量文件操作模拟活动控制台用户并校验重解析点防逃逸，控制端严格按本地已审批 `transfer_id` 目录落盘并拒绝路径穿越与根目录删除，同时对旧版被控端自动保留快速发送兼容入口。
+- 新增跨平台独立「远程 Shell」模式并完成「远程 Agent CLI」Round-2 深度代码审查修复：
+  - **多终端远程 Shell（`session_kind="shell"`）**：支持无画面低延迟独立远程终端，Windows 自动探测 PowerShell 7（`pwsh`）、Windows PowerShell、CMD、Git Bash、WSL，macOS/Linux 探测 `zsh`/`bash`/`fish`/`sh`，全端支持会话内一键切换终端与设为默认（宿主机设置页也可管理默认远程 Shell）；
+  - **Agent CLI Round-2 加固**：消除高危并发与权限边界缺陷，强化 Windows `LocalSystem` 降权与符号链接校验、多终端/会话切换世代隔离与三端 UI/状态同步。
+- 优化 macOS 锁屏超低帧率（~1 FPS）与日常远控 FPS/清晰度稳定性：
+  - **macOS 锁屏高频采集与自动唤醒**：修复 macOS 锁屏下 `ScreenCaptureKit` 仅约 1 FPS 的问题，接入 `IOPMAssertionDeclareUserActivity` 周期性唤醒防休眠与锁屏高频回退采集流，并统一在 `deskpeer-buildprep` 编译嵌入式 helper 消除构建环境偏差；
+  - **日常帧率与清晰度稳态控制**：收紧 SVT-AV1（VBV 码率缓冲）与 VP8/VP9（严格 CBR）码率过冲，优化视频帧发送节拍、软编自动降档与 RTCP/PLI 关键帧恢复策略，降低画面糊块与帧率抖动。
+- 优化桌面端 Classic `12T` 更新抽屉下载进度展示：移除重复横条进度条，保留简洁环状百分比进度与速率/剩余时间提示。
+
+### English
+
+- Add cross-platform **Dual-Pane Bidirectional File Manager** and standalone **File Transfer** session mode (`session_kind="files"`) across Desktop (Classic 12T + N4 Ceramic), Android (Classic + N4), iOS (Classic + N4), and Go Core/Agent:
+  - **Dual entry & 4-mode session picker**: Toggle the dual-pane file manager directly from an active remote desktop session toolbar without interrupting video, or connect directly in standalone `File Transfer` mode from Devices / Remote Code (no video/audio/input, with strict host approval and floating overlay isolation);
+  - **Side-by-side browsing & batch transfers**: 50/50 split Local/Remote panes on Desktop and wide/landscape mobile (responsive 2-tab layout on narrow portrait phones preserving both panes' paths and selections), featuring quick-access/drive pills, parent navigation, clickable breadcrumbs, live filtering, multi-select recursive folder upload/download (preserving empty dirs), mkdir/rename/delete, and a collapsible bottom transfer queue;
+  - **Channel separation & security hardening**: Route directory browsing/CRUD over a dedicated `"fs"` DataChannel (chunked `list` frames `≤ 52 KiB`) so bulk transfers on `"files"` never block navigation; run Windows `LocalSystem` file operations under `WithActiveConsoleUserFS` + reparse-point checks, enforce controller-side approved download directories by `transfer_id`, reject path traversal/root deletion, and keep quick-send fallback for older hosts.
+- Add cross-platform standalone **Remote Shell** mode (`session_kind="shell"`) and complete **Remote Agent CLI** Round-2 security & concurrency hardening:
+  - **Multi-shell discovery & default switching**: Video-free interactive terminal across Windows (PowerShell 7 `pwsh`, Windows PowerShell, CMD, Git Bash, WSL), macOS, and Linux (`zsh`/`bash`/`fish`/`sh`), with live in-session shell switching and host default-shell persistence across Desktop, Android, and iOS;
+  - **Agent CLI Round-2 hardening**: Fix concurrency races, generation/session isolation, Windows `LocalSystem` privilege & reparse-point checks, and cross-platform UI/state consistency.
+- Fix macOS lock-screen ~1 FPS capture stalls and stabilize daily remote-control FPS & visual sharpness:
+  - Add periodic display-activity wake assertions (`IOPMAssertionDeclareUserActivity`) and a high-cadence locked-screen capture fallback path on macOS so lock-screen remote control stays responsive;
+  - Tighten SVT-AV1 VBV and VP8/VP9 strict CBR rate control, frame pacing, adaptive software-encoder speed fallback, and RTCP/PLI recovery to stabilize frame rate and clarity.
+- Remove the duplicate horizontal progress bar in the Desktop Classic `12T` update drawer, keeping the circular percentage progress indicator.
+
 ## 0.0.61
 
 ### 中文

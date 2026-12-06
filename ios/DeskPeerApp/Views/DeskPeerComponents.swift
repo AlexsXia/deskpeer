@@ -1,3 +1,4 @@
+import DeskPeerCore
 import SwiftUI
 
 struct BrandLockup: View {
@@ -216,6 +217,32 @@ struct DeskPeerFieldBox<Content: View>: View {
                     .font(.caption)
                     .foregroundStyle(p.danger)
                     .padding(.leading, 4)
+            }
+        }
+    }
+}
+
+struct SessionKindGridPicker: View {
+    @Binding var selection: SessionKind
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 8),
+        GridItem(.flexible(), spacing: 8),
+    ]
+
+    var body: some View {
+        LazyVGrid(columns: columns, spacing: 8) {
+            OptionPillChip(label: L10n.t("远程桌面"), selected: selection == .desktop, filledAccent: true) {
+                selection = .desktop
+            }
+            OptionPillChip(label: L10n.t("文件传输"), selected: selection == .files, filledAccent: true) {
+                selection = .files
+            }
+            OptionPillChip(label: "Agent CLI", selected: selection == .agent, filledAccent: true) {
+                selection = .agent
+            }
+            OptionPillChip(label: L10n.t("远程 Shell"), selected: selection == .shell, filledAccent: true) {
+                selection = .shell
             }
         }
     }

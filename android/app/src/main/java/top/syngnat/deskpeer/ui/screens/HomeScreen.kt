@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
@@ -504,7 +505,10 @@ private fun ConnectionSheet(
 ) {
     val p = LocalDeskPeerPalette.current
     var sessionKind by rememberSaveable(device.id) { mutableStateOf(SessionKind.DESKTOP) }
+    val isDesktop = sessionKind == SessionKind.DESKTOP
+    val isFiles = sessionKind == SessionKind.FILES
     val isAgentCli = sessionKind == SessionKind.AGENT
+    val isRemoteShell = sessionKind == SessionKind.SHELL
     var pinMode by remember(device.id) { mutableStateOf(false) }
     var pin by remember(device.id) { mutableStateOf("") }
     var pinError by remember(device.id) { mutableStateOf<String?>(null) }
@@ -540,22 +544,39 @@ private fun ConnectionSheet(
             }
             Spacer(Modifier.height(12.dp))
             SectionLabel(stringResource(R.string.session_kind_label), Modifier.padding(bottom = 6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                SessionKindChip(
-                    label = stringResource(R.string.session_kind_desktop),
-                    selected = !isAgentCli,
-                    modifier = Modifier.weight(1f),
-                ) { sessionKind = SessionKind.DESKTOP }
-                SessionKindChip(
-                    label = stringResource(R.string.session_kind_agent),
-                    selected = isAgentCli,
-                    modifier = Modifier.weight(1f),
-                ) { sessionKind = SessionKind.AGENT }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SessionKindChip(
+                        label = stringResource(R.string.session_kind_desktop),
+                        selected = isDesktop,
+                        modifier = Modifier.weight(1f),
+                    ) { sessionKind = SessionKind.DESKTOP }
+                    SessionKindChip(
+                        label = stringResource(R.string.session_kind_files),
+                        selected = isFiles,
+                        modifier = Modifier.weight(1f),
+                    ) { sessionKind = SessionKind.FILES }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SessionKindChip(
+                        label = stringResource(R.string.session_kind_agent),
+                        selected = isAgentCli,
+                        modifier = Modifier.weight(1f),
+                    ) { sessionKind = SessionKind.AGENT }
+                    SessionKindChip(
+                        label = stringResource(R.string.session_kind_shell),
+                        selected = isRemoteShell,
+                        modifier = Modifier.weight(1f),
+                    ) { sessionKind = SessionKind.SHELL }
+                }
             }
-            if (isAgentCli) {
+            if (!isDesktop) {
                 Spacer(Modifier.height(8.dp))
                 Row(
                     Modifier
@@ -567,9 +588,20 @@ private fun ConnectionSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Outlined.Terminal, contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp))
+                    Icon(
+                        if (isFiles) Icons.Outlined.FolderCopy else Icons.Outlined.Terminal,
+                        contentDescription = null,
+                        tint = p.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
                     Text(
-                        stringResource(R.string.session_kind_agent_hint),
+                        stringResource(
+                            when {
+                                isFiles -> R.string.session_kind_files_hint
+                                isRemoteShell -> R.string.session_kind_shell_hint
+                                else -> R.string.session_kind_agent_hint
+                            },
+                        ),
                         color = p.textSecondary,
                         style = MaterialTheme.typography.labelMedium,
                     )
@@ -594,18 +626,34 @@ private fun ConnectionSheet(
                 Switch(checked = forceTurn, onCheckedChange = onSetForceTurn)
             }
             Spacer(Modifier.height(12.dp))
+            val directConnectRes = when {
+                isFiles -> R.string.connect_file_transfer
+                isAgentCli -> R.string.connect_agent_cli
+                isRemoteShell -> R.string.connect_remote_shell
+                else -> R.string.connect_direct
+            }
+            val unattendedConnectRes = when {
+                isFiles -> R.string.connect_file_transfer_unattended
+                isAgentCli -> R.string.connect_agent_cli_unattended
+                isRemoteShell -> R.string.connect_remote_shell_unattended
+                else -> R.string.connect_unattended
+            }
             ConnectionOption(
-                if (isAgentCli) Icons.Outlined.Terminal else Icons.Outlined.Computer,
+                when {
+                    isFiles -> Icons.Outlined.FolderCopy
+                    !isDesktop -> Icons.Outlined.Terminal
+                    else -> Icons.Outlined.Computer
+                },
                 stringResource(R.string.direct_option_title),
                 stringResource(R.string.direct_option_body),
-                stringResource(if (isAgentCli) R.string.connect_agent_cli else R.string.connect_direct),
+                stringResource(directConnectRes),
             ) { onConnect(device, null, sessionKind) }
             Spacer(Modifier.height(10.dp))
             ConnectionOption(
                 Icons.Outlined.Password,
                 stringResource(R.string.unattended_option_title),
                 stringResource(R.string.unattended_option_body),
-                stringResource(if (isAgentCli) R.string.connect_agent_cli_unattended else R.string.connect_unattended),
+                stringResource(unattendedConnectRes),
                 selected = pinMode,
             ) { pinMode = true }
             if (pinMode) {
@@ -622,7 +670,7 @@ private fun ConnectionSheet(
                 Text(stringResource(R.string.helper_unattended_pin), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(16.dp))
                 PrimaryActionButton(
-                    stringResource(if (isAgentCli) R.string.connect_agent_cli_unattended else R.string.connect_unattended),
+                    stringResource(unattendedConnectRes),
                     onClick = {
                         if (pin.length != 6) pinError = "pin_length" else onConnect(device, pin, sessionKind)
                     },

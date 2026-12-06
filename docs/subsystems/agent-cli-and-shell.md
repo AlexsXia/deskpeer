@@ -1,0 +1,68 @@
+# 远程 Agent CLI 沙箱与远程 Shell 终端
+
+## 职责与边界
+
+- 负责：
+  - **远程 Agent CLI 模式（`session_kind = "agent"`）**：无画面、无键鼠/音频/自由 Shell，经 WebRTC 可靠 `agent` DataChannel 与被控端白名单 AI CLI（`claude`、`codex`、`gemini`、`agy`、`custom`）交互，支持流式对话、受限原版 CLI PTY、允许工作目录白名单与同账号一键 `add_root`、原生工作区/历史发现与会话续聊。
+  - **远程 Shell 模式（`session_kind = "shell"`）**：无画面、无键鼠/音频/文件传输，经 WebRTC 可靠 `terminal` DataChannel 提供交互式系统 Shell 终端，自动探测本机可用 Shell（Windows 含 PowerShell 7 `pwsh`、Windows PowerShell、CMD、Git Bash、WSL；macOS/Linux 含 zsh、bash、fish、sh），支持宿主机设置与同账号远端配置默认 Shell 及会话内按白名单 ID 实时切换 Shell。
+- 不负责：
+  - 图形桌面视频流、鼠标/键盘注入、音频采集、隐私黑屏与屏幕自动解锁/锁屏（由桌面模式与媒体/输入子系统负责；`agent` 与 `shell` 会话中桌面控制指令为严格 no-op）。
+
+## 真源
+
+- 协议与权限：
+  - `internal/protocol/messages.go`（`SessionKindDesktop` / `SessionKindAgent` / `SessionKindShell`、`NormalizeSessionKind`、`CapabilityAgentCLI`、`CapabilityShell`）
+  - `internal/protocol/permissions.go`（`AgentOnlyPermissions()`、`ShellOnlyPermissions()`、`HeadlessPermissions()`）
+  - `internal/protocol/agent_cli.go`、`internal/protocol/terminal.go`（`ShellProfile`、`TerminalMessage`、`TerminalMsgShells`、`TerminalMsgSetDefault`）
+  - 移动端镜像：`android/.../core/model/ProtocolModels.kt`、`ios/DeskPeerCore/Sources/DeskPeerCore/ProtocolModels.swift`
+- 宿主机配置与状态文件：
+  - Agent CLI 策略与历史：`agent-cli-policy.json`、`agent-cli-sessions.json`（`internal/agentcli/policy.go`、`history.go`）
+  - 宿主机默认 Shell 与活跃会话/审批状态：`host-policy.json`（`DefaultShell`）、`host-session.json`、`host-approval.json`（`internal/hostsession/`）
+- 唯一写入点：
+  - 策略修改：`internal/agentcli.SavePolicy`（桌面设置页写前重读磁盘合并，被控端处理 `add_root`）、`internal/hostsession.SavePolicy`（桌面设置页与被控端处理同账号 `TerminalMsgSetDefault`）；Windows `LocalSystem` 下统一经 `winlock.WithActiveConsoleUserFS` 模拟配对控制台用户令牌并拒绝重解析点。
+
+## 运行时路径
+
+```text
+控制端（Desktop Classic/N4 · Android N4/Legacy · iOS N4/Legacy）
+  ├─ 入口三态选择：远程桌面 (desktop) | Agent CLI (agent) | 远程 Shell (shell)
+  -> deskpeer-server (WebSocket 信令原样保留 session_kind)
+  -> deskpeer-agent (main.go -> approval.go / unattended_request.go)
+       ├─ agent: AgentOnlyPermissions() -> WebRTC "agent" DC -> agent_cli_session.go / agent_cli_pty.go
+       │           -> internal/agentcli (policy + discovery + adapters + runner / restricted PTY)
+       └─ shell: ShellOnlyPermissions() -> WebRTC "terminal" DC -> terminal_session.go
+                   -> internal/terminal (DiscoverShells / ResolveShellLaunch / PTY / Windows ConPTY)
+```
+
+## 状态与不变量
+
+- **权限与审批隔离**：
+  - `agent` 仅授予 `AgentCLI: true`；`shell` 仅授予 `Clipboard: true, Terminal: true`；两者均设 `Headless: true` 且零视频轨。
+  - 外部访客发起 `shell` 必须经宿主机人工弹窗确认，禁止信任免审批提权，且 `can_manage_shells = false`（不可修改宿主机 `default_shell`）；对 `agent` 与 `shell` 选择「仅查看（`ViewOnly`）」均 fail-closed 拒绝。
+- **Windows `LocalSystem` 安全边界**：
+  - 绝不以 `NT AUTHORITY\SYSTEM` 执行 Agent CLI、版本探测或远程 Shell；启动前必须经 `winlock.VerifyActiveConsoleUserSID` 校验活动控制台用户 SID 等于 SCM 可信 `OwnerSID`，再经 `CreateProcessAsUser` + Job Object 降权运行；进程内读写用户目录亦经 `ImpersonateLoggedOnUser` + `RejectReparsePointPath`。
+  - 所有子进程经 `terminal.SanitizeChildEnv` 剥离 `DESKPEER_*`、`CLAUDECODE`、`CLAUDE_CODE_ENTRYPOINT`。
+- **路径与世代不变量**：
+  - Windows `\\?\` 扩展长度路径统一规整为标准盘符/UNC 路径；`AddAllowedRoot` 仅存 `EvalSymlinks` 后的规范实路径。
+  - Agent PTY 与远程 Shell 的 `open`/`close`/`resize`/`set_default` 均串行化并绑定 `request_id` 世代，切 Shell / 切 Agent / 切目录时丢弃旧世代 `output`/`exit`。
+  - 三端 VT100 屏幕（Go `internal/terminal/vt.go`、Android `TerminalScreen.kt`、iOS `TerminalScreen.swift`）统一支持备选屏、双宽 CJK/Emoji 与零宽字符，`clear()` 保留 `inAltScreen` 与 `reset()` 语义分离。
+
+## 失败语义
+
+- **校验 / 权限失败**：外部访客尝试 `add_root` 或 `set_default` 返回 `forbidden`；未注册或不可用的 `shell_id` 返回 `shell_not_found`（绝不把客户端路径透传执行）；Windows `LocalSystem` 无匹配活动控制台用户返回 `no_active_console_user`；策略吊销触发单次带匹配 ID 的错误并终止活跃负载。
+- **非致命终端错误**：`pty_backpressure` / `pty_resize_failed` / `invalid_pty_input` 仅展示警告，不销毁健康运行中的 PTY。
+- **断连 / 后台切换 / TURN 重试**：三端保留 `session_kind`、Agent 会话状态（含 `agent_id`/`cwd`/`conversation_id`）或当前 `shell_id` 及无人值守 PIN；`agent`/`terminal` DataChannel 关闭立即收尾活跃 run/PTY 并同步向宿主机发送 `pty_close`/`close`。
+
+## 验证
+
+```bash
+# 全量跨端校验（含 repoguard、Go、Linux/Windows 交叉编译、远程 Linux Docker、Android、iOS）
+bash tools/verify-local.sh --all
+
+# 重点包并发竞态检测
+go test -race -count=1 ./internal/protocol ./internal/terminal ./internal/agentcli ./internal/hostsession ./internal/winlock ./cmd/deskpeer-service ./cmd/deskpeer-agent ./cmd/deskpeer
+```
+
+## 已知边界 / 未确认
+
+- 未确认：Windows 真机多 Shell（PowerShell 7 / Windows PowerShell / CMD / Git Bash / WSL）在 `DeskPeerService`（`LocalSystem`）下的交互式 ConPTY 切换与 iOS Xcode 真机软键盘体验，需发版或 Windows/iOS 真机实测验收。

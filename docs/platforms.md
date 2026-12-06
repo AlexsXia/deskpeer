@@ -164,10 +164,10 @@ DESKPEER_DARWIN_SYSTEM_AUDIO_INPUT=2
 
 ### 锁屏采集
 
-- 默认 `ScreenCaptureKit` 连续流在 macOS 锁定/解锁时可能被系统失效。Agent 每 250 ms 检查当前 Quartz 会话的 `CGSSessionScreenIsLocked`；锁屏态自动切到 `CGDisplayCreateImage` 兼容抓帧，最高 15 fps 新鲜帧，编码器仍按会话目标 FPS 补帧，解锁后重建 ScreenCaptureKit。
+- 默认 `ScreenCaptureKit` 连续流在 macOS 锁定/解锁时可能被系统失效。`DeskPeerAgent.app` 的 `Info.plist` 声明 `NSAppSleepDisabled=true`，远程会话期间通过 `IOPMAssertion`（`PreventUserIdleDisplaySleep` + `PreventUserIdleSystemSleep`）与 `NSProcessInfo`（`NSActivityUserInitiated | NSActivityLatencyCritical`）防止锁屏 App Nap / 定时器合并 / 能效核限频，并在接入桌面会话时主动唤醒息屏显示器。
+- Agent 每 250 ms 检查当前 Quartz 会话的 `CGSSessionScreenIsLocked`；锁屏态自动切到后台异步双缓冲 `CGDisplayCreateImage` + Accelerate `vImage` BT.709 `yuv420p` 采集（最高 30 fps 新鲜帧、通过三缓冲异步管道喂给编码器、永不阻塞读帧与锁屏轮询），解锁后重建 ScreenCaptureKit。
 - 该回退不安装 root LaunchDaemon，也不需要 Apple 的 `com.apple.developer.persistent-content-capture` entitlement；它仍使用同一套 Screen Recording TCC 授权。
 - 强制旧路径可设置 `DESKPEER_CAPTURE_BACKEND=sck`（始终 ScreenCaptureKit）或 `DESKPEER_CAPTURE_BACKEND=avfoundation`。若锁屏兼容抓帧返回空图，会继续尝试 ScreenCaptureKit/AVFoundation 回退，并把失败留给现有首帧/瞬态恢复逻辑。
-- **待真机验收**：macOS 锁屏/解锁切换、15 fps 新鲜帧实际可见性、编码器补帧、解锁后 SCK 重建和输入/密码框更新。
 
 ### 登录自启
 

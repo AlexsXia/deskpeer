@@ -98,8 +98,15 @@ func TestVideoDecoderArgsUsePassthroughMode(t *testing.T) {
 	if strings.Contains(vp9, "libdav1d") {
 		t.Fatalf("videoDecoderArgsForCodec(VP9, true) unexpectedly contains libdav1d: %s", vp9)
 	}
+	if !strings.Contains(vp9, "-thread_type slice") {
+		t.Fatalf("VP9 software decoder args missing -thread_type slice: %s", vp9)
+	}
+	vp8 := strings.Join(videoDecoderArgsForCodec(protocol.VideoCodecVP8, false), " ")
+	if !strings.Contains(vp8, "-thread_type slice") {
+		t.Fatalf("VP8 software decoder args missing -thread_type slice: %s", vp8)
+	}
 	hw := strings.Join(videoDecoderArgsForCodecWithHardware(protocol.VideoCodecAV1, true, "d3d11va"), " ")
-	for _, want := range []string{"-hwaccel d3d11va", "-hwaccel_output_format d3d11", "-c:v av1", "hwdownload,format=nv12,format=yuv420p"} {
+	for _, want := range []string{"-threads 1", "-hwaccel d3d11va", "-hwaccel_output_format d3d11", "-c:v av1", "hwdownload,format=nv12,format=yuv420p"} {
 		if !strings.Contains(hw, want) {
 			t.Fatalf("hardware AV1 args missing %q: %s", want, hw)
 		}
@@ -249,5 +256,30 @@ func TestInterleaveChromaNV12HandlesAlignedAndTailBytes(t *testing.T) {
 	want := []byte{1, 10, 2, 20, 3, 30, 4, 40, 5, 50, 6, 60}
 	if !bytes.Equal(dst, want) {
 		t.Fatalf("interleaveChromaNV12 = %v, want %v", dst, want)
+	}
+}
+
+func TestConvertYUV444ToRGBAParallelMatchesScalar(t *testing.T) {
+	const (
+		width  = 1280
+		height = 720
+		pixels = width * height
+	)
+	yPlane := make([]byte, pixels)
+	uPlane := make([]byte, pixels)
+	vPlane := make([]byte, pixels)
+	for i := 0; i < pixels; i++ {
+		yPlane[i] = byte((i*37 + 17) & 0xff)
+		uPlane[i] = byte((i*53 + 91) & 0xff)
+		vPlane[i] = byte((i*71 + 193) & 0xff)
+	}
+	for _, fullRange := range []bool{false, true} {
+		got := make([]byte, pixels*4)
+		want := make([]byte, pixels*4)
+		convertYUV444ToRGBA(got, yPlane, uPlane, vPlane, width, height, fullRange)
+		convertYUV444RangeToRGBA(want, yPlane, uPlane, vPlane, 0, pixels, fullRange)
+		if !bytes.Equal(got, want) {
+			t.Fatalf("parallel convertYUV444ToRGBA (fullRange=%v) differed from scalar output", fullRange)
+		}
 	}
 }

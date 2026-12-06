@@ -19,6 +19,7 @@ struct N4AgentWorkspaceSheet: View {
                         catalogLoadingState
                     } else {
                         N4AgentListSection(agentStore: agentStore)
+                        N4AgentManualRootSection(agentStore: agentStore)
                         N4AgentDiscoveredWorkspacesSection(agentStore: agentStore) {
                             dismiss()
                         }

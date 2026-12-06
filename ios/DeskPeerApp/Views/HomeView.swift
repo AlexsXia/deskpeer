@@ -51,7 +51,7 @@ struct HomeView: View {
                 if let rtt = vm.signalRTTMs {
                     StatusPill(text: ApiClient.formatRttBadge(rttMs: rtt, edgePop: vm.signalEdgePop), color: p.success)
                 } else {
-                    StatusPill(text: "未连接", color: p.textMuted)
+                    StatusPill(text: L10n.t("未连接"), color: p.textMuted)
                 }
                 if vm.user != nil {
                     Button {
@@ -100,11 +100,11 @@ struct HomeView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("我的设备")
+                    Text(L10n.t("我的设备"))
                         .font(.system(size: 26, weight: .semibold))
                         .foregroundStyle(p.textPrimary)
                     Spacer().frame(height: 4)
-                    Text(vm.devices.isEmpty ? "选择一台电脑开始远程控制。" : "\(onlineCount) / \(vm.devices.count) 台在线")
+                    Text(vm.devices.isEmpty ? L10n.t("暂无可用电脑") : "\(onlineCount) / \(vm.devices.count)")
                         .font(.subheadline)
                         .foregroundStyle(p.textSecondary)
 
@@ -124,10 +124,10 @@ struct HomeView: View {
                                 }
                                 .frame(width: 38, height: 38)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("输入远控码")
+                                    Text(L10n.t("输入远控码"))
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(p.textPrimary)
-                                    Text("使用电脑上显示的 9 位一次性代码。")
+                                    Text(L10n.t("无需账号即可通过 9 位远控码或固定设备码发起远程协助。"))
                                         .font(.caption)
                                         .foregroundStyle(p.textSecondary)
                                         .lineLimit(1)
@@ -146,10 +146,10 @@ struct HomeView: View {
                     Spacer().frame(height: 16)
 
                     // Search field + Filter chips
-                    DeskPeerFieldBox(label: "搜索设备名、分组或 ID…") {
+                    DeskPeerFieldBox(label: L10n.t("搜索设备名、分组或 9 位设备码…")) {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(p.textMuted)
-                        TextField("输入关键字筛选", text: $query)
+                        TextField(L10n.t("搜索设备名、分组或 9 位设备码…"), text: $query)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
@@ -158,9 +158,9 @@ struct HomeView: View {
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            filterChip(title: "全部 \(vm.devices.count)", selected: filter == 0) { filter = 0 }
-                            filterChip(title: "在线 \(onlineCount)", selected: filter == 1) { filter = 1 }
-                            filterChip(title: "常用 \(vm.devices.filter(\.favorite).count)", selected: filter == 2) { filter = 2 }
+                            filterChip(title: L10n.f("全部 (%ld)", vm.devices.count), selected: filter == 0) { filter = 0 }
+                            filterChip(title: L10n.f("在线 (%ld)", onlineCount), selected: filter == 1) { filter = 1 }
+                            filterChip(title: L10n.f("常用 (%ld)", vm.devices.filter(\.favorite).count), selected: filter == 2) { filter = 2 }
                         }
                     }
 
@@ -178,10 +178,10 @@ struct HomeView: View {
                     Spacer().frame(height: 14)
 
                     HStack {
-                        SectionLabel(text: "我的电脑")
+                        SectionLabel(text: L10n.t("我的设备"))
                         Spacer()
                         if !filteredDevices.isEmpty {
-                            Text("\(filteredDevices.count) 台可用")
+                            Text("\(filteredDevices.count)")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(p.textMuted)
                         }
@@ -200,11 +200,11 @@ struct HomeView: View {
                             }
                             .frame(width: 46, height: 46)
                             Spacer().frame(height: 16)
-                            Text("还没有电脑")
+                            Text(L10n.t("暂无可用电脑"))
                                 .font(.headline.bold())
                                 .foregroundStyle(p.textPrimary)
                             Spacer().frame(height: 7)
-                            Text("在桌面端安装 DeskPeer 并登录同一账号，它会自动出现在这里。")
+                            Text(L10n.t("在电脑端安装并登录同一个 DeskPeer 账号后，设备会自动出现在此处。"))
                                 .font(.subheadline)
                                 .foregroundStyle(p.textSecondary)
                         }
@@ -307,10 +307,10 @@ struct HomeView: View {
                     Circle()
                         .fill(online ? p.success : p.textMuted)
                         .frame(width: 6, height: 6)
-                    Text(online ? "在线" : "离线")
+                    Text(online ? L10n.t("连接") : L10n.t("离线"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(online ? p.success : p.textMuted)
-                    Text(controllable ? "· \(platformLabel) · \(fpDisplay)" : "· \(platformLabel) · 暂不支持远控")
+                    Text(controllable ? "· \(platformLabel) · \(fpDisplay)" : "· \(platformLabel) · \(L10n.t("不可用"))")
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
                         .lineLimit(1)
@@ -342,7 +342,7 @@ struct HomeView: View {
             if controllable {
                 selectedDevice = device
             } else {
-                vm.showToast("手机/平板暂不支持被远程控制")
+                vm.showToast(L10n.t("手机/平板暂不支持被远程控制"))
             }
         }
     }
@@ -354,7 +354,7 @@ struct HomeView: View {
         case "linux": return "Linux"
         case "android": return "Android"
         case "ios": return "iOS"
-        default: return "电脑"
+        default: return L10n.t("设备")
         }
     }
 }
@@ -372,30 +372,48 @@ private struct ConnectionSheetView: View {
     @State private var pinError: String?
     @State private var forceTurn = false
 
+    private var directConnectTitle: String {
+        switch sessionKind {
+        case .files: return L10n.t("连接文件传输")
+        case .agent: return L10n.t("连接 Agent CLI")
+        case .shell: return L10n.t("连接远程 Shell")
+        case .desktop: return L10n.t("立即连接")
+        }
+    }
+
+    private var directConnectIcon: String {
+        switch sessionKind {
+        case .desktop: return "desktopcomputer"
+        case .files: return "folder.badge.gearshape"
+        case .agent, .shell: return "terminal"
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                SectionLabel(text: "连接方式")
-                Text("连接“\(device.name)”")
+                SectionLabel(text: L10n.t("会话模式"))
+                Text(L10n.f("连接 “%@”", device.name))
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(p.textPrimary)
                 let formattedDeviceCode = RemoteCodeFormatter.format(device.deviceCode)
                 if !formattedDeviceCode.isEmpty {
-                    Text("固定设备码：\(formattedDeviceCode)")
+                    Text(L10n.f("固定设备码：%@", formattedDeviceCode))
                         .font(.caption.monospaced())
                         .foregroundStyle(p.textSecondary)
                 }
 
-                HStack(spacing: 8) {
-                    OptionPillChip(label: "远程桌面", selected: sessionKind == .desktop, filledAccent: true) {
-                        sessionKind = .desktop
-                    }
-                    OptionPillChip(label: "Agent CLI", selected: sessionKind == .agent, filledAccent: true) {
-                        sessionKind = .agent
-                    }
-                }
-                if sessionKind == .agent {
-                    Text("零画面纯加密通道，仅可调用白名单 Agent CLI 与允许目录。")
+                SessionKindGridPicker(selection: $sessionKind)
+                if sessionKind == .files {
+                    Text(L10n.t("零画面纯加密文件通道，支持双向浏览、文件夹上传下载与实时传输队列。"))
+                        .font(.caption)
+                        .foregroundStyle(p.textSecondary)
+                } else if sessionKind == .agent {
+                    Text(L10n.t("零画面纯加密通道，仅可调用白名单 Agent CLI 与允许目录。"))
+                        .font(.caption)
+                        .foregroundStyle(p.textSecondary)
+                } else if sessionKind == .shell {
+                    Text(L10n.t("零画面远程命令行通道，支持切换主机 Shell 环境并收发剪贴板。"))
                         .font(.caption)
                         .foregroundStyle(p.textSecondary)
                 }
@@ -403,10 +421,10 @@ private struct ConnectionSheetView: View {
                 // TURN switch card
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("使用 TURN 中继")
+                        Text(L10n.t("强制使用 TURN 中继"))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(p.textPrimary)
-                        Text("默认关闭，只走 P2P 直连；打开后新会话会手动走 TURN 中继。")
+                        Text(L10n.t("默认 P2P 直连，复杂网络下可开启手动中继。"))
                             .font(.caption)
                             .foregroundStyle(p.textMuted)
                     }
@@ -422,10 +440,10 @@ private struct ConnectionSheetView: View {
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: 1))
 
                 connectionOption(
-                    icon: sessionKind == .agent ? "terminal" : "desktopcomputer",
-                    title: sessionKind == .agent ? "直接连接 Agent CLI" : "直接控制",
-                    bodyText: "与电脑登录同一账号，连接时无需电脑端确认。",
-                    actionTitle: sessionKind == .agent ? "连接 Agent CLI" : "立即连接",
+                    icon: directConnectIcon,
+                    title: directConnectTitle,
+                    bodyText: L10n.t("留空直接免确认连接同账号设备"),
+                    actionTitle: directConnectTitle,
                     selected: false
                 ) {
                     onConnect(device, nil, forceTurn, sessionKind)
@@ -433,17 +451,17 @@ private struct ConnectionSheetView: View {
 
                 connectionOption(
                     icon: "key.fill",
-                    title: "无人值守 PIN",
-                    bodyText: "电脑已开启 6 位无人值守 PIN 时，可直接连接。",
-                    actionTitle: "使用 PIN 连接",
+                    title: L10n.t("无人值守 PIN"),
+                    bodyText: L10n.t("无人值守 PIN（可选 6 位数字）"),
+                    actionTitle: L10n.t("使用 PIN 直连"),
                     selected: pinMode
                 ) {
                     pinMode = true
                 }
 
                 if pinMode {
-                    DeskPeerFieldBox(label: "无人值守 PIN", error: pinError) {
-                        SecureField("6 位数字", text: $pinInput)
+                    DeskPeerFieldBox(label: L10n.t("无人值守 PIN"), error: pinError) {
+                        SecureField(L10n.t("6 位数字 PIN"), text: $pinInput)
                             .keyboardType(.numberPad)
                             .onChange(of: pinInput) { newVal in
                                 let filtered = String(newVal.filter { $0 >= "0" && $0 <= "9" }.prefix(6))
@@ -453,13 +471,13 @@ private struct ConnectionSheetView: View {
                                 pinError = nil
                             }
                     }
-                    Text("6 位数字（端到端 X25519 加密验证）")
+                    Text(L10n.t("6 位 PIN 使用对方设备公钥端到端加密，服务器无法读取明文。"))
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
 
-                    PrimaryActionButton(title: sessionKind == .agent ? "使用 PIN 连接 Agent CLI" : "使用 PIN 连接") {
+                    PrimaryActionButton(title: L10n.t("使用 PIN 直连")) {
                         if pinInput.count != 6 {
-                            pinError = "请输入正好 6 位数字。"
+                            pinError = L10n.t("无人值守 PIN 必须为 6 位数字。")
                         } else {
                             onConnect(device, pinInput, forceTurn, sessionKind)
                         }

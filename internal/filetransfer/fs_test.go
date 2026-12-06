@@ -1,0 +1,284 @@
+package filetransfer
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestSafeRelPathAndValidation(t *testing.T) {
+	valid := []struct {
+		in   string
+		want string
+	}{
+		{"a.txt", "a.txt"},
+		{"project/src/main.go", "project/src/main.go"},
+		{"简历/2026/最终版.pdf", "简历/2026/最终版.pdf"},
+	}
+	for _, tc := range valid {
+		got, err := SafeRelPath(tc.in)
+		if err != nil || got != tc.want {
+			t.Fatalf("SafeRelPath(%q) = (%q, %v), want (%q, nil)", tc.in, got, err, tc.want)
+		}
+	}
+	invalid := []string{
+		"",
+		"/etc/passwd",
+		"../secret.txt",
+		"a/../b.txt",
+		`a\b.txt`,
+		"C:/Windows/win.ini",
+		"a/b/",
+		"CON/file.txt",
+		"a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r.txt",
+	}
+	for _, bad := range invalid {
+		if got, err := SafeRelPath(bad); err == nil {
+			t.Fatalf("SafeRelPath(%q) unexpectedly succeeded with %q", bad, got)
+		}
+	}
+}
+
+func TestEncodeFSListResponsesChunksUnderSCTPLimit(t *testing.T) {
+	entries := make([]FSEntry, 800)
+	for i := range entries {
+		entries[i] = FSEntry{
+			Name:    fmt.Sprintf("video-recording-2026-12-06-%04d.mp4", i),
+			Path:    fmt.Sprintf("/Users/alice/Downloads/video-recording-2026-12-06-%04d.mp4", i),
+			Size:    int64(i+1) * 1024 * 1024,
+			ModTime: 1796566246,
+		}
+	}
+	frames, err := EncodeFSListResponses(FSMessage{
+		RequestID: "req-big",
+		Path:      "/Users/alice/Downloads",
+		Parent:    "/Users/alice",
+		OK:        true,
+	}, entries)
+	if err != nil {
+		t.Fatalf("EncodeFSListResponses: %v", err)
+	}
+	if len(frames) < 2 {
+		t.Fatalf("expected >= 2 chunks for 800 entries, got %d", len(frames))
+	}
+	var asm FSListAssembler
+	var merged []FSEntry
+	done := false
+	for i, frame := range frames {
+		if len(frame) > MaxFSFrameBytes {
+			t.Fatalf("chunk %d size %d exceeds MaxFSFrameBytes (%d)", i, len(frame), MaxFSFrameBytes)
+		}
+		msg, err := DecodeFSMessage(frame)
+		if err != nil {
+			t.Fatalf("DecodeFSMessage chunk %d: %v", i, err)
+		}
+		var ok bool
+		merged, ok = asm.Add(msg)
+		if i < len(frames)-1 && ok {
+			t.Fatalf("assembler completed early at chunk %d", i)
+		}
+		done = ok
+	}
+	if !done || len(merged) != len(entries) {
+		t.Fatalf("assembled done=%v count=%d, want true/%d", done, len(merged), len(entries))
+	}
+	if merged[0].Name != entries[0].Name || merged[799].Name != entries[799].Name {
+		t.Fatalf("assembled ordering mismatch: first=%q last=%q", merged[0].Name, merged[799].Name)
+	}
+}
+
+func TestBuildBreadcrumbsWindowsAndPOSIX(t *testing.T) {
+	win := BuildBreadcrumbs(`E:\Desktop\project_assets`, `\`)
+	wantWin := []FSBreadcrumb{
+		{Label: "All", Path: ""},
+		{Label: "E:", Path: `E:\`},
+		{Label: "Desktop", Path: `E:\Desktop`},
+		{Label: "project_assets", Path: `E:\Desktop\project_assets`},
+	}
+	if len(win) != len(wantWin) {
+		t.Fatalf("win crumbs = %+v, want %+v", win, wantWin)
+	}
+	for i := range wantWin {
+		if win[i] != wantWin[i] {
+			t.Fatalf("win[%d] = %+v, want %+v", i, win[i], wantWin[i])
+		}
+	}
+
+	posix := BuildBreadcrumbs("/Users/alice/Desktop", "/")
+	wantPosix := []FSBreadcrumb{
+		{Label: "All", Path: ""},
+		{Label: "Users", Path: "/Users"},
+		{Label: "alice", Path: "/Users/alice"},
+		{Label: "Desktop", Path: "/Users/alice/Desktop"},
+	}
+	if len(posix) != len(wantPosix) {
+		t.Fatalf("posix crumbs = %+v, want %+v", posix, wantPosix)
+	}
+	for i := range wantPosix {
+		if posix[i] != wantPosix[i] {
+			t.Fatalf("posix[%d] = %+v, want %+v", i, posix[i], wantPosix[i])
+		}
+	}
+}
+
+func TestLocalFSCRUDProtectionAndRecursiveCollect(t *testing.T) {
+	root := t.TempDir()
+	// MakeDir + Rename + ListDir (dirs sorted before files) + Delete
+	created, err := MakeDir(root, "docs")
+	if err != nil {
+		t.Fatalf("MakeDir: %v", err)
+	}
+	if !created.IsDir || created.Name != "docs" {
+		t.Fatalf("created entry = %+v", created)
+	}
+	if err := os.WriteFile(filepath.Join(root, "alpha.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := RenamePath(created.Path, "notes")
+	if err != nil {
+		t.Fatalf("RenamePath: %v", err)
+	}
+	if filepath.Base(renamed) != "notes" {
+		t.Fatalf("renamed = %q", renamed)
+	}
+	// Duplicate sibling rename must fail without clobbering.
+	if _, err := RenamePath(renamed, "alpha.txt"); err == nil {
+		t.Fatal("expected collision error renaming over existing alpha.txt")
+	}
+
+	resolved, _, entries, err := ListDir(root, root, root)
+	if err != nil {
+		t.Fatalf("ListDir: %v", err)
+	}
+	if resolved != filepath.Clean(root) || len(entries) != 2 {
+		t.Fatalf("ListDir = (%q, %+v)", resolved, entries)
+	}
+	if !entries[0].IsDir || entries[0].Name != "notes" || entries[1].IsDir || entries[1].Name != "alpha.txt" {
+		t.Fatalf("dirs-first sort violated: %+v", entries)
+	}
+
+	// Protected root / home deletion must fail closed.
+	if err := DeletePaths([]string{root}, root); err == nil {
+		t.Fatal("expected DeletePaths to refuse deleting homeDir itself")
+	}
+	if err := DeletePaths([]string{"/"}, root); err == nil {
+		t.Fatal("expected DeletePaths to refuse deleting /")
+	}
+
+	// Recursive CollectTransferItems captures nested files + empty dirs, skips symlinks.
+	sub := filepath.Join(renamed, "sub")
+	emptySub := filepath.Join(renamed, "empty_dir")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(emptySub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "deep.txt"), []byte("payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	items, total, err := CollectTransferItems([]string{renamed, filepath.Join(root, "alpha.txt")})
+	if err != nil {
+		t.Fatalf("CollectTransferItems: %v", err)
+	}
+	if total != int64(len("payload")+len("hello")) {
+		t.Fatalf("total bytes = %d", total)
+	}
+	var rels []string
+	for _, it := range items {
+		rels = append(rels, fmt.Sprintf("%s(dir=%v)", it.RelPath, it.IsDir))
+	}
+	joined := strings.Join(rels, ",")
+	for _, want := range []string{"notes/sub/deep.txt(dir=false)", "notes/empty_dir(dir=true)", "alpha.txt(dir=false)"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("CollectTransferItems missing %q in %s", want, joined)
+		}
+	}
+
+	// DeletePaths removes created folder cleanly.
+	if err := DeletePaths([]string{renamed}, root); err != nil {
+		t.Fatalf("DeletePaths: %v", err)
+	}
+	if _, err := os.Stat(renamed); !os.IsNotExist(err) {
+		t.Fatalf("expected %q to be deleted", renamed)
+	}
+}
+
+func TestReceiverDestResolverAndRelPathSubdirCreation(t *testing.T) {
+	srcDir := t.TempDir()
+	defaultDir := t.TempDir()
+	customDir := t.TempDir()
+	srcFile := filepath.Join(srcDir, "report.txt")
+	if err := os.WriteFile(srcFile, []byte("dual-pane transfer payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Default controller Receiver ignores remote DestDir unless allowed/resolved.
+	rxDefault, err := NewReceiver(defaultDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rxDefault.Close()
+
+	var savedDefault string
+	_, err = SendFileWithOptions(nil, srcFile, func(frame []byte) error {
+		ev, herr := rxDefault.Handle(frame)
+		if herr != nil {
+			return herr
+		}
+		if ev.Type == "complete" {
+			savedDefault = ev.Path
+		}
+		return nil
+	}, nil, nil, SendOptions{
+		DestDir:    customDir,
+		RelPath:    "nested/report.txt",
+		TransferID: "xfer-1",
+	})
+	if err != nil {
+		t.Fatalf("SendFileWithOptions default rx: %v", err)
+	}
+	if !strings.HasPrefix(savedDefault, filepath.Join(defaultDir, "nested")) {
+		t.Fatalf("receiver without allowDestDir/resolver wrote outside baseDir: %q", savedDefault)
+	}
+
+	// 2. Receiver with SetDestResolver saves directly into approved directory + RelPath.
+	rxCustom, err := NewReceiver(defaultDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rxCustom.Close()
+	rxCustom.SetDestResolver(func(m Manifest) (string, error) {
+		if m.TransferID == "xfer-2" {
+			return customDir, nil
+		}
+		return "", nil
+	})
+	var savedCustom string
+	_, err = SendFileWithOptions(nil, srcFile, func(frame []byte) error {
+		ev, herr := rxCustom.Handle(frame)
+		if herr != nil {
+			return herr
+		}
+		if ev.Type == "complete" {
+			savedCustom = ev.Path
+		}
+		return nil
+	}, nil, nil, SendOptions{
+		RelPath:    "folderA/subB/report.txt",
+		TransferID: "xfer-2",
+	})
+	if err != nil {
+		t.Fatalf("SendFileWithOptions custom rx: %v", err)
+	}
+	wantPath := filepath.Join(customDir, "folderA", "subB", "report.txt")
+	if savedCustom != wantPath {
+		t.Fatalf("savedCustom = %q, want %q", savedCustom, wantPath)
+	}
+	data, err := os.ReadFile(savedCustom)
+	if err != nil || string(data) != "dual-pane transfer payload" {
+		t.Fatalf("saved file content = %q, err=%v", string(data), err)
+	}
+}

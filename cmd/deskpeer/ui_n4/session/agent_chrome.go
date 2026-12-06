@@ -139,9 +139,19 @@ func renderAgentTopBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 			ReduceMotion: reduceMotion,
 		}, aAct.ToggleDirPicker)
 
-		kit.IconKeycap(c, tok, icons.Refresh, act.Translate("Refresh catalog"), 30, false, false, reduceMotion, aAct.RefreshCatalog)
+		kit.IconKeycap(c, tok, icons.Refresh, act.Translate("Refresh catalog"), 30, false, false, reduceMotion, aAct.RefreshCatalog).
+			Tooltip(act.Translate("Refresh catalog"))
 
-		ui.Box(c).Grow(1).HeightPercent(100).DragWindow()
+		histTip := act.Translate("History")
+		if len(ag.RecentSessions) > 0 {
+			histTip = fmt.Sprintf("%s (%d)", histTip, len(ag.RecentSessions))
+		}
+		kit.IconKeycap(c, tok, icons.Clock, act.Translate("History"), 30, false, ag.HistoryOpen, reduceMotion, aAct.ToggleHistory).
+			Tooltip(histTip)
+		kit.IconKeycap(c, tok, icons.Plus, act.Translate("New Chat"), 30, false, false, reduceMotion, aAct.NewChat).
+			Tooltip(act.Translate("New Chat"))
+
+		ui.Box(c).Grow(1).MinWidth(0).HeightPercent(100).DragWindow()
 
 		kit.SegmentedGroove(c, tok, []kit.SegmentItem{
 			{Label: act.Translate("Chat Stream")},

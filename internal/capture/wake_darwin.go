@@ -3,33 +3,83 @@
 package capture
 
 /*
-#cgo LDFLAGS: -framework IOKit -framework CoreFoundation
+#cgo CFLAGS: -x objective-c -fobjc-arc
+#cgo LDFLAGS: -framework IOKit -framework CoreFoundation -framework Foundation
 #include <IOKit/pwr_mgt/IOPMLib.h>
 #include <CoreFoundation/CoreFoundation.h>
+#import <Foundation/Foundation.h>
+
+typedef struct {
+	IOPMAssertionID displayID;
+	IOPMAssertionID systemID;
+	int displayOK;
+	int systemOK;
+	void *activityToken;
+} deskpeer_awake_guard;
 
 static int deskpeer_wake_display(void) {
 	IOPMAssertionID assertionID = 0;
 	IOReturn rc = IOPMAssertionDeclareUserActivity(CFSTR("DeskPeer remote session"), kIOPMUserActiveLocal, &assertionID);
+	if (rc == kIOReturnSuccess && assertionID != 0) {
+		IOPMAssertionRelease(assertionID);
+	}
 	return rc == kIOReturnSuccess ? 1 : 0;
 }
 
-static uint32_t deskpeer_hold_display_awake_start(int *okOut) {
-	IOPMAssertionID assertionID = 0;
-	IOReturn rc = IOPMAssertionCreateWithName(
+static deskpeer_awake_guard deskpeer_hold_display_awake_start(void) {
+	deskpeer_awake_guard g;
+	g.displayID = 0;
+	g.systemID = 0;
+	g.displayOK = 0;
+	g.systemOK = 0;
+	g.activityToken = NULL;
+	if (IOPMAssertionCreateWithName(
 		kIOPMAssertionTypePreventUserIdleDisplaySleep,
 		kIOPMAssertionLevelOn,
 		CFSTR("DeskPeer remote session"),
-		&assertionID
-	);
-	if (okOut != NULL) {
-		*okOut = (rc == kIOReturnSuccess) ? 1 : 0;
+		&g.displayID
+	) == kIOReturnSuccess) {
+		g.displayOK = 1;
 	}
-	return (uint32_t)assertionID;
+	if (IOPMAssertionCreateWithName(
+		kIOPMAssertionTypePreventUserIdleSystemSleep,
+		kIOPMAssertionLevelOn,
+		CFSTR("DeskPeer remote session"),
+		&g.systemID
+	) == kIOReturnSuccess) {
+		g.systemOK = 1;
+	}
+	@autoreleasepool {
+		// Disable macOS App Nap, timer coalescing, and background E-core
+		// throttling while a remote desktop session is active (critical when
+		// the Mac is locked and DeskPeerAgent runs as an LSUIElement helper).
+		NSActivityOptions opts = NSActivityUserInitiated |
+			NSActivityLatencyCritical |
+			NSActivityIdleDisplaySleepDisabled |
+			NSActivityIdleSystemSleepDisabled;
+		id<NSObject> token = [[NSProcessInfo processInfo] beginActivityWithOptions:opts
+		                                                                    reason:@"DeskPeer active remote session"];
+		if (token != nil) {
+			g.activityToken = (void *)CFBridgingRetain(token);
+		}
+	}
+	return g;
 }
 
-static void deskpeer_hold_display_awake_stop(uint32_t assertionID) {
-	if (assertionID != 0) {
-		IOPMAssertionRelease((IOPMAssertionID)assertionID);
+static void deskpeer_hold_display_awake_stop(deskpeer_awake_guard g) {
+	if (g.activityToken != NULL) {
+		@autoreleasepool {
+			id<NSObject> token = (id<NSObject>)CFBridgingRelease(g.activityToken);
+			if (token != nil) {
+				[[NSProcessInfo processInfo] endActivity:token];
+			}
+		}
+	}
+	if (g.displayOK) {
+		IOPMAssertionRelease(g.displayID);
+	}
+	if (g.systemOK) {
+		IOPMAssertionRelease(g.systemID);
 	}
 }
 */
@@ -49,10 +99,7 @@ func wakeDisplayPlatform() bool {
 }
 
 func holdDisplayAwakePlatform(ctx context.Context) {
-	var ok C.int
-	assertionID := C.deskpeer_hold_display_awake_start(&ok)
+	guard := C.deskpeer_hold_display_awake_start()
 	<-ctx.Done()
-	if ok == 1 {
-		C.deskpeer_hold_display_awake_stop(assertionID)
-	}
+	C.deskpeer_hold_display_awake_stop(guard)
 }

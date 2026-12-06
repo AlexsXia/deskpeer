@@ -46,12 +46,12 @@ func effectiveVideoFPSWithRelayCap(codec protocol.VideoCodec, requested, width, 
 	return requested
 }
 
-const lockedDarwinCaptureMaxFPS = 15
+const lockedDarwinCaptureMaxFPS = 30
 
-// lockedDarwinCaptureFPS caps fresh lock-screen frames. The encoder pump still
-// repeats the latest frame at the requested nominal FPS, so the UI remains
-// responsive without asking CGDisplayCreateImage to copy a 4K frame 60 times
-// per second.
+// lockedDarwinCaptureFPS caps fresh lock-screen frames. Because
+// LockedDisplayStream captures and converts to YUV420P asynchronously on a
+// dedicated goroutine, fast Macs sustain 30 fresh fps while slower Macs never
+// stall the encoder pump's nominal-FPS cadence.
 func lockedDarwinCaptureFPS(requested int) int {
 	if requested <= 0 {
 		return lockedDarwinCaptureMaxFPS
@@ -81,11 +81,11 @@ const (
 	minVideoBitrateScale  = 2
 	minVideoBitrateBps    = 1_000_000
 	maxP2PVideoBitrateBps = 100_000_000
-	// Default TURN server capacity is 4 Mbps; keep raw video at 2.8 Mbps
-	// (capped at 3.2 Mbps even when the user's P2P cap is 100 Mbps) so ~10%
-	// RTP/SRTP/TURN/UDP framing plus control/audio/keyframe headroom stay
-	// under 4 Mbps instead of triggering 89% tail-drop loss.
-	relayDefaultVideoBitrateBps = 2_800_000
+	// Default TURN server capacity is 4 Mbps (coturn max-bps=400000 = 3.2 Mbps
+	// per session); keep auto video at 2.4 Mbps (75% of 3.2 Mbps) so ~12%
+	// RTP/SRTP/TURN/UDP framing plus control/audio/NACK headroom stay cleanly
+	// below the 3.2 Mbps session ceiling instead of triggering 37–45% loss.
+	relayDefaultVideoBitrateBps = 2_400_000
 	maxRelayVideoBitrateBps     = 3_200_000
 	relayFileVideoBitrateBps    = 1_800_000
 )
@@ -163,7 +163,12 @@ func effectiveVideoBitrateForFPSWithRelayCap(width, height, fps int, relay, file
 		var targetBps int
 		if maxBitrateKbps <= 0 {
 			p2pAutoBps := videoBitrateForFPS(width, height, fps, false, false)
-			nodeAutoBps := max(minVideoBitrateBps, relayCapBps*7/8)
+			var nodeAutoBps int
+			if relayCapBps <= 4_000_000 {
+				nodeAutoBps = max(minVideoBitrateBps, relayCapBps*3/4)
+			} else {
+				nodeAutoBps = max(minVideoBitrateBps, relayCapBps*7/8)
+			}
 			targetBps = min(p2pAutoBps, nodeAutoBps)
 		} else {
 			targetBps = min(maxBitrateKbps*1000, relayCapBps)
@@ -218,24 +223,24 @@ func effectiveChroma444WithRelayCap(settings protocol.VideoSettings, codec proto
 		encoder == "libvpx-vp9"
 }
 
-func vpxQualityParams(_ string, bitrate int) (crf, qmax int) {
+func vpxQualityParams(_ string, bitrate int) (qmin, qmax int) {
 	switch {
 	case bitrate >= 24_000_000:
-		return 16, 50
+		return 6, 50
 	case bitrate >= 12_000_000:
-		return 18, 56
+		return 8, 56
 	case bitrate <= 4_000_000:
-		return 24, 60
+		return 10, 60
 	default:
-		return 20, 58
+		return 8, 58
 	}
 }
 
 func vpxMaxIntraRatePct(bitrate int) int {
 	if bitrate <= 4_000_000 {
-		return 150
+		return 120
 	}
-	return 180
+	return 160
 }
 
 func vpxBufsize(bitrate int) int {
@@ -327,14 +332,14 @@ func videoEncoderArgs(codec protocol.VideoCodec, encoder string, bitrate, fps in
 }
 
 func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, fps int, chroma444 bool) []string {
-	keyframe := min(max(fps*3, 60), 240)
+	keyframe := min(max(fps*2, 40), 180)
 	threads := strconv.Itoa(encoderThreads())
 	args := []string{"-c:v", encoder}
-	vpxCQ := false
+	vpxCBR := false
 	switch encoder {
 	case "libvpx-vp9":
-		vpxCQ = true
-		crf, qmax := vpxQualityParams(encoder, bitrate)
+		vpxCBR = true
+		qmin, qmax := vpxQualityParams(encoder, bitrate)
 		profile := "0"
 		pixFmt := "yuv420p"
 		if chroma444 {
@@ -346,11 +351,10 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 			"-pix_fmt", pixFmt,
 			"-deadline", "realtime",
 			"-cpu-used", "8",
-			"-qmin", "4",
+			"-qmin", strconv.Itoa(qmin),
 			"-qmax", strconv.Itoa(qmax),
-			"-crf", strconv.Itoa(crf),
 			"-undershoot-pct", "95",
-			"-overshoot-pct", "15",
+			"-overshoot-pct", "5",
 			"-max-intra-rate", strconv.Itoa(vpxMaxIntraRatePct(bitrate)),
 			"-static-thresh", "1",
 			"-tile-columns", "2",
@@ -361,18 +365,17 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 			"-error-resilient", "1",
 		)
 	case "libvpx":
-		vpxCQ = true
-		crf, qmax := vpxQualityParams(encoder, bitrate)
+		vpxCBR = true
+		qmin, qmax := vpxQualityParams(encoder, bitrate)
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-deadline", "realtime",
 			"-cpu-used", "10",
 			"-slices", "4",
-			"-qmin", "4",
+			"-qmin", strconv.Itoa(qmin),
 			"-qmax", strconv.Itoa(qmax),
-			"-crf", strconv.Itoa(crf),
 			"-undershoot-pct", "95",
-			"-overshoot-pct", "15",
+			"-overshoot-pct", "5",
 			"-max-intra-rate", strconv.Itoa(vpxMaxIntraRatePct(bitrate)),
 			"-screen-content-mode", "1",
 			"-threads", threads,
@@ -385,7 +388,7 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-preset", "9",
-			"-svtav1-params", fmt.Sprintf("rtc=1:rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:fps-num=%d:fps-denom=1", max(fps, 1)),
+			"-svtav1-params", fmt.Sprintf("rtc=1:rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=500:buf-initial-sz=250:buf-optimal-sz=350:undershoot-pct=95:overshoot-pct=5:fps-num=%d:fps-denom=1", max(fps, 1)),
 		)
 	case "libaom-av1":
 		args = append(args,
@@ -430,9 +433,10 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 		)
 	}
 	rateStr := strconv.Itoa(bitrate)
-	if vpxCQ {
+	if vpxCBR {
 		args = append(args,
 			"-b:v", rateStr,
+			"-minrate", rateStr,
 			"-maxrate", rateStr,
 			"-bufsize", strconv.Itoa(vpxBufsize(bitrate)),
 		)

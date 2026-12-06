@@ -80,6 +80,7 @@ type sessionAgentState struct {
 	canManageRoots       bool
 	remoteRootDraft      string
 	pendingAuthorizeCwd  string
+	pendingAuthorizeReqID string
 	currentCwd           string
 	browseDir            string
 	dirReqID             string
@@ -98,6 +99,9 @@ type sessionAgentState struct {
 	msgSeq               int
 
 	ptyScreen          *terminal.Screen
+	ptyInput           ptyInputEncoder
+	ptyHandle          ui.Handle
+	ptyFocusPending    bool
 	ptyReady           bool
 	ptyExited          bool
 	ptyExitCode        int
@@ -138,14 +142,15 @@ func newSessionAgentStateForKind(kind string) *sessionAgentState {
 }
 
 func newSessionAudioPlayers(kind string) (audio.Player, audio.Player) {
-	if protocol.NormalizeSessionKind(kind) == protocol.SessionKindAgent {
+	norm := protocol.NormalizeSessionKind(kind)
+	if norm == protocol.SessionKindAgent || norm == protocol.SessionKindShell || norm == protocol.SessionKindFiles {
 		return nil, nil
 	}
 	return audio.NewPlayer(), audio.NewPlayer()
 }
 
 func (cs *controllerSession) initDesktopBitmap() {
-	if cs != nil && !cs.isAgentMode() {
+	if cs != nil && !cs.isNonDesktopMode() {
 		cs.bitmap = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1280, 720)))
 	}
 }
@@ -172,7 +177,17 @@ func (cs *controllerSession) sessionKind() string {
 	if cs.isAgentMode() {
 		return protocol.SessionKindAgent
 	}
+	if cs.isShellMode() {
+		return protocol.SessionKindShell
+	}
+	if cs.isFilesMode() {
+		return protocol.SessionKindFiles
+	}
 	return protocol.SessionKindDesktop
+}
+
+func (cs *controllerSession) isNonDesktopMode() bool {
+	return cs.isAgentMode() || cs.isShellMode() || cs.isFilesMode()
 }
 
 func (cs *controllerSession) enableAgentMode() {
@@ -190,38 +205,67 @@ func (cs *controllerSession) enableAgentMode() {
 	cs.scheduleAgentCatalogFallback()
 }
 
-func (a *app) selectedSessionKind() string {
-	if a != nil && a.connectSessionKind == 1 {
+func sessionKindFromIndex(idx int) string {
+	switch idx {
+	case 1:
 		return protocol.SessionKindAgent
+	case 2:
+		return protocol.SessionKindShell
+	case 3:
+		return protocol.SessionKindFiles
+	default:
+		return protocol.SessionKindDesktop
 	}
-	return protocol.SessionKindDesktop
+}
+
+func (a *app) selectedSessionKind() string {
+	if a == nil {
+		return protocol.SessionKindDesktop
+	}
+	return sessionKindFromIndex(a.connectSessionKind)
 }
 
 func (a *app) selectedQuickConnectSessionKind() string {
-	if a != nil && a.quickConnectSessionKind == 1 {
-		return protocol.SessionKindAgent
+	if a == nil {
+		return protocol.SessionKindDesktop
 	}
-	return protocol.SessionKindDesktop
+	return sessionKindFromIndex(a.quickConnectSessionKind)
 }
 
 func (cs *controllerSession) applySessionKindToRequest(kind string, req *protocol.SessionRequestPayload) {
 	if cs == nil || req == nil {
 		return
 	}
-	if protocol.NormalizeSessionKind(kind) != protocol.SessionKindAgent {
-		return
+	switch protocol.NormalizeSessionKind(kind) {
+	case protocol.SessionKindAgent:
+		cs.enableAgentMode()
+		req.SessionKind = protocol.SessionKindAgent
+		req.VideoCodecs = nil
+		req.VideoCodec = ""
+		req.MonitorIndex = nil
+		perms := protocol.AgentOnlyPermissions()
+		req.RequestedPermissions = &perms
+	case protocol.SessionKindShell:
+		cs.enableShellMode("")
+		req.SessionKind = protocol.SessionKindShell
+		req.VideoCodecs = nil
+		req.VideoCodec = ""
+		req.MonitorIndex = nil
+		perms := protocol.ShellOnlyPermissions()
+		req.RequestedPermissions = &perms
+	case protocol.SessionKindFiles:
+		cs.enableFilesMode()
+		req.SessionKind = protocol.SessionKindFiles
+		req.VideoCodecs = nil
+		req.VideoCodec = ""
+		req.MonitorIndex = nil
+		perms := protocol.FilesOnlyPermissions()
+		req.RequestedPermissions = &perms
 	}
-	cs.enableAgentMode()
-	req.SessionKind = protocol.SessionKindAgent
-	req.VideoCodecs = nil
-	req.VideoCodec = ""
-	req.MonitorIndex = nil
-	perms := protocol.AgentOnlyPermissions()
-	req.RequestedPermissions = &perms
 }
 
 // applySessionAcceptPayload applies host accept mode and returns false when an
-// older host ignores a requested Agent CLI session (stopping negotiation cleanly).
+// older host ignores a requested Agent CLI or Remote Shell session.
 func (cs *controllerSession) applySessionAcceptPayload(payload protocol.SessionAcceptPayload) bool {
 	if cs == nil {
 		return false
@@ -238,8 +282,38 @@ func (cs *controllerSession) applySessionAcceptPayload(payload protocol.SessionA
 		cs.enableAgentMode()
 		return true
 	}
+	if cs.isShellMode() {
+		if acceptedKind != protocol.SessionKindShell {
+			cs.failActiveSession(
+				tr("Remote host needs an update to support Remote Shell."),
+				tr("Remote Shell unsupported"),
+			)
+			return false
+		}
+		cs.enableShellMode("")
+		return true
+	}
+	if cs.isFilesMode() {
+		if acceptedKind != protocol.SessionKindFiles {
+			cs.failActiveSession(
+				tr("Remote host needs an update to support standalone File Transfer."),
+				tr("File Transfer unsupported"),
+			)
+			return false
+		}
+		cs.enableFilesMode()
+		return true
+	}
 	if acceptedKind == protocol.SessionKindAgent {
 		cs.enableAgentMode()
+		return true
+	}
+	if acceptedKind == protocol.SessionKindShell {
+		cs.enableShellMode("")
+		return true
+	}
+	if acceptedKind == protocol.SessionKindFiles {
+		cs.enableFilesMode()
 		return true
 	}
 	if payload.Headless {
@@ -258,9 +332,15 @@ func (cs *controllerSession) applyConnectedStatus() {
 		}
 		return
 	}
-	if cs.isHeadlessMode() {
+	if cs.isFilesMode() {
+		if !cs.isFilesReady() {
+			cs.status = tr("Connected; loading remote files…")
+		}
+		return
+	}
+	if cs.isHeadlessMode() || cs.isShellMode() {
 		if !cs.isHeadlessReady() {
-			cs.status = "Connected; starting remote shell…"
+			cs.status = tr("Connected; starting remote shell…")
 		}
 		return
 	}
@@ -496,7 +576,7 @@ func (cs *controllerSession) handleAgentMessage(raw []byte) {
 
 	switch msg.Type {
 	case protocol.AgentMsgCatalog:
-		cs.handleAgentCatalog(msg.Catalog)
+		cs.handleAgentCatalogWithRequest(msg.RequestID, msg.Catalog)
 	case protocol.AgentMsgDirs:
 		as.mu.Lock()
 		if msg.RequestID != "" && as.dirReqID != "" && msg.RequestID != as.dirReqID {
@@ -525,7 +605,11 @@ func (cs *controllerSession) handleAgentMessage(raw []byte) {
 			as.mu.Unlock()
 			return
 		}
+		wasReady := as.ptyReady
 		as.ptyReady = true
+		if !wasReady {
+			as.ptyFocusPending = true
+		}
 		as.ptyExited = false
 		as.ptyError = ""
 		if msg.Cols > 0 && msg.Rows > 0 {
@@ -561,6 +645,9 @@ func (cs *controllerSession) handleAgentMessage(raw []byte) {
 		}
 		as.ptyScreen.Write(data)
 		as.mu.Lock()
+		if !as.ptyReady {
+			as.ptyFocusPending = true
+		}
 		as.ptyReady = true
 		as.ptyScrollSeq++
 		as.mu.Unlock()
@@ -590,21 +677,31 @@ func (cs *controllerSession) handleAgentMessage(raw []byte) {
 }
 
 func (cs *controllerSession) handleAgentCatalog(cat *protocol.AgentCatalog) {
+	cs.handleAgentCatalogWithRequest("", cat)
+}
+
+func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *protocol.AgentCatalog) {
 	as := cs.ensureAgentState()
 	if as == nil || cat == nil {
 		return
 	}
+	var cancelRunID string
 	var openPTY bool
 	var reopenPTY bool
 	var closePTY bool
 	var statusTitle string
+	reqID = strings.TrimSpace(reqID)
 
 	as.mu.Lock()
 	if as.catalogFallbackTimer != nil {
 		as.catalogFallbackTimer.Stop()
 		as.catalogFallbackTimer = nil
 	}
+	prevAgentID := as.selectedAgentID
+	prevCwd := as.currentCwd
+	prevViewMode := as.viewMode
 	prevRoots := append([]string(nil), as.allowedRoots...)
+
 	as.catalogLoaded = true
 	as.catalogReqSent.Store(true)
 	as.agents = append([]protocol.AgentDescriptor(nil), cat.Agents...)
@@ -630,39 +727,36 @@ func (cs *controllerSession) handleAgentCatalog(cat *protocol.AgentCatalog) {
 	if selected == nil && len(as.agents) > 0 {
 		selected = &as.agents[0]
 	}
+	selectedSelectable := selected != nil && agentDescriptorSelectable(*selected)
 	if selected != nil {
 		as.selectedAgentID = selected.ID
 		as.selectedMode = resolveAgentMode(*selected, as.selectedMode)
 		statusTitle = selected.Name
-		if !selected.SupportsStream && selected.SupportsPty && agentDescriptorSelectable(*selected) {
-			as.viewMode = 1
-			openPTY = true
-		} else if as.viewMode == 1 && !selected.SupportsPty && selected.SupportsStream {
-			as.viewMode = 0
-			closePTY = true
-		}
 	} else {
 		as.selectedAgentID = ""
 		as.selectedMode = ""
 	}
+
 	if len(as.allowedRoots) == 0 {
+		if reqID != "" && as.pendingAuthorizeReqID != "" && reqID == as.pendingAuthorizeReqID {
+			as.pendingAuthorizeCwd = ""
+			as.pendingAuthorizeReqID = ""
+		}
 		as.currentCwd = ""
 		as.browseDir = ""
 		as.dirEntries = nil
 	} else {
-		if matched := matchAuthorizedRoot(as.pendingAuthorizeCwd, prevRoots, as.allowedRoots); matched != "" {
+		reqMatched := reqID != "" && as.pendingAuthorizeReqID != "" && reqID == as.pendingAuthorizeReqID
+		matched := matchAuthorizedRoot(as.pendingAuthorizeCwd, prevRoots, as.allowedRoots)
+		if reqMatched || matched != "" {
 			as.pendingAuthorizeCwd = ""
+			as.pendingAuthorizeReqID = ""
 			as.remoteRootDraft = ""
-			cwdChanged := as.currentCwd != matched
-			as.currentCwd = matched
-			as.browseDir = matched
-			as.dirEntries = nil
 			as.dirPickerOpen = false
-			if cwdChanged {
-				as.conversationID = ""
-				if as.viewMode == 1 {
-					reopenPTY = true
-				}
+			if matched != "" {
+				as.currentCwd = matched
+				as.browseDir = matched
+				as.dirEntries = nil
 			}
 		}
 		if strings.TrimSpace(as.currentCwd) == "" || !uibridge.IsPathWithinAnyRoot(as.currentCwd, as.allowedRoots) {
@@ -678,9 +772,38 @@ func (cs *controllerSession) handleAgentCatalog(cat *protocol.AgentCatalog) {
 			as.dirEntries = nil
 		}
 	}
+
+	agentChanged := prevAgentID != "" && as.selectedAgentID != prevAgentID
+	cwdChanged := prevCwd != "" && as.currentCwd != prevCwd
+	lostSelection := !selectedSelectable || len(as.allowedRoots) == 0 || strings.TrimSpace(as.currentCwd) == ""
+	if agentChanged || cwdChanged || lostSelection {
+		cancelRunID = as.discardActiveRunLocked()
+		as.conversationID = ""
+	}
+
+	if selected != nil && selectedSelectable && strings.TrimSpace(as.currentCwd) != "" {
+		if !selected.SupportsStream && selected.SupportsPty {
+			as.viewMode = 1
+			if (prevViewMode == 1 || as.ptyOpenSent.Load()) && (agentChanged || cwdChanged) {
+				reopenPTY = true
+			} else if !as.ptyOpenSent.Load() {
+				openPTY = true
+			}
+		} else if as.viewMode == 1 && !selected.SupportsPty && selected.SupportsStream {
+			as.viewMode = 0
+			closePTY = true
+		} else if as.viewMode == 1 && (agentChanged || cwdChanged) {
+			reopenPTY = true
+		}
+	} else if as.viewMode == 1 || as.ptyOpenSent.Load() || as.ptyReady {
+		closePTY = true
+	}
 	as.mu.Unlock()
 
 	as.ready.Store(true)
+	if cancelRunID != "" {
+		_ = cs.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: cancelRunID})
+	}
 	if closePTY {
 		cs.closeAgentPTY()
 	} else if reopenPTY {
@@ -697,6 +820,25 @@ func (cs *controllerSession) handleAgentCatalog(cat *protocol.AgentCatalog) {
 	})
 }
 
+func isTransientAgentPtyErrorCode(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "pty_backpressure", "pty_input_backpressure", "pty_resize_failed", "invalid_pty_input":
+		return true
+	default:
+		return false
+	}
+}
+
+func isFatalAgentPtyErrorCode(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "pty_not_active", "pty_not_supported", "pty_failed", "pty_open_failed",
+		"agent_not_allowed", "workspace_not_allowed", "disabled", "policy_error", "no_active_console_user":
+		return true
+	default:
+		return false
+	}
+}
+
 func (cs *controllerSession) handleAgentErrorMsg(msg protocol.AgentMessage) {
 	as := cs.ensureAgentState()
 	if as == nil {
@@ -707,6 +849,7 @@ func (cs *controllerSession) handleAgentErrorMsg(msg protocol.AgentMessage) {
 		errText = tr("Remote Agent CLI reported an error.")
 	}
 	targetRunID := strings.TrimSpace(msg.RunID)
+	reqID := strings.TrimSpace(msg.RequestID)
 	as.mu.Lock()
 	if targetRunID != "" && as.isRunDiscardedLocked(targetRunID) {
 		as.mu.Unlock()
@@ -714,16 +857,17 @@ func (cs *controllerSession) handleAgentErrorMsg(msg protocol.AgentMessage) {
 	}
 	as.errText = errText
 	as.statusBanner = ""
-	if targetRunID == "" {
+	if targetRunID == "" && (reqID == "" || as.pendingAuthorizeReqID == "" || reqID == as.pendingAuthorizeReqID) {
 		as.pendingAuthorizeCwd = ""
+		as.pendingAuthorizeReqID = ""
 	}
 	if as.viewMode == 1 && targetRunID == "" {
-		reqID := strings.TrimSpace(msg.RequestID)
 		errCode := strings.ToLower(strings.TrimSpace(msg.ErrorCode))
-		isPtyErr := (reqID != "" && reqID == as.ptyActiveRequestID) ||
-			(!as.ptyReady && as.ptyOpenSent.Load() && reqID == "") ||
-			strings.Contains(errCode, "pty")
-		if isPtyErr {
+		isTransient := isTransientAgentPtyErrorCode(errCode)
+		isFatal := (reqID != "" && reqID == as.ptyActiveRequestID && !as.ptyReady) ||
+			(!as.ptyReady && as.ptyOpenSent.Load() && reqID == "" && !isTransient) ||
+			isFatalAgentPtyErrorCode(errCode)
+		if isFatal {
 			as.ptyError = errText
 			as.ptyReady = false
 			as.ptyActiveRequestID = ""
@@ -732,6 +876,8 @@ func (cs *controllerSession) handleAgentErrorMsg(msg protocol.AgentMessage) {
 				as.ptyResizeTimer.Stop()
 				as.ptyResizeTimer = nil
 			}
+		} else if isTransient || (reqID != "" && reqID == as.ptyActiveRequestID) {
+			as.ptyError = errText
 		}
 	}
 	if targetRunID != "" {

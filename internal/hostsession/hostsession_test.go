@@ -320,4 +320,59 @@ func TestSessionKindRoundTripAndHelpers(t *testing.T) {
 	if gotCmd.TrustController {
 		t.Fatal("agent approval command must force TrustController=false")
 	}
+
+	// Shell session helpers and RequestApprovalDecisionFull isolation.
+	shellState := State{SessionKind: " SHELL "}
+	if !shellState.IsShell() || shellState.IsAgentCLI() {
+		t.Fatalf("shell state helpers mismatch: isShell=%v isAgent=%v", shellState.IsShell(), shellState.IsAgentCLI())
+	}
+	if (State{SessionKind: protocol.SessionKindDesktop}).IsShell() || (State{}).IsShell() {
+		t.Fatal("non-shell State must not report IsShell=true")
+	}
+	shellApproval := ApprovalState{SessionKind: " shell "}
+	if !shellApproval.IsShell() || shellApproval.IsAgentCLI() {
+		t.Fatalf("shell approval helpers mismatch: isShell=%v isAgent=%v", shellApproval.IsShell(), shellApproval.IsAgentCLI())
+	}
+	if (ApprovalState{SessionKind: protocol.SessionKindAgent}).IsShell() || (ApprovalState{}).IsShell() {
+		t.Fatal("non-shell ApprovalState must not report IsShell=true")
+	}
+	if err := RequestApprovalDecisionFull(cmdPath, "sess-shell-1", ActionAllow, protocol.ShellOnlyPermissions(), true); err != nil {
+		t.Fatal(err)
+	}
+	gotShellCmd, err := LoadApprovalCommand(cmdPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotShellCmd.Permissions != protocol.ShellOnlyPermissions() {
+		t.Fatalf("shell approval command permissions = %#v, want ShellOnlyPermissions (Screen=false)", gotShellCmd.Permissions)
+	}
+	if gotShellCmd.TrustController {
+		t.Fatal("shell approval command must force TrustController=false")
+	}
+
+	// File Transfer session helpers and RequestApprovalDecisionFull isolation.
+	filesState := State{SessionKind: " FILES "}
+	if !filesState.IsFiles() || filesState.IsAgentCLI() || filesState.IsShell() {
+		t.Fatalf("files state helpers mismatch: isFiles=%v isAgent=%v isShell=%v", filesState.IsFiles(), filesState.IsAgentCLI(), filesState.IsShell())
+	}
+	if (State{SessionKind: protocol.SessionKindDesktop}).IsFiles() || (State{}).IsFiles() {
+		t.Fatal("non-files State must not report IsFiles=true")
+	}
+	filesApproval := ApprovalState{SessionKind: " files "}
+	if !filesApproval.IsFiles() || filesApproval.IsAgentCLI() || filesApproval.IsShell() {
+		t.Fatalf("files approval helpers mismatch: isFiles=%v isAgent=%v isShell=%v", filesApproval.IsFiles(), filesApproval.IsAgentCLI(), filesApproval.IsShell())
+	}
+	if err := RequestApprovalDecisionFull(cmdPath, "sess-files-1", ActionAllow, protocol.FilesOnlyPermissions(), true); err != nil {
+		t.Fatal(err)
+	}
+	gotFilesCmd, err := LoadApprovalCommand(cmdPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotFilesCmd.Permissions != protocol.FilesOnlyPermissions() {
+		t.Fatalf("files approval command permissions = %#v, want FilesOnlyPermissions (Screen=false)", gotFilesCmd.Permissions)
+	}
+	if gotFilesCmd.TrustController {
+		t.Fatal("files approval command must force TrustController=false")
+	}
 }

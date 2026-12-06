@@ -49,7 +49,9 @@ struct SessionChromeSnapshot: Equatable {
     var frameHeight: Int?
     var videoFrameSeen: Bool
     var headlessMode: Bool
+    var shellMode: Bool
     var agentMode: Bool
+    var filesMode: Bool
 
     init(from s: SessionUiState) {
         self.targetName = s.targetName
@@ -76,7 +78,9 @@ struct SessionChromeSnapshot: Equatable {
         self.frameHeight = s.frameHeight
         self.videoFrameSeen = s.videoFrameSeen
         self.headlessMode = s.headlessMode
+        self.shellMode = s.shellMode
         self.agentMode = s.agentMode
+        self.filesMode = s.filesMode
     }
 }
 
@@ -126,8 +130,14 @@ final class SessionTelemetryStore: ObservableObject {
 @MainActor
 final class SessionTerminalStore: ObservableObject {
     @Published var headlessMode: Bool = false
+    @Published var shellMode: Bool = false
     @Published var lines: [String] = []
     @Published var shell: String = ""
+    @Published var shellId: String = ""
+    @Published var defaultShell: String = ""
+    @Published var shells: [ShellProfile] = []
+    @Published var canManageShells: Bool = false
+    @Published var activeRequestId: String = ""
     @Published var title: String = ""
     @Published var ready: Bool = false
     @Published var exited: Bool = false
@@ -137,8 +147,14 @@ final class SessionTerminalStore: ObservableObject {
     func publish(_ state: SessionUiState?) {
         guard let state else {
             if headlessMode { headlessMode = false }
+            if shellMode { shellMode = false }
             if !lines.isEmpty { lines = [] }
             if !shell.isEmpty { shell = "" }
+            if !shellId.isEmpty { shellId = "" }
+            if !defaultShell.isEmpty { defaultShell = "" }
+            if !shells.isEmpty { shells = [] }
+            if canManageShells { canManageShells = false }
+            if !activeRequestId.isEmpty { activeRequestId = "" }
             if !title.isEmpty { title = "" }
             if ready { ready = false }
             if exited { exited = false }
@@ -147,8 +163,14 @@ final class SessionTerminalStore: ObservableObject {
             return
         }
         if headlessMode != state.headlessMode { headlessMode = state.headlessMode }
+        if shellMode != state.shellMode { shellMode = state.shellMode }
         if lines != state.terminalLines { lines = state.terminalLines }
         if shell != state.terminalShell { shell = state.terminalShell }
+        if shellId != state.terminalShellId { shellId = state.terminalShellId }
+        if defaultShell != state.terminalDefaultShell { defaultShell = state.terminalDefaultShell }
+        if shells != state.terminalShells { shells = state.terminalShells }
+        if canManageShells != state.terminalCanManageShells { canManageShells = state.terminalCanManageShells }
+        if activeRequestId != state.terminalActiveRequestId { activeRequestId = state.terminalActiveRequestId }
         if title != state.terminalTitle { title = state.terminalTitle }
         if ready != state.terminalReady { ready = state.terminalReady }
         if exited != state.terminalExited { exited = state.terminalExited }
@@ -204,6 +226,61 @@ final class SessionAgentStore: ObservableObject {
 }
 
 @MainActor
+final class SessionFileManagerStore: ObservableObject {
+    @Published var filesMode: Bool = false
+    @Published var state: FileManagerState = FileManagerState()
+
+    private weak var engine: WebRTCSessionEngine?
+
+    func bind(_ engine: WebRTCSessionEngine?) {
+        self.engine = engine
+        if engine == nil {
+            if filesMode { filesMode = false }
+            if state != FileManagerState() { state = FileManagerState() }
+        }
+    }
+
+    func publish(_ uiState: SessionUiState?) {
+        guard let uiState else {
+            if filesMode { filesMode = false }
+            if state != FileManagerState() { state = FileManagerState() }
+            return
+        }
+        if filesMode != uiState.filesMode { filesMode = uiState.filesMode }
+        if state != uiState.fileManagerState { state = uiState.fileManagerState }
+    }
+
+    func prepare() { engine?.prepareFileManager() }
+    func loadLocalDir(_ path: String) { engine?.loadLocalDir(path) }
+    func refreshLocalDir() { engine?.refreshLocalDir() }
+    func goUpLocalDir() { engine?.goUpLocalDir() }
+    func toggleLocalSelection(_ path: String) { engine?.toggleLocalSelection(path) }
+    func toggleLocalSelectAll() { engine?.toggleLocalSelectAll() }
+    func setLocalFilter(_ query: String) { engine?.setLocalFilter(query) }
+    func createLocalDir(name: String) { engine?.createLocalDir(name: name) }
+    func renameLocal(path: String, newName: String) { engine?.renameLocal(path: path, newName: newName) }
+    func deleteLocal(paths: [String]) { engine?.deleteLocal(paths: paths) }
+    func importLocalFiles(urls: [URL], autoUpload: Bool = false) { engine?.importLocalFiles(urls: urls, autoUpload: autoUpload) }
+    func uploadSelectedLocal() { engine?.uploadSelectedLocal() }
+
+    func listRemoteDir(_ path: String) { engine?.listRemoteDir(path) }
+    func refreshRemoteDir() { engine?.refreshRemoteDir() }
+    func goUpRemoteDir() { engine?.goUpRemoteDir() }
+    func toggleRemoteSelection(_ path: String) { engine?.toggleRemoteSelection(path) }
+    func toggleRemoteSelectAll() { engine?.toggleRemoteSelectAll() }
+    func setRemoteFilter(_ query: String) { engine?.setRemoteFilter(query) }
+    func createRemoteDir(name: String) { engine?.createRemoteDir(name: name) }
+    func renameRemote(path: String, newName: String) { engine?.renameRemote(path: path, newName: newName) }
+    func deleteRemote(paths: [String]) { engine?.deleteRemote(paths: paths) }
+    func downloadSelectedRemote() { engine?.downloadSelectedRemote() }
+
+    func cancelTransfer(id: String) { engine?.cancelFileTransfer(id: id) }
+    func clearCompletedTransfers() { engine?.clearCompletedTransfers() }
+    func setQueueExpanded(_ expanded: Bool) { engine?.setTransferQueueExpanded(expanded) }
+    func dismissBanner() { engine?.dismissFileManagerBanner() }
+}
+
+@MainActor
 final class AppViewModel: ObservableObject {
     @Published var isInitialized = false
     @Published var user: User?
@@ -251,13 +328,26 @@ final class AppViewModel: ObservableObject {
     let sessionTelemetry = SessionTelemetryStore()
     let sessionTerminalStore = SessionTerminalStore()
     let sessionAgentStore = SessionAgentStore()
+    let sessionFileManagerStore = SessionFileManagerStore()
 
     var isHeadlessSession: Bool {
         activeSessionState?.headlessMode == true || sessionChromeStore.chrome?.headlessMode == true
     }
 
+    var isShellSession: Bool {
+        activeSessionState?.shellMode == true || sessionChromeStore.chrome?.shellMode == true
+    }
+
     var isAgentSession: Bool {
         activeSessionState?.agentMode == true || sessionChromeStore.chrome?.agentMode == true
+    }
+
+    var isFilesSession: Bool {
+        activeSessionState?.filesMode == true || sessionChromeStore.chrome?.filesMode == true
+    }
+
+    var isTerminalSession: Bool {
+        !isAgentSession && !isFilesSession && (isShellSession || isHeadlessSession)
     }
     private let updateChecker = AppUpdateChecker()
     private let networkPathObserver = NetworkPathObserver()
@@ -804,6 +894,7 @@ final class AppViewModel: ObservableObject {
                 switch target {
                 case .device(let device, let pin, let permissions, let sessionKind):
                     let preserved = self.capturedAgentStateForReconnect(sessionKind: sessionKind)
+                    let preservedShellId = self.capturedShellIdForReconnect(sessionKind: sessionKind)
                     await self.connectToDevice(
                         device,
                         pin: pin,
@@ -811,11 +902,13 @@ final class AppViewModel: ObservableObject {
                         permissions: permissions,
                         sessionKind: sessionKind,
                         initialAgentState: preserved,
+                        initialShellId: preservedShellId,
                         isAutoRetry: false,
                         initialStatusDetail: statusMsg
                     )
                 case .guest(let code, let pin, let permissions, let sessionKind):
                     let preserved = self.capturedAgentStateForReconnect(sessionKind: sessionKind)
+                    let preservedShellId = self.capturedShellIdForReconnect(sessionKind: sessionKind)
                     await self.connectGuestCode(
                         code,
                         pin: pin,
@@ -824,6 +917,8 @@ final class AppViewModel: ObservableObject {
                         permissions: permissions,
                         sessionKind: sessionKind,
                         initialAgentState: preserved,
+                        initialShellId: preservedShellId,
+                        reuseExistingGuestSession: true,
                         initialStatusDetail: statusMsg
                     )
                 }
@@ -984,7 +1079,7 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func connectToDevice(_ target: Device, pin: String?, forceTurn: Bool? = nil, permissions: Permissions? = nil, sessionKind: SessionKind = .desktop, initialAgentState: AgentSessionState? = nil, isAutoRetry: Bool = false, initialStatusDetail: String? = nil) async {
+    func connectToDevice(_ target: Device, pin: String?, forceTurn: Bool? = nil, permissions: Permissions? = nil, sessionKind: SessionKind = .desktop, initialAgentState: AgentSessionState? = nil, initialShellId: String? = nil, isAutoRetry: Bool = false, initialStatusDetail: String? = nil) async {
         guard target.isRemoteControllable else {
             showToast(L10n.t("手机/平板暂不支持被远程控制"))
             return
@@ -1022,6 +1117,7 @@ final class AppViewModel: ObservableObject {
                 requestedPermissions: permissions,
                 sessionKind: sessionKind,
                 initialAgentState: initialAgentState,
+                initialShellId: initialShellId,
                 forceNatRefresh: isAutoRetry,
                 initialStatusDetail: initialStatusDetail ?? (isAutoRetry ? L10n.t("P2P 直连受阻，正在自动重试一次…") : nil),
                 preferredTurnNode: preferredTurnNode,
@@ -1030,11 +1126,13 @@ final class AppViewModel: ObservableObject {
             )
             attachSession(engine, isGuest: false, resetAutoRetry: !isAutoRetry)
         } catch {
-            errorMessage = friendlyError(error)
-            if isAutoRetry, var current = activeSessionState {
+            let friendly = friendlyError(error)
+            errorMessage = friendly
+            if activeSessionEngine != nil,
+               var current = activeSessionState ?? activeSessionEngine?.state {
                 current.phase = .error
-                current.error = friendlyError(error)
-                current.statusDetail = friendlyError(error)
+                current.error = friendly
+                current.statusDetail = friendly
                 current.canRetryWithTurn = !(forceTurn ?? defaultTurn)
                 current.canAutoRetryP2P = false
                 activeSessionState = current
@@ -1043,7 +1141,7 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func connectGuestCode(_ rawCode: String, pin: String? = nil, requireUnattended: Bool = false, forceTurn: Bool, permissions: Permissions, sessionKind: SessionKind = .desktop, initialAgentState: AgentSessionState? = nil, initialStatusDetail: String? = nil) async {
+    func connectGuestCode(_ rawCode: String, pin: String? = nil, requireUnattended: Bool = false, forceTurn: Bool, permissions: Permissions, sessionKind: SessionKind = .desktop, initialAgentState: AgentSessionState? = nil, initialShellId: String? = nil, reuseExistingGuestSession: Bool = false, initialStatusDetail: String? = nil) async {
         let normalized = RemoteCodeFormatter.normalize(rawCode)
         guard normalized.count == 9 else {
             errorMessage = requireUnattended ? L10n.t("请输入完整的 9 位固定设备码") : L10n.t("请输入完整的 9 位远控码或固定设备码")
@@ -1064,11 +1162,29 @@ final class AppViewModel: ObservableObject {
         errorMessage = nil
         defer { isBusy = false }
         do {
-            let join = try await api.joinGuest(code: normalized)
-            if effectivePin != nil && !join.allowUnattended {
-                await api.clearGuest()
-                errorMessage = L10n.t("你填的是 10 分钟临时远控码，不支持 PIN 直连。请改填对方电脑的固定设备码，或切回“人工确认”。")
-                return
+            let resolvedTarget: Device
+            if reuseExistingGuestSession,
+               let cachedTarget = await api.reusableGuestTarget(forCode: normalized, requireUnattended: effectivePin != nil) {
+                resolvedTarget = cachedTarget
+            } else {
+                let join = try await api.joinGuest(code: normalized)
+                if effectivePin != nil && !join.allowUnattended {
+                    await api.clearGuest()
+                    let pinErr = L10n.t("你填的是 10 分钟临时远控码，不支持 PIN 直连。请改填对方电脑的固定设备码，或切回“人工确认”。")
+                    errorMessage = pinErr
+                    if activeSessionEngine != nil,
+                       var current = activeSessionState ?? activeSessionEngine?.state {
+                        current.phase = .error
+                        current.error = pinErr
+                        current.statusDetail = pinErr
+                        current.canRetryWithTurn = false
+                        current.canAutoRetryP2P = false
+                        activeSessionState = current
+                        sessionChromeStore.publish(current)
+                    }
+                    return
+                }
+                resolvedTarget = join.target
             }
             store.pushRecentCode(normalized)
             recentCodes = store.loadRecentCodes()
@@ -1078,7 +1194,7 @@ final class AppViewModel: ObservableObject {
             let engine = WebRTCSessionEngine(
                 api: api,
                 identity: identity,
-                target: join.target,
+                target: resolvedTarget,
                 controllerName: UIDevice.current.name,
                 pin: effectivePin,
                 guest: true,
@@ -1090,6 +1206,7 @@ final class AppViewModel: ObservableObject {
                 requestedPermissions: permissions,
                 sessionKind: sessionKind,
                 initialAgentState: initialAgentState,
+                initialShellId: initialShellId,
                 initialStatusDetail: initialStatusDetail,
                 preferredTurnNode: preferredTurnNode,
                 cachedTurnProbes: probeState.probes,
@@ -1097,7 +1214,18 @@ final class AppViewModel: ObservableObject {
             )
             attachSession(engine, isGuest: true, resetAutoRetry: true)
         } catch {
-            errorMessage = friendlyError(error)
+            let friendly = friendlyError(error)
+            errorMessage = friendly
+            if activeSessionEngine != nil,
+               var current = activeSessionState ?? activeSessionEngine?.state {
+                current.phase = .error
+                current.error = friendly
+                current.statusDetail = friendly
+                current.canRetryWithTurn = !forceTurn
+                current.canAutoRetryP2P = false
+                activeSessionState = current
+                sessionChromeStore.publish(current)
+            }
         }
     }
 
@@ -1107,11 +1235,40 @@ final class AppViewModel: ObservableObject {
         switch target {
         case .device(let device, let pin, let permissions, let sessionKind):
             let preserved = capturedAgentStateForReconnect(sessionKind: sessionKind)
-            await connectToDevice(device, pin: pin, forceTurn: true, permissions: permissions, sessionKind: sessionKind, initialAgentState: preserved)
+            let preservedShellId = capturedShellIdForReconnect(sessionKind: sessionKind)
+            await connectToDevice(
+                device,
+                pin: pin,
+                forceTurn: true,
+                permissions: permissions,
+                sessionKind: sessionKind,
+                initialAgentState: preserved,
+                initialShellId: preservedShellId
+            )
         case .guest(let code, let pin, let permissions, let sessionKind):
             let preserved = capturedAgentStateForReconnect(sessionKind: sessionKind)
-            await connectGuestCode(code, pin: pin, forceTurn: true, permissions: permissions, sessionKind: sessionKind, initialAgentState: preserved)
+            let preservedShellId = capturedShellIdForReconnect(sessionKind: sessionKind)
+            await connectGuestCode(
+                code,
+                pin: pin,
+                forceTurn: true,
+                permissions: permissions,
+                sessionKind: sessionKind,
+                initialAgentState: preserved,
+                initialShellId: preservedShellId,
+                reuseExistingGuestSession: true
+            )
         }
+    }
+
+    private func capturedShellIdForReconnect(sessionKind: SessionKind) -> String? {
+        guard sessionKind == .shell else { return nil }
+        let fromStore = sessionTerminalStore.shellId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !fromStore.isEmpty {
+            return fromStore
+        }
+        let fromState = activeSessionState?.terminalShellId.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return fromState.isEmpty ? nil : fromState
     }
 
     private func capturedAgentStateForReconnect(sessionKind: SessionKind) -> AgentSessionState? {
@@ -1145,6 +1302,7 @@ final class AppViewModel: ObservableObject {
         sessionTelemetry.publish(nil)
         sessionTerminalStore.publish(nil)
         sessionAgentStore.bind(nil)
+        sessionFileManagerStore.bind(nil)
         if clearGuest {
             Task { await api.clearGuest() }
         }
@@ -1189,10 +1347,12 @@ final class AppViewModel: ObservableObject {
         activeSessionEngine = engine
         activeSessionState = engine.state
         sessionAgentStore.bind(engine)
+        sessionFileManagerStore.bind(engine)
         sessionChromeStore.publish(engine.state)
         sessionTelemetry.publish(engine.state)
         sessionTerminalStore.publish(engine.state)
         sessionAgentStore.publish(engine.state)
+        sessionFileManagerStore.publish(engine.state)
         let stream = engine.stateStream()
         sessionObserverTask = Task { [weak self] in
             guard let self else { return }
@@ -1213,11 +1373,13 @@ final class AppViewModel: ObservableObject {
                     self.sessionTelemetry.publish(retryBanner)
                     self.sessionTerminalStore.publish(retryBanner)
                     self.sessionAgentStore.publish(retryBanner)
+                    self.sessionFileManagerStore.publish(retryBanner)
                     self.autoRetryTask?.cancel()
                     let preserved = self.capturedAgentStateForReconnect(sessionKind: sessionKind)
+                    let preservedShellId = self.capturedShellIdForReconnect(sessionKind: sessionKind)
                     self.autoRetryTask = Task { @MainActor [weak self] in
                         guard let self, !Task.isCancelled else { return }
-                        await self.connectToDevice(target, pin: pin, forceTurn: false, permissions: permissions, sessionKind: sessionKind, initialAgentState: preserved, isAutoRetry: true)
+                        await self.connectToDevice(target, pin: pin, forceTurn: false, permissions: permissions, sessionKind: sessionKind, initialAgentState: preserved, initialShellId: preservedShellId, isAutoRetry: true)
                     }
                     return
                 }
@@ -1225,9 +1387,12 @@ final class AppViewModel: ObservableObject {
                 self.sessionTelemetry.publish(state)
                 self.sessionTerminalStore.publish(state)
                 self.sessionAgentStore.publish(state)
+                self.sessionFileManagerStore.publish(state)
                 if self.themePreset != "n4" ||
                     self.activeSessionState?.phase != state.phase ||
                     self.activeSessionState?.headlessMode != state.headlessMode ||
+                    self.activeSessionState?.shellMode != state.shellMode ||
+                    self.activeSessionState?.filesMode != state.filesMode ||
                     self.activeSessionState?.agentMode != state.agentMode {
                     self.activeSessionState = state
                 }
@@ -1248,6 +1413,7 @@ final class AppViewModel: ObservableObject {
                 return
             }
             let preserved = capturedAgentStateForReconnect(sessionKind: sessionKind)
+            let preservedShellId = capturedShellIdForReconnect(sessionKind: sessionKind)
             let statusMsg = L10n.t("从后台返回，正在自动恢复连接…")
             if var banner = activeSessionState {
                 banner.phase = .connecting
@@ -1264,6 +1430,7 @@ final class AppViewModel: ObservableObject {
                 permissions: permissions,
                 sessionKind: sessionKind,
                 initialAgentState: preserved,
+                initialShellId: preservedShellId,
                 isAutoRetry: false,
                 initialStatusDetail: statusMsg
             )
@@ -1274,6 +1441,7 @@ final class AppViewModel: ObservableObject {
                 return
             }
             let preserved = capturedAgentStateForReconnect(sessionKind: sessionKind)
+            let preservedShellId = capturedShellIdForReconnect(sessionKind: sessionKind)
             let statusMsg = L10n.t("从后台返回，正在自动恢复连接…")
             if var banner = activeSessionState {
                 banner.phase = .connecting
@@ -1291,6 +1459,8 @@ final class AppViewModel: ObservableObject {
                 permissions: permissions,
                 sessionKind: sessionKind,
                 initialAgentState: preserved,
+                initialShellId: preservedShellId,
+                reuseExistingGuestSession: true,
                 initialStatusDetail: statusMsg
             )
         }

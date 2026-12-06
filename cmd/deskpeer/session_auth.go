@@ -14,7 +14,7 @@ import (
 var sessionCapabilities = []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic"}
 
 func resolveSessionUnattended(guestMode bool, guestSessionPIN string, attempt int, unattendedOverride bool, pinOverride string, workbenchUnattended bool, workbenchPIN string) (useUnattended bool, pin string, normalizeWorkbench bool) {
-	if attempt > 0 {
+	if attempt > 0 || unattendedOverride || strings.TrimSpace(pinOverride) != "" {
 		return unattendedOverride, unattended.NormalizePIN(pinOverride), false
 	}
 	if guestMode {

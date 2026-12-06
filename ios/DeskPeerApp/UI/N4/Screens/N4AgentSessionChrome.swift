@@ -202,6 +202,17 @@ struct N4AgentChatEmptyState: View {
                 Text(L10n.t("被控端尚未配置允许的工作目录。"))
                     .font(.system(size: N4TokensGen.textSm))
                     .foregroundStyle(n4.stageMuted)
+                if agentState.canManageRoots {
+                    Button(action: onOpenPicker) {
+                        Text(L10n.t("授权目录"))
+                            .font(.system(size: N4TokensGen.textXs, weight: .bold))
+                            .foregroundStyle(n4.stageBg)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(n4.stageAccent, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
             } else {
                 Text(L10n.f("向 %@ 发送第一条指令，开始远程编程与排障。", activeAgentTitle))
                     .font(.system(size: N4TokensGen.textSm))

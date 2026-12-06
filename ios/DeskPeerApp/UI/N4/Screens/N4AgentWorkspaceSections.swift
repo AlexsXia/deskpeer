@@ -26,8 +26,8 @@ struct N4AgentDiscoveredWorkspacesSection: View {
     private func workspaceRow(_ ws: AgentDiscoveredWorkspace) -> some View {
         let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
         let title = AgentPathHelper.lastComponent(of: ws.path)
-        let isSelected = (st.selectedCwd == ws.path)
-        let isAdding = (st.addingRootPath == ws.path)
+        let isSelected = AgentPathHelper.pathsEqual(st.selectedCwd, ws.path)
+        let isAdding = st.addingRootPath.map { AgentPathHelper.pathsEqual($0, ws.path) } ?? false
 
         return HStack(spacing: N4TokensGen.spaceS2) {
             Button {
@@ -264,7 +264,7 @@ struct N4AgentAllowedWorkspaceSection: View {
         }
         .padding(.horizontal, N4TokensGen.spaceS3)
         .background(n4.raisedGradient, in: shape)
-        .overlay(shape.stroke(st.selectedCwd == entry.path ? n4.focusRing : n4.divider, lineWidth: 1))
+        .overlay(shape.stroke(AgentPathHelper.pathsEqual(st.selectedCwd, entry.path) ? n4.focusRing : n4.divider, lineWidth: 1))
     }
 }
 

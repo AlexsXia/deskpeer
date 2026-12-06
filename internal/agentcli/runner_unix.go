@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -28,6 +29,7 @@ type unixStreamProcess struct {
 	stderr   io.ReadCloser
 	waitOnce sync.Once
 	waitDone chan struct{}
+	exited   atomic.Bool
 	exitCode int
 	waitErr  error
 	termOnce sync.Once
@@ -75,6 +77,7 @@ func (p *unixStreamProcess) reap() {
 	p.waitOnce.Do(func() {
 		defer close(p.waitDone)
 		err := p.cmd.Wait()
+		p.exited.Store(true)
 		if err == nil {
 			p.exitCode = 0
 			return
@@ -89,6 +92,18 @@ func (p *unixStreamProcess) reap() {
 	})
 }
 
+func (p *unixStreamProcess) hasExited() bool {
+	if p.exited.Load() {
+		return true
+	}
+	select {
+	case <-p.waitDone:
+		return true
+	default:
+		return false
+	}
+}
+
 func (p *unixStreamProcess) Stdout() io.ReadCloser { return p.stdout }
 func (p *unixStreamProcess) Stderr() io.ReadCloser { return p.stderr }
 
@@ -98,22 +113,33 @@ func (p *unixStreamProcess) Wait() (int, error) {
 }
 
 // Terminate cleanly shuts down the entire child process group using
-// SIGINT -> 400ms -> SIGTERM -> 400ms -> SIGKILL on -pgid.
+// SIGINT -> 400ms -> SIGTERM -> 400ms -> SIGKILL on -pgid, guarding against
+// signaling a reused PID/PGID once the child has already been reaped.
 func (p *unixStreamProcess) Terminate() {
 	p.termOnce.Do(func() {
 		if p.cmd == nil || p.cmd.Process == nil || p.cmd.Process.Pid <= 0 {
 			return
 		}
-		pgid := -p.cmd.Process.Pid
-		_ = syscall.Kill(pgid, syscall.SIGINT)
-		if waitForExit(p.waitDone, unixInterruptGrace) {
+		pid := p.cmd.Process.Pid
+		signalGroup := func(sig syscall.Signal) bool {
+			if p.hasExited() {
+				return false
+			}
+			if pg, err := syscall.Getpgid(pid); err != nil || pg != pid {
+				return false
+			}
+			_ = syscall.Kill(-pid, sig)
+			return true
+		}
+		if !signalGroup(syscall.SIGINT) || waitForExit(p.waitDone, unixInterruptGrace) {
 			return
 		}
-		_ = syscall.Kill(pgid, syscall.SIGTERM)
-		if waitForExit(p.waitDone, unixTerminateGrace) {
+		if !signalGroup(syscall.SIGTERM) || waitForExit(p.waitDone, unixTerminateGrace) {
 			return
 		}
-		_ = syscall.Kill(pgid, syscall.SIGKILL)
+		if !signalGroup(syscall.SIGKILL) {
+			return
+		}
 		waitForExit(p.waitDone, 500*time.Millisecond)
 	})
 }
@@ -154,7 +180,7 @@ func probeVersionDirectWithDirs(ctx context.Context, execBin string, execArgs []
 		combined = append(combined, extraDirs...)
 		extraDirs = combined
 	}
-	cmd.Env = mergePathIntoEnv(os.Environ(), extraDirs)
+	cmd.Env = mergePathIntoEnv(terminal.SanitizeChildEnv(os.Environ()), extraDirs)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &limitedBuffer{buf: &outBuf, max: maxVersionProbeBytes}
 	cmd.Stderr = &limitedBuffer{buf: &errBuf, max: maxVersionProbeBytes}

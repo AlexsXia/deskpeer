@@ -166,10 +166,7 @@ func renderDeviceInspector(c *ui.Context, tok styles.Tokens, st uibridge.AppStat
 		ui.Box(c).Grow(1)
 
 		if !dev.IsLocal && dev.Controllable {
-			kit.SegmentedGroove(c, tok, []kit.SegmentItem{
-				{Label: act.Translate("Remote Desktop"), Icon: icons.Monitor},
-				{Label: act.Translate("Agent CLI"), Icon: icons.Cpu},
-			}, st.Connect.SessionKind, true, false, reduceMotion, act.SetSessionKind)
+			kit.SegmentedGroove(c, tok, sessionModeItems(act), st.Connect.SessionKind, true, false, reduceMotion, act.SetSessionKind)
 		}
 
 		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -221,15 +218,7 @@ func renderDeviceInspector(c *ui.Context, tok styles.Tokens, st uibridge.AppStat
 		})
 
 		canConnect := dev.Online && dev.Controllable && !dev.IsLocal && !st.Busy
-		ctaLabel := act.Translate("Connect now")
-		if st.Connect.SessionKind == 1 {
-			ctaLabel = act.Translate("Connect Agent CLI")
-		}
-		if dev.IsLocal {
-			ctaLabel = act.Translate("Local device")
-		} else if !dev.Online {
-			ctaLabel = act.Translate("Offline")
-		}
+		ctaLabel := connectCTALabel(st, dev, act)
 		kit.PrimaryButton(c, tok, ctaLabel, kit.ButtonOpts{
 			Icon:         icons.Play,
 			Height:       40,
@@ -276,4 +265,35 @@ func inspectorField(c *ui.Context, tok styles.Tokens, label, value string) {
 		ui.Text(c, label).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextMuted).SingleLine()
 		ui.Text(c, value).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine().TruncateMiddle()
 	})
+}
+
+func sessionModeItems(act uibridge.Actions) []kit.SegmentItem {
+	return []kit.SegmentItem{
+		{Label: act.Translate("Remote Desktop"), Icon: icons.Monitor},
+		{Label: act.Translate("Agent CLI"), Icon: icons.Cpu},
+		{Label: act.Translate("Remote Shell"), Icon: icons.Terminal},
+		{Label: act.Translate("File Transfer"), Icon: icons.Folder},
+	}
+}
+
+func connectCTALabel(st uibridge.AppState, dev uibridge.DeviceSummary, act uibridge.Actions) string {
+	if dev.IsLocal {
+		return act.Translate("Local device")
+	}
+	if !dev.Online {
+		return act.Translate("Offline")
+	}
+	if st.Busy {
+		return act.Translate("Connecting…")
+	}
+	switch st.Connect.SessionKind {
+	case 1:
+		return act.Translate("Connect Agent CLI")
+	case 2:
+		return act.Translate("Connect Remote Shell")
+	case 3:
+		return act.Translate("Connect File Transfer")
+	default:
+		return act.Translate("Connect now")
+	}
 }

@@ -502,6 +502,16 @@ func (a *app) renderSessionTopBar(c *ui.Context, p palette, cs *controllerSessio
 					if tel, _, _ := cs.telemetrySnapshot(); tel.RTTMs > 0 {
 						pillBadge(c, p, fmt.Sprintf("%.0f ms", tel.RTTMs), badgeSuccess)
 					}
+				} else if cs.isShellMode() {
+					pillBadge(c, p, tr("Remote Shell"), badgeAccent)
+					if tel, _, _ := cs.telemetrySnapshot(); tel.RTTMs > 0 {
+						pillBadge(c, p, fmt.Sprintf("%.0f ms", tel.RTTMs), badgeSuccess)
+					}
+				} else if cs.isFilesMode() {
+					pillBadge(c, p, tr("File Transfer"), badgeAccent)
+					if tel, _, _ := cs.telemetrySnapshot(); tel.RTTMs > 0 {
+						pillBadge(c, p, fmt.Sprintf("%.0f ms", tel.RTTMs), badgeSuccess)
+					}
 				} else if !access.Mouse && !access.Keyboard {
 					pillBadge(c, p, "View only", badgeNeutral)
 				} else if !stageStatus.Visible {
@@ -513,7 +523,7 @@ func (a *app) renderSessionTopBar(c *ui.Context, p palette, cs *controllerSessio
 				}
 			}
 			ui.Box(c).Grow(1).HeightPercent(100).DragWindow()
-			if cs != nil && !cs.isAgentMode() {
+			if cs != nil && !cs.isNonDesktopMode() {
 				access := cs.permissionSnapshot()
 				cs.mu.Lock()
 				filesReady := cs.filesReady
@@ -562,12 +572,12 @@ func (a *app) renderSessionTopBar(c *ui.Context, p palette, cs *controllerSessio
 				})
 
 				sessionCompactPillButton(
-					c, p, fileUploadSVG, "Files", "Send file…", false, false, false, !filesReady || !access.Files,
+					c, p, fileUploadSVG, "Files", "File Transfer", false, cs.isFileManagerOpen(), false, !filesReady || !access.Files,
 					func() {
 						cs.closeAllSessionPopovers()
-						cs.chooseAndSendFile()
+						cs.toggleFileManager()
 					},
-				).Tooltip(formatSessionToolTipWithShortcut("Send File", "", scPrefs, shortcutSendFile, runtime.GOOS))
+				).Tooltip(formatSessionToolTipWithShortcut("File Transfer", "", scPrefs, shortcutSendFile, runtime.GOOS))
 
 				sessionCompactPillButton(
 					c, p, activitySVG, "Diagnostics", "Diagnostics / PIN", false, cs.diagnosticsOpen.Load(), false, false,

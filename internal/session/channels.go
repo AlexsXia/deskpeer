@@ -15,6 +15,7 @@ type Channels struct {
 	Pointer     *webrtc.DataChannel
 	Clipboard   *webrtc.DataChannel
 	Files       *webrtc.DataChannel
+	FS          *webrtc.DataChannel
 	AudioSystem *webrtc.DataChannel
 	AudioMic    *webrtc.DataChannel
 	Terminal    *webrtc.DataChannel
@@ -38,6 +39,7 @@ func (p *Peer) OpenChannels() (*Channels, error) {
 		{protocol.DataChannelPointer, false, &noRetransmits, nil, func(c *Channels, dc *webrtc.DataChannel) { c.Pointer = dc }},
 		{protocol.DataChannelClipboard, true, nil, nil, func(c *Channels, dc *webrtc.DataChannel) { c.Clipboard = dc }},
 		{protocol.DataChannelFiles, true, nil, nil, func(c *Channels, dc *webrtc.DataChannel) { c.Files = dc }},
+		{protocol.DataChannelFS, true, nil, nil, func(c *Channels, dc *webrtc.DataChannel) { c.FS = dc }},
 		{protocol.DataChannelAudioSystem, false, &noRetransmits, nil, func(c *Channels, dc *webrtc.DataChannel) { c.AudioSystem = dc }},
 		{protocol.DataChannelAudioMic, false, &noRetransmits, nil, func(c *Channels, dc *webrtc.DataChannel) { c.AudioMic = dc }},
 		{protocol.DataChannelTerminal, true, nil, nil, func(c *Channels, dc *webrtc.DataChannel) { c.Terminal = dc }},

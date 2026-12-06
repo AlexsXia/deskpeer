@@ -66,8 +66,9 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	access := cs.permissionSnapshot()
 	st.Terminal = cs.terminalSnapshot()
 	st.Agent = cs.agentSnapshot()
-	st.ViewOnly = !st.Terminal.Active && !st.Agent.Active && !access.Mouse && !access.Keyboard
-	st.FilesDisabled = !access.Files || st.Agent.Active
+	st.Files = cs.fileManagerSnapshot()
+	st.ViewOnly = !st.Terminal.Active && !st.Agent.Active && !st.Files.Standalone && !access.Mouse && !access.Keyboard
+	st.FilesDisabled = !access.Files || st.Agent.Active || st.Terminal.IsShellSession
 	st.KeyboardAllowed = access.Keyboard || st.Terminal.Active || st.Agent.Active
 	if !stage.Visible {
 		if _, warn := cs.activeRemoteWarning(); warn != "" {
@@ -386,24 +387,126 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 				win.SetFullScreen(!win.IsFullScreen())
 			}
 		},
-		ReconnectTURN: func() {
-			if cs == nil {
-				return
-			}
-			a.transportMode = 1
-			targetID := cs.targetID
-			pin := cs.unattendedPIN
-			guestMode := cs.guestMode
-			kind := cs.sessionKind()
-			a.closeSession()
-			if guestMode {
-				a.startSessionWithKind(kind)
-			} else {
-				a.selected = targetID
-				a.startSessionWithAttempt(0, targetID, pin, "", pin != "", kind)
-			}
+		ReconnectTURN: a.reconnectSessionViaTURN,
+		Disconnect:    a.closeSession,
+		Files: uibridge.FileManagerActions{
+			ToggleOpen: func() {
+				if cs != nil {
+					cs.toggleFileManager()
+				}
+			},
+			Close: func() {
+				if cs != nil {
+					cs.closeFileManager()
+				}
+			},
+			SelectRoot: func(side, path string) {
+				if cs != nil {
+					cs.navigateFilePane(side, path)
+				}
+			},
+			Navigate: func(side, path string) {
+				if cs != nil {
+					cs.navigateFilePane(side, path)
+				}
+			},
+			GoUp: func(side string) {
+				if cs != nil {
+					cs.goUpFilePane(side)
+				}
+			},
+			Refresh: func(side string) {
+				if cs != nil {
+					cs.refreshFilePane(side)
+				}
+			},
+			SetFilter: func(side, query string) {
+				if cs != nil {
+					cs.setFilePaneFilter(side, query)
+				}
+			},
+			ToggleSelect: func(side, path string) {
+				if cs != nil {
+					cs.toggleFilePaneSelect(side, path)
+				}
+			},
+			ToggleSelectAll: func(side string) {
+				if cs != nil {
+					cs.toggleFilePaneSelectAll(side)
+				}
+			},
+			ClickRow: func(side, path string, isDir bool) {
+				if cs != nil {
+					cs.clickFilePaneRow(side, path, isDir)
+				}
+			},
+			OpenDir: func(side, path string) {
+				if cs != nil {
+					cs.navigateFilePane(side, path)
+				}
+			},
+			UploadSelected: func() {
+				if cs != nil {
+					cs.startUploadSelectedFiles()
+				}
+			},
+			DownloadSelected: func() {
+				if cs != nil {
+					cs.startDownloadSelectedFiles()
+				}
+			},
+			OpenMkdir: func(side string) {
+				if cs != nil {
+					cs.openFileManagerModal("mkdir", side)
+				}
+			},
+			OpenRename: func(side string) {
+				if cs != nil {
+					cs.openFileManagerModal("rename", side)
+				}
+			},
+			OpenDelete: func(side string) {
+				if cs != nil {
+					cs.openFileManagerModal("delete", side)
+				}
+			},
+			SetModalInput: func(v string) {
+				if cs != nil {
+					cs.setFileManagerModalInput(v)
+				}
+			},
+			SubmitModal: func() {
+				if cs != nil {
+					cs.submitFileManagerModal()
+				}
+			},
+			CloseModal: func() {
+				if cs != nil {
+					cs.closeFileManagerModal()
+				}
+			},
+			ToggleQueue: func() {
+				if cs != nil {
+					cs.toggleFileTransferQueue()
+				}
+			},
+			ClearCompleted: func() {
+				if cs != nil {
+					cs.clearCompletedFileTasks()
+				}
+			},
+			CancelTask: func(id string) {
+				if cs != nil {
+					cs.cancelFileTask(id)
+				}
+			},
+			OpenLocalPath: openLocalPathInOS,
+			QuickSendLegacy: func() {
+				if cs != nil {
+					cs.chooseAndSendFile()
+				}
+			},
 		},
-		Disconnect: a.closeSession,
 		Terminal: uibridge.TerminalActions{
 			ChangeDraft: func(v string) {
 				if cs != nil {
@@ -420,9 +523,25 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 					cs.sendTerminalSpecialKey(k)
 				}
 			},
+			SendInputEvent: func(ev ui.InputEvent) bool {
+				if cs != nil {
+					return cs.handleTerminalInput(ev)
+				}
+				return false
+			},
+			Resize: func(cols, rows int) {
+				if cs != nil {
+					cs.updateTerminalViewport(cols, rows)
+				}
+			},
 			Paste: func() {
 				if cs != nil {
 					cs.pasteToTerminal()
+				}
+			},
+			CopyOutput: func() {
+				if cs != nil {
+					cs.copyTerminalOutput()
 				}
 			},
 			Clear: func() {
@@ -433,6 +552,16 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 			Restart: func() {
 				if cs != nil {
 					cs.restartRemoteTerminal()
+				}
+			},
+			SwitchShell: func(id string) {
+				if cs != nil {
+					cs.switchRemoteShell(id)
+				}
+			},
+			SetDefault: func(id string) {
+				if cs != nil {
+					cs.setRemoteDefaultShell(id)
 				}
 			},
 		},

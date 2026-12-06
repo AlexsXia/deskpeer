@@ -17,7 +17,12 @@ var (
 	// safely without cmd.exe.
 	ErrUnsupportedWindowsShim = errors.New("unsupported Windows .cmd/.bat shim (cmd /c is forbidden)")
 
-	npmShimLineRe = regexp.MustCompile(`(?i)(?:"%_prog%"|"%~dp0\\?node\.exe"|"%dp0%\\node\.exe"|\bnode(?:\.exe)?\b)\s+"((?:%dp0%[\\/]|%~dp0[\\/]?)+[^"]+)"\s+%\*\s*$`)
+	npmShimLineRe = regexp.MustCompile(`(?i)(?:"%_prog%"|"%~dp0\\?node\.exe"|"%dp0%\\node\.exe"|\bnode(?:\.exe)?\b)((?:\s+--?[A-Za-z0-9_-]+)*)\s+"((?:%dp0%[\\/]|%~dp0[\\/]?)+[^"]+)"\s+%\*\s*$`)
+
+	allowedShimNodeFlags = map[string]struct{}{
+		"--no-warnings":    {},
+		"--no-deprecation": {},
+	}
 )
 
 func isWindowsBatchExt(path string) bool {
@@ -62,7 +67,7 @@ func ResolveWindowsNpmShim(shimPath string, searchDirs []string) (string, []stri
 	if err != nil {
 		return "", nil, fmt.Errorf("%w: %v", ErrUnsupportedWindowsShim, err)
 	}
-	relScript, ok := parseNpmShimScriptPath(string(raw))
+	relScript, nodeFlags, ok := parseNpmShimInvocation(string(raw))
 	if !ok {
 		return "", nil, ErrUnsupportedWindowsShim
 	}
@@ -72,9 +77,16 @@ func ResolveWindowsNpmShim(shimPath string, searchDirs []string) (string, []stri
 	if err != nil {
 		return "", nil, fmt.Errorf("%w: resolve shim dir: %v", ErrUnsupportedWindowsShim, err)
 	}
+	realShimDir = stripWindowsVerbatimPrefix(realShimDir)
 	realShimDir, err = filepath.Abs(filepath.Clean(realShimDir))
 	if err != nil {
 		return "", nil, fmt.Errorf("%w: abs shim dir: %v", ErrUnsupportedWindowsShim, err)
+	}
+	realShimDir = stripWindowsVerbatimPrefix(realShimDir)
+
+	allowedRoot, err := resolveShimAllowedRoot(realShimDir, relScript)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: %v", ErrUnsupportedWindowsShim, err)
 	}
 
 	candidateScript := filepath.Join(realShimDir, filepath.FromSlash(relScript))
@@ -82,12 +94,14 @@ func ResolveWindowsNpmShim(shimPath string, searchDirs []string) (string, []stri
 	if err != nil {
 		return "", nil, fmt.Errorf("%w: resolve shim target: %v", ErrUnsupportedWindowsShim, err)
 	}
+	realScript = stripWindowsVerbatimPrefix(realScript)
 	realScript, err = filepath.Abs(filepath.Clean(realScript))
 	if err != nil {
 		return "", nil, fmt.Errorf("%w: abs shim target: %v", ErrUnsupportedWindowsShim, err)
 	}
-	if !isPathWithinRoot(realShimDir, realScript) {
-		return "", nil, fmt.Errorf("%w: shim target escapes shim directory", ErrUnsupportedWindowsShim)
+	realScript = stripWindowsVerbatimPrefix(realScript)
+	if !isPathWithinRoot(allowedRoot, realScript) {
+		return "", nil, fmt.Errorf("%w: shim target escapes allowed directory", ErrUnsupportedWindowsShim)
 	}
 	scriptInfo, err := os.Stat(realScript)
 	if err != nil || scriptInfo.IsDir() {
@@ -101,25 +115,59 @@ func ResolveWindowsNpmShim(shimPath string, searchDirs []string) (string, []stri
 	if err != nil {
 		return "", nil, fmt.Errorf("%w: %v", ErrUnsupportedWindowsShim, err)
 	}
-	return nodeExe, []string{realScript}, nil
+	prefixArgs := make([]string, 0, len(nodeFlags)+1)
+	prefixArgs = append(prefixArgs, nodeFlags...)
+	prefixArgs = append(prefixArgs, realScript)
+	return nodeExe, prefixArgs, nil
+}
+
+func resolveShimAllowedRoot(realShimDir, relScript string) (string, error) {
+	if !strings.HasPrefix(relScript, "../") {
+		return realShimDir, nil
+	}
+	parentDir := filepath.Dir(realShimDir)
+	var candidateRoot string
+	if strings.HasPrefix(strings.ToLower(relScript), "../node_modules/") {
+		candidateRoot = filepath.Join(parentDir, "node_modules")
+	} else if strings.EqualFold(filepath.Base(realShimDir), ".bin") && strings.EqualFold(filepath.Base(parentDir), "node_modules") {
+		candidateRoot = parentDir
+	} else {
+		return "", errors.New("parent traversal outside node_modules is forbidden")
+	}
+	realAllowed, err := filepath.EvalSymlinks(filepath.Clean(candidateRoot))
+	if err != nil {
+		return "", fmt.Errorf("resolve allowed node_modules root: %w", err)
+	}
+	realAllowed = stripWindowsVerbatimPrefix(realAllowed)
+	realAllowed, err = filepath.Abs(filepath.Clean(realAllowed))
+	if err != nil {
+		return "", fmt.Errorf("abs allowed node_modules root: %w", err)
+	}
+	return stripWindowsVerbatimPrefix(realAllowed), nil
 }
 
 func parseNpmShimScriptPath(content string) (string, bool) {
+	rel, _, ok := parseNpmShimInvocation(content)
+	return rel, ok
+}
+
+func parseNpmShimInvocation(content string) (string, []string, bool) {
 	lines := strings.Split(content, "\n")
 	// If the shim uses %_prog%, confirm it only assigns node / node.exe.
 	usesProgVar := strings.Contains(strings.ToLower(content), `"%_prog%"`)
 	if usesProgVar && !shimAssignsNodeProg(lines) {
-		return "", false
+		return "", nil, false
 	}
 
 	var matched string
+	var matchedFlags []string
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(strings.TrimRight(rawLine, "\r"))
 		if line == "" {
 			continue
 		}
 		m := npmShimLineRe.FindStringSubmatch(line)
-		if len(m) != 2 {
+		if len(m) != 3 {
 			continue
 		}
 		// Reject lines with unexpected command chaining after the match (the
@@ -130,16 +178,37 @@ func parseNpmShimScriptPath(content string) (string, bool) {
 		if !isAllowedNpmShimPrefix(prefix) {
 			continue
 		}
-		rel, ok := sanitizeNpmShimRelPath(m[1])
+		flags, ok := parseAllowedShimNodeFlags(m[1])
 		if !ok {
-			return "", false
+			return "", nil, false
+		}
+		rel, ok := sanitizeNpmShimRelPath(m[2])
+		if !ok {
+			return "", nil, false
 		}
 		if matched != "" && matched != rel {
-			return "", false
+			return "", nil, false
 		}
 		matched = rel
+		matchedFlags = flags
 	}
-	return matched, matched != ""
+	return matched, matchedFlags, matched != ""
+}
+
+func parseAllowedShimNodeFlags(raw string) ([]string, bool) {
+	fields := strings.Fields(strings.TrimSpace(raw))
+	if len(fields) == 0 {
+		return nil, true
+	}
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		lower := strings.ToLower(f)
+		if _, ok := allowedShimNodeFlags[lower]; !ok {
+			return nil, false
+		}
+		out = append(out, lower)
+	}
+	return out, true
 }
 
 func shimAssignsNodeProg(lines []string) bool {
@@ -195,9 +264,18 @@ func sanitizeNpmShimRelPath(token string) (string, bool) {
 	if strings.HasPrefix(normalized, "/") || strings.Contains(normalized, ":") {
 		return "", false
 	}
-	for _, seg := range strings.Split(normalized, "/") {
-		if seg == "" || seg == "." || seg == ".." {
+	segs := strings.Split(normalized, "/")
+	for i, seg := range segs {
+		if seg == "" || seg == "." {
 			return "", false
+		}
+		if seg == ".." {
+			// Only a single leading ".." is permitted (for Yarn ..\node_modules\...
+			// or node_modules\.bin\..\<pkg>\...); any deeper or mid-path traversal
+			// is rejected.
+			if i != 0 || len(segs) < 2 {
+				return "", false
+			}
 		}
 	}
 	if !isAllowedNodeScriptExt(normalized) {
