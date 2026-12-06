@@ -16,6 +16,8 @@ data class TerminalSnapshot(
 object TerminalKeys {
     val ESC: ByteArray = byteArrayOf(0x1B)
     val TAB: ByteArray = byteArrayOf('\t'.code.toByte())
+    val SHIFT_TAB: ByteArray = "\u001b[Z".toByteArray(Charsets.US_ASCII)
+    val BACKSPACE: ByteArray = byteArrayOf(0x7F)
     val CTRL_C: ByteArray = byteArrayOf(0x03)
     val CTRL_D: ByteArray = byteArrayOf(0x04)
     val ENTER: ByteArray = byteArrayOf('\r'.code.toByte())
@@ -27,6 +29,8 @@ object TerminalKeys {
     val quickKeys: List<Pair<String, ByteArray>> = listOf(
         "Esc" to ESC,
         "Tab" to TAB,
+        "Shift+Tab" to SHIFT_TAB,
+        "⌫" to BACKSPACE,
         "Ctrl+C" to CTRL_C,
         "Ctrl+D" to CTRL_D,
         "↑" to ARROW_UP,
@@ -34,6 +38,55 @@ object TerminalKeys {
         "←" to ARROW_LEFT,
         "→" to ARROW_RIGHT,
     )
+
+    fun ctrlByteForChar(ch: Char): ByteArray? {
+        val code = when (ch) {
+            in 'a'..'z' -> ch.code - 'a'.code + 1
+            in 'A'..'Z' -> ch.code - 'A'.code + 1
+            '@', ' ' -> 0x00
+            '[' -> 0x1B
+            '\\' -> 0x1C
+            ']' -> 0x1D
+            '^' -> 0x1E
+            '_' -> 0x1F
+            '?' -> 0x7F
+            else -> return null
+        }
+        return byteArrayOf(code.toByte())
+    }
+}
+
+object TerminalLayoutMath {
+    const val DEFAULT_FONT_SIZE_SP = 13f
+    const val DEFAULT_LINE_HEIGHT_SP = 18f
+    const val MAX_MOBILE_COLS = 160
+    const val MAX_MOBILE_ROWS = 60
+
+    /**
+     * Computes terminal grid (cols, rows) from measured viewport pixels, accounting for
+     * both display density and user accessibility [fontScale], and clamping rows down to
+     * [TerminalMessage.MIN_ROWS] (5) so portrait soft keyboards never clip bottom TUI rows.
+     */
+    fun calculateGridSize(
+        widthPx: Int,
+        heightPx: Int,
+        density: Float,
+        fontScale: Float,
+        horizontalPaddingDp: Float = 24f,
+        verticalPaddingDp: Float = 20f,
+        fontSizeSp: Float = DEFAULT_FONT_SIZE_SP,
+        lineHeightSp: Float = DEFAULT_LINE_HEIGHT_SP,
+    ): Pair<Int, Int> {
+        val safeDensity = density.coerceAtLeast(0.5f)
+        val safeFontScale = fontScale.coerceAtLeast(0.5f)
+        val widthDp = (widthPx / safeDensity) - horizontalPaddingDp
+        val heightDp = (heightPx / safeDensity) - verticalPaddingDp
+        val cellWidthDp = (fontSizeSp * 0.6f * safeFontScale).coerceAtLeast(4f)
+        val cellHeightDp = (lineHeightSp * safeFontScale).coerceAtLeast(8f)
+        val cols = (widthDp / cellWidthDp).toInt().coerceIn(TerminalMessage.MIN_COLS, MAX_MOBILE_COLS)
+        val rows = (heightDp / cellHeightDp).toInt().coerceIn(TerminalMessage.MIN_ROWS, MAX_MOBILE_ROWS)
+        return cols to rows
+    }
 }
 
 /**
@@ -296,7 +349,10 @@ class TerminalScreen(
             0x1B -> state = VtState.ESC
             '\r'.code -> curCol = 0
             '\n'.code, 0x0B, 0x0C -> lineFeed()
-            '\b'.code -> if (curCol > 0) curCol--
+            '\b'.code -> {
+                if (curCol >= cols) curCol = cols - 1
+                if (curCol > 0) curCol--
+            }
             '\t'.code -> {
                 val next = ((curCol / 8) + 1) * 8
                 curCol = if (next >= cols) cols - 1 else next
@@ -304,11 +360,32 @@ class TerminalScreen(
             0x00, 0x07, 0x0E, 0x0F -> Unit
             else -> {
                 if (cp < 0x20 || cp == 0x7F) return
+                val width = codePointDisplayWidth(cp)
+                if (width == 0) return
+                if (width == 2 && cols >= 2) {
+                    if (curCol >= cols - 1) {
+                        if (curCol == cols - 1) {
+                            clearWideBoundary(grid[curRow], curCol)
+                            grid[curRow][curCol] = SPACE_CP
+                        }
+                        curCol = 0
+                        lineFeed()
+                    }
+                    val row = grid[curRow]
+                    clearWideBoundary(row, curCol)
+                    clearWideBoundary(row, curCol + 1)
+                    row[curCol] = cp
+                    row[curCol + 1] = WIDE_CONTINUATION
+                    curCol += 2
+                    return
+                }
                 if (curCol >= cols) {
                     curCol = 0
                     lineFeed()
                 }
-                grid[curRow][curCol] = cp
+                val row = grid[curRow]
+                clearWideBoundary(row, curCol)
+                row[curCol] = cp
                 curCol++
             }
         }
@@ -377,6 +454,7 @@ class TerminalScreen(
             return
         }
         if (rawParams.startsWith(">") || rawParams.startsWith("=") || rawParams.startsWith("<")) return
+        if (rawParams.any { it in CSI_INTERMEDIATE_CHARS }) return
         val params = parseCsiParams(rawParams)
         fun arg(idx: Int, defaultVal: Int): Int {
             val v = params.getOrNull(idx) ?: 0
@@ -397,6 +475,7 @@ class TerminalScreen(
             }
             'G' -> curCol = clampPos(arg(0, 1) - 1, cols)
             'd' -> curRow = clampPos(arg(0, 1) - 1, rows)
+            'e' -> curRow = clampPos(curRow + arg(0, 1), rows)
             'H', 'f' -> {
                 curRow = clampPos(arg(0, 1) - 1, rows)
                 curCol = clampPos(arg(1, 1) - 1, cols)
@@ -537,22 +616,37 @@ class TerminalScreen(
     }
 
     private fun insertChars(count: Int) {
-        val n = count.coerceAtMost(cols - curCol)
+        if (count <= 0) return
+        val col = clampPos(curCol, cols)
+        val n = count.coerceAtMost(cols - col)
         if (n <= 0) return
         val row = grid[curRow]
-        for (c in cols - 1 downTo curCol + n) {
+        clearWideBoundary(row, col)
+        if (cols - n < cols) {
+            clearWideBoundary(row, cols - n)
+        }
+        for (c in cols - 1 downTo col + n) {
             row[c] = row[c - n]
         }
-        for (c in curCol until minOf(cols, curCol + n)) {
+        for (c in col until minOf(cols, col + n)) {
             row[c] = SPACE_CP
+        }
+        if (cols > 0 && codePointDisplayWidth(row[cols - 1]) == 2) {
+            row[cols - 1] = SPACE_CP
         }
     }
 
     private fun deleteChars(count: Int) {
-        val n = count.coerceAtMost(cols - curCol)
+        if (count <= 0) return
+        val col = clampPos(curCol, cols)
+        val n = count.coerceAtMost(cols - col)
         if (n <= 0) return
         val row = grid[curRow]
-        for (c in curCol until cols - n) {
+        clearWideBoundary(row, col)
+        if (col + n < cols) {
+            clearWideBoundary(row, col + n)
+        }
+        for (c in col until cols - n) {
             row[c] = row[c + n]
         }
         for (c in cols - n until cols) {
@@ -561,10 +655,16 @@ class TerminalScreen(
     }
 
     private fun eraseChars(count: Int) {
-        val n = count.coerceAtMost(cols - curCol)
+        if (count <= 0) return
+        val col = clampPos(curCol, cols)
+        val n = count.coerceAtMost(cols - col)
         if (n <= 0) return
         val row = grid[curRow]
-        for (c in curCol until curCol + n) {
+        clearWideBoundary(row, col)
+        if (col + n - 1 < cols) {
+            clearWideBoundary(row, col + n - 1)
+        }
+        for (c in col until col + n) {
             row[c] = SPACE_CP
         }
     }
@@ -597,8 +697,16 @@ class TerminalScreen(
     private fun eraseLine(mode: Int) {
         val row = grid[curRow]
         when (mode) {
-            0 -> for (c in curCol until cols) row[c] = SPACE_CP
+            0 -> {
+                if (curCol < cols) {
+                    clearWideBoundary(row, curCol)
+                }
+                for (c in curCol until cols) row[c] = SPACE_CP
+            }
             1 -> {
+                if (curCol < cols) {
+                    clearWideBoundary(row, curCol)
+                }
                 val end = minOf(curCol, cols - 1)
                 for (c in 0..end) row[c] = SPACE_CP
             }
@@ -679,7 +787,9 @@ class TerminalScreen(
         private const val MAX_CSI_LEN = 64
         private const val MAX_OSC_LEN = 512
         private const val SPACE_CP = ' '.code
+        private const val WIDE_CONTINUATION = 0
         private const val REPLACEMENT_CHAR = 0xFFFD
+        private const val CSI_INTERMEDIATE_CHARS = " !\"#$%&'()*+,-./"
 
         private fun makeBlankRow(cols: Int): IntArray = IntArray(cols) { SPACE_CP }
 
@@ -689,6 +799,9 @@ class TerminalScreen(
                 if (r < source.size) {
                     val copyLen = minOf(newCols, source[r].size)
                     System.arraycopy(source[r], 0, row, 0, copyLen)
+                    if (newCols > 0 && source[r].size > newCols && source[r][newCols] == WIDE_CONTINUATION) {
+                        row[newCols - 1] = SPACE_CP
+                    }
                 }
                 row
             }
@@ -699,6 +812,80 @@ class TerminalScreen(
             else -> v
         }
 
+        private fun clearWideBoundary(row: IntArray, col: Int) {
+            if (col < 0 || col >= row.size) return
+            if (row[col] == WIDE_CONTINUATION) {
+                row[col] = SPACE_CP
+                if (col > 0) {
+                    row[col - 1] = SPACE_CP
+                }
+                return
+            }
+            if (col + 1 < row.size && row[col + 1] == WIDE_CONTINUATION) {
+                row[col] = SPACE_CP
+                row[col + 1] = SPACE_CP
+            }
+        }
+
+        /**
+         * Returns the monospace terminal cell width (0, 1, or 2) for [cp], matching Go
+         * `internal/terminal/vt.go` (`runeDisplayWidth`): East Asian Wide/Fullwidth (UAX #11)
+         * and wide emoji return 2; combining marks and zero-width joiners return 0; box-drawing
+         * and narrow TUI glyphs remain 1.
+         */
+        internal fun codePointDisplayWidth(cp: Int): Int {
+            if (cp < 0x20 || cp == 0x7F) return 0
+            if (cp < 0x0300) return 1
+            val type = Character.getType(cp)
+            if (type == Character.NON_SPACING_MARK.toInt() || type == Character.ENCLOSING_MARK.toInt()) {
+                return 0
+            }
+            return when {
+                cp == 0x200B || cp == 0x200C || cp == 0x200D || cp == 0xFEFF || cp in 0xFE00..0xFE0F -> 0
+                cp in 0x1100..0x115F ||
+                    cp == 0x2329 || cp == 0x232A ||
+                    cp in 0x2E80..0x303E ||
+                    cp in 0x3040..0x33FF ||
+                    cp in 0x3400..0x4DBF ||
+                    cp in 0x4E00..0x9FFF ||
+                    cp in 0xA000..0xA4CF ||
+                    cp in 0xA960..0xA97C ||
+                    cp in 0xAC00..0xD7A3 ||
+                    cp in 0xF900..0xFAFF ||
+                    cp in 0xFE10..0xFE19 ||
+                    cp in 0xFE30..0xFE6F ||
+                    cp in 0xFF01..0xFF60 ||
+                    cp in 0xFFE0..0xFFE6 ||
+                    cp in 0x1B000..0x1B12F ||
+                    cp in 0x1B150..0x1B167 ||
+                    cp in 0x20000..0x2FFFD ||
+                    cp in 0x30000..0x3FFFD -> 2
+                cp in 0x231A..0x231B ||
+                    cp in 0x23E9..0x23EC ||
+                    cp == 0x23F0 || cp == 0x23F3 ||
+                    cp in 0x25FD..0x25FE ||
+                    cp in 0x2614..0x2615 ||
+                    cp in 0x2648..0x2653 ||
+                    cp == 0x267F || cp == 0x2693 || cp == 0x26A1 ||
+                    cp in 0x26AA..0x26AB ||
+                    cp in 0x26BD..0x26BE ||
+                    cp in 0x26C4..0x26C5 ||
+                    cp == 0x26CE || cp == 0x26D4 || cp == 0x26EA ||
+                    cp in 0x26F2..0x26F3 ||
+                    cp == 0x26F5 || cp == 0x26FA || cp == 0x26FD ||
+                    cp == 0x2705 || cp in 0x270A..0x270B ||
+                    cp == 0x2728 || cp == 0x274C || cp == 0x274E ||
+                    cp in 0x2753..0x2755 || cp == 0x2757 ||
+                    cp in 0x2795..0x2797 || cp == 0x27B0 || cp == 0x27BF ||
+                    cp in 0x2B1B..0x2B1C || cp == 0x2B50 || cp == 0x2B55 ||
+                    cp in 0x1F300..0x1F64F ||
+                    cp in 0x1F680..0x1F6FF ||
+                    cp in 0x1F900..0x1F9FF ||
+                    cp in 0x1FA70..0x1FAFF -> 2
+                else -> 1
+            }
+        }
+
         private fun trimRow(row: IntArray): String {
             var end = row.size
             while (end > 0 && row[end - 1] == SPACE_CP) {
@@ -707,6 +894,7 @@ class TerminalScreen(
             if (end == 0) return ""
             val sb = StringBuilder(end)
             for (i in 0 until end) {
+                if (row[i] == WIDE_CONTINUATION) continue
                 sb.appendCodePoint(row[i])
             }
             return sb.toString()

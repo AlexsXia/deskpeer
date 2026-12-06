@@ -248,4 +248,100 @@ class TerminalScreenTest {
         screen.write("a1\r\na2\r\na3\r\na4\r\na5".toByteArray(Charsets.UTF_8))
         assertEquals(listOf("a1", "a2", "a3", "a4", "a5"), screen.snapshot().lines)
     }
+
+    @Test fun eastAsianWideAndCombiningMarksAlignTuiBordersAndHandleBoundaries() {
+        // Box with 10 visible columns inside a 20-col screen:
+        // "┌────────┐" (10 cells) and "│中文测试│" (1 + 2*4 + 1 = 10 cells)
+        val screen = TerminalScreen(initialCols = 20, initialRows = 5)
+        screen.write("┌────────┐\r\n│中文测试│\r\n└────────┘".toByteArray(Charsets.UTF_8))
+        val snap = screen.snapshot()
+        assertEquals(listOf("┌────────┐", "│中文测试│", "└────────┘"), snap.lines)
+        assertEquals(2, snap.cursorRow)
+        assertEquals(10, snap.cursorCol)
+
+        // Wide glyph at exact last column (col 19 of 20-col screen) auto-wraps to col 0 of next row
+        val wrapScreen = TerminalScreen(initialCols = 20, initialRows = 5)
+        val prefix19 = "a".repeat(19)
+        wrapScreen.write((prefix19 + "中x").toByteArray(Charsets.UTF_8))
+        val wrapSnap = wrapScreen.snapshot()
+        assertEquals(listOf(prefix19, "中x"), wrapSnap.lines)
+        assertEquals(1, wrapSnap.cursorRow)
+        assertEquals(3, wrapSnap.cursorCol)
+
+        // Overwriting right half of a wide glyph clears its leading cell cleanly (clearWideBoundary)
+        val ow = TerminalScreen(initialCols = 20, initialRows = 5)
+        ow.write("中文ab\u001b[1;2H!".toByteArray(Charsets.UTF_8))
+        assertEquals(listOf(" !文ab"), ow.snapshot().lines)
+
+        // Overwriting left half of a wide glyph clears its trailing continuation cleanly
+        val owLeft = TerminalScreen(initialCols = 20, initialRows = 5)
+        owLeft.write("中文ab\u001b[1;1H!".toByteArray(Charsets.UTF_8))
+        assertEquals(listOf("! 文ab"), owLeft.snapshot().lines)
+
+        // Combining marks (Mn) & zero-width joiners/selectors take width 0 and do not advance cursor
+        val comb = TerminalScreen(initialCols = 20, initialRows = 5)
+        comb.write("e\u0301\u200B!".toByteArray(Charsets.UTF_8))
+        assertEquals(2, comb.snapshot().cursorCol)
+        assertEquals(listOf("e!"), comb.snapshot().lines)
+
+        // Resize clipping right half of wide char at new right edge (col 19..20 -> cols 20) clears orphaned leading cell
+        val clip = TerminalScreen(initialCols = 24, initialRows = 5)
+        clip.write((prefix19 + "中文").toByteArray(Charsets.UTF_8)) // cols 0..18='a', 19..20='中', 21..22='文'
+        clip.resize(20, 5) // col 19='中' loses col 20 -> col 19 cleared to space
+        assertEquals(listOf(prefix19), clip.snapshot().lines)
+
+        // Erase / ICH / DCH / ECH respect wide boundaries
+        val edit = TerminalScreen(initialCols = 20, initialRows = 5)
+        edit.write("中文ab\u001b[1;2H\u001b[K".toByteArray(Charsets.UTF_8))
+        assertEquals(listOf(""), edit.snapshot().lines)
+    }
+
+    @Test fun terminalKeysAndLayoutMathRespectFontScaleAndMinRowsClamp() {
+        assertArrayEquals(byteArrayOf(0x7F), TerminalKeys.BACKSPACE)
+        assertArrayEquals("\u001b[Z".toByteArray(Charsets.US_ASCII), TerminalKeys.SHIFT_TAB)
+        assertTrue(TerminalKeys.quickKeys.any { it.first == "⌫" && it.second.contentEquals(TerminalKeys.BACKSPACE) })
+        assertTrue(TerminalKeys.quickKeys.any { it.first == "Shift+Tab" && it.second.contentEquals(TerminalKeys.SHIFT_TAB) })
+
+        assertArrayEquals(byteArrayOf(0x03), TerminalKeys.ctrlByteForChar('c'))
+        assertArrayEquals(byteArrayOf(0x03), TerminalKeys.ctrlByteForChar('C'))
+        assertArrayEquals(byteArrayOf(0x01), TerminalKeys.ctrlByteForChar('a'))
+        assertArrayEquals(byteArrayOf(0x1A), TerminalKeys.ctrlByteForChar('z'))
+        assertArrayEquals(byteArrayOf(0x1B), TerminalKeys.ctrlByteForChar('['))
+        assertArrayEquals(byteArrayOf(0x7F), TerminalKeys.ctrlByteForChar('?'))
+        assertEquals(null, TerminalKeys.ctrlByteForChar('1'))
+        assertEquals(null, TerminalKeys.ctrlByteForChar('中'))
+
+        // Normal font scale (1.0) vs enlarged accessibility fontScale (1.5)
+        val (cols1, rows1) = TerminalLayoutMath.calculateGridSize(
+            widthPx = 1080,
+            heightPx = 600,
+            density = 3.0f,
+            fontScale = 1.0f,
+        )
+        val (colsScaled, rowsScaled) = TerminalLayoutMath.calculateGridSize(
+            widthPx = 1080,
+            heightPx = 600,
+            density = 3.0f,
+            fontScale = 1.5f,
+        )
+        assertTrue("larger fontScale must compute fewer cols ($colsScaled < $cols1)", colsScaled < cols1)
+        assertTrue("larger fontScale must compute fewer rows ($rowsScaled < $rows1)", rowsScaled < rows1)
+
+        // Portrait soft keyboard reduced height (e.g., 160dp) must clamp down to MIN_ROWS (5), NOT 12!
+        val (_, portraitKeyboardRows) = TerminalLayoutMath.calculateGridSize(
+            widthPx = 1080,
+            heightPx = 360, // 120dp at 3x density -> ~7 lines at 1.0 scale, ~5 at 1.5 scale
+            density = 3.0f,
+            fontScale = 1.0f,
+        )
+        assertTrue("portrait keyboard rows should allow < 12 rows (got $portraitKeyboardRows)", portraitKeyboardRows in TerminalMessage.MIN_ROWS..10)
+
+        val (_, tinyRows) = TerminalLayoutMath.calculateGridSize(
+            widthPx = 1080,
+            heightPx = 90,
+            density = 3.0f,
+            fontScale = 1.5f,
+        )
+        assertEquals(TerminalMessage.MIN_ROWS, tinyRows)
+    }
 }

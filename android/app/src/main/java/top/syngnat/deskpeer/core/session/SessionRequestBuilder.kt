@@ -56,6 +56,11 @@ internal fun isAgentAcceptCompatible(
     accept: SessionAcceptPayload,
 ): Boolean = !requestedAgent || SessionKind.normalize(accept.sessionKind) == SessionKind.AGENT
 
+internal fun isShellAcceptCompatible(
+    requestedShell: Boolean,
+    accept: SessionAcceptPayload,
+): Boolean = !requestedShell || accept.isShellSession || accept.headless
+
 internal fun buildSessionRequestPayload(
     guest: Boolean,
     pin: String?,
@@ -83,16 +88,26 @@ internal fun buildSessionRequestPayload(
     invalidPinMessage: () -> String = { "Unattended PIN must be exactly 6 digits." },
     missingKeyMessage: () -> String = { "This device has no encryption key. Sign in again on the target PC." },
 ): SessionRequestPayload {
-    val isAgent = SessionKind.normalize(sessionKind) == SessionKind.AGENT
-    val wireSessionKind = if (isAgent) SessionKind.AGENT else null
-    val effectiveCapabilities = if (isAgent) {
-        (capabilities + Wire.CAPABILITY_AGENT_CLI).distinct()
-    } else {
-        capabilities
+    val normalizedKind = SessionKind.normalize(sessionKind)
+    val isAgent = normalizedKind == SessionKind.AGENT
+    val isShell = normalizedKind == SessionKind.SHELL
+    val wireSessionKind = when {
+        isAgent -> SessionKind.AGENT
+        isShell -> SessionKind.SHELL
+        else -> null
     }
-    val effectiveVideoCodecs = if (isAgent) null else videoCodecs
-    val effectiveVideoCodec = if (isAgent) null else videoCodec
-    val effectivePermissions = if (isAgent) Permissions.agentOnly() else requestedPermissions
+    val effectiveCapabilities = when {
+        isAgent -> (capabilities + Wire.CAPABILITY_AGENT_CLI).distinct()
+        isShell -> (capabilities + Wire.CAPABILITY_SHELL).distinct()
+        else -> capabilities
+    }
+    val effectiveVideoCodecs = if (isAgent || isShell) null else videoCodecs
+    val effectiveVideoCodec = if (isAgent || isShell) null else videoCodec
+    val effectivePermissions = when {
+        isAgent -> Permissions.agentOnly()
+        isShell -> Permissions.shellOnly()
+        else -> requestedPermissions
+    }
     val normalizedPin = pin?.filter(Char::isDigit)?.take(6)?.takeIf { pin.isNotBlank() }
     if (normalizedPin.isNullOrBlank()) {
         return SessionRequestPayload(

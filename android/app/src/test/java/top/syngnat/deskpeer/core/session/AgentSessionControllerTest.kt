@@ -454,4 +454,219 @@ class AgentSessionControllerTest {
         assertNotNull(agentErrorStringRes("pty_not_active"))
         assertNull(agentErrorStringRes("unknown_custom_code"))
     }
+
+    @Test fun onChannelClosedSettlesActiveRunAndToolsAndDiscardsLateEvents() {
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { true },
+            postDelayedMain = { _, block -> block() },
+            channelClosedErrorMessage = { "CHANNEL_LOST" },
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(agents = listOf(claude), allowedRoots = listOf("/work"), defaultAgentId = "claude", defaultCwd = "/work"),
+                ),
+            ),
+        )
+        assertTrue(controller.sendAgentPrompt("run build"))
+        val runId = controller.state.value.activeRunId!!
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = runId,
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TOOL_START, toolId = "t-build", toolName = "gradle"),
+                ),
+            ),
+        )
+        assertTrue(controller.state.value.messages.last().streaming)
+        assertEquals(AgentToolStatus.RUNNING, controller.state.value.messages.last().tools.single().status)
+
+        // 2.1: Channel closes mid-run -> active run and running tools settle immediately!
+        controller.onChannelClosed()
+        val afterClose = controller.state.value
+        assertNull(afterClose.activeRunId)
+        assertFalse(afterClose.isRunning)
+        assertEquals("CHANNEL_LOST", afterClose.error)
+        assertTrue(runId in afterClose.discardedRunIds)
+        val settledAssistant = afterClose.messages.last()
+        assertFalse(settledAssistant.streaming)
+        assertEquals("CHANNEL_LOST", settledAssistant.error)
+        assertEquals(AgentToolStatus.ERROR, settledAssistant.tools.single().status)
+
+        // Late event from the settled run must be ignored
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = runId,
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TEXT_DELTA, text = "late ghost"),
+                ),
+            ),
+        )
+        assertEquals("", controller.state.value.messages.last().text)
+    }
+
+    @Test fun symlinkResolvedAddRootAutoSelectsCanonicalRootAndClearsStaleDirs() {
+        val sent = mutableListOf<AgentMessage>()
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                sent += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(claude),
+                        allowedRoots = listOf("/work"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                        canManageRoots = true,
+                    ),
+                ),
+            ),
+        )
+        controller.listAgentDirs("/work")
+        val dirsReq = sent.last().requestId!!
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_DIRS,
+                    requestId = dirsReq,
+                    cwd = "/work",
+                    dirs = listOf(AgentDirEntry("old-sub", "/work/old-sub")),
+                ),
+            ),
+        )
+        assertEquals("/work", controller.state.value.dirsLoadedFor)
+        assertEquals(1, controller.state.value.dirs.size)
+
+        // 1.2 & 1.3: Request /tmp/link, host resolves symlink to /private/tmp/real
+        assertTrue(controller.addAgentRoot("/tmp/link"))
+        val addReq = sent.last()
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    requestId = addReq.requestId,
+                    catalog = AgentCatalog(
+                        agents = listOf(claude),
+                        allowedRoots = listOf("/work", "/private/tmp/real"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                        canManageRoots = true,
+                    ),
+                ),
+            ),
+        )
+        val st = controller.state.value
+        assertNull(st.addingRootPath)
+        assertEquals("/private/tmp/real", st.selectedCwd)
+        assertEquals("/private/tmp/real", st.browsingDir)
+        assertTrue("stale dirs from previous root must be cleared on browsingDir change", st.dirs.isEmpty())
+        assertEquals("", st.dirsLoadedFor)
+    }
+
+    @Test fun requestScopedErrorIsolationAndEmptyWorkspacePtyGuardWork() {
+        val sent = mutableListOf<AgentMessage>()
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                sent += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+            workspaceRequiredErrorMessage = { "SELECT_WORKSPACE_FIRST" },
+        )
+
+        // 3.6: Empty workspace blocks switching to PTY instead of hanging on "Starting terminal..."
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(agents = listOf(claude), allowedRoots = emptyList(), defaultAgentId = "claude"),
+                ),
+            ),
+        )
+        controller.switchAgentMode(AgentInteractionMode.PTY)
+        assertEquals(AgentInteractionMode.CHAT, controller.state.value.interactionMode)
+        assertFalse(controller.state.value.ptyOpening)
+        assertEquals("SELECT_WORKSPACE_FIRST", controller.state.value.error)
+        assertFalse(sent.any { it.type == Wire.AGENT_MSG_PTY_OPEN })
+
+        // Authorize workspace and enter PTY
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(agents = listOf(claude), allowedRoots = listOf("/work"), defaultAgentId = "claude", defaultCwd = "/work"),
+                ),
+            ),
+        )
+        controller.switchAgentMode(AgentInteractionMode.PTY)
+        val openMsg = sent.last()
+        assertTrue(controller.state.value.ptyOpening)
+
+        // 2.3: Non-PTY list_dirs error arriving while ptyOpening == true MUST NOT clobber ptyOpening!
+        controller.listAgentDirs("/forbidden")
+        val listReq = sent.last().requestId!!
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_ERROR,
+                    requestId = listReq,
+                    errorCode = "workspace_not_allowed",
+                    error = "bad dir",
+                ),
+            ),
+        )
+        assertFalse(controller.state.value.dirsLoading)
+        assertTrue("non-PTY error must not clear ptyOpening", controller.state.value.ptyOpening)
+
+        // Matching pty_ready brings PTY online
+        controller.handleRawMessage(
+            encode(AgentMessage(type = Wire.AGENT_MSG_PTY_READY, requestId = openMsg.requestId, cols = 80, rows = 28)),
+        )
+        assertTrue(controller.state.value.ptyReady)
+
+        // Non-PTY error while ptyReady == true MUST NOT disable active PTY!
+        controller.listAgentDirs("/forbidden2")
+        val listReq2 = sent.last().requestId!!
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_ERROR,
+                    requestId = listReq2,
+                    errorCode = "workspace_not_allowed",
+                    error = "bad dir 2",
+                ),
+            ),
+        )
+        assertTrue("non-PTY error must not kill ptyReady", controller.state.value.ptyReady)
+        assertTrue(controller.sendAgentPtyText("ok\r"))
+
+        // Mid-PTY revocation (un-tagged disabled error while PTY active) MUST clear ptyReady and disable input!
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_ERROR,
+                    errorCode = "disabled",
+                    error = "Agent disabled",
+                ),
+            ),
+        )
+        assertFalse(controller.state.value.ptyReady)
+        assertFalse(controller.state.value.ptyOpening)
+        assertFalse(controller.sendAgentPtyText("blocked\r"))
+    }
 }

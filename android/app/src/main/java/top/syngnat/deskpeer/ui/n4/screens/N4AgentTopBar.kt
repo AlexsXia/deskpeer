@@ -133,6 +133,7 @@ internal fun N4AgentTopBar(
                 mode = agentState.interactionMode,
                 supportsStream = agentState.supportsStream,
                 supportsPty = agentState.supportsPty,
+                hasWorkspace = agentState.selectedCwd.isNotBlank(),
                 onSelect = onSwitchMode,
             )
         }
@@ -180,6 +181,7 @@ private fun N4AgentModeToggle(
     mode: AgentInteractionMode,
     supportsStream: Boolean,
     supportsPty: Boolean,
+    hasWorkspace: Boolean,
     onSelect: (AgentInteractionMode) -> Unit,
 ) {
     val n4 = LocalN4Palette.current
@@ -211,11 +213,12 @@ private fun N4AgentModeToggle(
                 .padding(horizontal = 9.dp, vertical = 5.dp),
         )
         val ptySelected = mode == AgentInteractionMode.PTY
+        val ptyAvailable = supportsPty && hasWorkspace
         Text(
             text = stringResource(R.string.agent_tab_terminal),
             color = when {
                 ptySelected -> n4.stageBg
-                supportsPty -> n4.stageText
+                ptyAvailable -> n4.stageText
                 else -> n4.stageMuted.copy(alpha = 0.45f)
             },
             fontSize = N4TokensGen.TextXs,

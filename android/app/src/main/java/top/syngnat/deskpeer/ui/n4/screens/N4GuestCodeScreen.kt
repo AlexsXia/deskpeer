@@ -94,7 +94,14 @@ fun N4GuestCodeScreen(
     var digits by rememberSaveable { mutableStateOf("") }
     var connectMode by rememberSaveable { mutableIntStateOf(0) } // 0=Manual, 1=Unattended
     var sessionKind by rememberSaveable { mutableStateOf(SessionKind.DESKTOP) }
+    val isDesktop = sessionKind == SessionKind.DESKTOP
     val isAgentCli = sessionKind == SessionKind.AGENT
+    val isRemoteShell = sessionKind == SessionKind.SHELL
+    val selectedKindIndex = when (sessionKind) {
+        SessionKind.AGENT -> 1
+        SessionKind.SHELL -> 2
+        else -> 0
+    }
     var unattendedPin by rememberSaveable { mutableStateOf("") }
     var showPin by rememberSaveable { mutableStateOf(false) }
     var permissionMode by rememberSaveable { mutableIntStateOf(0) } // 0=Full, 1=View, 2=Files
@@ -170,7 +177,7 @@ fun N4GuestCodeScreen(
                     keyboardActions = KeyboardActions(onDone = {
                         if (canSubmit) {
                             keyboard?.hide()
-                            onConnect(digits, permissionMode, unattendedPin, connectMode == 1, sessionKind)
+                            onConnect(digits, permissionMode, if (connectMode == 1) unattendedPin else "", connectMode == 1, sessionKind)
                         }
                     }),
                     modifier = Modifier.testTag("guest_code_input"),
@@ -221,6 +228,12 @@ fun N4GuestCodeScreen(
                             placeholder = stringResource(R.string.helper_unattended_pin),
                             visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = {
+                                if (canSubmit) {
+                                    keyboard?.hide()
+                                    onConnect(digits, permissionMode, if (connectMode == 1) unattendedPin else "", connectMode == 1, sessionKind)
+                                }
+                            }),
                             trailingIcon = {
                                 IconButton(onClick = { showPin = !showPin }) {
                                     Icon(
@@ -240,16 +253,21 @@ fun N4GuestCodeScreen(
                     items = listOf(
                         stringResource(R.string.session_kind_desktop),
                         stringResource(R.string.session_kind_agent),
+                        stringResource(R.string.session_kind_shell),
                     ),
-                    selectedIndex = if (isAgentCli) 1 else 0,
+                    selectedIndex = selectedKindIndex,
                     onSelect = { idx ->
-                        sessionKind = if (idx == 1) SessionKind.AGENT else SessionKind.DESKTOP
+                        sessionKind = when (idx) {
+                            1 -> SessionKind.AGENT
+                            2 -> SessionKind.SHELL
+                            else -> SessionKind.DESKTOP
+                        }
                         onClearError()
                     },
                 )
 
                 AnimatedVisibility(
-                    visible = isAgentCli,
+                    visible = !isDesktop,
                     enter = expandVertically(N4Motion.softSpring(reduced)) + fadeIn(N4Motion.feedbackTween(reduced)),
                     exit = shrinkVertically(N4Motion.softSpring(reduced)) + fadeOut(N4Motion.feedbackTween(reduced)),
                 ) {
@@ -268,7 +286,9 @@ fun N4GuestCodeScreen(
                         ) {
                             Icon(Icons.Outlined.Terminal, contentDescription = null, tint = n4.focusRing, modifier = Modifier.size(16.dp))
                             Text(
-                                text = stringResource(R.string.session_kind_agent_hint),
+                                text = stringResource(
+                                    if (isRemoteShell) R.string.session_kind_shell_hint else R.string.session_kind_agent_hint,
+                                ),
                                 color = n4.textSecondary,
                                 fontSize = N4TokensGen.TextXs,
                             )
@@ -277,7 +297,7 @@ fun N4GuestCodeScreen(
                 }
 
                 AnimatedVisibility(
-                    visible = !isAgentCli,
+                    visible = isDesktop,
                     enter = expandVertically(N4Motion.softSpring(reduced)) + fadeIn(N4Motion.feedbackTween(reduced)),
                     exit = shrinkVertically(N4Motion.softSpring(reduced)) + fadeOut(N4Motion.feedbackTween(reduced)),
                 ) {
@@ -314,6 +334,8 @@ fun N4GuestCodeScreen(
                 val submitLabel = when {
                     isAgentCli && connectMode == 1 -> R.string.connect_agent_cli_unattended
                     isAgentCli -> R.string.connect_agent_cli
+                    isRemoteShell && connectMode == 1 -> R.string.connect_remote_shell_unattended
+                    isRemoteShell -> R.string.connect_remote_shell
                     connectMode == 1 -> R.string.button_connect_unattended
                     else -> R.string.button_connect_manual
                 }
@@ -321,10 +343,10 @@ fun N4GuestCodeScreen(
                     text = stringResource(submitLabel),
                     enabled = canSubmit,
                     loading = uiState.busy,
-                    icon = if (isAgentCli) Icons.Outlined.Terminal else Icons.AutoMirrored.Outlined.ArrowForward,
+                    icon = if (!isDesktop) Icons.Outlined.Terminal else Icons.AutoMirrored.Outlined.ArrowForward,
                     onClick = {
                         keyboard?.hide()
-                        onConnect(digits, permissionMode, unattendedPin, connectMode == 1, sessionKind)
+                        onConnect(digits, permissionMode, if (connectMode == 1) unattendedPin else "", connectMode == 1, sessionKind)
                     },
                 )
             }

@@ -8,28 +8,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -44,18 +33,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,6 +48,7 @@ import kotlinx.coroutines.delay
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.AgentSessionState
 import top.syngnat.deskpeer.core.session.TerminalKeys
+import top.syngnat.deskpeer.core.session.TerminalLayoutMath
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 
@@ -72,6 +58,7 @@ private const val PTY_RESIZE_DEBOUNCE_MS = 140L
 internal fun N4AgentPtyPane(
     agentState: AgentSessionState,
     onBackToChat: () -> Unit,
+    onOpenWorkspacePicker: () -> Unit,
     onSendText: (String) -> Boolean,
     onSendBytes: (ByteArray) -> Boolean,
     onResize: (Int, Int) -> Unit,
@@ -85,12 +72,17 @@ internal fun N4AgentPtyPane(
     val outputScroll = rememberScrollState()
     val horizontalOutputScroll = rememberScrollState()
     var command by rememberSaveable { mutableStateOf("") }
+    var ctrlLatched by remember { mutableStateOf(false) }
     var targetCols by remember { mutableIntStateOf(80) }
     var targetRows by remember { mutableIntStateOf(28) }
     var followOutput by remember { mutableStateOf(true) }
 
     val inputEnabled = agentState.ptyReady && !agentState.ptyExited
     val canRestart = agentState.hasSelectableAgent && agentState.selectedCwd.isNotBlank()
+
+    LaunchedEffect(inputEnabled) {
+        if (!inputEnabled) ctrlLatched = false
+    }
 
     LaunchedEffect(targetCols, targetRows) {
         delay(PTY_RESIZE_DEBOUNCE_MS)
@@ -181,7 +173,7 @@ internal fun N4AgentPtyPane(
                     fontSize = N4TokensGen.TextXs,
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
                 )
-                N4AgentPtyKeyChip(
+                N4TerminalKeyChip(
                     label = stringResource(R.string.agent_pty_restart),
                     accent = true,
                     enabled = canRestart,
@@ -200,199 +192,139 @@ internal fun N4AgentPtyPane(
                 .weight(1f)
                 .onSizeChanged { size ->
                     if (size.width > 0 && size.height > 0) {
-                        val widthDp = with(density) { size.width.toDp().value } - 24f
-                        val heightDp = with(density) { size.height.toDp().value } - 20f
-                        targetCols = (widthDp / 7.8f).toInt().coerceIn(40, 160)
-                        targetRows = (heightDp / 18f).toInt().coerceIn(12, 60)
+                        val (cols, rows) = TerminalLayoutMath.calculateGridSize(
+                            widthPx = size.width,
+                            heightPx = size.height,
+                            density = density.density,
+                            fontScale = density.fontScale,
+                        )
+                        targetCols = cols
+                        targetRows = rows
                     }
                 }
                 .verticalScroll(outputScroll)
                 .padding(horizontal = N4TokensGen.SpaceS3, vertical = N4TokensGen.SpaceS2),
         ) {
-            if (!agentState.ptyReady && outputText.isBlank()) {
-                val defaultLabel = stringResource(R.string.agent_default_label)
-                val label = agentState.selectedAgent?.name?.ifBlank { agentState.selectedAgentId }
-                    ?: agentState.selectedAgentId.ifBlank { defaultLabel }
-                Text(
-                    text = stringResource(R.string.agent_pty_starting, label),
-                    color = n4.stageMuted,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = N4TokensGen.TextSm,
-                )
-            } else {
-                SelectionContainer {
-                    Text(
-                        text = outputText,
-                        color = n4.stageText,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = N4TokensGen.TextSm,
-                        lineHeight = 18.sp,
-                        softWrap = false,
+            when {
+                agentState.selectedCwd.isBlank() && outputText.isBlank() -> {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(horizontalOutputScroll),
-                    )
+                            .padding(vertical = N4TokensGen.SpaceS5),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS3),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.FolderOpen,
+                            contentDescription = null,
+                            tint = n4.warning,
+                            modifier = Modifier.size(28.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.agent_pty_workspace_required_hint),
+                            color = n4.stageMuted,
+                            fontSize = N4TokensGen.TextSm,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.widthIn(max = 320.dp),
+                        )
+                        N4TerminalKeyChip(
+                            label = stringResource(R.string.agent_select_workspace),
+                            accent = true,
+                            onClick = onOpenWorkspacePicker,
+                        )
+                    }
+                }
+                !agentState.ptyReady && outputText.isBlank() -> {
+                    if (agentState.ptyOpening) {
+                        val defaultLabel = stringResource(R.string.agent_default_label)
+                        val label = agentState.selectedAgent?.name?.ifBlank { agentState.selectedAgentId }
+                            ?: agentState.selectedAgentId.ifBlank { defaultLabel }
+                        Text(
+                            text = stringResource(R.string.agent_pty_starting, label),
+                            color = n4.stageMuted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = N4TokensGen.TextSm,
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = N4TokensGen.SpaceS4),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (!agentState.hasSelectableAgent) {
+                                        R.string.agent_error_agent_unavailable
+                                    } else {
+                                        R.string.agent_pty_not_started
+                                    },
+                                ),
+                                color = n4.stageMuted,
+                                fontSize = N4TokensGen.TextSm,
+                                textAlign = TextAlign.Center,
+                            )
+                            if (canRestart) {
+                                N4TerminalKeyChip(
+                                    label = stringResource(R.string.agent_pty_restart),
+                                    accent = true,
+                                    onClick = {
+                                        followOutput = true
+                                        onRestart()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    SelectionContainer {
+                        Text(
+                            text = outputText,
+                            color = n4.stageText,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = N4TokensGen.TextSm,
+                            lineHeight = 18.sp,
+                            softWrap = false,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(horizontalOutputScroll),
+                        )
+                    }
                 }
             }
         }
 
         HorizontalDivider(color = n4.stageBorder, thickness = 1.dp)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(n4.stageSurface)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = N4TokensGen.SpaceS3, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TerminalKeys.quickKeys.forEach { (label, bytes) ->
-                N4AgentPtyKeyChip(label = label, enabled = inputEnabled) {
-                    onSendBytes(bytes)
-                }
-            }
-            N4AgentPtyKeyChip(label = stringResource(R.string.agent_pty_paste), enabled = inputEnabled) {
+        N4TerminalSoftKeyStrip(
+            inputEnabled = inputEnabled,
+            ctrlLatched = ctrlLatched,
+            onToggleCtrl = { ctrlLatched = !ctrlLatched },
+            onSendBytes = { bytes -> onSendBytes(bytes) },
+            onPaste = {
                 val text = clipboard.getText()?.text
                 if (!text.isNullOrEmpty()) onSendText(text)
-            }
-            N4AgentPtyKeyChip(label = stringResource(R.string.terminal_key_clear), onClick = onClear)
-            N4AgentPtyKeyChip(
-                label = stringResource(R.string.agent_pty_restart),
-                accent = agentState.ptyExited,
-                enabled = canRestart,
-                onClick = {
-                    followOutput = true
-                    onRestart()
-                },
-            )
-        }
-        N4AgentPtyInputBar(
+            },
+            onClear = onClear,
+            showRestart = true,
+            restartAccent = agentState.ptyExited,
+            restartEnabled = canRestart,
+            onRestart = {
+                followOutput = true
+                onRestart()
+            },
+        )
+        N4TerminalCommandInputBar(
             command = command,
             enabled = inputEnabled,
+            placeholder = stringResource(R.string.agent_pty_input_placeholder),
+            ctrlLatched = ctrlLatched,
             onCommandChange = { command = it },
+            onSendCtrlBytes = { bytes -> onSendBytes(bytes) },
+            onClearCtrl = { ctrlLatched = false },
             onSubmit = ::submitLine,
-        )
-    }
-}
-
-@Composable
-private fun N4AgentPtyInputBar(
-    command: String,
-    enabled: Boolean,
-    onCommandChange: (String) -> Unit,
-    onSubmit: () -> Unit,
-) {
-    val n4 = LocalN4Palette.current
-    val inputShape = RoundedCornerShape(N4TokensGen.RadiusMd)
-    val sendDesc = stringResource(R.string.terminal_send)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(n4.stageSurface)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom))
-            .padding(start = N4TokensGen.SpaceS3, end = N4TokensGen.SpaceS3, top = N4TokensGen.SpaceS1, bottom = N4TokensGen.SpaceS2),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
-    ) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .defaultMinSize(minHeight = 42.dp)
-                .clip(inputShape)
-                .background(if (enabled) n4.stageRaised else n4.stageBg, inputShape)
-                .border(1.dp, n4.stageBorder, inputShape)
-                .padding(horizontal = N4TokensGen.SpaceS3, vertical = 10.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            if (command.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.agent_pty_input_placeholder),
-                    color = n4.stageMuted.copy(alpha = if (enabled) 1f else 0.5f),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = N4TokensGen.TextSm,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            BasicTextField(
-                value = command,
-                onValueChange = onCommandChange,
-                enabled = enabled,
-                singleLine = true,
-                textStyle = TextStyle(
-                    color = if (enabled) n4.stageText else n4.stageMuted,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = N4TokensGen.TextSm,
-                ),
-                cursorBrush = SolidColor(n4.stageAccent),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { onSubmit() }),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .clip(inputShape)
-                .background(n4.stageAccent.copy(alpha = if (enabled) 0.16f else 0.06f), inputShape)
-                .border(1.dp, if (enabled) n4.stageAccent else n4.stageBorder, inputShape)
-                .clickable(enabled = enabled, role = Role.Button, onClick = onSubmit)
-                .semantics { contentDescription = sendDesc },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Outlined.Send,
-                contentDescription = null,
-                tint = if (enabled) n4.stageAccent else n4.stageMuted.copy(alpha = 0.45f),
-                modifier = Modifier.size(18.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun N4AgentPtyKeyChip(
-    label: String,
-    accent: Boolean = false,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    val n4 = LocalN4Palette.current
-    val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
-    val bg = when {
-        !enabled -> n4.stageBg
-        accent -> n4.stageAccent.copy(alpha = 0.18f)
-        else -> n4.stageRaised
-    }
-    val borderColor = when {
-        !enabled -> n4.stageBorder.copy(alpha = 0.6f)
-        accent -> n4.stageAccent
-        else -> n4.stageBorder
-    }
-    val textColor = when {
-        !enabled -> n4.stageMuted.copy(alpha = 0.45f)
-        accent -> n4.stageAccent
-        else -> n4.stageText
-    }
-    Box(
-        modifier = Modifier
-            .defaultMinSize(minHeight = 36.dp)
-            .clip(shape)
-            .background(bg, shape)
-            .border(1.dp, borderColor, shape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = textColor,
-            fontFamily = FontFamily.Monospace,
-            fontSize = N4TokensGen.TextXs,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            softWrap = false,
+            applyImeInsets = true,
         )
     }
 }

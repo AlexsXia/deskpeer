@@ -65,7 +65,14 @@ fun N4ConnectionPrepSheet(
     var pin by rememberSaveable(device.id) { mutableStateOf("") }
     var pinError by remember { mutableStateOf(false) }
     var sessionKind by rememberSaveable(device.id) { mutableStateOf(SessionKind.DESKTOP) }
+    val isDesktop = sessionKind == SessionKind.DESKTOP
     val isAgentCli = sessionKind == SessionKind.AGENT
+    val isRemoteShell = sessionKind == SessionKind.SHELL
+    val selectedKindIndex = when (sessionKind) {
+        SessionKind.AGENT -> 1
+        SessionKind.SHELL -> 2
+        else -> 0
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -103,15 +110,20 @@ fun N4ConnectionPrepSheet(
                 items = listOf(
                     stringResource(R.string.session_kind_desktop),
                     stringResource(R.string.session_kind_agent),
+                    stringResource(R.string.session_kind_shell),
                 ),
-                selectedIndex = if (isAgentCli) 1 else 0,
+                selectedIndex = selectedKindIndex,
                 onSelect = { idx ->
-                    sessionKind = if (idx == 1) SessionKind.AGENT else SessionKind.DESKTOP
+                    sessionKind = when (idx) {
+                        1 -> SessionKind.AGENT
+                        2 -> SessionKind.SHELL
+                        else -> SessionKind.DESKTOP
+                    }
                 },
             )
 
             AnimatedVisibility(
-                visible = isAgentCli,
+                visible = !isDesktop,
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically(),
             ) {
@@ -133,7 +145,9 @@ fun N4ConnectionPrepSheet(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = stringResource(R.string.session_kind_agent_hint),
+                        text = stringResource(
+                            if (isRemoteShell) R.string.session_kind_shell_hint else R.string.session_kind_agent_hint,
+                        ),
                         color = n4.textSecondary,
                         fontSize = N4TokensGen.TextXs,
                     )
@@ -156,7 +170,7 @@ fun N4ConnectionPrepSheet(
             }
 
             AnimatedVisibility(
-                visible = !isAgentCli,
+                visible = isDesktop,
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically(),
             ) {
@@ -188,13 +202,15 @@ fun N4ConnectionPrepSheet(
             val buttonRes = when {
                 isAgentCli && pin.isNotEmpty() -> R.string.connect_agent_cli_unattended
                 isAgentCli -> R.string.connect_agent_cli
+                isRemoteShell && pin.isNotEmpty() -> R.string.connect_remote_shell_unattended
+                isRemoteShell -> R.string.connect_remote_shell
                 pin.isNotEmpty() -> R.string.connect_unattended
                 else -> R.string.connect_direct
             }
             N4PrimaryButton(
                 text = stringResource(buttonRes),
                 enabled = device.online,
-                icon = if (isAgentCli) Icons.Outlined.Terminal else Icons.AutoMirrored.Outlined.ArrowForward,
+                icon = if (!isDesktop) Icons.Outlined.Terminal else Icons.AutoMirrored.Outlined.ArrowForward,
                 onClick = {
                     if (pin.isNotEmpty() && pin.length != 6) {
                         pinError = true
