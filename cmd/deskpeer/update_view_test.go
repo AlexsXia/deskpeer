@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 	"syngnat.top/deskpeer/internal/updatecache"
 )
 
@@ -434,5 +435,86 @@ func TestRecordUpdateProgressMonotonicAndN4StateShowsSpeedAndActions(t *testing.
 	acts := a.buildN4UpdateActions()
 	if acts.Retry == nil || acts.Cancel == nil || acts.OpenURL == nil {
 		t.Fatalf("expected N4 UpdateActions Retry/Cancel/OpenURL wired, got %+v", acts)
+	}
+}
+
+func TestUpdateProgressCardUsesRingWithoutHorizontalBar(t *testing.T) {
+	origLocale, origVersion, origIsDev := appLocale, appVersion, appIsDev
+	appLocale = func() string { return "zh-CN" }
+	appVersion = func() string { return "0.0.59" }
+	appIsDev = func() bool { return false }
+	t.Cleanup(func() {
+		appLocale = origLocale
+		appVersion = origVersion
+		appIsDev = origIsDev
+	})
+
+	cases := []struct {
+		name      string
+		phase     updatePhase
+		wantTexts []string
+	}{
+		{
+			name:      "downloading",
+			phase:     updateDownloading,
+			wantTexts: []string{"5%", "下载进度 5%"},
+		},
+		{
+			name:      "installing",
+			phase:     updateInstalling,
+			wantTexts: []string{"…", "正在安装更新…"},
+		},
+		{
+			name:      "ready",
+			phase:     updateReady,
+			wantTexts: []string{"100%", "可以重启安装"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &app{}
+			a.updates.open = true
+			a.updates.phase = tc.phase
+			a.updates.release = &mygo.Update{
+				Version: "0.0.61",
+				Notes:   "### 中文\n\n- 修复自动解锁问题",
+			}
+			a.updates.downloaded = 1258291
+			a.updates.total = 27472691
+			a.updates.speed = 524288
+			p := lightPalette(false, false)
+
+			tt := ui.NewTester(func(c *ui.Context) {
+				a.updateProgressCard(c, p)
+			}, 520, 200)
+
+			for _, want := range tc.wantTexts {
+				if !tt.HasText(want) {
+					t.Fatalf("expected ring/card text %q in rendered updateProgressCard, got texts: %v", want, tt.Texts())
+				}
+			}
+			for _, acc := range tt.AccessAll() {
+				if acc.Role == ui.RoleProgress {
+					t.Fatalf("unexpected duplicate horizontal progress bar in updateProgressCard: %+v", acc)
+				}
+			}
+
+			if tc.phase != updateInstalling {
+				ttDrawer := ui.NewTester(func(c *ui.Context) {
+					a.updateDrawerPanel(c, p)
+				}, 560, 760)
+				for _, want := range tc.wantTexts {
+					if !ttDrawer.HasText(want) {
+						t.Fatalf("expected %q in rendered updateDrawerPanel, got texts: %v", want, ttDrawer.Texts())
+					}
+				}
+				for _, acc := range ttDrawer.AccessAll() {
+					if acc.Role == ui.RoleProgress {
+						t.Fatalf("unexpected duplicate horizontal progress bar in updateDrawerPanel: %+v", acc)
+					}
+				}
+			}
+		})
 	}
 }
