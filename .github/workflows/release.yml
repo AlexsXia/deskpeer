@@ -1320,7 +1320,7 @@ jobs:
 
           ssh "${ssh_opts[@]}" -p "$port" "${user}@${SIGNAL_SERVER_SSH_HOST}" \
             "sudo DESKPEER_HEALTH_URL='${health_url}' DESKPEER_LOCAL_BIN='${remote_bin}' bash -s -- '${VERSION}'" \
-            < deploy/onie/upgrade-server.sh
+            < deploy/server/upgrade-server.sh
 
           curl -fsS "$health_url" | grep -Fq "\"version\":\"${VERSION}\""
           echo "Verified remote signaling server v${VERSION} at ${health_url}."
