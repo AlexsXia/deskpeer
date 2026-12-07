@@ -39,12 +39,14 @@ func TestValidateRegistrationPasswordAndReadableError(t *testing.T) {
 	}
 }
 
-func TestVisibleDevicesForIncludesOnlineMobileControllers(t *testing.T) {
+func TestVisibleDevicesForIncludesOnlineAndOfflineMobileControllers(t *testing.T) {
 	devices := []client.Device{
 		{ID: "win-1", Name: "Workstation", Platform: "windows", Role: "target", Online: false},
 		{ID: "mac-local", Name: "LocalMac", Platform: "darwin", Role: "target", Online: true},
 		{ID: "ctrl-self", Name: "ThisApp", Platform: "ios", Role: "controller", Online: true},
 		{ID: "ctrl-desk", Name: "OtherDesktopCtrl", Platform: "windows", Role: "controller", Online: true},
+		{ID: "ctrl-android-dup1", Name: "OPPO PME110 (controller)", Platform: "android", Role: "controller", Online: false, LastSeenAt: "2026-11-30T17:11:00Z"},
+		{ID: "ctrl-android-dup2", Name: "OPPO PME110 (controller)", Platform: "android", Role: "controller", Online: false, LastSeenAt: "2026-12-07T15:18:00Z"},
 		{ID: "ctrl-android-on", Name: "Pixel 9", Platform: "android", Role: "controller", Online: true},
 		{ID: "ctrl-ios-on", Name: "iPhone 16", Platform: "ios", Role: "controller", Online: true},
 		{ID: "ctrl-ios-off", Name: "Old iPhone", Platform: "ios", Role: "controller", Online: false},
@@ -52,10 +54,12 @@ func TestVisibleDevicesForIncludesOnlineMobileControllers(t *testing.T) {
 
 	got := visibleDevicesFor(devices, "ctrl-self", "mac-local")
 	wantIDs := map[string]bool{
-		"win-1":           true,
-		"mac-local":       true, // localAgentID target stays visible here and is split by splitRemoteAndLocal
-		"ctrl-android-on": true,
-		"ctrl-ios-on":     true,
+		"win-1":             true,
+		"mac-local":         true, // localAgentID target stays visible here and is split by splitRemoteAndLocal
+		"ctrl-android-dup2": true,
+		"ctrl-android-on":   true,
+		"ctrl-ios-on":       true,
+		"ctrl-ios-off":      true,
 	}
 	if len(got) != len(wantIDs) {
 		t.Fatalf("visibleDevicesFor returned %d devices (%+v), want %d", len(got), got, len(wantIDs))
@@ -63,6 +67,9 @@ func TestVisibleDevicesForIncludesOnlineMobileControllers(t *testing.T) {
 	for _, d := range got {
 		if !wantIDs[d.ID] {
 			t.Fatalf("unexpected device included: %+v", d)
+		}
+		if d.ID == "ctrl-android-dup2" && d.Name != "OPPO PME110" {
+			t.Fatalf("expected stripped mobile controller name OPPO PME110, got %q", d.Name)
 		}
 		delete(wantIDs, d.ID)
 	}

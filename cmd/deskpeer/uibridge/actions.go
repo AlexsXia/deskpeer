@@ -13,6 +13,7 @@ type Actions struct {
 	SignOut              func()
 	ConfirmCloseBehavior func(minimizeToTray bool)
 	DismissClosePrompt   func()
+	FocusSessions        func()
 
 	// Auth (D06)
 	SetAuthMode            func(AuthTab)
@@ -119,6 +120,9 @@ func (a *Actions) fillGlobalDefaults() {
 	}
 	if a.DismissClosePrompt == nil {
 		a.DismissClosePrompt = func() {}
+	}
+	if a.FocusSessions == nil {
+		a.FocusSessions = func() {}
 	}
 }
 

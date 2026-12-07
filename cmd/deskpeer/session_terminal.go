@@ -898,7 +898,8 @@ func (cs *controllerSession) terminalSnapshot() uibridge.TerminalSessionState {
 func (cs *controllerSession) renderLegacyTerminalStage(c *ui.Context, p palette) {
 	st := cs.terminalSnapshot()
 	inputDisabled := st.Exited || !st.Ready
-	ui.Column(c).Fill().Padding(12).Gap(8).Background(p.StageBG).Children(func() {
+	termP := darkPalette(c.Preferences().HighContrast, false)
+	ui.Column(c).Fill().Padding(12).Gap(8).Background(p.WindowBG).Children(func() {
 		// Row 1: status badge + shell switcher + pinned Restart
 		ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 			badge := tr("CLI Terminal")
@@ -983,7 +984,7 @@ func (cs *controllerSession) renderLegacyTerminalStage(c *ui.Context, p palette)
 		uibridge.ApplyAutoScroll(st.Scroll, st.ScrollFollow, false)
 		caretRect := uibridge.ComputeTerminalCaretRect(st.CurRow, st.CurCol, st.Scroll, 10, 10, 12.5, 1.4)
 		termScroll := ui.Scroll(c).WidthPercent(100).Grow(1).MinHeight(0).Padding(10).Radius(8).
-			Background(p.CardBG).Border(1, p.Border).
+			Background(termP.StageBG).Border(1, p.Border).
 			Cursor(ui.CursorText).
 			Focusable().
 			TextCaret(caretRect).
@@ -1024,11 +1025,11 @@ func (cs *controllerSession) renderLegacyTerminalStage(c *ui.Context, p palette)
 			cs.updateTerminalViewport(cols, rows)
 		}
 		termScroll.Children(func() {
-			spans := uibridge.BuildTerminalRichSpans(st.StyledLines, st.Lines, st.CurRow, st.CurCol, st.Ready && !st.Exited, st.Selection, p.Dark, p.Text, p.CardBG)
+			spans := uibridge.BuildTerminalRichSpans(st.StyledLines, st.Lines, st.CurRow, st.CurCol, st.Ready && !st.Exited, st.Selection, true, termP.Text, termP.StageBG)
 			if len(spans) == 0 {
-				ui.Text(c, tr("Waiting for remote shell…")).Font(styles.TerminalFontFamily).FontSize(12.5).LineHeight(1.4).TextColor(p.TextMuted)
+				ui.Text(c, tr("Waiting for remote shell…")).Font(styles.TerminalFontFamily).FontSize(12.5).LineHeight(1.4).TextColor(termP.TextMuted)
 			} else {
-				ui.RichText(c, spans...).Font(styles.TerminalFontFamily).FontSize(12.5).LineHeight(1.4).TextColor(p.Text)
+				ui.RichText(c, spans...).Font(styles.TerminalFontFamily).FontSize(12.5).LineHeight(1.4).TextColor(termP.Text)
 			}
 		})
 

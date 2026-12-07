@@ -102,24 +102,31 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 			Platform:       d.Platform,
 			DeviceCode:     formatRemoteCode(d.DeviceCode),
 			Fingerprint:    d.Fingerprint(),
-			Online:         d.Online,
-			Controllable:   isRemoteControllableDevice(d),
-			IsLocal:        a.isLocalDevice(d),
-			Selected:       d.ID == a.selected,
+			Online:             d.Online,
+			Controllable:       isRemoteControllableDevice(d),
+			IsLocal:            a.isLocalDevice(d),
+			IsWoLRelay:         isWoLRelayDevice(d),
+			Selected:           d.ID == a.selected,
 			Favorite:       d.Favorite,
 			Group:          d.GroupName,
 			AuthPolicy:     d.AuthPolicy,
 			WakeMAC:        d.MACAddress,
 			LastIP:         d.LastIP,
 			PreferredCodec: d.PreferredCodec,
-			LastSeenLabel:  lastSeen,
-			Preview:        preview,
+			LastSeenLabel:      lastSeen,
+			Preview:            preview,
+			ActiveSessionCount: a.sessionCountForDevice(d.ID),
 		})
 	}
 
 	allRemote, _ := splitRemoteAndLocal(a.visibleDevices(), a.isLocalDevice)
+	totalCnt := 0
 	onlineCnt := 0
 	for _, d := range allRemote {
+		if isWoLRelayDevice(d) {
+			continue
+		}
+		totalCnt++
 		if d.Online {
 			onlineCnt++
 		}
@@ -162,7 +169,7 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 			ForceTURN:      a.transportMode == 1,
 		},
 		Devices:           summaries,
-		TotalDeviceCount:  len(allRemote),
+		TotalDeviceCount:  totalCnt,
 		OnlineDeviceCount: onlineCnt,
 		SelectedDeviceID:  a.selected,
 		DeviceQuery:       a.deviceQuery,
@@ -175,7 +182,7 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 			AuthError:        a.sessionAuthErr,
 			SortByName:       a.deviceSortByName,
 			ConfirmDeleteID:  a.confirmDeleteDeviceID,
-			InspectorEditing: a.fleetInspectorEditing != "",
+			InspectorEditing: a.fleetInspectorEditing != "" && a.fleetInspectorEditing == a.selected,
 			InspectorSaving:  a.fleetInspectorSaving,
 			InspectorGroup:   a.fleetInspectorGroup,
 			InspectorMAC:     a.fleetInspectorMAC,
@@ -197,8 +204,9 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 		Settings:        a.buildN4SettingsState(),
 		Host:            a.buildN4HostState(),
 		Update:          a.buildN4UpdateState(),
-		MacInstall:      a.buildN4MacInstallState(),
-		ClosePromptOpen: a.closePromptOpen,
+		MacInstall:          a.buildN4MacInstallState(),
+		ClosePromptOpen:     a.closePromptOpen,
+		ActiveSessionsCount: a.totalSessionCount(),
 
 		Busy:       a.busy,
 		StatusText: a.status,
@@ -363,6 +371,7 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 		},
 		SignOut:              a.signOut,
 		ConfirmCloseBehavior: a.confirmFirstCloseBehavior,
+		FocusSessions:        a.focusSessionWindow,
 		DismissClosePrompt:   func() { a.closePromptOpen = false },
 
 		// Auth (D06)
@@ -394,7 +403,19 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 		},
 
 		// Devices (D01 / D02 / D11)
-		SelectDevice: func(id string) { a.selected = id },
+		SelectDevice: func(id string) {
+			if a.selected != id {
+				a.selected = id
+				a.fleetInspectorEditing = ""
+				for _, d := range a.devices {
+					if d.ID == id {
+						a.fleetInspectorSyncedID = ""
+						a.syncFleetInspectorFields(d)
+						break
+					}
+				}
+			}
+		},
 		ConnectDevice: func(id string) {
 			a.selected = id
 			a.connectMode = 0
@@ -410,13 +431,7 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 			a.connectSessionKind = kind
 		},
 		SetForceTURN: func(force bool) {
-			if force {
-				a.transportMode = 1
-				a.showToast(tr("TURN relay enabled manually for next session"), badgeAccent)
-			} else {
-				a.transportMode = 0
-				a.showToast(tr("Switched back to P2P-first direct mode"), badgeSuccess)
-			}
+			a.setUserTransportMode(force)
 		},
 		RefreshDevices:  a.refreshDevices,
 		SetDeviceQuery:  func(q string) { a.deviceQuery = q },
@@ -472,8 +487,10 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 		SetInspectorPolicy:  func(v string) { a.fleetInspectorPolicy = v },
 		SetInspectorCodec:   func(v string) { a.fleetInspectorCodec = v },
 		SaveInspector: func(id string) {
+			if a.fleetInspectorEditing != "" && a.fleetInspectorEditing != id {
+				return
+			}
 			a.saveDeviceMetadata(id)
-			a.fleetInspectorEditing = ""
 		},
 
 		// Remote Code (D03)

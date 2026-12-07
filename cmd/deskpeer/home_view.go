@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -99,11 +98,14 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 	onlineCount := 0
 	favCount := 0
 	for _, d := range allRemote {
-		if d.Online {
-			onlineCount++
-		}
 		if d.Favorite {
 			favCount++
+		}
+		if isWoLRelayDevice(d) {
+			continue
+		}
+		if d.Online {
+			onlineCount++
 		}
 	}
 
@@ -118,7 +120,7 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 	hoveredNow := ""
 
 	ui.Row(c).Fill().Background(p.WindowBG).Children(func() {
-		// LEFT COLUMN: Local Origin Share Card + Quick Dial + Dense Fleet List
+		// LEFT COLUMN: Fleet Header + Compact Search + Dense Fleet List
 		ui.Column(c).
 			Width(leftWidth).
 			HeightPercent(100).
@@ -126,11 +128,7 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 			Background(p.SidebarBG).
 			Border(1, p.Border).
 			Children(func() {
-				// 1. Compact Local Origin Share Code Strip + Quick Dial
-				a.workbenchLocalOriginCard(c, p)
-				ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-
-				// 2. Fleet Header + Compact Search + Filter Chips
+				// 1. Fleet Header + Compact Search + Filter Chips
 				ui.Column(c).WidthPercent(100).Padding(8, 10).Gap(6).Children(func() {
 					ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
 						ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Accent)
@@ -170,8 +168,8 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 						for _, d := range remote {
 							isSel := d.ID == selectedDev.ID
 							useTURN := a.transportMode == 1
-							if a.session != nil && a.session.targetID == d.ID {
-								useTURN = a.session.forceRelay
+							if liveList := a.sessionsForDevice(d.ID); len(liveList) > 0 {
+								useTURN = liveList[0].forceRelay
 							}
 							row := workbenchDeviceCard(c, p, d, isSel, useTURN, a.signalRTTMs)
 							if row.Hovered() {
@@ -267,28 +265,23 @@ func (a *app) workbenchMobileStage(c *ui.Context, p palette, device client.Devic
 			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 
 			ui.Column(c).WidthPercent(100).Grow(1).Center().Padding(24).Gap(12).Children(func() {
-				iconWell(c, p, smartphoneSVG, 48, device.Online)
-				ui.Text(c, device.Name+" · "+devicePlatformLabel(device.Platform)).FontSize(15).FontWeight(700).TextColor(p.Text)
-				ui.Row(c).Padding(8, 14).Radius(8).Gap(8).AlignItems(ui.Center).Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
-					ui.Icon(c, smartphoneSVG).Size(15, 15).TextColor(p.TextMuted).Shrink(0)
-					tText(c, "Phone / tablet remote control is not supported yet").FontSize(12).TextColor(p.TextMuted)
-				})
+				if isWoLRelayDevice(device) {
+					iconWell(c, p, playSVG, 48, device.Online)
+					ui.Text(c, device.Name+" · "+tr("WoL Gateway")).FontSize(15).FontWeight(700).TextColor(p.Text)
+					ui.Row(c).Padding(8, 14).Radius(8).Gap(8).AlignItems(ui.Center).Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
+						ui.Icon(c, playSVG).Size(15, 15).TextColor(p.Accent).Shrink(0)
+						tText(c, "Wake-on-LAN relay node for remote LAN wake").FontSize(12).TextColor(p.TextMuted)
+					})
+				} else {
+					iconWell(c, p, smartphoneSVG, 48, device.Online)
+					ui.Text(c, device.Name+" · "+devicePlatformLabel(device.Platform)).FontSize(15).FontWeight(700).TextColor(p.Text)
+					ui.Row(c).Padding(8, 14).Radius(8).Gap(8).AlignItems(ui.Center).Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
+						ui.Icon(c, smartphoneSVG).Size(15, 15).TextColor(p.TextMuted).Shrink(0)
+						tText(c, "Phone / tablet remote control is not supported yet").FontSize(12).TextColor(p.TextMuted)
+					})
+				}
 			})
 		})
-}
-
-func (a *app) workbenchLocalOriginCard(c *ui.Context, p palette) {
-	state := a.guestShare
-	active := state.Code != "" && !state.Expired(time.Now())
-	ui.Column(c).WidthPercent(100).Padding(9, 10).Gap(6).Background(p.CardBG).Children(func() {
-		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Box(c).Width(7).Height(7).Radius(4).Background(localAgentDot(p, active)).Shrink(0)
-			ui.Text(c, trf("Local · %s", localHostName())).FontSize(11.5).FontWeight(700).TextColor(p.Text).SingleLine().TruncateMiddle().Grow(1)
-			secondaryButton(c, p, "Remote code", linkSVG, false, func() {
-				a.selectNav(navQuickConnect)
-			}).Height(24).PaddingX(8)
-		})
-	})
 }
 
 func workbenchDeviceCard(c *ui.Context, p palette, device client.Device, selected, useTURN bool, rttMs int) ui.Element {
@@ -324,11 +317,15 @@ func workbenchDeviceCard(c *ui.Context, p palette, device client.Device, selecte
 						}
 						ui.Box(c).Width(6).Height(6).Radius(3).Background(dot).Shrink(0)
 						ui.Icon(c, deviceIcon(device.Platform)).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
-						ui.Text(c, device.Name).FontSize(12).FontWeight(700).TextColor(p.Text).SingleLine().TruncateMiddle().Tooltip(device.Name)
+						ui.Text(c, device.Name).FontSize(12).FontWeight(700).TextColor(p.Text).SingleLine().TruncateMiddle().MinWidth(0).Shrink(1).Tooltip(device.Name)
 						if device.Favorite {
 							ui.Text(c, "★").FontSize(10.5).TextColor(p.Accent)
 						}
-						if selected && isRemoteControllableDevice(device) {
+						if isWoLRelayDevice(device) {
+							ui.Box(c).Padding(1, 5).Radius(4).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).Children(func() {
+								tText(c, "WoL Gateway").FontSize(8.5).FontWeight(700).TextColor(p.Accent)
+							})
+						} else if selected && isRemoteControllableDevice(device) {
 							ui.Box(c).Padding(1, 5).Radius(4).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).Children(func() {
 								tText(c, "Active").FontSize(8.5).FontWeight(700).TextColor(p.Accent)
 							})
@@ -341,19 +338,19 @@ func workbenchDeviceCard(c *ui.Context, p palette, device client.Device, selecte
 						if selected {
 							ringColor := p.Accent
 							if !device.Online {
-								ui.Text(c, tr("Offline")).FontSize(9).FontWeight(600).TextColor(p.TextMuted)
+								ui.Text(c, tr("Offline")).FontSize(9).FontWeight(600).TextColor(p.TextMuted).SingleLine().Shrink(0)
 							} else if !isRemoteControllableDevice(device) {
-								ui.Text(c, tr("Online")).FontSize(9).FontWeight(650).TextColor(p.Success)
+								ui.Text(c, tr("Online")).FontSize(9).FontWeight(650).TextColor(p.Success).SingleLine().Shrink(0)
 							} else if useTURN {
 								ringColor = p.Warning
 							}
-							ui.Box(c).Width(7).Height(7).Radius(4).Border(1.5, ringColor).Background(p.CardBG)
+							ui.Box(c).Width(7).Height(7).Radius(4).Border(1.5, ringColor).Background(p.CardBG).Shrink(0)
 						} else {
 							if !device.Online {
-								tText(c, "Offline").FontSize(9).TextColor(p.TextMuted)
+								tText(c, "Offline").FontSize(9).TextColor(p.TextMuted).SingleLine().Shrink(0)
 							}
 							if hovered {
-								ui.Box(c).Width(7).Height(7).Radius(4).Border(1.5, p.Amethyst).Background(p.CardBG)
+								ui.Box(c).Width(7).Height(7).Radius(4).Border(1.5, p.Amethyst).Background(p.CardBG).Shrink(0)
 							}
 						}
 					})
@@ -391,10 +388,11 @@ func (a *app) workbenchTargetStage(c *ui.Context, p palette, device client.Devic
 		codecBadge = "AUTO"
 	}
 	preview, hasPreview := a.devicePreview(device.ID)
-	live := a.session != nil && a.session.targetID == device.ID
+	liveList := a.sessionsForDevice(device.ID)
+	live := len(liveList) > 0
 	sessionRTTMs := 0
 	if live {
-		if tel, _, _ := a.session.telemetrySnapshot(); tel.RTTMs > 0 {
+		if tel, _, _ := liveList[0].telemetrySnapshot(); tel.RTTMs > 0 {
 			sessionRTTMs = int(tel.RTTMs + 0.5)
 		}
 	}
@@ -501,7 +499,7 @@ func (a *app) workbenchTargetStage(c *ui.Context, p palette, device client.Devic
 					ui.Box(c).WidthPercent(100).Grow(1).Clip().Background(p.StageBG).Children(func() {
 						ui.Image(c, preview.Bitmap).
 							Fill().
-							Fit(ui.Contain).
+							Fit(ui.Cover).
 							Role(ui.RoleImage).
 							Label(tr("Last remote screen captured on this controller."))
 					})

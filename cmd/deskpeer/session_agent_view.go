@@ -96,7 +96,7 @@ func (a *app) renderLegacyWorkbenchChannelsRow(c *ui.Context, p palette) {
 func (a *app) renderLegacyDeviceConnectButtons(c *ui.Context, p palette, device client.Device) {
 	craftedSegmentedFull(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell", "File Transfer")
 	label := a.legacyConnectCTALabel()
-	primaryButton(c, p, label, playSVG, a.busy || a.session != nil || !device.Online, func() {
+	primaryButton(c, p, label, playSVG, a.busy || !device.Online, func() {
 		a.selected = device.ID
 		a.connectMode = 0
 		a.unattendedConnect = false
@@ -122,9 +122,14 @@ func (a *app) renderLegacyWorkbenchActionDock(c *ui.Context, p palette, device c
 		a.renderLegacyWorkbenchChannelsRow(c, p)
 		ui.Box(c).Grow(1)
 		if !device.Online {
-			ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 				ui.Box(c).Width(6).Height(6).Radius(3).Background(p.TextMuted).Shrink(0)
 				tText(c, "Device offline").FontSize(10.5).FontWeight(600).TextColor(p.TextMuted).SingleLine()
+				if isRemoteControllableDevice(device) && strings.TrimSpace(device.MACAddress) != "" {
+					secondaryButton(c, p, "Wake", playSVG, false, func() {
+						a.wakeSingleDevice(device)
+					}).Height(24).PaddingX(8)
+				}
 			})
 		}
 	})
@@ -147,11 +152,7 @@ func (a *app) renderLegacyWorkbenchActionDock(c *ui.Context, p palette, device c
 	// without needing an unattended PIN.
 	ui.Row(c).WidthPercent(100).Height(44).Padding(0, 12).Gap(8).Justify(ui.SpaceBetween).AlignItems(ui.Center).Background(p.CardBG).Shrink(0).Children(func() {
 		if craftedSegmented(c, p, &a.transportMode, tr("Transport"), "P2P", "TURN") {
-			if a.transportMode == 1 {
-				a.showToast(tr("TURN relay enabled manually for next session"), badgeAccent)
-			} else {
-				a.showToast(tr("Switched back to P2P-first direct mode"), badgeSuccess)
-			}
+			a.setUserTransportMode(a.transportMode == 1)
 		}
 		a.renderLegacyWorkbenchConnectControls(c, p, device, actionW)
 	})
@@ -159,7 +160,7 @@ func (a *app) renderLegacyWorkbenchActionDock(c *ui.Context, p palette, device c
 
 func (a *app) renderLegacyWorkbenchConnectControls(c *ui.Context, p palette, device client.Device, width float32) {
 	label := a.legacyConnectCTALabel()
-	primaryButton(c, p, label, playSVG, a.busy || a.session != nil || !device.Online, func() {
+	primaryButton(c, p, label, playSVG, a.busy || !device.Online, func() {
 		a.selected = device.ID
 		a.connectMode = 0
 		a.unattendedConnect = false
@@ -214,7 +215,7 @@ func (a *app) renderLegacyQuickConnectSessionControls(c *ui.Context, p palette, 
 	if a.busy {
 		connectLabel = "Connecting…"
 	}
-	primaryButton(c, p, connectLabel, arrowRightSVG, a.busy || a.session != nil, a.connectGuestCode).WidthPercent(100).Height(40)
+	primaryButton(c, p, connectLabel, arrowRightSVG, a.busy, a.connectGuestCode).WidthPercent(100).Height(40)
 }
 
 func (cs *controllerSession) renderLegacyAgentStage(c *ui.Context, p palette) {

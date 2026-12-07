@@ -9,6 +9,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/audio"
 	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/ui/desktop/icons"
 )
 
 type sessionToolbarCache struct {
@@ -130,10 +131,18 @@ func compactSessionMeta(cs *controllerSession) string {
 		pathLabel := strings.TrimSpace(cs.pathLabel)
 		cs.mu.Unlock()
 		if pathLabel != "" {
-			if strings.Contains(strings.ToLower(pathLabel), "relay") {
+			isRelay := strings.Contains(strings.ToLower(pathLabel), "relay")
+			if isRelay {
 				transport = 2
 			} else {
 				transport = 1
+			}
+			// Latch once the real WebRTC candidate pair is resolved so subsequent
+			// video frames avoid cs.mu.Lock() without requiring session_start edits.
+			if cs.channelsBound.Load() {
+				cs.pathIsRelayAtomic.Store(isRelay)
+				cs.pathKnownAtomic.Store(true)
+				cs.pathLabelBound.Store(true)
 			}
 		}
 	}
@@ -246,12 +255,16 @@ func shortcutHintLabel(prefs ShortcutPrefs, actionID string) string {
 }
 
 func styleSessionPopoverPanel(p palette, panel ui.Element, anchor ui.Element) {
+	shadowCol := ui.RGBA(40, 24, 58, 0.16)
+	if p.Dark {
+		shadowCol = ui.RGBA(0, 0, 0, 0.52)
+	}
 	panel.AttachTo(anchor, ui.AnchorBottomEnd, ui.AnchorTopEnd).
 		Margin(6, 0, 0, 0).
 		Radius(12).
 		Background(p.CardBG).
 		Border(1, p.Border).
-		Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.52))
+		Shadow(0, 12, 32, 0, shadowCol)
 }
 
 func sessionPopoverActionRow(c *ui.Context, p palette, icon *ui.SVG, title, subtitle, shortcutHint string, disabled bool, onClick func()) {
@@ -346,136 +359,305 @@ func sessionPopoverToggleRow(c *ui.Context, p palette, title, subtitle, shortcut
 	}
 }
 
+func sessionChoiceBar(c *ui.Context, p palette, labels []string, selectedIdx int, tooltip string, onSelect func(int)) ui.Element {
+	trackBG := p.TopBarBG
+	if p.Dark {
+		trackBG = p.WindowBG
+	}
+	row := ui.Row(c).
+		Grow(1).
+		MinWidth(0).
+		Padding(2, 2).
+		Gap(2).
+		Radius(8).
+		Background(trackBG).
+		Border(1, p.Border).
+		AlignItems(ui.Center)
+	if tooltip != "" {
+		row.Tooltip(tooltip)
+	}
+	row.Children(func() {
+		for idx, rawLabel := range labels {
+			i := idx
+			lbl := rawLabel
+			active := i == selectedIdx
+			flexWeight := float32(1)
+			if len([]rune(lbl)) > 10 {
+				flexWeight = 1.8
+			}
+			btn := ui.ButtonBase(c).
+				Label(lbl).
+				Grow(flexWeight).
+				Basis(0).
+				MinWidth(0).
+				Height(24).
+				Padding(0, 6).
+				Radius(6).
+				Center()
+			bg := ui.Color{}
+			fg := p.TextMuted
+			if active {
+				bg = p.Accent
+				fg = p.AccentText
+			} else if btn.Pressed() {
+				bg = p.SurfacePressed
+				fg = p.Text
+			} else if btn.Hovered() {
+				bg = p.FlatButtonHoverBG
+				fg = p.Text
+			}
+			if bg != (ui.Color{}) {
+				btn.Background(bg)
+			}
+			btn.Children(func() {
+				ui.Text(c, lbl).FontSize(11).FontWeight(600).TextColor(fg).SingleLine()
+			})
+			if btn.Clicked() && onSelect != nil {
+				onSelect(i)
+			}
+		}
+	})
+	return row
+}
+
+func sessionSettingCard(c *ui.Context, p palette, body func()) {
+	ui.Column(c).
+		WidthPercent(100).
+		Padding(7, 10).
+		Gap(5).
+		Radius(10).
+		Background(p.SurfaceSubtle).
+		Border(1, p.Border).
+		Children(body)
+}
+
+func sessionCardToggleRow(c *ui.Context, p palette, title, subtitle string, on, disabled bool, onToggle func()) {
+	btn := ui.ButtonBase(c).
+		Label(tr(title)).
+		WidthPercent(100).
+		Padding(4, 4).
+		Radius(6).
+		Disabled(disabled)
+	if !disabled {
+		if btn.Pressed() {
+			btn.Background(p.SurfacePressed)
+		} else if btn.Hovered() {
+			btn.Background(p.FlatButtonHoverBG)
+		}
+	}
+	titleColor := p.Text
+	if disabled {
+		titleColor = p.TextMuted
+	}
+	btn.Children(func() {
+		ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(1).Children(func() {
+				tText(c, title).FontSize(11.5).FontWeight(600).TextColor(titleColor).SingleLine()
+				if strings.TrimSpace(subtitle) != "" {
+					tText(c, subtitle).FontSize(10).LineHeight(1.25).TextColor(p.TextMuted)
+				}
+			})
+			renderLegacyTogglePill(c, p, on, disabled)
+		})
+	})
+	if btn.Clicked() && !disabled && onToggle != nil {
+		onToggle()
+	}
+}
+
+func sessionSettingInlineRow(c *ui.Context, p palette, label string, buildControl func()) {
+	labelW := float32(76)
+	if strings.HasPrefix(strings.ToLower(appLocale()), "zh") {
+		labelW = 54
+	}
+	ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Width(labelW).Shrink(0).AlignItems(ui.Center).Children(func() {
+			tText(c, label).FontSize(11).FontWeight(600).TextColor(p.TextMuted).SingleLine()
+		})
+		if buildControl != nil {
+			buildControl()
+		}
+	})
+}
+
+func (cs *controllerSession) displayPopoverMaxHeight() float32 {
+	maxH := float32(600)
+	if cs != nil && cs.app != nil {
+		if win := cs.app.sessionWin.Load(); win != nil && !win.IsDestroyed() {
+			if _, wh := win.ContentSize(); wh > 220 {
+				maxH = float32(max(wh-104, 320))
+			}
+		}
+	}
+	return maxH
+}
+
 func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palette) {
-	ui.Column(c).Width(332).Padding(14, 14).Gap(8).Children(func() {
-		tText(c, "Display settings").FontSize(12.5).FontWeight(700).TextColor(p.Text)
-		if len(cs.monitors) > 0 {
+	ui.Column(c).Width(388).Padding(9, 10).Gap(6).Children(func() {
+		ui.Row(c).WidthPercent(100).Padding(0, 2).Gap(8).AlignItems(ui.Center).Children(func() {
+			tText(c, "Display settings").FontSize(12.5).FontWeight(700).TextColor(p.Text).SingleLine()
+			ui.Box(c).Grow(1)
+			sessionToolButton(c, p, "Fit window", false, false, false, cs.snapWindowToRemoteAspect).
+				Height(22).
+				Tooltip(tr("Trim empty black bars by resizing the window to match the remote display aspect ratio."))
+		})
+
+		ui.Scroll(c).WidthPercent(100).MaxHeight(cs.displayPopoverMaxHeight()).Children(func() {
 			ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
-				tText(c, "Screen").FontSize(10.5).FontWeight(650).TextColor(p.TextMuted)
-				for _, monitor := range cs.monitors {
-					id := monitor.ID
-					active := id == cs.selectedMonitor
-					label := fmt.Sprintf(tr("Display %d"), monitor.ID+1)
-					meta := fmt.Sprintf("%dx%d · %d Hz", monitor.Width, monitor.Height, monitor.RefreshRate)
-					if monitor.Primary {
-						meta += " · " + tr("primary")
-					}
-					btn := ui.ButtonBase(c).
-						Label(fmt.Sprintf("%d · %s", monitor.ID+1, meta)).
-						WidthPercent(100).
-						Padding(7, 10).
-						Radius(8).
-						Background(p.SurfaceSubtle).
-						Border(1, p.Border)
-					if active {
-						btn.Background(p.AccentSoft).Border(1, p.AccentSoftBorder)
-					} else if btn.Hovered() {
-						btn.Background(p.FlatButtonHoverBG)
-					}
-					btn.Children(func() {
-						ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(1).Children(func() {
-								ui.Text(c, label).FontSize(11.5).FontWeight(600).TextColor(p.Text)
-								ui.Text(c, meta).FontSize(10.5).TextColor(p.TextMuted)
-							})
-							if active {
-								ui.Icon(c, checkSVG).Size(14, 14).TextColor(p.AccentOnSurface)
+				if len(cs.monitors) > 0 {
+					sessionSettingCard(c, p, func() {
+						tText(c, "Screen").FontSize(10.5).FontWeight(700).TextColor(p.TextMuted).SingleLine()
+						ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
+							for _, monitor := range cs.monitors {
+								id := monitor.ID
+								active := id == cs.selectedMonitor
+								label := fmt.Sprintf(tr("Display %d"), monitor.ID+1)
+								meta := fmt.Sprintf("%dx%d · %d Hz", monitor.Width, monitor.Height, monitor.RefreshRate)
+								if monitor.Primary {
+									meta += " · " + tr("primary")
+								}
+								btn := ui.ButtonBase(c).
+									Label(fmt.Sprintf("%d · %s", monitor.ID+1, meta)).
+									WidthPercent(100).
+									Padding(6, 9).
+									Radius(7).
+									Background(p.CardBG).
+									Border(1, p.Border)
+								if active {
+									btn.Background(p.AccentSoft).Border(1, p.AccentSoftBorder)
+								} else if btn.Hovered() {
+									btn.Background(p.FlatButtonHoverBG)
+								}
+								btn.Children(func() {
+									ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
+										ui.Icon(c, monitorSVG).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
+										ui.Text(c, label).FontSize(11.5).FontWeight(600).TextColor(p.Text).SingleLine().Shrink(0)
+										ui.Text(c, meta).FontSize(10.5).TextColor(p.TextMuted).SingleLine().Grow(1)
+										if active {
+											ui.Icon(c, checkSVG).Size(13, 13).TextColor(p.AccentOnSurface).Shrink(0)
+										}
+									})
+								})
+								if btn.Clicked() {
+									cs.selectMonitor(id)
+								}
 							}
 						})
 					})
-					if btn.Clicked() {
-						cs.selectMonitor(id)
-					}
 				}
-			})
-		}
 
-		if len(cs.resolutionPresets) > 0 {
-			if len(cs.monitors) > 0 {
-				ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-			}
-			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-				tText(c, "Frame rate").FontSize(11).FontWeight(600).TextColor(p.TextMuted)
-				ui.Box(c).Grow(1)
-				if cs.videoFPSIndex < 0 || cs.videoFPSIndex >= len(protocol.VideoFPSOptions) {
-					cs.videoFPSIndex = protocol.FPSIndex(60)
-				}
-				fps := ui.Segmented(c, &cs.videoFPSIndex, "30", "60", "90", "120").
-					Label(tr("Frame rate")).
-					Tooltip(tr("Up to 120 fps on P2P (60 fps default). TURN supports up to 60 fps on standard relays (<16 Mbps) and up to 120 fps on ≥16 Mbps or uncapped custom relays."))
-				if fps.Changed() {
-					if cs.videoFPSIndex < 0 || cs.videoFPSIndex >= len(protocol.VideoFPSOptions) {
-						cs.videoFPSIndex = protocol.FPSIndex(60)
-					}
-					cs.status = fmt.Sprintf(tr("Frame rate: %d fps"), protocol.VideoFPSOptions[cs.videoFPSIndex])
-					cs.sendVideoSettings()
-				}
-			})
+				sessionSettingCard(c, p, func() {
+					sessionSettingInlineRow(c, p, "Scaling", func() {
+						fitIdx := cs.fitMode
+						if fitIdx != sessionFitFill {
+							fitIdx = sessionFitContain
+						}
+						sessionChoiceBar(c, p, []string{tr("Fit"), tr("Fill")}, fitIdx, "", cs.setFitMode)
+					})
 
-			ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
-				ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
-					tText(c, "Resolution").FontSize(11).FontWeight(600).TextColor(p.TextMuted)
-					ui.Box(c).Grow(1)
-				})
-				ui.Row(c).WidthPercent(100).Wrap().Gap(6).Children(func() {
-					for idx, preset := range cs.resolutionPresets {
-						presetIdx := idx
-						active := presetIdx == cs.videoResolutionIndex
-						sessionToolButton(c, p, preset.Name, active, false, false, func() {
-							if cs.videoResolutionIndex != presetIdx {
-								cs.videoResolutionIndex = presetIdx
-								cs.status = fmt.Sprintf(tr("Resolution: %s"), preset.Name)
-								cs.sendVideoSettings()
+					if len(cs.resolutionPresets) > 0 {
+						sessionSettingInlineRow(c, p, "Resolution", func() {
+							if len(cs.resolutionPresets) <= 4 {
+								labels := make([]string, len(cs.resolutionPresets))
+								for idx, preset := range cs.resolutionPresets {
+									labels[idx] = preset.Name
+								}
+								sessionChoiceBar(c, p, labels, clampSegmentedIndex(cs.videoResolutionIndex, len(labels)), "", func(presetIdx int) {
+									if cs.videoResolutionIndex != presetIdx {
+										cs.videoResolutionIndex = presetIdx
+										cs.status = fmt.Sprintf(tr("Resolution: %s"), cs.resolutionPresets[presetIdx].Name)
+										cs.sendVideoSettings()
+									}
+								})
+							} else {
+								ui.Row(c).Grow(1).MinWidth(0).Wrap().Gap(4).Children(func() {
+									for idx, preset := range cs.resolutionPresets {
+										presetIdx := idx
+										active := presetIdx == cs.videoResolutionIndex
+										sessionToolButton(c, p, preset.Name, active, false, false, func() {
+											if cs.videoResolutionIndex != presetIdx {
+												cs.videoResolutionIndex = presetIdx
+												cs.status = fmt.Sprintf(tr("Resolution: %s"), preset.Name)
+												cs.sendVideoSettings()
+											}
+										}).Height(24)
+									}
+								})
 							}
+						})
+
+						sessionSettingInlineRow(c, p, "Frame rate", func() {
+							if cs.videoFPSIndex < 0 || cs.videoFPSIndex >= len(protocol.VideoFPSOptions) {
+								cs.videoFPSIndex = protocol.FPSIndex(60)
+							}
+							sessionChoiceBar(
+								c, p,
+								[]string{"30", "60", "90", "120"},
+								cs.videoFPSIndex,
+								tr("Up to 120 fps on P2P (60 fps default). TURN supports up to 60 fps on standard relays (<16 Mbps) and up to 120 fps on ≥16 Mbps or uncapped custom relays."),
+								func(idx int) {
+									if idx < 0 || idx >= len(protocol.VideoFPSOptions) {
+										idx = protocol.FPSIndex(60)
+									}
+									cs.videoFPSIndex = idx
+									cs.status = fmt.Sprintf(tr("Frame rate: %d fps"), protocol.VideoFPSOptions[cs.videoFPSIndex])
+									cs.sendVideoSettings()
+								},
+							)
 						})
 					}
 				})
-			})
 
-			choices := cs.videoCodecChoicesSnapshot()
-			if len(choices) > 1 {
-				ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-					tText(c, "Codec").FontSize(11).FontWeight(600).TextColor(p.TextMuted)
-					ui.Box(c).Grow(1)
-					labels := make([]string, len(choices))
-					for index, codec := range choices {
-						if codec == protocol.VideoCodecAuto {
-							labels[index] = tr("Auto")
-							continue
+				if len(cs.resolutionPresets) > 0 {
+					sessionSettingCard(c, p, func() {
+						choices := cs.videoCodecChoicesSnapshot()
+						if len(choices) > 1 {
+							sessionSettingInlineRow(c, p, "Codec", func() {
+								labels := make([]string, len(choices))
+								for index, codec := range choices {
+									if codec == protocol.VideoCodecAuto {
+										labels[index] = tr("Auto")
+										continue
+									}
+									labels[index] = strings.ToUpper(string(codec))
+								}
+								selectedIdx := cs.clampedVideoCodecIndex(len(labels))
+								sessionChoiceBar(
+									c, p, labels, selectedIdx,
+									tr("Auto selects AV1 → VP9 → VP8 by device support. Select a codec explicitly to switch live."),
+									cs.applyVideoCodecChoice,
+								)
+							})
 						}
-						labels[index] = strings.ToUpper(string(codec))
-					}
-					selectedIdx := cs.clampedVideoCodecIndex(len(labels))
-					codec := ui.Segmented(c, &selectedIdx, labels...).
-						Label(tr("Codec")).
-						Tooltip(tr("Auto selects AV1 → VP9 → VP8 by device support. Select a codec explicitly to switch live."))
-					if codec.Changed() {
-						cs.applyVideoCodecChoice(selectedIdx)
-					}
-				})
-			}
-			cs.renderSessionDecoderSection(c, p)
-			cs.renderSessionEncoderSpeedSection(c, p)
-			cs.renderSessionBitrateSection(c, p)
-			relaySharp := cs.sharpTextDisabledForRelay()
-			sharpSub := "Full-chroma VP9 for crisp text on P2P."
-			if relaySharp {
-				sharpSub = "Disabled on TURN relay"
-			}
-			sessionPopoverToggleRow(
-				c, p, "Sharp Text (4:4:4)", sharpSub,
-				"",
-				cs.sharpText444 && !relaySharp, relaySharp,
-				cs.toggleSharpText444,
-			)
-			if cs.app != nil {
-				cs.app.renderLegacyTURNNodeSelector(c, p, true)
-			}
-		}
+						cs.renderSessionDecoderSection(c, p)
+						cs.renderSessionEncoderSpeedSection(c, p)
+					})
 
-		if len(cs.monitors) == 0 && len(cs.resolutionPresets) == 0 {
-			tText(c, "Waiting for remote display info…").FontSize(11.5).TextColor(p.TextMuted)
-		}
+					sessionSettingCard(c, p, func() {
+						cs.renderSessionBitrateSection(c, p)
+						ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+						relaySharp := cs.sharpTextDisabledForRelay()
+						sharpSub := "Full-chroma VP9 for crisp text on P2P."
+						if relaySharp {
+							sharpSub = "Disabled on TURN relay"
+						}
+						sessionCardToggleRow(
+							c, p, "Sharp Text (4:4:4)", sharpSub,
+							cs.sharpText444 && !relaySharp, relaySharp,
+							cs.toggleSharpText444,
+						)
+					})
+
+					if cs.app != nil {
+						cs.app.renderLegacyTURNNodeSelector(c, p, true)
+					}
+				}
+
+				if len(cs.monitors) == 0 && len(cs.resolutionPresets) == 0 {
+					tText(c, "Waiting for remote display info…").FontSize(11.5).TextColor(p.TextMuted)
+				}
+			})
+		})
 	})
 }
 
@@ -576,13 +758,11 @@ func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palett
 }
 
 func (a *app) renderSessionTopBar(c *ui.Context, p palette, cs *controllerSession, stageStatus sessionStageStatus) {
-	bar := c.TitleBar()
-	h := max(bar.Height, float32(40))
 	ui.Row(c).
-		Height(h).
+		Height(34).
 		WidthPercent(100).
 		Shrink(0).
-		Padding(0, bar.Right+8, 0, bar.Left+12).
+		Padding(0, 10, 0, 12).
 		Gap(6).
 		AlignItems(ui.Center).
 		Background(p.TopBarBG).
@@ -610,7 +790,11 @@ func (a *app) renderSessionTopBar(c *ui.Context, p palette, cs *controllerSessio
 				} else if cs.isFilesMode() {
 					pillBadge(c, p, tr("File Transfer"), badgeAccent)
 					if tel, _, _ := cs.telemetrySnapshot(); tel.RTTMs > 0 {
-						pillBadge(c, p, fmt.Sprintf("%.0f ms", tel.RTTMs), badgeSuccess)
+						pathLbl := tr("P2P Direct")
+						if cs.forceRelay || tel.RelayActive {
+							pathLbl = tr("TURN Relay")
+						}
+						rawPillBadge(c, p, fmt.Sprintf("● %.0f ms · %s", tel.RTTMs, pathLbl), badgeSuccess)
 					}
 				} else if !access.Mouse && !access.Keyboard {
 					pillBadge(c, p, "View only", badgeNeutral)
@@ -684,6 +868,14 @@ func (a *app) renderSessionTopBar(c *ui.Context, p palette, cs *controllerSessio
 						cs.diagnosticsOpen.Store(!cs.diagnosticsOpen.Load())
 					},
 				).Tooltip(diagTip)
+			}
+			if cs != nil && cs.isFilesMode() {
+				sessionCompactPillButton(
+					c, p, icons.SVG(icons.Maximize), "", "Fullscreen", false, false, false, false,
+					func() {
+						cs.executeSessionShortcut(shortcutToggleFullscreen)
+					},
+				).Tooltip(tr("Fullscreen"))
 			}
 			sessionCompactPillButton(
 				c, p, nil, "Disconnect", "Disconnect", false, false, true, false,

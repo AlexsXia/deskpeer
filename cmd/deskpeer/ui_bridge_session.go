@@ -43,6 +43,11 @@ type n4SessionCacheKey struct {
 	toastTone      badgeTone
 	stageTitle     string
 	bitrateDirty   bool
+	fitMode        int
+	tabsVersion    uint64
+	activeTabID    string
+	closeAllPrompt bool
+	tabEnded       bool
 }
 
 type n4SessionViewCache struct {
@@ -93,7 +98,7 @@ func (a *app) renderN4SessionView(c *ui.Context) {
 		if cs != nil && cs.bitmap != nil {
 			imageView := ui.Image(c, cs.bitmap).
 				Fill().
-				Fit(ui.Contain).
+				Fit(cs.videoImageFit()).
 				Bind(&cs.screen)
 			if !stageStatus.Visible {
 				imageView = imageView.
@@ -140,7 +145,12 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		toastText:      cs.sessionToastText,
 		toastTone:      cs.sessionToastTone,
 		stageTitle:     stage.Title,
-		bitrateDirty:   a.bitrateSliderDirty,
+		bitrateDirty:   cs.bitrateSliderDirty,
+		fitMode:        cs.fitMode,
+		tabsVersion:    a.tabsVersion.Load(),
+		activeTabID:    a.activeSessionID,
+		closeAllPrompt: a.sessionClosePromptOpen,
+		tabEnded:       cs.ended.Load(),
 	}
 	now := time.Now()
 	if cs.n4Cache.valid && cs.n4Cache.key == key && now.Sub(cs.n4Cache.builtAt) < time.Second {
@@ -167,7 +177,11 @@ func (a *app) cachedN4SessionActions(cs *controllerSession) uibridge.SessionActi
 }
 
 func (a *app) registerCachedSessionWindowShortcuts(c *ui.Context, cs *controllerSession) {
-	if a == nil || c == nil || (cs != nil && (cs.isNonDesktopMode() || cs.isHeadlessMode() || cs.isFileManagerOpen())) {
+	if a == nil || c == nil {
+		return
+	}
+	a.registerTabNavigationShortcuts(c, cs)
+	if cs != nil && (cs.isNonDesktopMode() || cs.isHeadlessMode() || cs.isFileManagerOpen() || cs.ended.Load()) {
 		return
 	}
 	rawPrefs := a.localPrefs.Shortcuts
@@ -269,6 +283,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 		ReduceMotion:  c.Preferences().ReduceMotion,
 		DeviceName:    tr("Remote session"),
 		StatusText:    stage.Title,
+		StatusDetail:  stage.Detail,
 		HasVideoFrame: !stage.Visible,
 	}
 	if cs == nil {
@@ -281,6 +296,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.CompactMeta = compactSessionMeta(cs)
 	st.Connected = cs.mediaConnected.Load()
 	st.ForceRelay = cs.forceRelay
+	st.FitMode = cs.fitMode
 	access := cs.permissionSnapshot()
 	st.Terminal = cs.terminalSnapshot()
 	st.Agent = cs.agentSnapshot()
@@ -424,6 +440,8 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 
 	st.ToastText = cs.sessionToastText
 	st.ToastTone = mapBadgeTone(cs.sessionToastTone)
+	st.Tabs = a.buildSessionTabsState()
+	st.EndOverlay = buildSessionEndOverlayState(cs)
 	return st
 }
 
@@ -462,6 +480,16 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 				cs.selectMonitor(idx)
 				cs.closeAllSessionPopovers()
 				cs.markUIStateDirty()
+			}
+		},
+		SetFitMode: func(mode int) {
+			if cs != nil {
+				cs.setFitMode(mode)
+			}
+		},
+		SnapWindowToAspect: func() {
+			if cs != nil {
+				cs.snapWindowToRemoteAspect()
 			}
 		},
 		SetQualityPreset: func(preset int) {
@@ -530,7 +558,11 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 			minMbps, maxMbps := desktopBitrateMinMbps, a.effectiveMaxBitrateMbps()
 			if cs != nil {
 				_, minMbps, maxMbps, _, _, _ = cs.bitrateDisplaySnapshot()
+				draft := clampInt(v, minMbps, maxMbps)
+				cs.bitrateSliderDraftMbps = draft
+				cs.bitrateSliderDirty = true
 				cs.markUIStateDirty()
+				return
 			}
 			a.settingsBitrateMbps = clampInt(v, minMbps, maxMbps)
 			a.bitrateSliderDirty = true
@@ -825,6 +857,23 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 			},
 		},
 		Agent: a.buildN4AgentSessionActions(cs),
+		Tabs: uibridge.SessionTabActions{
+			SelectTab: a.activateSessionTab,
+			CloseTab:  a.closeSessionTab,
+			ToggleTabAudio: func(id string) {
+				if target := a.sessionByID(id); target != nil {
+					target.toggleTabAudioMute()
+				}
+			},
+			NewTab: a.focusWorkbenchForNewTab,
+			ReconnectActive: func() {
+				if cur := a.session; cur != nil {
+					a.reconnectSessionTab(cur, cur.forceRelay)
+				}
+			},
+			ConfirmCloseAll: a.confirmCloseAllSessionTabs,
+			CancelCloseAll:  a.cancelCloseAllSessionTabs,
+		},
 	}
 }
 

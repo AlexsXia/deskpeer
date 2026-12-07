@@ -125,7 +125,7 @@ func (cs *controllerSession) syncVideoDecoderLocked() {
 			cs.videoDecoderChroma444 == chroma444
 		cs.mu.Unlock()
 
-		if closed || fallback || codec == protocol.VideoCodecAuto || track == nil || width <= 0 || height <= 0 {
+		if closed || fallback || cs.bgVideoPaused.Load() || codec == protocol.VideoCodecAuto || track == nil || width <= 0 || height <= 0 {
 			if running {
 				cs.stopVideoDecoderLocked()
 			}
@@ -147,7 +147,7 @@ func (cs *controllerSession) startVideoDecoderLocked() {
 	cs.mu.Lock()
 	codec := cs.activeVideoCodec
 	track := cs.videoTracks[codec]
-	if cs.closed.Load() || cs.videoFallbackPending.Load() || cs.videoDecoderStarted || track == nil || codec == protocol.VideoCodecAuto || cs.videoSettings.Width <= 0 || cs.videoSettings.Height <= 0 {
+	if cs.closed.Load() || cs.videoFallbackPending.Load() || cs.bgVideoPaused.Load() || cs.videoDecoderStarted || track == nil || codec == protocol.VideoCodecAuto || cs.videoSettings.Width <= 0 || cs.videoSettings.Height <= 0 {
 		cs.mu.Unlock()
 		return
 	}
@@ -162,10 +162,10 @@ func (cs *controllerSession) startVideoDecoderLocked() {
 	if mode != desktopDecoderModeSoftware && !blocked && !chroma444 {
 		hardwareDevice, hardwareAvailable = desktopHardwareDecodeDevice(codec)
 	}
-	hardwareDevice, allowStart := resolveDesktopDecoderBackend(mode, blocked, hardwareDevice, hardwareAvailable)
+	hardwareDevice, allowStart := resolveDesktopDecoderBackendForCodec(runtime.GOOS, mode, codec, blocked, hardwareDevice, hardwareAvailable)
 	cs.mu.Lock()
 	track = cs.videoTracks[codec]
-	if cs.closed.Load() || cs.videoFallbackPending.Load() || cs.videoDecoderStarted || track == nil || cs.activeVideoCodec != codec || normalizeDesktopDecoderMode(cs.decoderMode) != mode || cs.videoChroma444Active.Load() != chroma444 || cs.videoSettings.Width <= 0 || cs.videoSettings.Height <= 0 {
+	if cs.closed.Load() || cs.videoFallbackPending.Load() || cs.bgVideoPaused.Load() || cs.videoDecoderStarted || track == nil || cs.activeVideoCodec != codec || normalizeDesktopDecoderMode(cs.decoderMode) != mode || cs.videoChroma444Active.Load() != chroma444 || cs.videoSettings.Width <= 0 || cs.videoSettings.Height <= 0 {
 		cs.mu.Unlock()
 		return
 	}
@@ -433,6 +433,8 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 		return err
 	}
 	defer func() { _ = writer.Close() }()
+	// Clear any expired read deadline left over by a prior background pause / decoder stop.
+	_ = track.SetReadDeadline(time.Time{})
 	packets := make(chan *rtp.Packet, 4096)
 	readerDone := make(chan error, 1)
 	readerCtx, readerCancel := context.WithCancel(ctx)
@@ -757,8 +759,12 @@ func videoDecoderArgsForOptions(opts videoDecoderOptions) []string {
 			// without scaling.
 			vf = fmt.Sprintf("hwdownload,format=nv12,scale=%d:%d:flags=fast_bilinear", opts.Width, opts.Height)
 		}
+		// Output -threads 1 is mandatory for -f rawvideo: otherwise FFmpeg's
+		// auto-threaded rawvideo encoder holds 1 full decoded frame internally
+		// until frame N+1 arrives (+16.7..260ms sticky lag).
 		return append(args,
 			"-vf", vf,
+			"-threads", "1",
 			"-flush_packets", "1",
 			"-f", "rawvideo", "-pix_fmt", "nv12", "pipe:1",
 		)
@@ -767,10 +773,11 @@ func videoDecoderArgsForOptions(opts videoDecoderOptions) []string {
 		// convertYUV444ToRGBA, while guarding rawvideo framing against
 		// stale-resolution keyframes via explicit scale dimensions. Use bilinear
 		// (not fast_bilinear) so light-mode SharpText whites decode to exact
-		// (255,255,255) without swscale's truncated-coeff greenish cast.
+		// (255,255,255), and output -threads 1 so rawvideo never traps frame N.
 		vf := fmt.Sprintf("scale=%d:%d:flags=bilinear:in_color_matrix=bt709,format=rgba", opts.Width, opts.Height)
 		return append(args,
 			"-vf", vf,
+			"-threads", "1",
 			"-flush_packets", "1",
 			"-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
 		)
@@ -1400,6 +1407,10 @@ func (cs *controllerSession) stageVideoFrame(frame *decodedVideoFrame, nextStatu
 	if cs == nil || frame == nil {
 		return
 	}
+	if !cs.isActiveTab() {
+		cs.recycleVideoBuffer(frame)
+		return
+	}
 	cs.videoPresent.mu.Lock()
 	dropped := cs.videoPresent.pending
 	cs.videoPresent.pending = frame
@@ -1482,7 +1493,7 @@ func (cs *controllerSession) commitPendingVideoFrame() bool {
 	}
 	cs.videoPresent.mu.Unlock()
 
-	if nextStatus != "" && cs.app != nil && cs.app.session == cs {
+	if nextStatus != "" && cs.app != nil && cs.app.hasSession(cs) {
 		cs.status = nextStatus
 	}
 	if frame == nil {
@@ -1503,6 +1514,7 @@ func (cs *controllerSession) commitPendingVideoFrame() bool {
 				cs.remoteVideoHeight.Store(int32(frame.image.Height))
 			}
 		}
+		cs.maybeAutoSnapWindowAspect()
 	}
 	// MyGo reads frame planes until the next Update / UpdateYUV; prev is now
 	// detached from the bitmap and safe to hand off to preview encoding or
@@ -1534,6 +1546,10 @@ func (cs *controllerSession) videoDisplayLoop() {
 			return
 		case frame := <-cs.videoFrames:
 			if frame == nil {
+				continue
+			}
+			if !cs.isActiveTab() {
+				cs.recycleVideoBuffer(frame)
 				continue
 			}
 			sessionWin := cs.app.sessionWin.Load()
@@ -1582,7 +1598,7 @@ func computeStreamFPS(frames int, elapsed time.Duration) int {
 
 func (cs *controllerSession) setVideoStatus(message string) {
 	cs.updateSessionUI(func() {
-		if cs.app.session == cs {
+		if cs.app != nil && cs.app.hasSession(cs) {
 			cs.status = message
 		}
 	})

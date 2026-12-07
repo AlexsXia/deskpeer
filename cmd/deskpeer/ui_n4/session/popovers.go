@@ -19,14 +19,18 @@ func renderOpenPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 	ui.Box(c).Key("session-pop-dismiss").Absolute().Left(0).Top(0).Right(0).Bottom(0).ZIndex(10).OnClick(act.ClosePopovers)
 	width := float32(296)
 	if st.OpenPopover == "display" {
-		width = 348
+		width = 372
 	}
-	pop := ui.Box(c).Absolute().Top(56).Right(18).Width(width).ZIndex(11)
+	pop := ui.Box(c).Absolute().Top(84).Right(18).Width(width).ZIndex(11)
 	motion.ApplyPopoverTransition(pop, "session-pop:"+st.OpenPopover, reduceMotion).Children(func() {
-		kit.HeroCard(c, tok, 14, 16, 10, func() {
+		kit.HeroCard(c, tok, 12, 14, 10, func() {
 			switch st.OpenPopover {
 			case "display":
-				renderDisplayPopover(c, tok, st, act, reduceMotion)
+				ui.Scroll(c).WidthPercent(100).MaxHeight(640).Children(func() {
+					ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
+						renderDisplayPopover(c, tok, st, act, reduceMotion)
+					})
+				})
 			case "audio":
 				ui.Text(c, act.Translate("Audio & microphone")).FontSize(styles.TextSM).FontWeight(700).TextColor(tok.ColorTextPrimary)
 				kit.ToggleRow(c, tok, act.Translate("Remote sound"), "", st.AudioEnabled, false, reduceMotion, act.ToggleAudio)
@@ -61,6 +65,8 @@ func renderDisplayPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 			}
 		})
 	}
+
+	renderSessionScalingSection(c, tok, st, act, reduceMotion)
 
 	ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
 		ui.Text(c, act.Translate("Frame rate")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextSecondary)
@@ -113,6 +119,23 @@ func renderDisplayPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 	kit.ToggleRow(c, tok, act.Translate("Sharp Text (4:4:4)"), sharpSub, st.SharpText444 && !st.SharpTextDisabled, st.SharpTextDisabled, reduceMotion, act.ToggleSharpText444)
 
 	renderSessionTURNNodeSection(c, tok, st, act, reduceMotion)
+}
+
+func renderSessionScalingSection(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {
+	ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
+			ui.Text(c, act.Translate("Scaling")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextSecondary)
+			ui.Box(c).Grow(1)
+			kit.KeycapButton(c, tok, act.Translate("Fit window"), kit.ButtonOpts{
+				Height:       24,
+				ReduceMotion: reduceMotion,
+			}, act.SnapWindowToAspect).Tooltip(act.Translate("Trim empty black bars by resizing the window to match the remote display aspect ratio."))
+		})
+		kit.SegmentedGroove(c, tok, []kit.SegmentItem{
+			{Label: act.Translate("Fit")},
+			{Label: act.Translate("Fill")},
+		}, st.FitMode, true, false, reduceMotion, act.SetFitMode)
+	})
 }
 
 func renderSessionEncoderSpeedSection(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {

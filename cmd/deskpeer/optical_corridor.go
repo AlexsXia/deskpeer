@@ -81,7 +81,7 @@ func (a *app) opticalCorridor(c *ui.Context, p palette, width float32) {
 			span := max(rightX-leftX, 1)
 			rawAnchorY := func(idx int) float32 {
 				const cardStride = float32(56)
-				const headerOffset = float32(170)
+				const headerOffset = float32(97)
 				return rect.Y + headerOffset + float32(idx)*cardStride - a.fleetScroll.Y
 			}
 			anchorY := func(idx int) float32 {
@@ -96,7 +96,7 @@ func (a *app) opticalCorridor(c *ui.Context, p palette, width float32) {
 			rightY := clampF32(sy*0.55+baseRightY*0.45, rect.Y+48, rect.Y+rect.H-56)
 
 			startColor := p.Accent
-			endColor := ui.Hex("#C66524")
+			endColor := p.Amethyst
 			if p.Dark {
 				endColor = ui.Hex("#F6C08A")
 			}

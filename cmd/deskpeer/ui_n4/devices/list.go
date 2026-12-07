@@ -62,7 +62,9 @@ func renderListView(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act 
 									ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 										ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 											ui.Text(c, d.Name).FontSize(styles.TextBase).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine().TruncateMiddle()
-											if d.Group != "" {
+											if d.IsWoLRelay {
+												kit.StatusPill(c, tok, act.Translate("WoL Gateway"), styles.ToneAccent, false)
+											} else if d.Group != "" {
 												kit.StatusPill(c, tok, d.Group, styles.ToneNeutral, false)
 											}
 											if d.Favorite {
@@ -78,7 +80,10 @@ func renderListView(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act 
 
 									tone := styles.ToneNeutral
 									lbl := act.Translate("Offline")
-									if d.Online {
+									if d.ActiveSessionCount > 0 {
+										tone = styles.ToneAccent
+										lbl = fmt.Sprintf("%s (%d)", act.Translate("Live"), d.ActiveSessionCount)
+									} else if d.Online {
 										tone = styles.ToneSuccess
 										lbl = act.Translate("Online")
 									}
@@ -108,7 +113,10 @@ func renderDeviceInspector(c *ui.Context, tok styles.Tokens, st uibridge.AppStat
 					ui.Text(c, dev.Name).FontSize(styles.TextLG).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine().TruncateMiddle()
 					tone := styles.ToneNeutral
 					lbl := act.Translate("Offline")
-					if dev.Online {
+					if dev.ActiveSessionCount > 0 {
+						tone = styles.ToneAccent
+						lbl = fmt.Sprintf("%s (%d)", act.Translate("Live"), dev.ActiveSessionCount)
+					} else if dev.Online {
 						tone = styles.ToneSuccess
 						lbl = act.Translate("Online")
 					}
@@ -151,6 +159,20 @@ func renderDeviceInspector(c *ui.Context, tok styles.Tokens, st uibridge.AppStat
 			return
 		}
 
+		if dev.IsWoLRelay {
+			kit.Groove(c, tok, 10, 12, 8, styles.RadiusMD, func() {
+				ui.Row(c).WidthPercent(100).Gap(10).Children(func() {
+					inspectorField(c, tok, act.Translate("Role"), act.Translate("WoL Gateway"))
+					inspectorField(c, tok, act.Translate("Group"), nonEmpty(dev.Group, act.Translate("Default")))
+				})
+				kit.Divider(c, tok)
+				ui.Text(c, act.Translate("Wake-on-LAN relay node for remote LAN wake")).
+					FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).LineHeight(1.45)
+			})
+			ui.Box(c).Grow(1)
+			return
+		}
+
 		kit.Groove(c, tok, 10, 12, 8, styles.RadiusMD, func() {
 			ui.Row(c).WidthPercent(100).Gap(10).Children(func() {
 				inspectorField(c, tok, act.Translate("Device code"), nonEmpty(dev.DeviceCode, "—"))
@@ -181,7 +203,7 @@ func renderDeviceInspector(c *ui.Context, tok styles.Tokens, st uibridge.AppStat
 				act.SetForceTURN(i == 1)
 			})
 			ui.Box(c).Grow(1)
-			if !dev.Online && dev.WakeMAC != "" {
+			if dev.Controllable && !dev.Online && dev.WakeMAC != "" {
 				kit.KeycapButton(c, tok, act.Translate("Wake PC"), kit.ButtonOpts{
 					Icon:         icons.Power,
 					Height:       36,
@@ -223,12 +245,14 @@ func renderInspectorEditForm(c *ui.Context, tok styles.Tokens, st uibridge.AppSt
 			Height:      34,
 			OnChange:    act.SetInspectorGroup,
 		})
-		ui.Text(c, act.Translate("Wake-on-LAN MAC")).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextMuted)
-		kit.TextField(c, tok, st.Connect.InspectorMAC, kit.TextFieldOpts{
-			Placeholder: "AA:BB:CC:DD:EE:FF",
-			Height:      34,
-			OnChange:    act.SetInspectorMAC,
-		})
+		if !dev.IsWoLRelay {
+			ui.Text(c, act.Translate("Wake-on-LAN MAC")).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextMuted)
+			kit.TextField(c, tok, st.Connect.InspectorMAC, kit.TextFieldOpts{
+				Placeholder: "AA:BB:CC:DD:EE:FF",
+				Height:      34,
+				OnChange:    act.SetInspectorMAC,
+			})
+		}
 		ui.Box(c).Grow(1)
 		ui.Row(c).WidthPercent(100).Gap(8).Justify(ui.End).Children(func() {
 			kit.KeycapButton(c, tok, act.Translate("Cancel"), kit.ButtonOpts{Height: 34, ReduceMotion: reduceMotion}, act.CancelEditInspector)
@@ -260,11 +284,17 @@ func sessionModeItems(act uibridge.Actions) []kit.SegmentItem {
 }
 
 func connectCTALabel(st uibridge.AppState, dev uibridge.DeviceSummary, act uibridge.Actions) string {
+	if dev.IsWoLRelay {
+		return act.Translate("WoL Gateway")
+	}
 	if dev.IsLocal {
 		return act.Translate("Local device")
 	}
 	if !dev.Online {
 		return act.Translate("Offline")
+	}
+	if !dev.Controllable {
+		return act.Translate("Phone / tablet remote control is not supported yet")
 	}
 	if st.Busy {
 		return act.Translate("Connecting…")

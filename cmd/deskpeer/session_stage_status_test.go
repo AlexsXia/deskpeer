@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -111,4 +112,78 @@ func TestBuildSessionStageStatusTransitionsBeforeFirstFrame(t *testing.T) {
 			t.Fatalf("ActionLabel = %q, want Close window", got.ActionLabel)
 		}
 	})
+}
+
+func TestBuildSessionStageStatusUsesModeSpecificCopyForNonDesktopSessions(t *testing.T) {
+	prevLocale := appLocale
+	prevChosen := appChosenLocale
+	appLocale = func() string { return "en-US" }
+	appChosenLocale = func() string { return "en" }
+	t.Cleanup(func() {
+		appLocale = prevLocale
+		appChosenLocale = prevChosen
+	})
+
+	modes := []struct {
+		name         string
+		makeSession  func() *controllerSession
+		wantKeyword  string
+		wantTitleCon string
+	}{
+		{
+			name: "files",
+			makeSession: func() *controllerSession {
+				return &controllerSession{targetName: "Work-PC", fileMgr: newSessionFileManager(true)}
+			},
+			wantKeyword:  "file",
+			wantTitleCon: "Connecting file transfer channel…",
+		},
+		{
+			name: "shell",
+			makeSession: func() *controllerSession {
+				return &controllerSession{targetName: "Work-PC", term: newSessionTerminalStateForKind(protocol.SessionKindShell, "")}
+			},
+			wantKeyword:  "shell",
+			wantTitleCon: "Connecting Remote Shell channel…",
+		},
+		{
+			name: "agent",
+			makeSession: func() *controllerSession {
+				return &controllerSession{targetName: "Work-PC", agent: newSessionAgentStateForKind(protocol.SessionKindAgent)}
+			},
+			wantKeyword:  "agent cli",
+			wantTitleCon: "Connecting Agent CLI channel…",
+		},
+	}
+	phases := []string{
+		"",
+		"Negotiating…",
+		"Waiting for remote approval…",
+		"Negotiating unattended access…",
+		"Connecting directly…",
+		"Accepted",
+		"Exchanging ICE candidates…",
+		"Connecting media…",
+		"Connected; waiting for screen…",
+	}
+
+	for _, mode := range modes {
+		for _, phase := range phases {
+			cs := mode.makeSession()
+			cs.status = phase
+			got := buildSessionStageStatus(cs, "", "")
+			combined := strings.ToLower(got.Title + " " + got.Detail)
+			for _, forbidden := range []string{"media", "video", "screen"} {
+				if strings.Contains(combined, forbidden) {
+					t.Errorf("%s mode phase %q leaked desktop wording %q in (%q / %q)", mode.name, phase, forbidden, got.Title, got.Detail)
+				}
+			}
+			if phase == "Connecting media…" && got.Title != mode.wantTitleCon {
+				t.Errorf("%s Connecting media… title = %q, want %q", mode.name, got.Title, mode.wantTitleCon)
+			}
+			if !strings.Contains(combined, mode.wantKeyword) && phase != "Waiting for remote approval…" {
+				t.Errorf("%s phase %q expected %q in (%q / %q)", mode.name, phase, mode.wantKeyword, got.Title, got.Detail)
+			}
+		}
+	}
 }

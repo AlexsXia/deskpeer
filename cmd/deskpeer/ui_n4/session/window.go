@@ -25,6 +25,7 @@ func RenderWindow(
 	reduceMotion := st.ReduceMotion || c.Preferences().ReduceMotion
 
 	ui.Column(c).Fill().Background(tok.ColorCanvasBG).Children(func() {
+		renderSessionTabBar(c, tok, st, act, reduceMotion)
 		if st.Agent.Active {
 			renderAgentTopBar(c, tok, st, act, reduceMotion)
 		} else if st.Files.Standalone {
@@ -40,13 +41,15 @@ func RenderWindow(
 			if (st.Agent.Active && st.Agent.ViewMode == 0) || st.Files.Open {
 				stageBG = tok.ColorCanvasBG
 			}
-			stage := ui.Box(c).Grow(1).MinWidth(0).HeightPercent(100).Radius(styles.RadiusLG).Background(stageBG).Clip()
+			stage := ui.Box(c).Key("n4-stage-"+st.Tabs.ActiveID).Grow(1).MinWidth(0).HeightPercent(100).Radius(styles.RadiusLG).Background(stageBG).Clip()
 			stageKind := styles.SurfaceStage
 			if (st.Agent.Active && st.Agent.ViewMode == 0) || st.Files.Open {
 				stageKind = styles.SurfaceGroove
 			}
 			styles.ApplySurface(stage, tok, stageKind, false, false).Children(func() {
-				if st.Agent.Active {
+				if st.EndOverlay.Visible {
+					renderSessionEndOverlay(c, tok, st, act, reduceMotion)
+				} else if st.Agent.Active {
 					modeKey := fmt.Sprintf("agent-view-%d", st.Agent.ViewMode)
 					body := ui.Box(c).Fill()
 					motion.ApplyContentSwap(body, modeKey, reduceMotion).Children(func() {
@@ -69,16 +72,16 @@ func RenderWindow(
 				} else if renderVideoStage != nil {
 					renderVideoStage()
 				}
-				if !st.Agent.Active && !st.Files.Standalone && !st.Files.Open && !st.HasVideoFrame && !st.Terminal.Ready {
+				if !st.EndOverlay.Visible && !st.Agent.Active && !st.Files.Standalone && !st.Files.Open && !st.HasVideoFrame && !st.Terminal.Ready {
 					renderWaitingOverlay(c, tok, st, act, reduceMotion)
 				}
-				if !st.Agent.Active && !st.Terminal.IsShellSession && !st.Files.Open && st.FileTransfer.Visible {
+				if !st.EndOverlay.Visible && !st.Agent.Active && !st.Terminal.IsShellSession && !st.Files.Open && st.FileTransfer.Visible {
 					renderFileTransferCard(c, tok, st.FileTransfer, act, reduceMotion)
 				}
 			})
 
 			// Right 368px Diagnostics Drawer (D07)
-			if !st.Agent.Active && !st.Terminal.IsShellSession && !st.Files.Standalone && st.Diagnostics.Open {
+			if !st.EndOverlay.Visible && !st.Agent.Active && !st.Terminal.IsShellSession && !st.Files.Standalone && st.Diagnostics.Open {
 				renderDiagnosticsDrawer(c, tok, st.Diagnostics, act, reduceMotion)
 			}
 		})
@@ -88,6 +91,7 @@ func RenderWindow(
 		renderOpenPopover(c, tok, st, act, reduceMotion)
 		renderAgentOverlays(c, tok, st, act, reduceMotion)
 		renderFileManagerModals(c, tok, st, act, reduceMotion)
+		renderCloseAllTabsModal(c, tok, st, act, reduceMotion)
 		if st.ToastText != "" {
 			kit.ToastOverlay(c, tok, st.ToastText, mapToastTone(st.ToastTone))
 		}
@@ -95,12 +99,7 @@ func RenderWindow(
 }
 
 func renderSessionToolbar(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {
-	bar := c.TitleBar()
-	h := max(bar.Height+10, float32(50))
-	padLeft := max(bar.Left+12, float32(14))
-	padRight := max(bar.Right+12, float32(14))
-
-	ui.Row(c).WidthPercent(100).Height(h).Padding(0, padRight, 0, padLeft).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+	ui.Row(c).WidthPercent(100).Height(44).Padding(0, 14, 0, 14).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).DragWindow().Children(func() {
 			mark := ui.Column(c).Width(28).Height(28).Radius(styles.RadiusXS).Center()
 			styles.ApplySurface(mark, tok, styles.SurfacePrimary, false, false).Children(func() {
@@ -203,7 +202,10 @@ func renderWaitingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 				ui.Text(c, st.DeviceName).FontSize(styles.TextMD).FontWeight(600).TextColor(tok.ColorStageText).Grow(1).SingleLine()
 				kit.StatusPill(c, tok, act.Translate("Handshake"), styles.ToneAccent, true)
 			})
-			ui.Text(c, st.StatusText).FontSize(styles.TextSM).TextColor(tok.ColorStageMuted).LineHeight(1.45)
+			ui.Text(c, st.StatusText).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorStageText).LineHeight(1.4)
+			if st.StatusDetail != "" {
+				ui.Text(c, st.StatusDetail).FontSize(styles.TextXS).TextColor(tok.ColorStageMuted).LineHeight(1.45)
+			}
 			kit.ProgressBar(c, tok, 0.55, styles.ToneSuccess)
 			ui.Row(c).WidthPercent(100).Gap(8).Justify(ui.End).Children(func() {
 				if !st.ForceRelay {

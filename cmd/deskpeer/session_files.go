@@ -991,10 +991,14 @@ func (cs *controllerSession) fileManagerSnapshot() uibridge.FileManagerState {
 		filtered := filterFSEntries(pane.entries, pane.filter)
 		entries := make([]uibridge.FilePaneEntry, 0, len(filtered))
 		selectedVisible := 0
+		var selectedBytes int64
 		for _, e := range filtered {
 			sel := pane.selected[e.Path]
 			if sel {
 				selectedVisible++
+				if !e.IsDir && e.Size > 0 {
+					selectedBytes += e.Size
+				}
 			}
 			entries = append(entries, uibridge.FilePaneEntry{
 				Name:        e.Name,
@@ -1005,27 +1009,33 @@ func (cs *controllerSession) fileManagerSnapshot() uibridge.FileManagerState {
 				Selected:    sel,
 			})
 		}
+		selectedSizeLabel := ""
+		if selectedBytes > 0 {
+			selectedSizeLabel = filetransfer.FormatFSSize(selectedBytes, false)
+		}
 		emptyHint := tr("This folder is empty")
 		if strings.TrimSpace(pane.filter) != "" {
 			emptyHint = tr("No matching files")
 		}
 		return uibridge.FilePaneState{
-			Side:          side,
-			Title:         title,
-			Badge:         badge,
-			CurrentPath:   pane.currentPath,
-			ParentPath:    pane.parentPath,
-			CanGoUp:       pane.currentPath != "",
-			Roots:         roots,
-			Breadcrumbs:   crumbs,
-			Filter:        pane.filter,
-			Entries:       entries,
-			SelectedCount: selectedVisible,
-			AllSelected:   len(entries) > 0 && selectedVisible == len(entries),
-			Loading:       pane.loading,
-			ErrorText:     pane.errText,
-			EmptyHint:     emptyHint,
-			ActionEnabled: actionReady,
+			Side:              side,
+			Title:             title,
+			Badge:             badge,
+			CurrentPath:       pane.currentPath,
+			ParentPath:        pane.parentPath,
+			CanGoUp:           pane.currentPath != "",
+			Roots:             roots,
+			Breadcrumbs:       crumbs,
+			Filter:            pane.filter,
+			Entries:           entries,
+			SelectedCount:     selectedVisible,
+			SelectedSizeLabel: selectedSizeLabel,
+			TotalCount:        len(entries),
+			AllSelected:       len(entries) > 0 && selectedVisible == len(entries),
+			Loading:           pane.loading,
+			ErrorText:         pane.errText,
+			EmptyHint:         emptyHint,
+			ActionEnabled:     actionReady,
 		}
 	}
 
@@ -1112,4 +1122,19 @@ func (cs *controllerSession) fileManagerSnapshot() uibridge.FileManagerState {
 			ErrorText:  fm.modal.errText,
 		},
 	}
+}
+
+func (fm *sessionFileManager) activeTaskCount() int {
+	if fm == nil {
+		return 0
+	}
+	fm.mu.Lock()
+	defer fm.mu.Unlock()
+	cnt := 0
+	for _, t := range fm.tasks {
+		if t.status == "active" {
+			cnt++
+		}
+	}
+	return cnt
 }

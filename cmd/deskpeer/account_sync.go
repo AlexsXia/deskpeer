@@ -6,7 +6,6 @@ import (
 	"log"
 	"net/url"
 	"os"
-	"runtime"
 	"strings"
 	"time"
 
@@ -301,14 +300,39 @@ func (a *app) syncAccountPreferences(expectedUserID string) {
 	})
 }
 
+func (a *app) setUserTransportMode(useTURN bool) {
+	if a == nil {
+		return
+	}
+	if useTURN {
+		a.transportMode = 1
+	} else {
+		a.transportMode = 0
+	}
+	next := a.currentEditedAccountPrefs()
+	next.DefaultTurn = useTURN
+	a.saveAccountPreferencesToServerQuiet(next, true)
+	if useTURN {
+		a.showToast(tr("TURN relay enabled manually for next session"), badgeAccent)
+	} else {
+		a.showToast(tr("Switched back to P2P-first direct mode"), badgeSuccess)
+	}
+}
+
 func (a *app) saveAccountPreferencesToServer(prefs client.AccountPreferences) {
+	a.saveAccountPreferencesToServerQuiet(prefs, false)
+}
+
+func (a *app) saveAccountPreferencesToServerQuiet(prefs client.AccountPreferences, quietSuccess bool) {
 	if strings.TrimSpace(prefs.UpdatedAt) == "" {
 		prefs.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
 	a.localPrefs.PendingAccountSync = a.user.ID != ""
 	a.applyAccountPreferences(prefs, true)
 	if a.user.ID == "" {
-		a.showToast(tr("Saved locally (sign in to sync across devices)"), badgeAccent)
+		if !quietSuccess {
+			a.showToast(tr("Saved locally (sign in to sync across devices)"), badgeAccent)
+		}
 		return
 	}
 	a.prefsSaveMu.Lock()
@@ -342,7 +366,9 @@ func (a *app) saveAccountPreferencesToServer(prefs client.AccountPreferences) {
 			a.availablePresets = resp.AvailablePresets
 			merged := preserveLegacyPreferences(resp.Preferences, a.localPrefs, resp.AvailablePresets)
 			a.applyAccountPreferences(merged, true)
-			a.showToast(tr("Theme & layout synced to account"), badgeSuccess)
+			if !quietSuccess {
+				a.showToast(tr("Theme & layout synced to account"), badgeSuccess)
+			}
 		})
 	}()
 }
@@ -420,27 +446,14 @@ func (a *app) startHealthMonitor() {
 }
 
 func (a *app) startAccountSync() {
-	if a.user.ID == "" || a.session != nil || a.quitting.Load() {
+	if a.user.ID == "" || a.quitting.Load() {
 		return
 	}
 	deviceID := a.currentIdentityDeviceID()
 	if deviceID == "" {
 		return
 	}
-	a.accountSyncMu.Lock()
-	if a.accountSyncCancel != nil {
-		a.accountSyncMu.Unlock()
-		return
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	a.accountSyncGen++
-	gen := a.accountSyncGen
-	a.accountSyncCancel = cancel
-	a.accountSyncDone = done
-	a.accountSyncMu.Unlock()
-
-	go a.runAccountSyncLoop(ctx, gen, deviceID, done)
+	a.ensureSignalMux().Start(deviceID)
 }
 
 func (a *app) stopAccountSync() {
@@ -449,147 +462,20 @@ func (a *app) stopAccountSync() {
 
 func (a *app) stopAccountSyncAsync() chan struct{} {
 	a.accountSyncMu.Lock()
-	cancel := a.accountSyncCancel
-	done := a.accountSyncDone
-	a.accountSyncCancel = nil
-	a.accountSyncGen++
+	mux := a.signalMux
 	a.accountSyncMu.Unlock()
-	if cancel != nil {
-		cancel()
+	if mux != nil {
+		return mux.StopAsync()
 	}
-	return done
+	return nil
 }
 
 func (a *app) stopAccountSyncAndWait(timeout time.Duration) {
-	done := a.stopAccountSyncAsync()
-	if done == nil || timeout <= 0 {
-		return
-	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-timer.C:
-	}
-}
-
-func (a *app) runAccountSyncLoop(ctx context.Context, gen uint64, deviceID string, done chan struct{}) {
-	defer func() {
-		a.accountSyncMu.Lock()
-		if a.accountSyncGen == gen {
-			a.accountSyncCancel = nil
-			if a.accountSyncDone == done {
-				a.accountSyncDone = nil
-			}
-		}
-		a.accountSyncMu.Unlock()
-		close(done)
-	}()
-	backoff := 2 * time.Second
-	for ctx.Err() == nil && !a.quitting.Load() {
-		c := a.apiClient()
-		if c == nil || c.AccessToken() == "" {
-			return
-		}
-		if !c.AccessValid(time.Now(), sessionAccessMargin) {
-			_ = a.refreshAccessToken(ctx)
-		}
-		ws, err := c.DialSignal(ctx)
-		if err != nil {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			if backoff < 30*time.Second {
-				backoff *= 2
-			}
-			continue
-		}
-		hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", deviceID, "", protocol.ClientHelloPayload{
-			Platform:     runtime.GOOS,
-			DeviceName:   localHostName() + " (sync)",
-			Capabilities: []string{"preferences-sync", "presence"},
-		})
-		if err != nil || ws.Send(ctx, hello) != nil {
-			_ = ws.Close()
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			if backoff < 30*time.Second {
-				backoff *= 2
-			}
-			continue
-		}
-		connStart := time.Now()
-		connCtx, connCancel := context.WithCancel(ctx)
-		doneKeepalive := make(chan struct{})
-		go func() {
-			defer close(doneKeepalive)
-			consecutive := 0
-			for {
-				wait := 25 * time.Second
-				if consecutive > 0 {
-					wait = 5 * time.Second
-				}
-				timer := time.NewTimer(wait)
-				select {
-				case <-connCtx.Done():
-					timer.Stop()
-					return
-				case <-timer.C:
-				}
-				pingCtx, pingCancel := context.WithTimeout(connCtx, 10*time.Second)
-				pingErr := ws.Ping(pingCtx)
-				pingCancel()
-				if pingErr == nil {
-					consecutive = 0
-					continue
-				}
-				if connCtx.Err() != nil {
-					return
-				}
-				consecutive++
-				if consecutive >= 2 {
-					_ = ws.Close()
-					return
-				}
-			}
-		}()
-		doneRead := make(chan struct{})
-		go func() {
-			<-connCtx.Done()
-			_ = ws.Close()
-			close(doneRead)
-		}()
-		gotFrame := false
-		for ctx.Err() == nil {
-			env, err := ws.Receive(connCtx)
-			if err != nil {
-				break
-			}
-			if !gotFrame {
-				gotFrame = true
-				backoff = 2 * time.Second
-			}
-			a.handleAccountSyncEnvelope(env)
-		}
-		connCancel()
-		_ = ws.Close()
-		<-doneRead
-		<-doneKeepalive
-		if time.Since(connStart) >= 10*time.Second {
-			backoff = 2 * time.Second
-		} else if backoff < 30*time.Second {
-			backoff *= 2
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
-		}
+	a.accountSyncMu.Lock()
+	mux := a.signalMux
+	a.accountSyncMu.Unlock()
+	if mux != nil {
+		mux.StopAndWait(timeout)
 	}
 }
 

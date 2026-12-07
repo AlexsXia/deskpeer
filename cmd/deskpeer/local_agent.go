@@ -265,6 +265,10 @@ func (a *app) ensureNonLocalSelection() {
 }
 
 func (a *app) canConnectTarget(device client.Device) bool {
+	if isWoLRelayDevice(device) {
+		a.showToast(tr("Wake-on-LAN gateways cannot be remote-controlled"), badgeNeutral)
+		return false
+	}
 	if !isRemoteControllableDevice(device) {
 		a.showToast(tr("Phone / tablet remote control is not supported yet"), badgeNeutral)
 		return false

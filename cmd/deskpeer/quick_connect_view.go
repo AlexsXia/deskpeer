@@ -638,13 +638,7 @@ func (a *app) quickCodeOpticalBridge(c *ui.Context, p palette, width float32) {
 				ui.Text(c, turnLbl).FontSize(10).FontWeight(650).TextColor(turnFG).SingleLine()
 			})
 			if turnBtn.Clicked() {
-				if a.transportMode == 0 {
-					a.transportMode = 1
-					a.showToast(tr("TURN relay enabled manually for next session"), badgeAccent)
-				} else {
-					a.transportMode = 0
-					a.showToast(tr("Switched back to P2P-first direct mode"), badgeSuccess)
-				}
+				a.setUserTransportMode(a.transportMode == 0)
 			}
 		})
 	})

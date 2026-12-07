@@ -128,8 +128,21 @@ func renderUnifiedTopBar(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 			act.SelectTab(uibridge.TopTab(idx))
 		},
 		RightSlot: func() {
+			if st.ActiveSessionsCount > 0 {
+				kit.PrimaryButton(c, tok, fmt.Sprintf("%s (%d)", act.Translate("Sessions"), st.ActiveSessionsCount), kit.ButtonOpts{
+					Icon:         icons.Monitor,
+					Height:       30,
+					ReduceMotion: reduceMotion,
+				}, act.FocusSessions)
+			}
 			if st.SignedIn && st.ActiveTab == uibridge.TabPrimary {
-				kit.SearchPill(c, tok, st.DeviceQuery, act.Translate("Search devices…"), 184, act.SetDeviceQuery)
+				searchW := float32(184)
+				if st.ActiveSessionsCount > 0 && st.Update.HasUpdate {
+					searchW = 112
+				} else if st.ActiveSessionsCount > 0 || st.Update.HasUpdate {
+					searchW = 136
+				}
+				kit.SearchPill(c, tok, st.DeviceQuery, act.Translate("Search devices…"), searchW, act.SetDeviceQuery)
 			}
 			if st.Update.HasUpdate {
 				kit.KeycapButton(c, tok, "v"+st.Update.AvailableVersion, kit.ButtonOpts{

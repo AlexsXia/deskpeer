@@ -1,8 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -12,6 +17,8 @@ import (
 
 func newTestWorkbenchApp(t *testing.T, locale string) *app {
 	t.Helper()
+	t.Setenv("DESKPEER_UI_PREFS_PATH", filepath.Join(t.TempDir(), "ui-prefs.json"))
+	isolateThemeHooksForTest(t)
 	prevLocale := appLocale
 	prevChosen := appChosenLocale
 	prevSet := appSetLocale
@@ -64,7 +71,7 @@ func TestWorkbenchConnectButtonVisibleAndDuplicateTURNPillsRemoved(t *testing.T)
 			height:    700,
 			transport: 1,
 			mustFit:   []string{"接入桌面", "文件传输", "远程 Shell", "Agent CLI", "设备详情", "P2P", "TURN", "TURN 手动开启"},
-			forbid:    []string{"TURN 中继就绪", "TURN 中继 · 已开启", "TURN 中继 · 未开启", "P2P 直连就绪", "P2P 直连", "TURN 中继", "无人值守 PIN"},
+			forbid:    []string{"TURN 中继就绪", "TURN 中继 · 已开启", "TURN 中继 · 未开启", "P2P 直连就绪", "P2P 直连", "TURN 中继", "无人值守 PIN", "本机 · "},
 		},
 		{
 			name:      "zh-1280-p2p",
@@ -73,7 +80,7 @@ func TestWorkbenchConnectButtonVisibleAndDuplicateTURNPillsRemoved(t *testing.T)
 			height:    800,
 			transport: 0,
 			mustFit:   []string{"接入桌面", "文件传输", "远程 Shell", "Agent CLI", "设备详情", "P2P", "TURN", "P2P 直连"},
-			forbid:    []string{"TURN 中继就绪", "TURN 中继 · 已开启", "TURN 中继 · 未开启", "P2P 直连就绪", "TURN 中继", "TURN 手动开启", "无人值守 PIN"},
+			forbid:    []string{"TURN 中继就绪", "TURN 中继 · 已开启", "TURN 中继 · 未开启", "P2P 直连就绪", "TURN 中继", "TURN 手动开启", "无人值守 PIN", "本机 · "},
 		},
 		{
 			name:      "en-1060-turn",
@@ -82,7 +89,7 @@ func TestWorkbenchConnectButtonVisibleAndDuplicateTURNPillsRemoved(t *testing.T)
 			height:    700,
 			transport: 1,
 			mustFit:   []string{"Connect Desktop", "File Transfer", "Remote Shell", "Agent CLI", "Device details", "P2P", "TURN", "TURN Manual"},
-			forbid:    []string{"TURN Ready", "TURN · On", "TURN · Off", "P2P Ready", "P2P Direct", "TURN relay", "Unattended"},
+			forbid:    []string{"TURN Ready", "TURN · On", "TURN · Off", "P2P Ready", "P2P Direct", "TURN relay", "Unattended", "Local · "},
 		},
 	}
 
@@ -477,6 +484,67 @@ func TestSettingsNetworkOmitsRedundantTURNToggleAndNodeSelectorIn12TAndN4(t *tes
 				if tt.HasText(forbid) {
 					t.Fatalf("%s network settings still renders removed control %q", tc.name, forbid)
 				}
+			}
+		})
+	}
+}
+
+func TestTransportToggleDefaultsToP2PAndPersistsAcrossRestart(t *testing.T) {
+	opts := ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}}
+	for _, preset := range []string{PresetID12T, PresetIDN4} {
+		t.Run(preset, func(t *testing.T) {
+			var (
+				mu            sync.Mutex
+				savedOnServer []bool
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req client.AccountPreferences
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				mu.Lock()
+				savedOnServer = append(savedOnServer, req.DefaultTurn)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"preferences":       req,
+					"available_presets": []any{},
+				})
+			}))
+			defer srv.Close()
+
+			a := newTestWorkbenchApp(t, "zh-Hans")
+			a.initLocalUIPrefs("")
+			a.client = client.New(srv.URL)
+			a.accountPrefs.ThemePreset = preset
+			a.activeNav = navWorkspace
+			if a.transportMode != 0 || a.accountPrefs.DefaultTurn {
+				t.Fatalf("%s fresh startup transportMode=%d DefaultTurn=%v, want P2P (0, false)", preset, a.transportMode, a.accountPrefs.DefaultTurn)
+			}
+
+			tt := ui.NewTesterWith(a.view, 1280, 800, opts)
+			if err := tt.Click("TURN"); err != nil {
+				t.Fatalf("%s click TURN: %v", preset, err)
+			}
+			if a.transportMode != 1 || !a.accountPrefs.DefaultTurn {
+				t.Fatalf("%s after TURN click: transportMode=%d DefaultTurn=%v, want (1, true)", preset, a.transportMode, a.accountPrefs.DefaultTurn)
+			}
+
+			restartedTurn := &app{}
+			restartedTurn.initLocalUIPrefs("")
+			if restartedTurn.transportMode != 1 || !restartedTurn.accountPrefs.DefaultTurn {
+				t.Fatalf("%s after restart with TURN saved: transportMode=%d DefaultTurn=%v, want (1, true)", preset, restartedTurn.transportMode, restartedTurn.accountPrefs.DefaultTurn)
+			}
+
+			if err := tt.Click("P2P"); err != nil {
+				t.Fatalf("%s click P2P: %v", preset, err)
+			}
+			if a.transportMode != 0 || a.accountPrefs.DefaultTurn {
+				t.Fatalf("%s after P2P click: transportMode=%d DefaultTurn=%v, want (0, false)", preset, a.transportMode, a.accountPrefs.DefaultTurn)
+			}
+
+			restartedP2P := &app{}
+			restartedP2P.initLocalUIPrefs("")
+			if restartedP2P.transportMode != 0 || restartedP2P.accountPrefs.DefaultTurn {
+				t.Fatalf("%s after restart with P2P saved: transportMode=%d DefaultTurn=%v, want (0, false)", preset, restartedP2P.transportMode, restartedP2P.accountPrefs.DefaultTurn)
 			}
 		})
 	}

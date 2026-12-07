@@ -46,18 +46,20 @@ type DeviceSummary struct {
 	Platform       string
 	DeviceCode     string
 	Fingerprint    string
-	Online         bool
-	Controllable   bool
-	IsLocal        bool
-	Selected       bool
+	Online             bool
+	Controllable       bool
+	IsLocal            bool
+	IsWoLRelay         bool
+	Selected           bool
 	Favorite       bool
 	Group          string
 	AuthPolicy     string
 	WakeMAC        string
 	LastIP         string
 	PreferredCodec string
-	LastSeenLabel  string
-	Preview        *ui.Bitmap
+	LastSeenLabel      string
+	Preview            *ui.Bitmap
+	ActiveSessionCount int
 }
 
 type AuthState struct {
@@ -170,7 +172,8 @@ type AppState struct {
 	Host            HostState
 	Update          UpdateState
 	MacInstall      MacInstallState
-	ClosePromptOpen bool
+	ClosePromptOpen     bool
+	ActiveSessionsCount int
 
 	Busy       bool
 	StatusText string

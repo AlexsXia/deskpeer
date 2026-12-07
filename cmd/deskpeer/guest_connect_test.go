@@ -396,15 +396,16 @@ func TestGuestConnectSequenceGuard(t *testing.T) {
 		t.Fatal("expected clearGuestState to invalidate previous connect seq")
 	}
 
-	// Quitting or active session also invalidates in-flight connect callbacks.
+	// Quitting invalidates in-flight connect callbacks, while an existing
+	// concurrent session tab does NOT block opening another guest tab.
 	a.guestConnectSeq = 2
 	a.quitting.Store(true)
 	if a.isGuestConnectCurrent(2, g1) {
 		t.Fatal("expected quitting to invalidate connect callback")
 	}
 	a.quitting.Store(false)
-	a.session = &controllerSession{}
-	if a.isGuestConnectCurrent(2, g1) {
-		t.Fatal("expected active session to invalidate connect callback")
+	a.session = &controllerSession{id: "existing-tab"}
+	if !a.isGuestConnectCurrent(2, g1) {
+		t.Fatal("expected concurrent guest dial to remain valid while another session tab is open")
 	}
 }

@@ -1,21 +1,17 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"os"
 	"runtime"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
-	"syngnat.top/deskpeer/internal/wol"
 )
 
 func workspaceLabel(nav int) string {
@@ -69,12 +65,17 @@ func (a *app) fleetMatrixView(c *ui.Context, p palette) {
 	groups := collectDeviceGroups(allRemote)
 
 	favCount := 0
+	totalCount := 0
 	onlineCount := 0
 	offlineCount := 0
 	for _, d := range allRemote {
 		if d.Favorite {
 			favCount++
 		}
+		if isWoLRelayDevice(d) {
+			continue
+		}
+		totalCount++
 		if d.Online {
 			onlineCount++
 		} else {
@@ -124,20 +125,8 @@ func (a *app) fleetMatrixView(c *ui.Context, p palette) {
 	if !hasSelected {
 		selectedDev, hasSelected = selectedRemoteDevice(allRemote, a.selected)
 	}
-	if hasSelected && a.fleetInspectorEditing != selectedDev.ID {
-		a.fleetInspectorEditing = selectedDev.ID
-		a.fleetInspectorGroup = selectedDev.GroupName
-		a.fleetInspectorMAC = selectedDev.MACAddress
-		a.fleetInspectorPolicy = selectedDev.AuthPolicy
-		if a.fleetInspectorPolicy == "" {
-			a.fleetInspectorPolicy = "trusted"
-		}
-		a.fleetInspectorCodec = selectedDev.PreferredCodec
-		if a.fleetInspectorCodec == "" {
-			a.fleetInspectorCodec = "auto"
-		}
-		a.unattendedPassword = ""
-		a.sessionAuthErr = ""
+	if hasSelected {
+		a.syncFleetInspectorFields(selectedDev)
 	}
 
 	activeFilterName := tr("All")
@@ -159,7 +148,7 @@ func (a *app) fleetMatrixView(c *ui.Context, p palette) {
 		ui.Row(c).WidthPercent(100).Height(46).Padding(0, 14).Gap(8).AlignItems(ui.Center).Background(p.TopBarBG).Shrink(0).Children(func() {
 			ui.Column(c).Gap(1).Shrink(0).Children(func() {
 				tText(c, "Managed Device Fleet").FontSize(13).FontWeight(700).TextColor(p.Text)
-				ui.Text(c, trf("%d total · %d online", len(allRemote), onlineCount)).FontSize(10).TextColor(p.TextMuted)
+				ui.Text(c, trf("%d total · %d online", totalCount, onlineCount)).FontSize(10).TextColor(p.TextMuted)
 			})
 			ui.Box(c).Width(1).Height(22).Background(p.Border).Margin(0, 2)
 
@@ -337,17 +326,27 @@ func fleetMatrixCard(c *ui.Context, a *app, p palette, device client.Device, sel
 						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, "Ed25519 "+device.Fingerprint()).FontSize(9.5).FontWeight(600).TextColor(p.Amethyst)
 							ui.Box(c).Grow(1)
-							if device.Online {
+							if isWoLRelayDevice(device) {
+								if device.Online {
+									tText(c, "WoL Gateway").FontSize(9).FontWeight(650).TextColor(p.Success)
+								} else {
+									tText(c, "Offline").FontSize(9).TextColor(p.TextMuted)
+								}
+							} else if device.Online {
 								tText(c, "P2P Direct").FontSize(9).FontWeight(650).TextColor(p.Success)
 							} else {
 								tText(c, "Offline").FontSize(9).TextColor(p.TextMuted)
 							}
 						})
-						codec := strings.ToUpper(strings.TrimSpace(device.PreferredCodec))
-						if codec == "" {
-							codec = "AUTO"
+						if isWoLRelayDevice(device) {
+							ui.Text(c, fmt.Sprintf("%s · %s", tr("WoL Gateway"), shortID(device.ID))).FontSize(9.5).TextColor(p.TextMuted).SingleLine()
+						} else {
+							codec := strings.ToUpper(strings.TrimSpace(device.PreferredCodec))
+							if codec == "" {
+								codec = "AUTO"
+							}
+							ui.Text(c, fmt.Sprintf("DTLS-SRTP · %s · %s", codec, shortID(device.ID))).FontSize(9.5).TextColor(p.TextMuted).SingleLine()
 						}
-						ui.Text(c, fmt.Sprintf("DTLS-SRTP · %s · %s", codec, shortID(device.ID))).FontSize(9.5).TextColor(p.TextMuted).SingleLine()
 						ui.Box(c).Grow(1)
 						ui.Text(c, tr("Last seen")+": "+formatTimestamp(device.LastSeenAt)).FontSize(9).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
 					})
@@ -366,7 +365,11 @@ func fleetMatrixCard(c *ui.Context, a *app, p palette, device client.Device, sel
 				pillBadge(c, p, strings.ToUpper(policy), badgeNeutral)
 				ui.Box(c).Grow(1)
 				if !isRemoteControllableDevice(device) {
-					tText(c, "Mobile device").FontSize(9.5).FontWeight(600).TextColor(p.TextMuted)
+					lbl := "Mobile device"
+					if isWoLRelayDevice(device) {
+						lbl = "WoL Gateway"
+					}
+					tText(c, lbl).FontSize(9.5).FontWeight(600).TextColor(p.TextMuted)
 				} else if device.Online {
 					connectBtn := ui.ButtonBase(c).Label(tr(a.legacyConnectCTALabel())).Height(24).Padding(0, 9).Radius(6).Background(p.FlatButtonBG).Border(1, p.Border)
 					if selected {
@@ -392,7 +395,7 @@ func fleetMatrixCard(c *ui.Context, a *app, p palette, device client.Device, sel
 	})
 	if card.Clicked() {
 		a.selected = device.ID
-		a.fleetInspectorEditing = ""
+		a.fleetInspectorSyncedID = ""
 		a.unattendedPassword = ""
 		a.sessionAuthErr = ""
 	}
@@ -427,9 +430,13 @@ func fleetListRow(c *ui.Context, a *app, p palette, device client.Device, select
 			ui.Text(c, "Ed25519 "+device.Fingerprint()).FontSize(10).TextColor(p.Amethyst).Grow(1).SingleLine().TruncateMiddle()
 			deviceOnlineStatus(c, p, device.Online)
 			if !isRemoteControllableDevice(device) {
-				tText(c, "Mobile device").FontSize(10).TextColor(p.TextMuted)
+				lbl := "Mobile device"
+				if isWoLRelayDevice(device) {
+					lbl = "WoL Gateway"
+				}
+				tText(c, lbl).FontSize(10).TextColor(p.TextMuted)
 			} else if device.Online {
-				primaryButton(c, p, "Connect", playSVG, a.busy || a.session != nil, func() {
+				primaryButton(c, p, "Connect", playSVG, a.busy, func() {
 					a.selected = device.ID
 					a.connectMode = 0
 					a.unattendedConnect = false
@@ -441,7 +448,7 @@ func fleetListRow(c *ui.Context, a *app, p palette, device client.Device, select
 	})
 	if row.Clicked() {
 		a.selected = device.ID
-		a.fleetInspectorEditing = ""
+		a.fleetInspectorSyncedID = ""
 		a.unattendedPassword = ""
 		a.sessionAuthErr = ""
 	}
@@ -512,18 +519,30 @@ func (a *app) fleetInspectorPanel(c *ui.Context, p palette, device client.Device
 						})
 					})
 
-					tText(c, "Auth Policy").FontSize(10.5).FontWeight(650).TextColor(p.TextMuted)
-					ui.Row(c).WidthPercent(100).Gap(5).Children(func() {
-						filterChip(c, p, "Trusted", a.fleetInspectorPolicy == "trusted", func() { a.fleetInspectorPolicy = "trusted" }).Grow(1).Padding(0, 6)
-						filterChip(c, p, "PIN Required", a.fleetInspectorPolicy == "pin", func() { a.fleetInspectorPolicy = "pin" }).Grow(1).Padding(0, 6)
-						filterChip(c, p, "Attended Approval", a.fleetInspectorPolicy == "attended", func() { a.fleetInspectorPolicy = "attended" }).Grow(1).Padding(0, 6)
-					})
+					if !isWoLRelayDevice(device) {
+						tField(c, "Wake-on-LAN MAC", func() {
+							textInputField(c, p, &a.fleetInspectorMAC, textInputOptions{
+								Label:       "Wake-on-LAN MAC",
+								Placeholder: "AA:BB:CC:DD:EE:FF",
+								Height:      32,
+							})
+						})
+					}
+
+					if !isWoLRelayDevice(device) {
+						tText(c, "Auth Policy").FontSize(10.5).FontWeight(650).TextColor(p.TextMuted)
+						ui.Row(c).WidthPercent(100).Gap(5).Children(func() {
+							filterChip(c, p, "Trusted", a.fleetInspectorPolicy == "trusted", func() { a.fleetInspectorPolicy = "trusted" }).Grow(1).Padding(0, 6)
+							filterChip(c, p, "PIN Required", a.fleetInspectorPolicy == "pin", func() { a.fleetInspectorPolicy = "pin" }).Grow(1).Padding(0, 6)
+							filterChip(c, p, "Attended Approval", a.fleetInspectorPolicy == "attended", func() { a.fleetInspectorPolicy = "attended" }).Grow(1).Padding(0, 6)
+						})
+					}
 
 					ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
 						secondaryButton(c, p, "Save Device Metadata", checkSVG, a.fleetInspectorSaving, func() {
 							a.saveDeviceMetadata(device.ID)
 						}).Grow(1).Height(32)
-						if strings.TrimSpace(device.MACAddress) != "" && !device.Online {
+						if isRemoteControllableDevice(device) && strings.TrimSpace(device.MACAddress) != "" && !device.Online {
 							secondaryButton(c, p, "Wake", playSVG, false, func() {
 								a.wakeSingleDevice(device)
 							}).Height(32)
@@ -532,13 +551,24 @@ func (a *app) fleetInspectorPanel(c *ui.Context, p palette, device client.Device
 
 					// Hardware Telemetry Summary Box
 					ui.Column(c).WidthPercent(100).Padding(9, 10).Gap(5).Radius(8).Background(p.CardBG).Border(1, p.Border).Children(func() {
-						codecLabel := strings.ToUpper(strings.TrimSpace(a.fleetInspectorCodec))
-						if codecLabel == "" {
-							codecLabel = "AUTO"
+						if isWoLRelayDevice(device) {
+							inspectorMeta(c, p, "Role", tr("WoL Gateway"))
+						} else {
+							codecLabel := strings.ToUpper(strings.TrimSpace(a.fleetInspectorCodec))
+							if codecLabel == "" {
+								codecLabel = "AUTO"
+							}
+							inspectorMeta(c, p, "Codec", codecLabel+" / 120fps")
+							inspectorMeta(c, p, "Transport", tr("DTLS-SRTP · E2EE"))
 						}
-						inspectorMeta(c, p, "Codec", codecLabel+" / 120fps")
-						inspectorMeta(c, p, "Transport", tr("DTLS-SRTP · E2EE"))
 						inspectorMeta(c, p, "Device ID", shortID(device.ID))
+						if !isWoLRelayDevice(device) {
+							macVal := strings.TrimSpace(device.MACAddress)
+							if macVal == "" {
+								macVal = "—"
+							}
+							inspectorMeta(c, p, "MAC / WOL", macVal)
+						}
 						inspectorMeta(c, p, "Last seen", formatTimestamp(device.LastSeenAt))
 					})
 				})
@@ -548,8 +578,13 @@ func (a *app) fleetInspectorPanel(c *ui.Context, p palette, device client.Device
 			ui.Column(c).WidthPercent(100).Padding(10, 14).Gap(8).Children(func() {
 				if !isRemoteControllableDevice(device) {
 					ui.Row(c).WidthPercent(100).Padding(8, 10).Radius(8).Gap(6).AlignItems(ui.Center).Background(p.CardBG).Border(1, p.Border).Children(func() {
-						ui.Icon(c, smartphoneSVG).Size(15, 15).TextColor(p.TextMuted).Shrink(0)
-						tText(c, "Phone / tablet remote control is not supported yet").FontSize(11).TextColor(p.TextMuted)
+						if isWoLRelayDevice(device) {
+							ui.Icon(c, playSVG).Size(15, 15).TextColor(p.Accent).Shrink(0)
+							tText(c, "Wake-on-LAN relay node for remote LAN wake").FontSize(11).TextColor(p.TextMuted)
+						} else {
+							ui.Icon(c, smartphoneSVG).Size(15, 15).TextColor(p.TextMuted).Shrink(0)
+							tText(c, "Phone / tablet remote control is not supported yet").FontSize(11).TextColor(p.TextMuted)
+						}
 					})
 				} else {
 					a.renderLegacyDeviceConnectButtons(c, p, device)
@@ -585,122 +620,6 @@ func collectDeviceGroups(devices []client.Device) []groupSummary {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
-}
-
-func (a *app) toggleDeviceFavorite(device client.Device) {
-	if a.user.ID == "" {
-		return
-	}
-	next := !device.Favorite
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		c := a.apiClient()
-		updated, err := c.UpdateDevice(ctx, device.ID, client.DevicePatch{Favorite: &next})
-		if err != nil && sessionInvalid(err) {
-			if refErr := a.refreshAccessToken(ctx); refErr == nil {
-				updated, err = c.UpdateDevice(ctx, device.ID, client.DevicePatch{Favorite: &next})
-			}
-		}
-		a.update(func() {
-			if err != nil {
-				a.showToast(readableError(err), badgeDanger)
-				return
-			}
-			for i := range a.devices {
-				if a.devices[i].ID == updated.ID {
-					a.devices[i] = updated
-					break
-				}
-			}
-		})
-	}()
-}
-
-func (a *app) saveDeviceMetadata(deviceID string) {
-	if a.fleetInspectorSaving || a.user.ID == "" {
-		return
-	}
-	group := strings.TrimSpace(a.fleetInspectorGroup)
-	mac := strings.TrimSpace(a.fleetInspectorMAC)
-	if mac != "" {
-		if _, err := net.ParseMAC(mac); err != nil {
-			a.showToast(tr("Enter a valid MAC address (e.g. AA:BB:CC:DD:EE:FF)"), badgeDanger)
-			return
-		}
-	}
-	policy := strings.TrimSpace(a.fleetInspectorPolicy)
-	codec := strings.TrimSpace(a.fleetInspectorCodec)
-	a.fleetInspectorSaving = true
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		c := a.apiClient()
-		patch := client.DevicePatch{
-			GroupName:      &group,
-			MACAddress:     &mac,
-			AuthPolicy:     &policy,
-			PreferredCodec: &codec,
-		}
-		updated, err := c.UpdateDevice(ctx, deviceID, patch)
-		if err != nil && sessionInvalid(err) {
-			if refErr := a.refreshAccessToken(ctx); refErr == nil {
-				updated, err = c.UpdateDevice(ctx, deviceID, patch)
-			}
-		}
-		a.update(func() {
-			a.fleetInspectorSaving = false
-			if err != nil {
-				a.showToast(readableError(err), badgeDanger)
-				return
-			}
-			for i := range a.devices {
-				if a.devices[i].ID == updated.ID {
-					a.devices[i] = updated
-					break
-				}
-			}
-			a.showToast(tr("Device metadata saved"), badgeSuccess)
-		})
-	}()
-}
-
-func (a *app) wakeSingleDevice(d client.Device) {
-	go func() {
-		if err := wol.Wake(d.MACAddress, ""); err != nil {
-			a.update(func() { a.showToast(readableError(err), badgeDanger) })
-			return
-		}
-		a.update(func() { a.showToast(tr("Wake-on-LAN sent")+" ("+d.Name+")", badgeSuccess) })
-	}()
-}
-
-func (a *app) batchWakeOnLAN(devices []client.Device) {
-	targets := make([]client.Device, 0)
-	for _, d := range devices {
-		if !d.Online && strings.TrimSpace(d.MACAddress) != "" {
-			targets = append(targets, d)
-		}
-	}
-	if len(targets) == 0 {
-		a.showToast(tr("No offline devices with configured MAC address"), badgeNeutral)
-		return
-	}
-	go func() {
-		sent := 0
-		for _, d := range targets {
-			if err := wol.Wake(d.MACAddress, ""); err == nil {
-				sent++
-			}
-		}
-		a.update(func() {
-			if sent == 0 {
-				a.showToast(tr("Wake-on-LAN failed"), badgeDanger)
-				return
-			}
-			a.showToast(fmt.Sprintf("%s (%d)", tr("Wake-on-LAN sent"), sent), badgeSuccess)
-		})
-	}()
 }
 
 func (a *app) exportFingerprintsJSON(devices []client.Device) {
@@ -793,7 +712,7 @@ func deviceOnlineStatus(c *ui.Context, p palette, online bool) {
 
 func devicePreviewPanel(c *ui.Context, a *app, p palette, device client.Device) {
 	preview, hasPreview := a.devicePreview(device.ID)
-	live := a.session != nil && a.session.targetID == device.ID
+	live := a.hasLiveSessionForDevice(device.ID)
 	panel := ui.Column(c).
 		WidthPercent(100).
 		Height(156).
@@ -921,6 +840,11 @@ func inspectorMeta(c *ui.Context, p palette, label, value string) {
 func selectedRemoteDevice(devices []client.Device, selected string) (client.Device, bool) {
 	for _, device := range devices {
 		if device.ID == selected {
+			return device, true
+		}
+	}
+	for _, device := range devices {
+		if isRemoteControllableDevice(device) {
 			return device, true
 		}
 	}

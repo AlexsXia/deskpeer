@@ -414,6 +414,33 @@ func TestRenderSessionToolbarShowcase(t *testing.T) {
 	cs.closeAllSessionPopovers()
 	cs.updateFileTransfer("send", "f1", "架构设计方案.pdf", "4.2 MB / 12.8 MB · 33%", 4200, 12800, true, badgeAccent, 0)
 	save("session_file_transfer.png")
+
+	// Also render Light theme Display popover with TURN relay nodes for visual parity review.
+	a.appearance = appearanceLight
+	a.turnNodes = []client.TURNNode{
+		{Host: "43.139.148.5", Label: "广州 1 (4M)", MaxKbps: 3200},
+		{Host: "129.204.155.85", Label: "广州 MH (3M)", MaxKbps: 2400},
+		{Host: "35.220.145.10", Label: "Google HK (8M)", MaxKbps: 6400},
+	}
+	a.turnProbes = map[string]client.TURNProbeResult{
+		"43.139.148.5":   {Host: "43.139.148.5", Reachable: true, RTT: 10 * time.Millisecond},
+		"129.204.155.85": {Host: "129.204.155.85", Reachable: true, RTT: 10 * time.Millisecond},
+		"35.220.145.10":  {Host: "35.220.145.10", Reachable: true, RTT: 328 * time.Millisecond},
+	}
+	cs.monitors = cs.monitors[:1]
+	cs.forceRelay = true
+	cs.videoRelayActive.Store(true)
+	cs.turnHost = "43.139.148.5"
+	cs.displayPopoverOpen = true
+	imgLight := ui.Render(a.sessionView, 1200, 820, 2)
+	fLight, err := os.Create(filepath.Join(outDir, "session_popover_display_light_turn.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fLight.Close()
+	if err := png.Encode(fLight, imgLight); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestSessionDisplayPopoverAdjustsBitrateAndCodecWithout720pRelayCap(t *testing.T) {
@@ -528,7 +555,7 @@ func TestClassic12TSessionViewHotPathIsLockFreeAndCachesToolbarShortcuts(t *test
 		resolutionPresets: []protocol.ResolutionPreset{
 			{Name: "1080p", Width: 1920, Height: 1080},
 		},
-		videoFPSIndex:          1, // 60 fps
+		videoFPSIndex:          1,
 		videoResolutionIndex:   0,
 		videoCodecChoices:      []protocol.VideoCodec{protocol.VideoCodecAuto, protocol.VideoCodecVP9},
 		permissions:            protocol.AllPermissions(),
@@ -558,7 +585,6 @@ func TestClassic12TSessionViewHotPathIsLockFreeAndCachesToolbarShortcuts(t *test
 		t.Fatalf("initial cached metaText = %q, want %q", cs.toolbarCache.metaText, "1080p · 60fps · P2P")
 	}
 
-	// Hold cs.mu across all 12T toolbar/warning/meta hot-path helpers; any cs.mu.Lock() would deadlock.
 	cs.mu.Lock()
 	done := make(chan struct{})
 	go func() {
@@ -590,15 +616,13 @@ func TestClassic12TSessionViewHotPathIsLockFreeAndCachesToolbarShortcuts(t *test
 		<-done
 		t.Fatal("12T session toolbar/meta/warning hot path deadlocked on cs.mu")
 	}
-	// Render 10 consecutive full 12T video frames and verify zero shortcut map clones.
 	for i := 0; i < 10; i++ {
 		tt.Frame()
 	}
 	if cs.toolbarCache.builds != 1 {
-		t.Fatalf("toolbarCache.builds after 10 unchanged frames = %d, want 1 (zero map clones)", cs.toolbarCache.builds)
+		t.Fatalf("toolbarCache.builds after 10 unchanged frames = %d, want 1", cs.toolbarCache.builds)
 	}
 
-	// Changing a shortcut binding invalidates and rebuilds the cache once.
 	if a.localPrefs.Shortcuts.Bindings == nil {
 		a.localPrefs.Shortcuts.Bindings = make(map[string]string)
 	}
@@ -608,7 +632,6 @@ func TestClassic12TSessionViewHotPathIsLockFreeAndCachesToolbarShortcuts(t *test
 		t.Fatalf("toolbarCache.builds after shortcut change = %d, want 2", cs.toolbarCache.builds)
 	}
 
-	// Changing locale invalidates and rebuilds the cache once.
 	appLocale = func() string { return "zh-Hans" }
 	tt.Frame()
 	if cs.toolbarCache.builds != 3 {

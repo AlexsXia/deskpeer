@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"syngnat.top/deskpeer/internal/filetransfer"
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/session"
 )
 
 func TestFileTransferFourWaySelectorAndRequestIsolationClassicAndN4(t *testing.T) {
@@ -632,4 +634,168 @@ func TestFileManagerCR3SecurityLifecycleAndUXRegression(t *testing.T) {
 	if !stVO.ViewOnly || stVO.FilesDisabled {
 		t.Fatalf("View-Only with Files=true: ViewOnly=%v FilesDisabled=%v, want (true, false)", stVO.ViewOnly, stVO.FilesDisabled)
 	}
+}
+
+func TestSessionWindowFollowsLightAndDarkThemeAndRendersFileTransfer(t *testing.T) {
+	setupSettingsTestLocale(t, "zh-Hans")
+	isolateThemeHooksForTest(t)
+
+	outDir := os.Getenv("DESKPEER_UI_PREVIEW_DIR")
+	savePreview := func(name string, view func(*ui.Context)) {
+		img := ui.Render(view, 1280, 800, 2)
+		if img == nil {
+			t.Fatalf("render %s returned nil image", name)
+		}
+		if outDir == "" {
+			return
+		}
+		_ = os.MkdirAll(outDir, 0o755)
+		f, err := os.Create(filepath.Join(outDir, name+".png"))
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, img); err != nil {
+			t.Fatalf("encode %s: %v", name, err)
+		}
+	}
+
+	buildSampleSession := func(appearance int, preset string, desktopMode bool) (*app, func()) {
+		a, drain := makeTestAppWithUpdateQueue(t, appearance)
+		a.accountPrefs.ThemePreset = preset
+		cs := &controllerSession{
+			id:              "sess-ft-preview",
+			app:             a,
+			targetID:        "dev-win-1",
+			targetName:      "DESKTOP-P68O8P6",
+			targetPlatform:  "windows",
+			permissions:     protocol.AllPermissions(),
+			filesReady:      true,
+			telemetry:       session.TelemetrySnapshot{RTTMs: 57},
+			done:            make(chan struct{}),
+			selectedMonitor: 0,
+			monitors:        []protocol.MonitorInfo{{ID: 0, Width: 2560, Height: 1440, RefreshRate: 120, Primary: true}},
+			resolutionPresets: []protocol.ResolutionPreset{
+				{Name: "Native", Width: 2560, Height: 1440},
+			},
+			videoFPSIndex: 1,
+		}
+		cs.mediaConnected.Store(true)
+		if desktopMode {
+			cs.term = newSessionTerminalStateForKind(protocol.SessionKindDesktop, "")
+			cs.firstFrameReady.Store(true)
+			cs.bitmap = ui.NewBitmap(sampleDesktopPreview())
+		} else {
+			cs.enableFilesMode()
+			fm := cs.ensureFileManager()
+			fm.fsSupported.Store(true)
+			fm.ready.Store(true)
+			now := time.Now().Unix()
+			fm.mu.Lock()
+			fm.local.currentPath = "/Users/yangguofeng/Desktop"
+			fm.local.parentPath = "/Users/yangguofeng"
+			fm.local.roots = []filetransfer.FSRoot{
+				{ID: "all", Label: "All", Path: "", Kind: "all"},
+				{ID: "desktop", Label: "Desktop", Path: "/Users/yangguofeng/Desktop", Kind: "quick"},
+				{ID: "downloads", Label: "Downloads", Path: "/Users/yangguofeng/Downloads", Kind: "quick"},
+				{ID: "documents", Label: "Documents", Path: "/Users/yangguofeng/Documents", Kind: "quick"},
+				{ID: "pictures", Label: "Pictures", Path: "/Users/yangguofeng/Pictures", Kind: "quick"},
+				{ID: "home", Label: "Home", Path: "/Users/yangguofeng", Kind: "quick"},
+			}
+			fm.local.entries = []filetransfer.FSEntry{
+				{Name: "工作项目", Path: "/Users/yangguofeng/Desktop/工作项目", IsDir: true, ModTime: now},
+				{Name: "设计稿归档", Path: "/Users/yangguofeng/Desktop/设计稿归档", IsDir: true, ModTime: now},
+				{Name: "生产发布包", Path: "/Users/yangguofeng/Desktop/生产发布包", IsDir: true, ModTime: now},
+				{Name: "release-v0.0.66.zip", Path: "/Users/yangguofeng/Desktop/release-v0.0.66.zip", Size: 124 * 1024 * 1024, ModTime: now},
+				{Name: "产品方案.pdf", Path: "/Users/yangguofeng/Desktop/产品方案.pdf", Size: 18_400_000, ModTime: now - 3600},
+				{Name: "nginx.conf", Path: "/Users/yangguofeng/Desktop/nginx.conf", Size: 4200, ModTime: now - 7200},
+				{Name: "README.md", Path: "/Users/yangguofeng/Desktop/README.md", Size: 12_600, ModTime: now - 9000},
+				{Name: "演示录屏.mp4", Path: "/Users/yangguofeng/Desktop/演示录屏.mp4", Size: 64_800_000, ModTime: now - 10800},
+			}
+			fm.local.selected["/Users/yangguofeng/Desktop/release-v0.0.66.zip"] = true
+			fm.local.selected["/Users/yangguofeng/Desktop/产品方案.pdf"] = true
+
+			fm.remote.deviceName = "DESKTOP-P68O8P6"
+			fm.remote.platform = "windows"
+			fm.remote.separator = `\`
+			fm.remote.currentPath = `C:\Users\yangguofeng\Desktop`
+			fm.remote.parentPath = `C:\Users\yangguofeng`
+			fm.remote.roots = []filetransfer.FSRoot{
+				{ID: "all", Label: "All", Path: "", Kind: "all"},
+				{ID: "desktop", Label: "Desktop", Path: `C:\Users\yangguofeng\Desktop`, Kind: "quick"},
+				{ID: "downloads", Label: "Downloads", Path: `C:\Users\yangguofeng\Downloads`, Kind: "quick"},
+				{ID: "documents", Label: "Documents", Path: `C:\Users\yangguofeng\Documents`, Kind: "quick"},
+				{ID: "c", Label: "Windows (C:)", Path: `C:\`, Kind: "drive"},
+				{ID: "d", Label: "Data (D:)", Path: `D:\`, Kind: "drive"},
+			}
+			fm.remote.entries = []filetransfer.FSEntry{
+				{Name: "工作资料", Path: `C:\Users\yangguofeng\Desktop\工作资料`, IsDir: true, ModTime: now},
+				{Name: "客户端构建", Path: `C:\Users\yangguofeng\Desktop\客户端构建`, IsDir: true, ModTime: now},
+				{Name: "架构文档.md", Path: `C:\Users\yangguofeng\Desktop\架构文档.md`, Size: 48_500, ModTime: now},
+				{Name: "会议纪要.pdf", Path: `C:\Users\yangguofeng\Desktop\会议纪要.pdf`, Size: 14_800_000, ModTime: now - 3600},
+				{Name: "DeskPeer.exe", Path: `C:\Users\yangguofeng\Desktop\DeskPeer.exe`, Size: 22_100_000, ModTime: now - 7200},
+				{Name: "部署脚本.sh", Path: `C:\Users\yangguofeng\Desktop\部署脚本.sh`, Size: 6300, ModTime: now - 9000},
+				{Name: "日志汇总.zip", Path: `C:\Users\yangguofeng\Desktop\日志汇总.zip`, Size: 8_500_000, ModTime: now - 10800},
+				{Name: "屏幕截图.png", Path: `C:\Users\yangguofeng\Desktop\屏幕截图.png`, Size: 2_400_000, ModTime: now - 12000},
+			}
+			fm.remote.selected[`C:\Users\yangguofeng\Desktop\会议纪要.pdf`] = true
+			fm.remote.selected[`C:\Users\yangguofeng\Desktop\日志汇总.zip`] = true
+			fm.queueExpanded = true
+			t1 := &fileTransferTask{
+				id: "t-up-1", direction: "upload", name: "release-v0.0.66.zip",
+				status: "active", totalBytes: 124 * 1024 * 1024, sentBytes: 84 * 1024 * 1024,
+			}
+			t2 := &fileTransferTask{
+				id: "t-dl-1", direction: "download", name: "会议纪要.pdf",
+				status: "done", totalBytes: 14_800_000, sentBytes: 14_800_000,
+				localPath: "/Users/yangguofeng/Desktop/会议纪要.pdf",
+			}
+			fm.tasks = []*fileTransferTask{t1, t2}
+			fm.tasksByID[t1.id] = t1
+			fm.tasksByID[t2.id] = t2
+			fm.mu.Unlock()
+		}
+		a.sessions = []*controllerSession{cs}
+		a.session = cs
+		return a, drain
+	}
+
+	// 1. 12T Light File Transfer must render a light canvas & top bar (regression for forced darkPalette).
+	appLight12T, drain1 := buildSampleSession(appearanceLight, "12t", false)
+	imgLight := ui.Render(func(c *ui.Context) { drain1(); appLight12T.sessionView(c) }, 1280, 800, 1)
+	topPx := imgLight.RGBAAt(640, 16)
+	canvasPx := imgLight.RGBAAt(640, 260)
+	if topPx.R < 220 || topPx.G < 215 || topPx.B < 225 {
+		t.Fatalf("12T Light file transfer top bar expected light background, got rgba(%d,%d,%d,%d)", topPx.R, topPx.G, topPx.B, topPx.A)
+	}
+	if canvasPx.R < 220 || canvasPx.G < 215 || canvasPx.B < 225 {
+		t.Fatalf("12T Light file transfer canvas expected light background, got rgba(%d,%d,%d,%d)", canvasPx.R, canvasPx.G, canvasPx.B, canvasPx.A)
+	}
+	savePreview("files_12t_light", func(c *ui.Context) { drain1(); appLight12T.sessionView(c) })
+
+	// 2. 12T Dark File Transfer must render a dark canvas & top bar.
+	appDark12T, drain2 := buildSampleSession(appearanceDark, "12t", false)
+	imgDark := ui.Render(func(c *ui.Context) { drain2(); appDark12T.sessionView(c) }, 1280, 800, 1)
+	darkTopPx := imgDark.RGBAAt(640, 16)
+	if darkTopPx.R > 45 || darkTopPx.G > 45 || darkTopPx.B > 55 {
+		t.Fatalf("12T Dark file transfer top bar expected dark background, got rgba(%d,%d,%d,%d)", darkTopPx.R, darkTopPx.G, darkTopPx.B, darkTopPx.A)
+	}
+	savePreview("files_12t_dark", func(c *ui.Context) { drain2(); appDark12T.sessionView(c) })
+
+	// 3. 12T Light Remote Desktop keeps light top chrome while preserving dark video letterbox backdrop.
+	appDesktopLight, drain3 := buildSampleSession(appearanceLight, "12t", true)
+	imgDesktopLight := ui.Render(func(c *ui.Context) { drain3(); appDesktopLight.sessionView(c) }, 1280, 900, 1)
+	savePreview("session_desktop_12t_light", func(c *ui.Context) { drain3(); appDesktopLight.sessionView(c) })
+	dtTopPx := imgDesktopLight.RGBAAt(640, 16)
+	dtStagePx := imgDesktopLight.RGBAAt(640, 890)
+	if dtTopPx.R < 220 || dtTopPx.G < 215 || dtTopPx.B < 225 {
+		t.Fatalf("12T Light desktop session chrome expected light top bar, got rgba(%d,%d,%d,%d)", dtTopPx.R, dtTopPx.G, dtTopPx.B, dtTopPx.A)
+	}
+	if dtStagePx.R > 40 || dtStagePx.G > 40 || dtStagePx.B > 50 {
+		t.Fatalf("12T Light desktop video letterbox expected dark stage backdrop, got rgba(%d,%d,%d,%d)", dtStagePx.R, dtStagePx.G, dtStagePx.B, dtStagePx.A)
+	}
+
+	// 4. N4 Light File Transfer preview.
+	appLightN4, drain4 := buildSampleSession(appearanceLight, PresetIDN4, false)
+	savePreview("files_n4_light", func(c *ui.Context) { drain4(); appLightN4.sessionView(c) })
 }
