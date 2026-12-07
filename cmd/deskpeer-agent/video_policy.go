@@ -79,12 +79,17 @@ const (
 	minVideoBitrateBps    = 1_000_000
 	maxP2PVideoBitrateBps = 100_000_000
 	// Default TURN server capacity is 4 Mbps (coturn max-bps=400000 = 3.2 Mbps
-	// per session); keep auto video at 2.4 Mbps (75% of 3.2 Mbps) so ~12%
-	// RTP/SRTP/TURN/UDP framing plus control/audio/NACK headroom stay cleanly
-	// below the 3.2 Mbps session ceiling instead of triggering 37–45% loss.
-	relayDefaultVideoBitrateBps = 2_400_000
+	// per session); keep auto video at 2.304 Mbps (72% of 3.2 Mbps) so +5%
+	// CBR overshoot plus ~10-12% RTP/SRTP/TURN/UDP framing and control/audio
+	// headroom stay cleanly below the 94% pacer ceiling (3.008 Mbps) without
+	// saturating rtpSendQueue or triggering coturn policer drops.
+	relayDefaultVideoBitrateBps = 2_304_000
 	maxRelayVideoBitrateBps     = 3_200_000
 	relayFileVideoBitrateBps    = 1_800_000
+	// narrowTurnEncoderBitrateCeiling matches tight TURN (<= 6 Mbps, whose
+	// explicit 80% video cap is 4.8 Mbps) while keeping P2P defaults (>= 5M)
+	// on high-bitrate settings.
+	narrowTurnEncoderBitrateCeiling = 4_800_000
 )
 
 func relayMaxVideoBitrateBps() int {
@@ -138,14 +143,47 @@ func effectiveVideoBitrate(width, height int, relay, fileActive bool, scale, max
 	return effectiveVideoBitrateForFPS(width, height, 60, relay, fileActive, scale, maxBitrateKbps)
 }
 
+func isSoftwareVideoEncoder(encoder string) bool {
+	switch encoder {
+	case "libvpx-vp9", "libvpx", "libsvtav1", "libaom-av1":
+		return true
+	default:
+		return false
+	}
+}
+
 // videoQualityCeilingBps is the highest useful target for a stream: roughly
-// 0.3 bit per pixel per frame, which is already visually lossless for desktop
-// content with AV1/VP9. A user "bitrate cap" above this used to be treated as
-// the CBR target (e.g. 100 Mbps for 1080p60), which saturated home uplinks,
-// produced 75–89% RTCP loss, PLI storms and repeated encoder restarts, and
-// the adaptive controller then crushed the stream to ~2% of the cap.
+// 0.3 bit per pixel per frame on hardware encoders, which is already visually
+// lossless for desktop content with AV1/VP9. A user "bitrate cap" above this
+// used to be treated as the CBR target (e.g. 100 Mbps for 1080p60), which
+// saturated home uplinks, produced 75–89% RTCP loss, PLI storms and repeated
+// encoder restarts, and the adaptive controller then crushed the stream to ~2%.
 func videoQualityCeilingBps(width, height, fps int) int {
-	ceiling := width * height * max(fps, 1) * 3 / 10
+	return videoQualityCeilingBpsForEncoder(width, height, fps, "", false)
+}
+
+// videoQualityCeilingBpsForEncoder separates hardware encoders (0.30 bpp) from
+// CPU software encoders (0.15 bpp: <= 18.7 Mbps @ 1080p60, <= 33.2 Mbps @
+// 1440p60) and CPU libvpx-vp9 SharpText 4:4:4 (<= 16 Mbps @ 1080p60, <= 24 Mbps
+// @ 1440p60, scaled proportionally with FPS). Without this separation, a user's
+// 100 Mbps cap forced 66.4 Mbps strict CBR on CPU 1440p60 VP9 4:4:4, collapsing
+// drag FPS to 20-30 fps and emitting ~940 KB frames.
+func videoQualityCeilingBpsForEncoder(width, height, fps int, encoder string, chroma444 bool) int {
+	fps = max(fps, 1)
+	if isSoftwareVideoEncoder(encoder) {
+		ceiling15 := int(int64(width) * int64(height) * int64(fps) * 15 / 100)
+		ceiling := min(maxP2PVideoBitrateBps, max(ceiling15, videoBitrateForFPS(width, height, fps, false, false)))
+		if chroma444 && encoder == "libvpx-vp9" {
+			baseAt60 := int64(16_000_000)
+			if int64(width)*int64(height) > 1920*1080 {
+				baseAt60 = 24_000_000
+			}
+			cap444 := max(minVideoBitrateBps, int(baseAt60*int64(fps)/60))
+			return min(ceiling, cap444)
+		}
+		return ceiling
+	}
+	ceiling := int(int64(width) * int64(height) * int64(fps) * 3 / 10)
 	return min(maxP2PVideoBitrateBps, max(ceiling, videoBitrateForFPS(width, height, fps, false, false)))
 }
 
@@ -154,6 +192,10 @@ func effectiveVideoBitrateForFPS(width, height, fps int, relay, fileActive bool,
 }
 
 func effectiveVideoBitrateForFPSWithRelayCap(width, height, fps int, relay, fileActive bool, scale, maxBitrateKbps, relayNodeMaxKbps int) int {
+	return effectiveVideoBitrateForEncoderWithRelayCap(width, height, fps, "", false, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps)
+}
+
+func effectiveVideoBitrateForEncoderWithRelayCap(width, height, fps int, encoder string, chroma444, relay, fileActive bool, scale, maxBitrateKbps, relayNodeMaxKbps int) int {
 	if relay {
 		relayCapBps := effectiveRelayCapBps(relayNodeMaxKbps)
 		fileCapBps := relayFileTransferCapBps(relayCapBps)
@@ -161,24 +203,35 @@ func effectiveVideoBitrateForFPSWithRelayCap(width, height, fps int, relay, file
 		if maxBitrateKbps <= 0 {
 			p2pAutoBps := videoBitrateForFPS(width, height, fps, false, false)
 			var nodeAutoBps int
-			if relayCapBps <= 4_000_000 {
-				nodeAutoBps = max(minVideoBitrateBps, relayCapBps*3/4)
-			} else {
+			switch {
+			case relayCapBps <= 4_000_000:
+				nodeAutoBps = max(minVideoBitrateBps, relayCapBps*72/100)
+			case relayCapBps <= 6_000_000:
+				nodeAutoBps = max(minVideoBitrateBps, relayCapBps*75/100)
+			default:
 				nodeAutoBps = max(minVideoBitrateBps, relayCapBps*7/8)
 			}
 			targetBps = min(p2pAutoBps, nodeAutoBps)
+			if width > 0 && height > 0 && chroma444 && encoder == "libvpx-vp9" {
+				targetBps = min(targetBps, videoQualityCeilingBpsForEncoder(width, height, fps, encoder, chroma444))
+			}
 		} else {
 			explicitCapBps := relayCapBps
 			if relayCapBps <= 6_000_000 {
-				// Reserve 15% of tight TURN session bandwidth for RTP/SRTP/TURN/UDP
-				// framing, audio, control, and RTCP so explicit user presets (e.g.
-				// 3 Mbps on a 3.2 Mbps coturn node) stay safely inside the 94% wire
-				// pacing ceiling without triggering policer drops.
-				explicitCapBps = max(minVideoBitrateBps, relayCapBps*85/100)
+				// Reserve 20% of tight TURN session bandwidth for +5% CBR
+				// overshoot, ~10% RTP/SRTP/TURN/UDP framing, audio, control,
+				// and RTCP so explicit user presets (e.g. 3 Mbps on a 3.2 Mbps
+				// coturn node -> 2.56 Mbps) stay safely below the 94% wire
+				// pacing ceiling without filling rtpSendQueue or hitting coturn.
+				// Note: Desktop/Android/iOS integer-Mbps sliders intentionally
+				// keep an 85% UI bound so 2.4 Mbps TURN retains a 2 Mbps slider
+				// step (clamped harmlessly by 4% to 1.92 Mbps here) instead of
+				// collapsing to 1 Mbps.
+				explicitCapBps = max(minVideoBitrateBps, relayCapBps*80/100)
 			}
 			targetBps = min(maxBitrateKbps*1000, explicitCapBps)
 			if width > 0 && height > 0 {
-				targetBps = min(targetBps, videoQualityCeilingBps(width, height, fps))
+				targetBps = min(targetBps, videoQualityCeilingBpsForEncoder(width, height, fps, encoder, chroma444))
 			}
 			targetBps = max(minVideoBitrateBps, targetBps)
 		}
@@ -188,11 +241,15 @@ func effectiveVideoBitrateForFPSWithRelayCap(width, height, fps int, relay, file
 		return scaledVideoBitrate(targetBps, scale)
 	}
 	if maxBitrateKbps <= 0 {
-		return scaledVideoBitrate(videoBitrateForFPS(width, height, fps, false, fileActive), scale)
+		targetBps := videoBitrateForFPS(width, height, fps, false, fileActive)
+		if width > 0 && height > 0 && chroma444 && encoder == "libvpx-vp9" {
+			targetBps = min(targetBps, videoQualityCeilingBpsForEncoder(width, height, fps, encoder, chroma444))
+		}
+		return scaledVideoBitrate(targetBps, scale)
 	}
 	targetBps := maxBitrateKbps * 1000
 	if width > 0 && height > 0 {
-		targetBps = min(targetBps, videoQualityCeilingBps(width, height, fps))
+		targetBps = min(targetBps, videoQualityCeilingBpsForEncoder(width, height, fps, encoder, chroma444))
 	}
 	targetBps = max(minVideoBitrateBps, min(targetBps, maxP2PVideoBitrateBps))
 	if fileActive && targetBps > 4_000_000 {
@@ -235,26 +292,33 @@ func vpxQualityParams(encoder string, bitrate int) (qmin, qmax int) {
 			return 6, 38
 		case bitrate >= 12_000_000:
 			return 8, 42
-		case bitrate <= 4_000_000:
-			return 10, 60
+		case bitrate <= narrowTurnEncoderBitrateCeiling:
+			return 10, 63
 		default:
 			return 8, 46
 		}
 	}
 	switch {
 	case bitrate >= 24_000_000:
-		return 6, 34
+		return 6, 32
 	case bitrate >= 12_000_000:
-		return 8, 38
-	case bitrate <= 4_000_000:
-		return 10, 56
+		return 8, 34
+	case bitrate <= narrowTurnEncoderBitrateCeiling:
+		return 10, 63
 	default:
-		return 8, 42
+		return 8, 38
 	}
 }
 
+func vpxOvershootParams(bitrate int) (undershootPct, overshootPct int) {
+	if bitrate <= narrowTurnEncoderBitrateCeiling {
+		return 15, 5
+	}
+	return 95, 15
+}
+
 func vpxMaxIntraRatePct(bitrate int) int {
-	if bitrate <= 4_000_000 {
+	if bitrate <= narrowTurnEncoderBitrateCeiling {
 		return 150
 	}
 	return 300
@@ -264,28 +328,49 @@ func vpxBufsize(bitrate int) int {
 	return max(bitrate/2, 500_000)
 }
 
+func vpxBufsizeForEncoder(encoder string, bitrate int) int {
+	if bitrate <= narrowTurnEncoderBitrateCeiling {
+		switch encoder {
+		case "libvpx-vp9":
+			// 125ms VBV prevents static-scene buffer stockpiling from bursting
+			// drag motion into narrow-TURN rtpSendQueue.
+			return max(bitrate/8, 250_000)
+		case "libvpx":
+			// 250ms VBV keeps VP8 -drop-threshold 20 smooth while bounding bursts.
+			return max(bitrate/4, 250_000)
+		}
+	}
+	return vpxBufsize(bitrate)
+}
+
 func svtAV1Params(bitrate, fps int) string {
+	bufSz, bufInit, bufOpt := 1000, 500, 650
+	overshoot := 15
 	maxQP := 46
 	maxIntraPct := 800
-	if bitrate <= 4_000_000 {
-		maxQP = 50
-		maxIntraPct = 400
+	if bitrate <= narrowTurnEncoderBitrateCeiling {
+		bufSz, bufInit, bufOpt = 300, 150, 200
+		overshoot = 5
+		maxQP = 60
+		maxIntraPct = 300
 	}
 	return fmt.Sprintf(
-		"rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=1000:buf-initial-sz=500:buf-optimal-sz=650:undershoot-pct=95:overshoot-pct=15:max-qp=%d:max-intra-bitrate-pct=%d:fps-num=%d:fps-denom=1",
-		maxQP, maxIntraPct, max(fps, 1),
+		"rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=%d:buf-initial-sz=%d:buf-optimal-sz=%d:undershoot-pct=95:overshoot-pct=%d:max-qp=%d:max-intra-bitrate-pct=%d:fps-num=%d:fps-denom=1",
+		bufSz, bufInit, bufOpt, overshoot, maxQP, maxIntraPct, max(fps, 1),
 	)
 }
 
 func videoScaleFilter(srcWidth, srcHeight, width, height int, inputPixelFormat, targetPixFmt string) string {
-	// Keep high-precision chroma/lanczos only for SharpText 4:4:4; realtime
-	// BGRA/NV12 -> YUV420P paths use fast_bilinear (+34% faster at 1440p).
+	// 1:1 same-size pixel conversion: fast_bilinear for yuv420p (zero scaling
+	// loss, +34% faster at 1440p) and bilinear for SharpText yuv444p (bit-exact
+	// vs accurate_rnd+full_chroma_int with lower CPU overhead). Cross-resolution
+	// scaling (e.g. 1440p -> 1080p on TURN or 4K -> 1440p) uses bicubic to
+	// recover +10-12 dB sharpness on 1px ClearType text vs fast_bilinear.
 	sameSizeFlags := "fast_bilinear"
-	scaleFlags := "fast_bilinear"
 	if targetPixFmt == "yuv444p" {
-		sameSizeFlags = "accurate_rnd+full_chroma_int"
-		scaleFlags = "lanczos+accurate_rnd+full_chroma_int"
+		sameSizeFlags = "bilinear"
 	}
+	scaleFlags := "bicubic"
 	if srcWidth == width && srcHeight == height {
 		if inputPixelFormat == targetPixFmt {
 			return "format=" + targetPixFmt
@@ -382,6 +467,7 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 	case "libvpx-vp9":
 		strictCBR = true
 		qmin, qmax := vpxQualityParams(encoder, bitrate)
+		undershoot, overshoot := vpxOvershootParams(bitrate)
 		profile := "0"
 		pixFmt := "yuv420p"
 		if chroma444 {
@@ -395,8 +481,8 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 			"-cpu-used", "8",
 			"-qmin", strconv.Itoa(qmin),
 			"-qmax", strconv.Itoa(qmax),
-			"-undershoot-pct", "95",
-			"-overshoot-pct", "15",
+			"-undershoot-pct", strconv.Itoa(undershoot),
+			"-overshoot-pct", strconv.Itoa(overshoot),
 			"-max-intra-rate", strconv.Itoa(vpxMaxIntraRatePct(bitrate)),
 			"-static-thresh", "1",
 			"-tile-columns", "2",
@@ -406,15 +492,16 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 			"-tune-content", "screen",
 			"-error-resilient", "1",
 		)
-		if bitrate <= 4_000_000 {
+		if bitrate <= narrowTurnEncoderBitrateCeiling {
 			// Cyclic Refresh AQ eliminates libvpx-vp9's static-scene Golden-Frame
-			// bursts and keeps 1080p60 narrow-TURN CBR within 1.01x-1.03x of
+			// bursts and keeps 1080p60 narrow-TURN CBR within 1.00x-1.02x of
 			// target without saturating rtpStreamPacer.
 			args = append(args, "-aq-mode", "3")
 		}
 	case "libvpx":
 		strictCBR = true
 		qmin, qmax := vpxQualityParams(encoder, bitrate)
+		undershoot, overshoot := vpxOvershootParams(bitrate)
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-deadline", "realtime",
@@ -422,8 +509,8 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 			"-slices", "4",
 			"-qmin", strconv.Itoa(qmin),
 			"-qmax", strconv.Itoa(qmax),
-			"-undershoot-pct", "95",
-			"-overshoot-pct", "15",
+			"-undershoot-pct", strconv.Itoa(undershoot),
+			"-overshoot-pct", strconv.Itoa(overshoot),
 			"-max-intra-rate", strconv.Itoa(vpxMaxIntraRatePct(bitrate)),
 			"-screen-content-mode", "1",
 			"-threads", threads,
@@ -432,7 +519,7 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 			"-static-thresh", "1",
 			"-error-resilient", "1",
 		)
-		if bitrate <= 4_000_000 {
+		if bitrate <= narrowTurnEncoderBitrateCeiling {
 			// Enforce strict CBR on narrow-TURN 60 fps scrolling so VP8 never
 			// overshoots 2x-3x into rtpStreamPacer.
 			args = append(args, "-drop-threshold", "20")
@@ -503,13 +590,13 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 			"-b:v", rateStr,
 			"-minrate", rateStr,
 			"-maxrate", rateStr,
-			"-bufsize", strconv.Itoa(vpxBufsize(bitrate)),
+			"-bufsize", strconv.Itoa(vpxBufsizeForEncoder(encoder, bitrate)),
 		)
 	case cappedCBR:
 		args = append(args,
 			"-b:v", rateStr,
 			"-maxrate", rateStr,
-			"-bufsize", strconv.Itoa(vpxBufsize(bitrate)),
+			"-bufsize", strconv.Itoa(vpxBufsizeForEncoder(encoder, bitrate)),
 		)
 	default:
 		maxRate := bitrate * 6 / 5

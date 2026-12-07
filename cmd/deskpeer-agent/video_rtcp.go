@@ -169,12 +169,16 @@ func (s *liveSession) currentEffectiveBitrateBps() int {
 	relay := s.relayTransport.Load()
 	relayCapKbps := int(s.relayMaxBitrateKbps.Load())
 	codec := s.currentVideoCodec()
+	encoder, _ := s.selectVideoEncoder(codec)
+	chroma444 := effectiveChroma444WithRelayCap(*settings, codec, encoder, relay, relayCapKbps)
 	width, height := videoFrameSizeForCodecWithRelayCap(*settings, relay, codec, relayCapKbps)
 	fps := effectiveVideoFPSWithRelayCap(codec, settings.FPS, width, height, relay, s.currentRefreshRate(), relayCapKbps)
-	return effectiveVideoBitrateForFPSWithRelayCap(
+	return effectiveVideoBitrateForEncoderWithRelayCap(
 		width,
 		height,
 		fps,
+		encoder,
+		chroma444,
 		relay,
 		s.fileTransferActive(),
 		scale,

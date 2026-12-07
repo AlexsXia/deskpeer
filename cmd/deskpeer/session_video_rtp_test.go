@@ -631,6 +631,35 @@ func TestReadRawNV12FramesDecodesPackedNV12Directly(t *testing.T) {
 	}
 }
 
+func TestReadRawRGBAFramesDecodesPackedRGBADirectly(t *testing.T) {
+	cs := &controllerSession{videoFrames: make(chan *decodedVideoFrame, 2), videoFree: make(chan []byte, 3)}
+	// 2x1 RGBA: 8 bytes per frame, 2 frames total.
+	payload := []byte{
+		255, 0, 0, 255, 0, 255, 0, 255,
+		0, 0, 255, 255, 255, 255, 255, 255,
+	}
+	if err := cs.readRawRGBAFrames(context.Background(), bytes.NewReader(payload), 2, 1); err != nil {
+		t.Fatalf("readRawRGBAFrames: %v", err)
+	}
+	f1 := <-cs.videoFrames
+	f2 := <-cs.videoFrames
+	if f1.rgba == nil || f1.rgba.Stride != 8 || f1.rgba.Rect.Dx() != 2 || f1.rgba.Rect.Dy() != 1 {
+		t.Fatalf("frame1 = %#v", f1)
+	}
+	if !bytes.Equal(f1.rgba.Pix, payload[:8]) {
+		t.Fatalf("frame1 pix = %v, want %v", f1.rgba.Pix, payload[:8])
+	}
+	if f2.rgba == nil || !bytes.Equal(f2.rgba.Pix, payload[8:]) {
+		t.Fatalf("frame2 pix = %v, want %v", f2.rgba, payload[8:])
+	}
+	if err := cs.readRawRGBAFrames(context.Background(), bytes.NewReader(nil), 8193, 1080); err == nil {
+		t.Fatal("expected oversized RGBA dimensions to fail")
+	}
+	if err := cs.readRawRGBAFrames(context.Background(), bytes.NewReader([]byte{1, 2, 3}), 2, 1); err == nil {
+		t.Fatal("expected truncated RGBA frame to return error")
+	}
+}
+
 func TestVideoFrameStagingCoalescesWithoutBlockingAndRecyclesDropped(t *testing.T) {
 	invalidations := 0
 	cs := &controllerSession{

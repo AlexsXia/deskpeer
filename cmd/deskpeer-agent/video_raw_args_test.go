@@ -33,7 +33,7 @@ func TestVideoRawStdinArgsBuildPipeCommand(t *testing.T) {
 		"-fps_mode passthrough",
 		"-c:v libvpx-vp9",
 		"-qmin 8",
-		"-qmax 38",
+		"-qmax 34",
 		"-overshoot-pct 15",
 		"-max-intra-rate 300",
 		"-static-thresh 1",
@@ -56,22 +56,34 @@ func TestVideoRawStdinArgsBuildPipeCommand(t *testing.T) {
 	}
 
 	scaled := strings.Join(videoRawStdinArgs("bgra", 2560, 1440, protocol.VideoCodecVP8, "libvpx", 1280, 720, 60, false, false, 100, 0), " ")
-	if !strings.Contains(scaled, "scale=1280:720:flags=fast_bilinear:out_color_matrix=bt709,format=yuv420p") {
-		t.Fatalf("scaled raw args missing expected scale filter: %s", scaled)
+	if !strings.Contains(scaled, "scale=1280:720:flags=bicubic:out_color_matrix=bt709,format=yuv420p") {
+		t.Fatalf("scaled raw args missing expected bicubic scale filter: %s", scaled)
 	}
 	if !strings.Contains(scaled, "-slices 4") {
 		t.Fatalf("scaled VP8 raw args missing -slices 4: %s", scaled)
 	}
 
 	raw444 := strings.Join(videoRawStdinArgsWithChroma("bgra", 2560, 1440, protocol.VideoCodecVP9, "libvpx-vp9", 1920, 1080, 60, false, false, 100, 50_000, true), " ")
-	for _, want := range []string{"scale=1920:1080:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=yuv444p", "-profile:v 1", "-pix_fmt yuv444p", "-qmin 6", "-qmax 34", "-minrate 37324800"} {
+	for _, want := range []string{"scale=1920:1080:flags=bicubic:out_color_matrix=bt709,format=yuv444p", "-profile:v 1", "-pix_fmt yuv444p", "-qmin 8", "-qmax 34", "-minrate 16000000"} {
 		if !strings.Contains(raw444, want) {
 			t.Fatalf("raw 444 stdin args missing %q: %s", want, raw444)
 		}
 	}
 
+	raw444Native1440 := strings.Join(videoRawStdinArgsWithChroma("bgra", 2560, 1440, protocol.VideoCodecVP9, "libvpx-vp9", 2560, 1440, 60, false, false, 100, 100_000, true), " ")
+	for _, want := range []string{"scale=flags=bilinear:out_color_matrix=bt709,format=yuv444p", "-profile:v 1", "-pix_fmt yuv444p", "-qmin 6", "-qmax 32", "-minrate 24000000"} {
+		if !strings.Contains(raw444Native1440, want) {
+			t.Fatalf("raw 1440p 444 stdin args missing %q: %s", want, raw444Native1440)
+		}
+	}
+
+	rawHW1440 := strings.Join(videoRawStdinArgs("bgra", 2560, 1440, protocol.VideoCodecAV1, "av1_nvenc", 2560, 1440, 60, false, false, 100, 100_000), " ")
+	if !strings.Contains(rawHW1440, "-minrate 66355200") {
+		t.Fatalf("raw 1440p av1_nvenc should keep 0.30 bpp ceiling: %s", rawHW1440)
+	}
+
 	y4m := strings.Join(videoY4MStdinArgs(protocol.VideoCodecVP9, "libvpx-vp9", 1920, 1080, 60, false, false, 100, 0), " ")
-	for _, want := range []string{"-use_wallclock_as_timestamps 1", "-f yuv4mpegpipe", "-i pipe:0", "scale=1920:1080:flags=lanczos+accurate_rnd+full_chroma_int", "format=yuv420p"} {
+	for _, want := range []string{"-use_wallclock_as_timestamps 1", "-f yuv4mpegpipe", "-i pipe:0", "scale=1920:1080:flags=bicubic:out_color_matrix=bt709,format=yuv420p"} {
 		if !strings.Contains(y4m, want) {
 			t.Fatalf("y4m stdin args missing %q: %s", want, y4m)
 		}

@@ -36,7 +36,7 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 		"-deadline realtime",
 		"-cpu-used 8",
 		"-qmin 8",
-		"-qmax 38",
+		"-qmax 34",
 		"-undershoot-pct 95",
 		"-overshoot-pct 15",
 		"-max-intra-rate 300",
@@ -52,7 +52,7 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 		"-bufsize 6000000",
 		"-threads",
 		"-g 300",
-		"scale=1920:1080:flags=lanczos+accurate_rnd+full_chroma_int:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p",
+		"scale=1920:1080:flags=bicubic:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p",
 		"-fps_mode vfr",
 		"-f ivf",
 		"pipe:1",
@@ -84,7 +84,7 @@ func TestVP8CaptureArgsUseLibvpx(t *testing.T) {
 	if strings.Contains(joined, "-thread_queue_size") {
 		t.Fatalf("VP8 args must not pass -thread_queue_size as input option: %s", joined)
 	}
-	if !strings.Contains(joined, "-i Capture screen 0:none") || !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-cpu-used 10") || !strings.Contains(joined, "-slices 4") || !strings.Contains(joined, "-screen-content-mode 1") || !strings.Contains(joined, "-auto-alt-ref 0") || !strings.Contains(joined, "scale=1280:720:flags=lanczos+accurate_rnd+full_chroma_int:in_color_matrix=bt709:out_color_matrix=bt709") || !strings.Contains(joined, "-fps_mode vfr") || !strings.Contains(joined, "-f ivf") {
+	if !strings.Contains(joined, "-i Capture screen 0:none") || !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-cpu-used 10") || !strings.Contains(joined, "-slices 4") || !strings.Contains(joined, "-screen-content-mode 1") || !strings.Contains(joined, "-auto-alt-ref 0") || !strings.Contains(joined, "scale=flags=fast_bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p") || !strings.Contains(joined, "-fps_mode vfr") || !strings.Contains(joined, "-f ivf") {
 		t.Fatalf("VP8 args = %s", joined)
 	}
 }

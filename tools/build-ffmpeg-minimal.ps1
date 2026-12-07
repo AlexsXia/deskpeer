@@ -70,9 +70,9 @@ $configureLines = @(
     '  --disable-static --enable-shared --disable-ffplay --disable-ffprobe \',
     '  --pkg-config-flags=--static \',
     '  --enable-libvpx --enable-libsvtav1 --enable-libdav1d --enable-d3d11va \',
-    '  --enable-indev=gdigrab --enable-encoder=libsvtav1,libvpx_vp8,libvpx_vp9,wrapped_avframe,pcm_s16le \',
+    '  --enable-indev=gdigrab --enable-encoder=libsvtav1,libvpx_vp8,libvpx_vp9,rawvideo,wrapped_avframe,pcm_s16le \',
     '  --enable-decoder=rawvideo,libdav1d,vp8,vp9,av1,bmp,pcm_s16le --enable-demuxer=rawvideo,ivf,obu,s16le \',
-    '  --enable-muxer=ivf,yuv4mpegpipe,s16le --enable-parser=vp8,vp9,av1 \',
+    '  --enable-muxer=ivf,yuv4mpegpipe,rawvideo,s16le --enable-parser=vp8,vp9,av1 \',
     '  --enable-hwaccel=av1_d3d11va,av1_d3d11va2,vp9_d3d11va,vp9_d3d11va2 \',
     '  --enable-filter=scale,format,buffer,buffersink,aresample,hwdownload \',
     '  --enable-protocol=pipe,file --disable-iconv --disable-zlib --disable-bzlib --disable-lzma \',
@@ -145,7 +145,7 @@ $buildLines = @(
     "Source archive SHA-256: $sourceSHA256",
     'License: LGPL-2.1-or-later',
     'Toolchain: MSYS2 UCRT64, libvpx + SVT-AV1 + dav1d',
-    'Configure: --disable-everything --disable-doc --disable-debug --disable-network --disable-autodetect --disable-static --enable-shared --disable-ffplay --disable-ffprobe --enable-libvpx --enable-libsvtav1 --enable-libdav1d --enable-d3d11va --enable-indev=gdigrab --enable-encoder=libsvtav1,libvpx_vp8,libvpx_vp9,wrapped_avframe,pcm_s16le --enable-decoder=rawvideo,libdav1d,vp8,vp9,av1,bmp,pcm_s16le --enable-demuxer=rawvideo,ivf,obu,s16le --enable-muxer=ivf,yuv4mpegpipe,s16le --enable-parser=vp8,vp9,av1 --enable-hwaccel=av1_d3d11va,av1_d3d11va2,vp9_d3d11va,vp9_d3d11va2 --enable-filter=scale,format,buffer,buffersink,aresample,hwdownload --enable-protocol=pipe,file --disable-iconv --disable-zlib --disable-bzlib --disable-lzma'
+    'Configure: --disable-everything --disable-doc --disable-debug --disable-network --disable-autodetect --disable-static --enable-shared --disable-ffplay --disable-ffprobe --enable-libvpx --enable-libsvtav1 --enable-libdav1d --enable-d3d11va --enable-indev=gdigrab --enable-encoder=libsvtav1,libvpx_vp8,libvpx_vp9,rawvideo,wrapped_avframe,pcm_s16le --enable-decoder=rawvideo,libdav1d,vp8,vp9,av1,bmp,pcm_s16le --enable-demuxer=rawvideo,ivf,obu,s16le --enable-muxer=ivf,yuv4mpegpipe,rawvideo,s16le --enable-parser=vp8,vp9,av1 --enable-hwaccel=av1_d3d11va,av1_d3d11va2,vp9_d3d11va,vp9_d3d11va2 --enable-filter=scale,format,buffer,buffersink,aresample,hwdownload --enable-protocol=pipe,file --disable-iconv --disable-zlib --disable-bzlib --disable-lzma'
 )
 [System.IO.File]::WriteAllText((Join-Path $stage 'BUILD.txt'), (($buildLines -join "`n") + "`n"), $utf8)
 
@@ -155,14 +155,19 @@ $checks = @(
     [pscustomobject]@{ Args = @('-encoders'); Pattern = 'libsvtav1' },
     [pscustomobject]@{ Args = @('-encoders'); Pattern = 'libvpx-vp9' },
     [pscustomobject]@{ Args = @('-encoders'); Pattern = 'libvpx VP8' },
+    [pscustomobject]@{ Args = @('-encoders'); Pattern = 'rawvideo' },
     [pscustomobject]@{ Args = @('-encoders'); Pattern = 'wrapped_avframe' },
     [pscustomobject]@{ Args = @('-decoders'); Pattern = 'libdav1d' },
     [pscustomobject]@{ Args = @('-decoders'); Pattern = 'vp9' },
     [pscustomobject]@{ Args = @('-decoders'); Pattern = 'vp8' },
+    [pscustomobject]@{ Args = @('-decoders'); Pattern = 'av1' },
     [pscustomobject]@{ Args = @('-hwaccels'); Pattern = 'd3d11va' },
+    [pscustomobject]@{ Args = @('-h', 'decoder=vp9'); Pattern = 'd3d11va' },
+    [pscustomobject]@{ Args = @('-h', 'decoder=av1'); Pattern = 'd3d11va' },
     [pscustomobject]@{ Args = @('-filters'); Pattern = 'hwdownload' },
     [pscustomobject]@{ Args = @('-muxers'); Pattern = 'ivf' },
-    [pscustomobject]@{ Args = @('-muxers'); Pattern = 'yuv4mpegpipe' }
+    [pscustomobject]@{ Args = @('-muxers'); Pattern = 'yuv4mpegpipe' },
+    [pscustomobject]@{ Args = @('-muxers'); Pattern = 'rawvideo' }
 )
 $origPath = $env:PATH
 try {
@@ -186,6 +191,12 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'SVT-AV1 smoke encode failed' }
     & $ffmpeg -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i $smokeIvf -f yuv4mpegpipe -pix_fmt yuv420p $smokeY4m
     if ($LASTEXITCODE -ne 0) { throw 'libdav1d smoke decode failed' }
+    $smokeNv12 = Join-Path $buildDir 'smoke.nv12'
+    $smokeRgba = Join-Path $buildDir 'smoke.rgba'
+    & $ffmpeg -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i $smokeIvf -vf "scale=320:180:flags=fast_bilinear,format=nv12" -f rawvideo -pix_fmt nv12 $smokeNv12
+    if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $smokeNv12).Length -ne (320 * 180 * 3 / 2 * 2)) { throw 'rawvideo nv12 smoke decode failed' }
+    & $ffmpeg -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i $smokeIvf -vf "scale=320:180:flags=fast_bilinear:out_color_matrix=bt709,format=rgba" -f rawvideo -pix_fmt rgba $smokeRgba
+    if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $smokeRgba).Length -ne (320 * 180 * 4 * 2)) { throw 'rawvideo rgba smoke decode failed' }
 } finally {
     $env:PATH = $origPath
 }

@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"syngnat.top/deskpeer/internal/mediaexec"
@@ -38,6 +39,13 @@ var (
 
 	verifyDesktopHardwareDecoderFn = verifyDesktopHardwareDecoder
 	listDecoderHardwareDevicesFn   = listDecoderHardwareDevices
+	probeDesktopRawVideoMuxerFn    = probeDesktopRawVideoMuxer
+)
+
+const (
+	hardwareProbeRawWidth     = 64
+	hardwareProbeRawHeight    = 64
+	hardwareProbeRawNV12Bytes = hardwareProbeRawWidth * hardwareProbeRawHeight * 3 / 2
 )
 
 var (
@@ -45,6 +53,9 @@ var (
 	desktopVideoCodecsLoaded bool
 	desktopVideoCodecsList   []protocol.VideoCodec
 	desktopHasLibdav1d       bool
+	desktopHasRawVideo       bool
+	desktopRawVideoAtomic    atomic.Bool
+	desktopRawVideoKnown     atomic.Bool
 	desktopHardwareDevices   map[protocol.VideoCodec]string
 )
 
@@ -61,6 +72,9 @@ func desktopVideoCodecs() []protocol.VideoCodec {
 	ffmpeg, err := mediaexec.FindFFmpeg()
 	if err != nil {
 		desktopVideoCodecsLoaded = true
+		desktopHasRawVideo = false
+		desktopRawVideoAtomic.Store(false)
+		desktopRawVideoKnown.Store(true)
 		desktopHardwareDevices = nil
 		return nil
 	}
@@ -71,6 +85,9 @@ func desktopVideoCodecs() []protocol.VideoCodec {
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		desktopVideoCodecsLoaded = true
+		desktopHasRawVideo = false
+		desktopRawVideoAtomic.Store(false)
+		desktopRawVideoKnown.Store(true)
 		desktopHardwareDevices = nil
 		return nil
 	}
@@ -86,6 +103,10 @@ func desktopVideoCodecs() []protocol.VideoCodec {
 		list = append(list, protocol.VideoCodecVP8)
 	}
 	desktopHasLibdav1d = strings.Contains(text, " libdav1d ")
+	hasRawVideo := probeDesktopRawVideoMuxerFn(ctx, ffmpeg)
+	desktopHasRawVideo = hasRawVideo
+	desktopRawVideoAtomic.Store(hasRawVideo)
+	desktopRawVideoKnown.Store(true)
 	hasSoftwareAV1 := desktopHasLibdav1d || strings.Contains(text, " libaom-av1 ")
 	if len(list) == 0 {
 		desktopVideoCodecsList = nil
@@ -180,7 +201,11 @@ func hardwareProbeIVF(codec protocol.VideoCodec) []byte {
 }
 
 func videoHardwareProbeArgs(codec protocol.VideoCodec, device string) []string {
-	return []string{
+	return videoHardwareProbeArgsForRawVideo(codec, device, true)
+}
+
+func videoHardwareProbeArgsForRawVideo(codec protocol.VideoCodec, device string, useRawVideo bool) []string {
+	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
 		"-threads", "1",
 		"-hwaccel", device,
@@ -188,10 +213,20 @@ func videoHardwareProbeArgs(codec protocol.VideoCodec, device string) []string {
 		"-c:v", string(codec),
 		"-f", "ivf", "-i", "pipe:0",
 		"-fps_mode", "passthrough",
+	}
+	if useRawVideo {
+		return append(args,
+			"-vf", "hwdownload,format=nv12,scale=64:64:flags=fast_bilinear",
+			"-frames:v", "1",
+			"-flush_packets", "1",
+			"-f", "rawvideo", "-pix_fmt", "nv12", "pipe:1",
+		)
+	}
+	return append(args,
 		"-vf", "hwdownload,format=nv12,format=yuv420p",
 		"-frames:v", "1",
 		"-strict", "-1", "-f", "yuv4mpegpipe", "pipe:1",
-	}
+	)
 }
 
 func hasValidY4MFrame(output []byte) bool {
@@ -211,6 +246,16 @@ func hasValidY4MFrame(output []byte) bool {
 }
 
 func verifyDesktopHardwareDecoder(ctx context.Context, ffmpeg string, codec protocol.VideoCodec, device string) bool {
+	useRawVideo := false
+	if desktopRawVideoKnown.Load() {
+		useRawVideo = desktopRawVideoAtomic.Load()
+	} else {
+		useRawVideo = probeDesktopRawVideoMuxerFn(ctx, ffmpeg)
+	}
+	return verifyDesktopHardwareDecoderWithRawVideo(ctx, ffmpeg, codec, device, useRawVideo)
+}
+
+func verifyDesktopHardwareDecoderWithRawVideo(ctx context.Context, ffmpeg string, codec protocol.VideoCodec, device string, useRawVideo bool) bool {
 	probe := hardwareProbeIVF(codec)
 	if len(probe) == 0 || strings.TrimSpace(ffmpeg) == "" || strings.TrimSpace(device) == "" {
 		return false
@@ -218,7 +263,7 @@ func verifyDesktopHardwareDecoder(ctx context.Context, ffmpeg string, codec prot
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cmd := exec.CommandContext(ctx, ffmpeg, videoHardwareProbeArgs(codec, device)...)
+	cmd := exec.CommandContext(ctx, ffmpeg, videoHardwareProbeArgsForRawVideo(codec, device, useRawVideo)...)
 	mediaexec.ConfigureProcess(cmd)
 	cmd.Stdin = bytes.NewReader(probe)
 	var stdout bytes.Buffer
@@ -226,7 +271,52 @@ func verifyDesktopHardwareDecoder(ctx context.Context, ffmpeg string, codec prot
 	if err := cmd.Run(); err != nil {
 		return false
 	}
+	if useRawVideo {
+		return len(stdout.Bytes()) == hardwareProbeRawNV12Bytes
+	}
 	return hasValidY4MFrame(stdout.Bytes())
+}
+
+func hasRawVideoMuxer(muxerList string) bool {
+	for _, line := range strings.Split(muxerList, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && strings.Contains(fields[0], "E") && fields[1] == "rawvideo" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasRawVideoEncoder(encoderList string) bool {
+	for _, line := range strings.Split(encoderList, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && strings.HasPrefix(fields[0], "V") && fields[1] == "rawvideo" {
+			return true
+		}
+	}
+	return false
+}
+
+func probeDesktopRawVideoMuxer(ctx context.Context, ffmpeg string) bool {
+	if strings.TrimSpace(ffmpeg) == "" {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	muxCmd := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-muxers")
+	mediaexec.ConfigureProcess(muxCmd)
+	muxOut, err := muxCmd.CombinedOutput()
+	if err != nil || !hasRawVideoMuxer(string(muxOut)) {
+		return false
+	}
+	encCmd := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-encoders")
+	mediaexec.ConfigureProcess(encCmd)
+	encOut, err := encCmd.CombinedOutput()
+	if err != nil {
+		return false
+	}
+	return hasRawVideoEncoder(string(encOut))
 }
 
 func parseSupportedHardwareDevices(output string) []string {
@@ -286,6 +376,21 @@ func desktopSupportsLibdav1d() bool {
 	_ = desktopVideoCodecs()
 	desktopVideoCodecsMu.Lock()
 	has = desktopHasLibdav1d
+	desktopVideoCodecsMu.Unlock()
+	return has
+}
+
+func desktopSupportsRawVideo() bool {
+	desktopVideoCodecsMu.Lock()
+	loaded := desktopVideoCodecsLoaded
+	has := desktopHasRawVideo
+	desktopVideoCodecsMu.Unlock()
+	if loaded {
+		return has
+	}
+	_ = desktopVideoCodecs()
+	desktopVideoCodecsMu.Lock()
+	has = desktopHasRawVideo
 	desktopVideoCodecsMu.Unlock()
 	return has
 }

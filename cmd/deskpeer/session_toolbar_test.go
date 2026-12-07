@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/pion/webrtc/v4"
@@ -499,5 +500,118 @@ func TestSessionDisplayPopoverAdjustsBitrateAndCodecWithout720pRelayCap(t *testi
 	}
 	if a.accountPrefs.DefaultCodec != "vp9" {
 		t.Fatalf("accountPrefs.DefaultCodec = %q, want vp9", a.accountPrefs.DefaultCodec)
+	}
+}
+
+func TestClassic12TSessionViewHotPathIsLockFreeAndCachesToolbarShortcuts(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	isolateThemeHooksForTest(t)
+
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("NewPeerConnection: %v", err)
+	}
+	defer pc.Close()
+	inputDC, err := pc.CreateDataChannel(protocol.DataChannelInput, nil)
+	if err != nil {
+		t.Fatalf("CreateDataChannel(input): %v", err)
+	}
+
+	a := newSettingsTestApp(appearanceDark)
+	a.user.ID = ""
+	a.localPrefs = defaultLocalUIPrefs()
+	cs := &controllerSession{
+		app:        a,
+		targetName: "Work-PC",
+		bitmap:     ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1920, 1080))),
+		monitors:   []protocol.MonitorInfo{{ID: 0, Width: 1920, Height: 1080, RefreshRate: 60, Primary: true}},
+		resolutionPresets: []protocol.ResolutionPreset{
+			{Name: "1080p", Width: 1920, Height: 1080},
+		},
+		videoFPSIndex:          1, // 60 fps
+		videoResolutionIndex:   0,
+		videoCodecChoices:      []protocol.VideoCodec{protocol.VideoCodecAuto, protocol.VideoCodecVP9},
+		permissions:            protocol.AllPermissions(),
+		channels:               session.Channels{Input: inputDC},
+		heldKeys:               make(map[heldKey]bool),
+		suppressedShortcutKeys: make(map[uint32]bool),
+		heldButtons:            make(map[string]bool),
+	}
+	cs.bindAtomicInputChannels()
+	cs.setInputReady(true)
+	cs.filesReadyBound.Store(true)
+	cs.filesReadyAtomic.Store(true)
+	cs.pathLabelBound.Store(true)
+	cs.pathKnownAtomic.Store(true)
+	cs.pathIsRelayAtomic.Store(false)
+	cs.remoteWarningBound.Store(true)
+	cs.hasRemoteWarningAtomic.Store(false)
+	cs.remoteCursorBound.Store(true)
+	cs.firstFrameReady.Store(true)
+	a.session = cs
+
+	tt := ui.NewTester(a.sessionView, 1280, 800)
+	if cs.toolbarCache.builds != 1 {
+		t.Fatalf("initial toolbarCache.builds = %d, want 1", cs.toolbarCache.builds)
+	}
+	if cs.toolbarCache.metaText != "1080p · 60fps · P2P" {
+		t.Fatalf("initial cached metaText = %q, want %q", cs.toolbarCache.metaText, "1080p · 60fps · P2P")
+	}
+
+	// Hold cs.mu across all 12T toolbar/warning/meta hot-path helpers; any cs.mu.Lock() would deadlock.
+	cs.mu.Lock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 10; i++ {
+			if got := compactSessionMeta(cs); got != "1080p · 60fps · P2P" {
+				t.Errorf("compactSessionMeta = %q, want %q", got, "1080p · 60fps · P2P")
+				return
+			}
+			if !cs.filesChannelReady() {
+				t.Error("filesChannelReady() = false, want true")
+				return
+			}
+			if _, warn := cs.activeRemoteWarning(); warn != "" {
+				t.Errorf("activeRemoteWarning() = %q, want empty", warn)
+				return
+			}
+			if _, filesTip, diagTip, disconnectTip := a.cachedToolbarShortcuts(cs); filesTip == "" || diagTip == "" || disconnectTip == "" {
+				t.Errorf("cachedToolbarShortcuts returned empty tooltips: %q %q %q", filesTip, diagTip, disconnectTip)
+				return
+			}
+		}
+	}()
+	select {
+	case <-done:
+		cs.mu.Unlock()
+	case <-time.After(2 * time.Second):
+		cs.mu.Unlock()
+		<-done
+		t.Fatal("12T session toolbar/meta/warning hot path deadlocked on cs.mu")
+	}
+	// Render 10 consecutive full 12T video frames and verify zero shortcut map clones.
+	for i := 0; i < 10; i++ {
+		tt.Frame()
+	}
+	if cs.toolbarCache.builds != 1 {
+		t.Fatalf("toolbarCache.builds after 10 unchanged frames = %d, want 1 (zero map clones)", cs.toolbarCache.builds)
+	}
+
+	// Changing a shortcut binding invalidates and rebuilds the cache once.
+	if a.localPrefs.Shortcuts.Bindings == nil {
+		a.localPrefs.Shortcuts.Bindings = make(map[string]string)
+	}
+	a.localPrefs.Shortcuts.Bindings[shortcutDisconnect] = "ctrl+alt+x"
+	tt.Frame()
+	if cs.toolbarCache.builds != 2 {
+		t.Fatalf("toolbarCache.builds after shortcut change = %d, want 2", cs.toolbarCache.builds)
+	}
+
+	// Changing locale invalidates and rebuilds the cache once.
+	appLocale = func() string { return "zh-Hans" }
+	tt.Frame()
+	if cs.toolbarCache.builds != 3 {
+		t.Fatalf("toolbarCache.builds after locale change = %d, want 3", cs.toolbarCache.builds)
 	}
 }

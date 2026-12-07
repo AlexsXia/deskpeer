@@ -55,7 +55,7 @@ func videoRawStdinArgsWithRelayCap(
 	if srcHeight <= 0 {
 		srcHeight = height
 	}
-	bitrate := effectiveVideoBitrateForFPSWithRelayCap(width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps)
+	bitrate := effectiveVideoBitrateForEncoderWithRelayCap(width, height, fps, encoder, chroma444, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps)
 	targetPixFmt := videoCapturePixelFormatWithChroma(encoder, chroma444)
 	vf := videoScaleFilter(srcWidth, srcHeight, width, height, inputPixelFormat, targetPixFmt)
 
@@ -103,9 +103,9 @@ func videoY4MStdinArgsWithRelayCap(
 	scale, maxBitrateKbps, relayNodeMaxKbps int,
 	chroma444 bool,
 ) []string {
-	bitrate := effectiveVideoBitrateForFPSWithRelayCap(width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps)
+	bitrate := effectiveVideoBitrateForEncoderWithRelayCap(width, height, fps, encoder, chroma444, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps)
 	targetPixFmt := videoCapturePixelFormatWithChroma(encoder, chroma444)
-	vf := fmt.Sprintf("scale=%d:%d:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=%s", width, height, targetPixFmt)
+	vf := videoScaleFilter(0, 0, width, height, "", targetPixFmt)
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats",
 		"-fflags", "nobuffer",

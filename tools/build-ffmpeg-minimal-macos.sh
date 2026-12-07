@@ -170,13 +170,15 @@ tar -xzf "$ffmpeg_archive" --strip-components=1 -C "$ffmpeg_build"
     --enable-libsvtav1 \
     --enable-libdav1d \
     --enable-avfoundation \
+    --enable-videotoolbox \
     --enable-indev=avfoundation \
-    --enable-encoder=libsvtav1,libvpx_vp8,libvpx_vp9,wrapped_avframe,pcm_s16le \
+    --enable-encoder=libsvtav1,libvpx_vp8,libvpx_vp9,rawvideo,wrapped_avframe,pcm_s16le \
     --enable-decoder=rawvideo,libdav1d,vp8,vp9,av1,bmp,pcm_s16le,pcm_s32le,pcm_f32le \
     --enable-demuxer=rawvideo,ivf,obu,pcm_s16le \
-    --enable-muxer=ivf,yuv4mpegpipe,pcm_s16le \
+    --enable-muxer=ivf,yuv4mpegpipe,rawvideo,pcm_s16le \
     --enable-parser=vp8,vp9,av1 \
-    --enable-filter=scale,format,buffer,buffersink,aresample \
+    --enable-hwaccel=vp9_videotoolbox,av1_videotoolbox \
+    --enable-filter=scale,format,buffer,buffersink,aresample,hwdownload \
     --enable-protocol=pipe,file \
     --disable-iconv \
     --disable-zlib \
@@ -220,7 +222,7 @@ SVT-AV1 source: https://gitlab.com/AOMediaCodec/SVT-AV1/-/tags/v${svtav1_version
 SVT-AV1 source archive SHA-256: $svtav1_sha256
 dav1d source: https://code.videolan.org/videolan/dav1d/-/tags/${dav1d_version}
 dav1d source archive SHA-256: $dav1d_sha256
-Build: static FFmpeg linked with static libvpx, SVT-AV1, and dav1d; AVFoundation video/audio input, rawvideo & PCM decoders, libsvtav1 AV1 and libvpx VP8/VP9 encoders, libdav1d & native VP8/VP9/AV1 decoders, IVF, Y4M, and s16le PCM
+Build: static FFmpeg linked with static libvpx, SVT-AV1, and dav1d; AVFoundation video/audio input, VideoToolbox VP9/AV1 hardware decode (hwdownload), rawvideo & PCM decoders/encoders, libsvtav1 AV1 and libvpx VP8/VP9 encoders, libdav1d & native VP8/VP9/AV1 decoders, IVF, Y4M, rawvideo, and s16le PCM
 License: FFmpeg LGPL-2.1-or-later; libvpx BSD; SVT-AV1 BSD-3-Clause-Clear/AOM-Patent; dav1d BSD-2-Clause
 EOF
 
@@ -237,14 +239,26 @@ fi
 "$dest/ffmpeg" -hide_banner -encoders | grep -F libsvtav1
 "$dest/ffmpeg" -hide_banner -encoders | grep -F libvpx-vp9
 "$dest/ffmpeg" -hide_banner -encoders | grep -F 'libvpx VP8'
+"$dest/ffmpeg" -hide_banner -encoders | grep -E ' rawvideo '
 "$dest/ffmpeg" -hide_banner -decoders | grep -E ' libdav1d '
 "$dest/ffmpeg" -hide_banner -decoders | grep -E ' rawvideo '
 "$dest/ffmpeg" -hide_banner -decoders | grep -E ' pcm_f32le '
-"$dest/ffmpeg" -hide_banner -decoders | grep -E ' (vp8|vp9|av1) '
-"$dest/ffmpeg" -hide_banner -muxers | grep -E ' (ivf|yuv4mpegpipe|s16le) '
+"$dest/ffmpeg" -hide_banner -decoders | grep -E ' vp8 '
+"$dest/ffmpeg" -hide_banner -decoders | grep -E ' vp9 '
+"$dest/ffmpeg" -hide_banner -decoders | grep -E ' av1 '
+"$dest/ffmpeg" -hide_banner -hwaccels | grep -Fi videotoolbox
+"$dest/ffmpeg" -hide_banner -h decoder=vp9 | grep -Fi videotoolbox
+"$dest/ffmpeg" -hide_banner -h decoder=av1 | grep -Fi videotoolbox
+"$dest/ffmpeg" -hide_banner -filters | grep -E ' hwdownload '
+"$dest/ffmpeg" -hide_banner -muxers | grep -E ' ivf '
+"$dest/ffmpeg" -hide_banner -muxers | grep -E ' yuv4mpegpipe '
+"$dest/ffmpeg" -hide_banner -muxers | grep -E ' rawvideo '
+"$dest/ffmpeg" -hide_banner -muxers | grep -E ' s16le '
 smoke_ivf="$(mktemp)"
 smoke_y4m="$(mktemp)"
-trap 'rm -f "$smoke_ivf" "$smoke_y4m"' EXIT
+smoke_nv12="$(mktemp)"
+smoke_rgba="$(mktemp)"
+trap 'rm -f "$smoke_ivf" "$smoke_y4m" "$smoke_nv12" "$smoke_rgba"' EXIT
 "$dest/ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format nv12 -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx -pix_fmt yuv420p -deadline realtime -cpu-used 8 -b:v 1000000 -f ivf "$smoke_ivf"
 dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
 "$dest/ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format nv12 -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx-vp9 -profile:v 0 -pix_fmt yuv420p -deadline realtime -cpu-used 7 -b:v 1000000 -f ivf "$smoke_ivf"
@@ -253,7 +267,11 @@ dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
 dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
 "$dest/ffmpeg" -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i "$smoke_ivf" -f yuv4mpegpipe -pix_fmt yuv420p "$smoke_y4m"
 head -c 9 "$smoke_y4m" | grep -Fq YUV4MPEG2
-rm -f "$smoke_ivf" "$smoke_y4m"
+"$dest/ffmpeg" -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i "$smoke_ivf" -vf "scale=320:180:flags=fast_bilinear,format=nv12" -f rawvideo -pix_fmt nv12 "$smoke_nv12"
+test "$(wc -c < "$smoke_nv12")" -eq $((320 * 180 * 3 / 2 * 2))
+"$dest/ffmpeg" -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i "$smoke_ivf" -vf "scale=320:180:flags=fast_bilinear:out_color_matrix=bt709,format=rgba" -f rawvideo -pix_fmt rgba "$smoke_rgba"
+test "$(wc -c < "$smoke_rgba")" -eq $((320 * 180 * 4 * 2))
+rm -f "$smoke_ivf" "$smoke_y4m" "$smoke_nv12" "$smoke_rgba"
 
 echo "macOS $arch FFmpeg runtime ready: $dest"
 shasum -a 256 "$dest/ffmpeg"

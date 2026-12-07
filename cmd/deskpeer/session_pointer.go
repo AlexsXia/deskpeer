@@ -23,6 +23,16 @@ const (
 	orderedInputQueueHardCap    = 1024
 )
 
+type dragPointerState struct {
+	pending    bool
+	pendingX   float64
+	pendingY   float64
+	hasSent    bool
+	lastSentX  float64
+	lastSentY  float64
+	lastSentAt time.Time
+}
+
 type orderedInputQueue struct {
 	mu     sync.Mutex
 	once   sync.Once
@@ -166,7 +176,23 @@ func (q *orderedInputQueue) push(event input.Event) (accepted bool) {
 	queued := len(q.items) - q.head
 	isRelease := event.Action == "up"
 	isWheel := event.Type == "mouse" && event.Action == "wheel"
+	isMove := event.Type == "mouse" && event.Action == "move"
+	if isMove {
+		// Always coalesce consecutive pending drag moves in the ordered queue so
+		// dragging stays responsive and never builds backlog ahead of mouse/up.
+		if last := len(q.items) - 1; last >= q.head && q.items[last].Type == "mouse" && q.items[last].Action == "move" {
+			q.items[last].X = event.X
+			q.items[last].Y = event.Y
+			if event.Seq != 0 {
+				q.items[last].Seq = event.Seq
+			}
+			return true
+		}
+	}
 	if queued >= orderedInputQueueSoftCap {
+		if isMove {
+			return false
+		}
 		if isWheel {
 			// Coalesce into a trailing wheel event if present; otherwise drop stateless wheel.
 			if last := len(q.items) - 1; last >= q.head && q.items[last].Type == "mouse" && q.items[last].Action == "wheel" {
@@ -178,9 +204,9 @@ func (q *orderedInputQueue) push(event input.Event) (accepted bool) {
 			}
 			return false
 		}
-		// Make room by evicting the oldest stateless mouse/wheel event first.
+		// Make room by evicting the oldest stateless mouse/wheel or drag mouse/move first.
 		for i := q.head; i < len(q.items); i++ {
-			if q.items[i].Type == "mouse" && q.items[i].Action == "wheel" {
+			if q.items[i].Type == "mouse" && (q.items[i].Action == "wheel" || q.items[i].Action == "move") {
 				copy(q.items[i:], q.items[i+1:])
 				q.items[len(q.items)-1] = input.Event{}
 				q.items = q.items[:len(q.items)-1]
@@ -259,7 +285,7 @@ func (cs *controllerSession) inputSendLoop(notify <-chan struct{}) {
 			if !ok {
 				break
 			}
-			cs.sendInputDirect(ev)
+			cs.sendOrderedInputDirect(ev)
 		}
 		select {
 		case <-notify:
@@ -269,7 +295,7 @@ func (cs *controllerSession) inputSendLoop(notify <-chan struct{}) {
 				if !ok {
 					return
 				}
-				cs.sendInputDirect(ev)
+				cs.sendOrderedInputDirect(ev)
 			}
 		}
 	}
@@ -281,7 +307,7 @@ func (cs *controllerSession) enqueueOrderedInput(event input.Event) {
 	}
 	notify := cs.ensureInputSendLoop()
 	if notify == nil {
-		cs.sendInputDirect(event)
+		cs.sendOrderedInputDirect(event)
 		return
 	}
 	if !cs.inputQueue.push(event) {
@@ -298,17 +324,23 @@ func (cs *controllerSession) enqueueOrderedInput(event input.Event) {
 	}
 }
 
+func (cs *controllerSession) sendOrderedInputDirect(event input.Event) {
+	cs.sendInputOnChannel(event, cs.inputDataChannel())
+}
+
 func (cs *controllerSession) sendInputDirect(event input.Event) {
 	target := cs.inputDataChannel()
-	if event.Type == "mouse" {
-		if event.Seq == 0 {
-			event.Seq = cs.pointerSeq.Add(1)
+	if event.Type == "mouse" && event.Action == "move" {
+		if ch, usePointer := cs.pointerMoveChannel(); usePointer && ch != nil {
+			target = ch
 		}
-		if event.Action == "move" {
-			if ch, usePointer := cs.pointerMoveChannel(); usePointer && ch != nil {
-				target = ch
-			}
-		}
+	}
+	cs.sendInputOnChannel(event, target)
+}
+
+func (cs *controllerSession) sendInputOnChannel(event input.Event, target *webrtc.DataChannel) {
+	if event.Type == "mouse" && event.Seq == 0 {
+		event.Seq = cs.pointerSeq.Add(1)
 	}
 	data, err := json.Marshal(event)
 	if err != nil || target == nil {
@@ -320,6 +352,84 @@ func (cs *controllerSession) sendInputDirect(event input.Event) {
 		if now-prev >= 5 && cs.lastInputSendErr.CompareAndSwap(prev, now) {
 			log.Printf("session %s input send failed (%s/%s): %v", cs.id, event.Type, event.Action, err)
 		}
+	}
+}
+
+func (cs *controllerSession) queueDragMove(x, y float64) {
+	if cs == nil || cs.closed.Load() || !cs.inputAllowed("mouse") {
+		return
+	}
+	if cs.inputSender != nil {
+		cs.inputSender(input.Event{Type: "mouse", Action: "move", X: x, Y: y})
+		return
+	}
+	cs.ensurePointerLoop()
+	w, h := cs.remotePointerDimensions()
+	now := time.Now()
+	cs.pointerMu.Lock()
+	if cs.closed.Load() {
+		cs.pointerMu.Unlock()
+		return
+	}
+	if !cs.dragState.pending && cs.dragState.hasSent && sameRemotePointerPixel(x, y, cs.dragState.lastSentX, cs.dragState.lastSentY, w, h) {
+		cs.pointerMu.Unlock()
+		return
+	}
+	if cs.dragState.lastSentAt.IsZero() || now.Sub(cs.dragState.lastSentAt) >= pointerMoveIntervalDefault {
+		cs.dragState.pending = false
+		cs.dragState.hasSent = true
+		cs.dragState.lastSentX = x
+		cs.dragState.lastSentY = y
+		cs.dragState.lastSentAt = now
+		cs.enqueueOrderedInput(input.Event{Type: "mouse", Action: "move", X: x, Y: y})
+		cs.pointerMu.Unlock()
+		return
+	}
+	cs.dragState.pending = true
+	cs.dragState.pendingX = x
+	cs.dragState.pendingY = y
+	notify := cs.pointerNotify
+	cs.pointerMu.Unlock()
+	if notify != nil {
+		select {
+		case notify <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (cs *controllerSession) flushPendingDragMove() {
+	if cs == nil {
+		return
+	}
+	var directSender func(input.Event)
+	var directEvent input.Event
+	cs.pointerMu.Lock()
+	cs.pendingPointer = false
+	cs.hasSentPointer = false
+	if cs.dragState.pending && !cs.closed.Load() {
+		x, y := cs.dragState.pendingX, cs.dragState.pendingY
+		cs.dragState.pending = false
+		cs.dragState.hasSent = true
+		cs.dragState.lastSentX = x
+		cs.dragState.lastSentY = y
+		cs.dragState.lastSentAt = time.Now()
+		if cs.inputAllowed("mouse") {
+			ev := input.Event{Type: "mouse", Action: "move", X: x, Y: y}
+			if cs.inputSender != nil {
+				directSender = cs.inputSender
+				directEvent = ev
+			} else {
+				cs.enqueueOrderedInput(ev)
+			}
+		}
+	}
+	if cs.heldMouseButtonsCount.Load() == 0 {
+		cs.dragState = dragPointerState{}
+	}
+	cs.pointerMu.Unlock()
+	if directSender != nil {
+		directSender(directEvent)
 	}
 }
 
@@ -404,9 +514,43 @@ func (cs *controllerSession) pointerSendLoop(notify <-chan struct{}) {
 
 	for {
 		cs.pointerMu.Lock()
+		dragPending := cs.dragState.pending
+		dragLastSent := cs.dragState.lastSentAt
 		pending := cs.pendingPointer
 		lastSent := cs.lastPointerSent
 		cs.pointerMu.Unlock()
+
+		var waitDur time.Duration
+		if dragPending && cs.heldMouseButtonsCount.Load() > 0 && !cs.closed.Load() {
+			now := time.Now()
+			elapsed := now.Sub(dragLastSent)
+			if !dragLastSent.IsZero() && elapsed < pointerMoveIntervalDefault {
+				waitDur = pointerMoveIntervalDefault - elapsed
+			} else {
+				stopTimer()
+				w, h := cs.remotePointerDimensions()
+				flushed := false
+				cs.pointerMu.Lock()
+				if !cs.closed.Load() && cs.dragState.pending && cs.heldMouseButtonsCount.Load() > 0 {
+					x, y := cs.dragState.pendingX, cs.dragState.pendingY
+					cs.dragState.pending = false
+					flushed = true
+					if !cs.dragState.hasSent || !sameRemotePointerPixel(x, y, cs.dragState.lastSentX, cs.dragState.lastSentY, w, h) {
+						cs.dragState.hasSent = true
+						cs.dragState.lastSentX = x
+						cs.dragState.lastSentY = y
+						cs.dragState.lastSentAt = now
+						if cs.inputAllowed("mouse") {
+							cs.enqueueOrderedInput(input.Event{Type: "mouse", Action: "move", X: x, Y: y})
+						}
+					}
+				}
+				cs.pointerMu.Unlock()
+				if flushed {
+					continue
+				}
+			}
+		}
 
 		if pending && !cs.closed.Load() {
 			buffered, usePointer := cs.pointerBufferedAmountAndMode()
@@ -415,9 +559,14 @@ func (cs *controllerSession) pointerSendLoop(notify <-chan struct{}) {
 			elapsed := now.Sub(lastSent)
 			switch {
 			case buffered > pointerBackpressureBytes:
-				armTimer(interval)
+				if waitDur == 0 || interval < waitDur {
+					waitDur = interval
+				}
 			case !lastSent.IsZero() && elapsed < interval:
-				armTimer(interval - elapsed)
+				rem := interval - elapsed
+				if waitDur == 0 || rem < waitDur {
+					waitDur = rem
+				}
 			default:
 				stopTimer()
 				w, h := cs.remotePointerDimensions()
@@ -441,6 +590,9 @@ func (cs *controllerSession) pointerSendLoop(notify <-chan struct{}) {
 				continue
 			}
 		}
+		if waitDur > 0 {
+			armTimer(waitDur)
+		}
 
 		select {
 		case <-cs.done:
@@ -460,6 +612,7 @@ func (cs *controllerSession) cancelPendingPointerMove() {
 	cs.pointerMu.Lock()
 	cs.pendingPointer = false
 	cs.hasSentPointer = false
+	cs.dragState = dragPointerState{}
 	cs.pointerMu.Unlock()
 }
 

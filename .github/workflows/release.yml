@@ -375,9 +375,17 @@ jobs:
             "$ffmpeg" -hide_banner -encoders | grep -F "libsvtav1"
             "$ffmpeg" -hide_banner -encoders | grep -F "libvpx-vp9"
             "$ffmpeg" -hide_banner -encoders | grep -F "libvpx VP8"
+            "$ffmpeg" -hide_banner -encoders | grep -E " rawvideo "
             "$ffmpeg" -hide_banner -decoders | grep -E " libdav1d "
-            "$ffmpeg" -hide_banner -decoders | grep -E " (vp8|vp9|av1) "
-            "$ffmpeg" -hide_banner -muxers | grep -F "ivf"
+            "$ffmpeg" -hide_banner -decoders | grep -E " vp8 "
+            "$ffmpeg" -hide_banner -decoders | grep -E " vp9 "
+            "$ffmpeg" -hide_banner -decoders | grep -E " av1 "
+            "$ffmpeg" -hide_banner -hwaccels | grep -Fi "d3d11va"
+            "$ffmpeg" -hide_banner -h decoder=vp9 | grep -Fi "d3d11va"
+            "$ffmpeg" -hide_banner -h decoder=av1 | grep -Fi "d3d11va"
+            "$ffmpeg" -hide_banner -filters | grep -E " hwdownload "
+            "$ffmpeg" -hide_banner -muxers | grep -E " ivf "
+            "$ffmpeg" -hide_banner -muxers | grep -E " rawvideo "
           done
           for arch in amd64 arm64; do
             archive="build/windows-$arch/deskpeer-${VERSION}-windows-$arch.tar.gz"
@@ -401,7 +409,11 @@ jobs:
             "$unpacked/ffmpeg/ffmpeg.exe" -hide_banner -encoders | grep -F "libsvtav1"
             "$unpacked/ffmpeg/ffmpeg.exe" -hide_banner -encoders | grep -F "libvpx-vp9"
             "$unpacked/ffmpeg/ffmpeg.exe" -hide_banner -encoders | grep -F "libvpx VP8"
+            "$unpacked/ffmpeg/ffmpeg.exe" -hide_banner -encoders | grep -E " rawvideo "
             "$unpacked/ffmpeg/ffmpeg.exe" -hide_banner -decoders | grep -E " libdav1d "
+            "$unpacked/ffmpeg/ffmpeg.exe" -hide_banner -hwaccels | grep -Fi "d3d11va"
+            "$unpacked/ffmpeg/ffmpeg.exe" -hide_banner -filters | grep -E " hwdownload "
+            "$unpacked/ffmpeg/ffmpeg.exe" -hide_banner -muxers | grep -E " rawvideo "
           done
       - name: Upload Windows update assets to updates repository
         shell: bash
@@ -659,15 +671,30 @@ jobs:
             if [ "$arch" = arm64 ]; then
               "$ffmpeg" -hide_banner -decoders | grep -E ' rawvideo '
               "$ffmpeg" -hide_banner -decoders | grep -E ' libdav1d '
+              "$ffmpeg" -hide_banner -decoders | grep -E ' vp8 '
+              "$ffmpeg" -hide_banner -decoders | grep -E ' vp9 '
+              "$ffmpeg" -hide_banner -decoders | grep -E ' av1 '
               "$ffmpeg" -hide_banner -encoders | grep -F 'libsvtav1'
               "$ffmpeg" -hide_banner -encoders | grep -F 'libvpx VP8'
               "$ffmpeg" -hide_banner -encoders | grep -F libvpx-vp9
+              "$ffmpeg" -hide_banner -encoders | grep -E ' rawvideo '
+              "$ffmpeg" -hide_banner -hwaccels | grep -Fi 'videotoolbox'
+              "$ffmpeg" -hide_banner -h decoder=vp9 | grep -Fi 'videotoolbox'
+              "$ffmpeg" -hide_banner -h decoder=av1 | grep -Fi 'videotoolbox'
+              "$ffmpeg" -hide_banner -filters | grep -E ' hwdownload '
+              "$ffmpeg" -hide_banner -muxers | grep -E ' rawvideo '
               smoke_ivf="$(mktemp)"
+              smoke_nv12="$(mktemp)"
+              smoke_rgba="$(mktemp)"
               "$ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format nv12 -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx -pix_fmt yuv420p -deadline realtime -cpu-used 8 -b:v 1000000 -f ivf "$smoke_ivf"
               dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
               "$ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format nv12 -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p" -fps_mode passthrough -c:v libsvtav1 -pix_fmt yuv420p -preset 9 -svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:fps-num=30:fps-denom=1 -b:v 1000000 -f ivf "$smoke_ivf"
               dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
-              rm -f "$smoke_ivf"
+              "$ffmpeg" -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i "$smoke_ivf" -vf "scale=320:180:flags=fast_bilinear,format=nv12" -f rawvideo -pix_fmt nv12 "$smoke_nv12"
+              test "$(wc -c < "$smoke_nv12")" -eq $((320 * 180 * 3 / 2 * 2))
+              "$ffmpeg" -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i "$smoke_ivf" -vf "scale=320:180:flags=fast_bilinear:out_color_matrix=bt709,format=rgba" -f rawvideo -pix_fmt rgba "$smoke_rgba"
+              test "$(wc -c < "$smoke_rgba")" -eq $((320 * 180 * 4 * 2))
+              rm -f "$smoke_ivf" "$smoke_nv12" "$smoke_rgba"
             fi
             plutil -extract CFBundleShortVersionString raw "$agent/Contents/Info.plist" | grep -Fx "$VERSION"
             built_dmg="build/darwin-$arch/deskpeer-${VERSION}-${arch}.dmg"
@@ -879,8 +906,14 @@ jobs:
           "$ffmpeg" -hide_banner -encoders | grep -F "libsvtav1"
           "$ffmpeg" -hide_banner -encoders | grep -F "libvpx-vp9"
           "$ffmpeg" -hide_banner -encoders | grep -F "libvpx VP8"
+          "$ffmpeg" -hide_banner -encoders | grep -E " rawvideo "
           "$ffmpeg" -hide_banner -decoders | grep -E " libdav1d "
-          "$ffmpeg" -hide_banner -muxers | grep -F "ivf"
+          "$ffmpeg" -hide_banner -decoders | grep -E " vp8 "
+          "$ffmpeg" -hide_banner -decoders | grep -E " vp9 "
+          "$ffmpeg" -hide_banner -decoders | grep -E " av1 "
+          "$ffmpeg" -hide_banner -filters | grep -E " hwdownload "
+          "$ffmpeg" -hide_banner -muxers | grep -E " ivf "
+          "$ffmpeg" -hide_banner -muxers | grep -E " rawvideo "
           test -s "build/linux-amd64/deskpeer_${VERSION}_amd64.deb"
           test -s "build/linux-amd64/deskpeer-${VERSION}-1.x86_64.rpm"
           test -s "build/linux-amd64/update-linux-amd64.json"

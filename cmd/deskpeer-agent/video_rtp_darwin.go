@@ -29,7 +29,7 @@ func videoCaptureArgsWithChroma(codec protocol.VideoCodec, encoder string, monit
 }
 
 func videoCaptureArgsWithRelayCap(codec protocol.VideoCodec, encoder string, monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale, maxBitrateKbps, relayNodeMaxKbps int, chroma444, hideCursor bool) []string {
-	bitrate := effectiveVideoBitrateForFPSWithRelayCap(width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps)
+	bitrate := effectiveVideoBitrateForEncoderWithRelayCap(width, height, fps, encoder, chroma444, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps)
 	screenIdx := avfoundationScreenIndex(monitor.ID)
 	captureCursor := "1"
 	if hideCursor {
@@ -37,11 +37,10 @@ func videoCaptureArgsWithRelayCap(codec protocol.VideoCodec, encoder string, mon
 	}
 	inputPixFmt := "nv12"
 	targetPixFmt := videoCapturePixelFormatWithChroma(encoder, chroma444)
-	vf := fmt.Sprintf("scale=%d:%d:flags=lanczos+accurate_rnd+full_chroma_int:in_color_matrix=bt709:out_color_matrix=bt709,format=%s", width, height, targetPixFmt)
 	if chroma444 && targetPixFmt == "yuv444p" {
 		inputPixFmt = "bgr0"
-		vf = fmt.Sprintf("scale=%d:%d:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=yuv444p", width, height)
 	}
+	vf := videoScaleFilter(monitor.CaptureWidth(), monitor.CaptureHeight(), width, height, inputPixFmt, targetPixFmt)
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin",
 		"-fflags", "nobuffer",

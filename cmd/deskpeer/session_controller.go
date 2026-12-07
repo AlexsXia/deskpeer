@@ -63,10 +63,15 @@ type controllerSession struct {
 	bitmap             *ui.Bitmap
 	screen             ui.Handle
 	status             string
-	remoteWarningCode  protocol.ErrorCode
-	remoteWarning      string
-	remoteWarningUntil time.Time
-	pathLabel          string
+	remoteWarningCode      protocol.ErrorCode
+	remoteWarning          string
+	remoteWarningUntil     time.Time
+	remoteWarningBound     atomic.Bool
+	hasRemoteWarningAtomic atomic.Bool
+	pathLabel              string
+	pathLabelBound         atomic.Bool
+	pathKnownAtomic        atomic.Bool
+	pathIsRelayAtomic      atomic.Bool
 	startedAt          time.Time
 	mu        sync.Mutex
 	closed    atomic.Bool
@@ -98,6 +103,7 @@ type controllerSession struct {
 	remoteInputBlockedWarning  atomic.Bool
 	videoPresent               videoPresentState
 	n4Cache                    n4SessionViewCache
+	toolbarCache               sessionToolbarCache
 	uiStateVersion             atomic.Uint64
 	remoteSystemActions    map[string]bool
 	remoteVideoTrack       *webrtc.TrackRemote
@@ -176,6 +182,7 @@ type controllerSession struct {
 	heldKeys               map[heldKey]bool
 	suppressedShortcutKeys map[uint32]bool
 	heldButtons            map[string]bool
+	heldMouseButtonsCount  atomic.Int32
 	imeComposing      bool
 	lastComposeEnded  time.Time
 	lastPhysicalKey   time.Time
@@ -201,6 +208,8 @@ type controllerSession struct {
 	clipboardFileCancel  context.CancelFunc
 	clipboardFileSeq     uint64
 	filesReady          bool
+	filesReadyBound     atomic.Bool
+	filesReadyAtomic    atomic.Bool
 	fileMu              sync.Mutex
 	fileClosed          bool
 	fileRx              *filetransfer.Receiver
@@ -222,6 +231,7 @@ type controllerSession struct {
 	lastSentPointerX  float64
 	lastSentPointerY  float64
 	lastPointerSent   time.Time
+	dragState         dragPointerState
 	inputQueue        orderedInputQueue
 	pendingScroll     bool
 	pendingScrollPosX float64
@@ -535,6 +545,9 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 							cs.mu.Lock()
 							cs.pathLabel = label
 							cs.mu.Unlock()
+							cs.pathIsRelayAtomic.Store(strings.Contains(strings.ToLower(label), "relay"))
+							cs.pathKnownAtomic.Store(strings.TrimSpace(label) != "")
+							cs.pathLabelBound.Store(true)
 							log.Printf("session %s selected candidate pair: %s", cs.id, label)
 							return
 						}
@@ -715,6 +728,9 @@ func (cs *controllerSession) bindChannels() {
 		cs.handleAudio(audio.SourceMicrophone, msg.Data)
 	})
 	cs.bindAtomicInputChannels()
+	cs.remoteWarningBound.Store(true)
+	cs.pathLabelBound.Store(true)
+	cs.filesReadyBound.Store(true)
 	cs.channels.Input.OnOpen(func() {
 		cs.setInputReady(true)
 		log.Printf("session %s input channel open", cs.id)
@@ -742,12 +758,14 @@ func (cs *controllerSession) bindChannels() {
 		cs.handleClipboard(msg.Data)
 	})
 	cs.channels.Files.OnOpen(func() {
+		cs.filesReadyAtomic.Store(true)
 		cs.mu.Lock()
 		cs.filesReady = true
 		cs.mu.Unlock()
 		cs.updateSessionUI(func() {})
 	})
 	cs.channels.Files.OnClose(func() {
+		cs.filesReadyAtomic.Store(false)
 		cs.handleFilesChannelClosed()
 	})
 	cs.channels.Files.OnMessage(func(msg webrtc.DataChannelMessage) {
@@ -1608,6 +1626,8 @@ func (cs *controllerSession) setRemoteWarning(code protocol.ErrorCode, message s
 	}
 	cs.hasTransientDesktopWarning.Store(code == protocol.ErrorCodeDesktopUnavailable)
 	cs.remoteInputBlockedWarning.Store(code == protocol.ErrorCodeInputPrivilege || code == protocol.ErrorCodeInputSecureDesktop || code == protocol.ErrorCodeAccessibilityPermission)
+	cs.hasRemoteWarningAtomic.Store(true)
+	cs.remoteWarningBound.Store(true)
 	cs.mu.Unlock()
 }
 
@@ -1617,6 +1637,8 @@ func (cs *controllerSession) clearRemoteWarningLocked() {
 	cs.remoteWarningUntil = time.Time{}
 	cs.hasTransientDesktopWarning.Store(false)
 	cs.remoteInputBlockedWarning.Store(false)
+	cs.hasRemoteWarningAtomic.Store(false)
+	cs.remoteWarningBound.Store(true)
 }
 
 func (cs *controllerSession) clearRemoteWarning() {
@@ -1649,6 +1671,9 @@ func (cs *controllerSession) expireRemoteWarningIfNeeded() {
 
 func (cs *controllerSession) activeRemoteWarning() (protocol.ErrorCode, string) {
 	if cs == nil {
+		return "", ""
+	}
+	if cs.remoteWarningBound.Load() && !cs.hasRemoteWarningAtomic.Load() {
 		return "", ""
 	}
 	cs.mu.Lock()
@@ -1699,10 +1724,7 @@ func (cs *controllerSession) toggleSwapCmdCtrl() {
 }
 
 func (cs *controllerSession) hasHeldButton() bool {
-	cs.inputMu.Lock()
-	held := len(cs.heldButtons) > 0
-	cs.inputMu.Unlock()
-	return held
+	return cs.heldMouseButtonsCount.Load() > 0
 }
 
 func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
@@ -1725,7 +1747,11 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		cs.inputMu.Lock()
 		cs.lastPointerX, cs.lastPointerY = x, y
 		cs.inputMu.Unlock()
-		cs.queuePointerMove(x, y)
+		if held {
+			cs.queueDragMove(x, y)
+		} else {
+			cs.queuePointerMove(x, y)
+		}
 		// Returning false avoids asking MyGo to rebuild and repaint the whole
 		// session view on every 120-240 Hz pointer move; InputPointerDown
 		// still returns true so drags remain captured until release.
@@ -1743,13 +1769,13 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 			cs.heldButtons = make(map[string]bool)
 		}
 		cs.heldButtons[button] = true
+		cs.heldMouseButtonsCount.Store(int32(len(cs.heldButtons)))
 		cs.lastPointerX, cs.lastPointerY = x, y
 		cs.inputMu.Unlock()
 		cs.sendInput(input.Event{Type: "mouse", Action: "down", X: x, Y: y, Button: button})
 		return true
 	case ui.InputPointerUp:
 		button := mouseButton(ev.Button)
-		cs.cancelPendingPointerMove()
 		cs.flushScroll()
 		x, y, _, ok := cs.normalizedBounds(c, ev.X, ev.Y)
 		cs.inputMu.Lock()
@@ -1763,7 +1789,9 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 			}
 		}
 		delete(cs.heldButtons, button)
+		cs.heldMouseButtonsCount.Store(int32(len(cs.heldButtons)))
 		cs.inputMu.Unlock()
+		cs.flushPendingDragMove()
 		cs.sendInput(input.Event{Type: "mouse", Action: "up", X: x, Y: y, Button: button})
 		return true
 	case ui.InputScroll:
@@ -2772,6 +2800,7 @@ func (cs *controllerSession) releaseAll() {
 		buttons = append(buttons, btn)
 	}
 	cs.heldButtons = make(map[string]bool)
+	cs.heldMouseButtonsCount.Store(0)
 	cs.textKeys = make(map[uint32]bool)
 	cs.pendingTextKey = nil
 	cs.imeComposing = false
@@ -2780,6 +2809,7 @@ func (cs *controllerSession) releaseAll() {
 		x, y = 0.5, 0.5
 	}
 	cs.inputMu.Unlock()
+	cs.cancelPendingPointerMove()
 	for _, k := range keys {
 		cs.sendInput(input.Event{Type: "key", Action: "up", Code: k.Code, Key: k.Key})
 	}
