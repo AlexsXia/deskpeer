@@ -134,6 +134,7 @@ func renderSessionScalingSection(c *ui.Context, tok styles.Tokens, st uibridge.S
 		kit.SegmentedGroove(c, tok, []kit.SegmentItem{
 			{Label: act.Translate("Fit")},
 			{Label: act.Translate("Fill")},
+			{Label: act.Translate("1:1")},
 		}, st.FitMode, true, false, reduceMotion, act.SetFitMode)
 	})
 }

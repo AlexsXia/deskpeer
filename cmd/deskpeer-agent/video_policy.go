@@ -76,7 +76,7 @@ func shouldTryLockedDarwinCapture(screenLocked bool, backendEnv string, allowNat
 
 const (
 	minVideoBitrateScale  = 2
-	minVideoBitrateBps    = 1_000_000
+	minVideoBitrateBps    = 500_000
 	maxP2PVideoBitrateBps = 100_000_000
 	// Default TURN server capacity is 4 Mbps (coturn max-bps=400000 = 3.2 Mbps
 	// per session); keep auto video at 2.304 Mbps (72% of 3.2 Mbps) so +5%
@@ -137,6 +137,21 @@ func scaledVideoBitrate(base, scale int) int {
 		return minVideoBitrateBps
 	}
 	return scaled
+}
+
+// minVideoBitrateScaleForBase returns the lowest ABR percentage scale that
+// stays at or above minVideoBitrateBps for baseBps. Clamping ABR scale and
+// congestion ceiling to this floor prevents narrow-TURN streams from collapsing
+// deep below the floor (useless restarts + multi-minute recovery stalls).
+func minVideoBitrateScaleForBase(baseBps int) int {
+	if baseBps <= 0 {
+		return minVideoBitrateScale
+	}
+	if baseBps <= minVideoBitrateBps {
+		return 100
+	}
+	minScale := (minVideoBitrateBps*100 + baseBps - 1) / baseBps
+	return max(minVideoBitrateScale, min(100, minScale))
 }
 
 func effectiveVideoBitrate(width, height int, relay, fileActive bool, scale, maxBitrateKbps int) int {
@@ -375,29 +390,45 @@ func svtAV1Params(bitrate, fps int) string {
 }
 
 func videoScaleFilter(srcWidth, srcHeight, width, height int, inputPixelFormat, targetPixFmt string) string {
+	return videoScaleFilterForEncoder(srcWidth, srcHeight, width, height, inputPixelFormat, targetPixFmt, "")
+}
+
+func videoScaleFilterForEncoder(srcWidth, srcHeight, width, height int, inputPixelFormat, targetPixFmt, encoder string) string {
 	// 1:1 same-size pixel conversion: fast_bilinear for yuv420p (zero scaling
 	// loss, +34% faster at 1440p) and bilinear for SharpText yuv444p (bit-exact
 	// vs accurate_rnd+full_chroma_int with lower CPU overhead). Cross-resolution
 	// scaling (e.g. 1440p -> 1080p on TURN or 4K -> 1440p) uses bicubic to
 	// recover +10-12 dB sharpness on 1px ClearType text vs fast_bilinear.
+	// VP8 (libvpx) specifies BT.601 (bt470bg) YCbCr; AV1 and VP9 use BT.709.
+	outMatrix := "bt709"
+	if encoder == "libvpx" {
+		outMatrix = "bt470bg"
+	}
 	sameSizeFlags := "fast_bilinear"
 	if targetPixFmt == "yuv444p" {
 		sameSizeFlags = "bilinear"
 	}
 	scaleFlags := "bicubic"
+	inMatrix := ""
+	switch inputPixelFormat {
+	case "nv12":
+		inMatrix = outMatrix
+	case "yuv420p", "yuv444p":
+		inMatrix = "bt709"
+	}
 	if srcWidth == width && srcHeight == height {
-		if inputPixelFormat == targetPixFmt {
+		if inputPixelFormat == targetPixFmt && (inMatrix == "" || inMatrix == outMatrix) {
 			return "format=" + targetPixFmt
 		}
-		if inputPixelFormat == "nv12" {
-			return fmt.Sprintf("scale=flags=%s:in_color_matrix=bt709:out_color_matrix=bt709,format=%s", sameSizeFlags, targetPixFmt)
+		if inMatrix != "" {
+			return fmt.Sprintf("scale=flags=%s:in_color_matrix=%s:out_color_matrix=%s,format=%s", sameSizeFlags, inMatrix, outMatrix, targetPixFmt)
 		}
-		return fmt.Sprintf("scale=flags=%s:out_color_matrix=bt709,format=%s", sameSizeFlags, targetPixFmt)
+		return fmt.Sprintf("scale=flags=%s:out_color_matrix=%s,format=%s", sameSizeFlags, outMatrix, targetPixFmt)
 	}
-	if inputPixelFormat == "nv12" {
-		return fmt.Sprintf("scale=%d:%d:flags=%s:in_color_matrix=bt709:out_color_matrix=bt709,format=%s", width, height, scaleFlags, targetPixFmt)
+	if inMatrix != "" {
+		return fmt.Sprintf("scale=%d:%d:flags=%s:in_color_matrix=%s:out_color_matrix=%s,format=%s", width, height, scaleFlags, inMatrix, outMatrix, targetPixFmt)
 	}
-	return fmt.Sprintf("scale=%d:%d:flags=%s:out_color_matrix=bt709,format=%s", width, height, scaleFlags, targetPixFmt)
+	return fmt.Sprintf("scale=%d:%d:flags=%s:out_color_matrix=%s,format=%s", width, height, scaleFlags, outMatrix, targetPixFmt)
 }
 
 func videoBitrate(width, height int, relay, fileActive bool) int {
@@ -505,7 +536,6 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 			"-row-mt", "1",
 			"-lag-in-frames", "0",
 			"-tune-content", "screen",
-			"-error-resilient", "1",
 		)
 		if bitrate <= narrowTurnEncoderBitrateCeiling {
 			// Cyclic Refresh AQ eliminates libvpx-vp9's static-scene Golden-Frame
@@ -532,7 +562,6 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 			"-lag-in-frames", "0",
 			"-auto-alt-ref", "0",
 			"-static-thresh", "1",
-			"-error-resilient", "1",
 		)
 		if bitrate <= narrowTurnEncoderBitrateCeiling {
 			// Enforce strict CBR on narrow-TURN 60 fps scrolling so VP8 never

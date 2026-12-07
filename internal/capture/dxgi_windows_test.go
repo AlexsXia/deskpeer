@@ -122,4 +122,18 @@ func TestDXGISkipUnchangedFrameAndPointerState(t *testing.T) {
 	if !dxgiPointerStateChanged(true, true, 100, 200, 100, 200, 64) {
 		t.Fatal("pointer shape update must report changed")
 	}
+
+	// Cursor compositing fast-path guard: only visible hardware pointers need s.lastBGRA compositing.
+	if dxgiNeedsCursorComposite(true, true, true) {
+		t.Fatal("hideCursor=true must never composite cursor")
+	}
+	if dxgiNeedsCursorComposite(false, false, true) {
+		t.Fatal("hidden pointer (pointerVis=false) must skip cursor composite and double copy")
+	}
+	if dxgiNeedsCursorComposite(false, true, false) {
+		t.Fatal("missing pointer shape (hasPointer=false) must skip cursor composite")
+	}
+	if !dxgiNeedsCursorComposite(false, true, true) {
+		t.Fatal("visible hardware pointer must composite cursor")
+	}
 }

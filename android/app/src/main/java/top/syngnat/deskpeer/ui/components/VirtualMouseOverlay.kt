@@ -82,21 +82,78 @@ import kotlin.math.roundToInt
 /**
  * Classic desktop arrow pointer rendered with hotspot at (0, 0) tip so users in
  * Virtual Mouse mode can aim accurately over both light and dark remote windows.
+ *
+ * Reads [viewport] state strictly inside [Modifier.offset] so 60-120Hz cursor movement
+ * updates only the placement phase with zero Compose recomposition and zero per-frame
+ * [Path] allocation.
  */
 @Composable
 fun VirtualMouseCursor(
-    screenX: Float,
-    screenY: Float,
+    viewport: SessionViewportState,
+    stageSize: IntSize,
+    remoteWidth: Int,
+    remoteHeight: Int,
     leftPressed: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val density = LocalDensity.current
+    val cursorSizeDp = 28.dp
+    val paths = remember(density) {
+        val px = with(density) { cursorSizeDp.toPx() }
+        val shadowDx = with(density) { 1.5.dp.toPx() }
+        val shadowDy = with(density) { 2.dp.toPx() }
+        val arrow = Path().apply {
+            moveTo(0f, 0f)
+            lineTo(0f, px * 0.80f)
+            lineTo(px * 0.23f, px * 0.62f)
+            lineTo(px * 0.39f, px * 0.94f)
+            lineTo(px * 0.53f, px * 0.87f)
+            lineTo(px * 0.37f, px * 0.56f)
+            lineTo(px * 0.64f, px * 0.55f)
+            close()
+        }
+        val shadow = Path().apply {
+            addPath(arrow, Offset(shadowDx, shadowDy))
+        }
+        arrow to shadow
+    }
+    val strokeStyle = remember(density) {
+        Stroke(
+            width = with(density) { 3.2.dp.toPx() },
+            join = StrokeJoin.Round,
+            cap = StrokeCap.Round,
+        )
+    }
+    val pressRingStroke = remember(density) {
+        Stroke(width = with(density) { 2.dp.toPx() })
+    }
+
     Canvas(
         modifier = modifier
-            .offset { IntOffset(screenX.roundToInt(), screenY.roundToInt()) }
-            .size(28.dp),
+            .offset {
+                val cursor = viewport.virtualCursor
+                val zoom = viewport.zoomScale
+                val pan = viewport.panOffset
+                val pt = VirtualMouseMath.cursorScreenPosition(
+                    normalizedX = cursor.x,
+                    normalizedY = cursor.y,
+                    viewWidthPx = stageSize.width.toFloat(),
+                    viewHeightPx = stageSize.height.toFloat(),
+                    remoteWidth = remoteWidth,
+                    remoteHeight = remoteHeight,
+                    zoomScale = zoom,
+                    panXPx = pan.x,
+                    panYPx = pan.y,
+                )
+                if (pt != null) {
+                    IntOffset(pt.xPx.roundToInt(), pt.yPx.roundToInt())
+                } else {
+                    IntOffset(-10_000, -10_000)
+                }
+            }
+            .size(cursorSizeDp),
     ) {
         val w = size.width
-        val h = size.height
 
         if (leftPressed) {
             drawCircle(
@@ -108,35 +165,13 @@ fun VirtualMouseCursor(
                 color = StageAccent,
                 radius = w * 0.36f,
                 center = Offset(2f, 2f),
-                style = Stroke(width = 2.dp.toPx()),
+                style = pressRingStroke,
             )
         }
 
-        val arrow = Path().apply {
-            moveTo(0f, 0f)
-            lineTo(0f, h * 0.80f)
-            lineTo(w * 0.23f, h * 0.62f)
-            lineTo(w * 0.39f, h * 0.94f)
-            lineTo(w * 0.53f, h * 0.87f)
-            lineTo(w * 0.37f, h * 0.56f)
-            lineTo(w * 0.64f, h * 0.55f)
-            close()
-        }
-
-        val shadow = Path().apply {
-            addPath(arrow, Offset(1.5.dp.toPx(), 2.dp.toPx()))
-        }
+        val (arrow, shadow) = paths
         drawPath(shadow, color = Color.Black.copy(alpha = 0.38f))
-
-        drawPath(
-            path = arrow,
-            color = Color.White,
-            style = Stroke(
-                width = 3.2.dp.toPx(),
-                join = StrokeJoin.Round,
-                cap = StrokeCap.Round,
-            ),
-        )
+        drawPath(path = arrow, color = Color.White, style = strokeStyle)
         drawPath(path = arrow, color = Color(0xFF0E1014))
     }
 }

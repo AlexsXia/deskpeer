@@ -48,3 +48,100 @@ func TestPacketizeAtUsesWallClockIntervals(t *testing.T) {
 		t.Fatalf("timestamp delta = %d, want 2970 for 33ms elapsed", diff)
 	}
 }
+
+func TestPacketizeAtMicroBurstsDoNotDriftAheadOfWallClock(t *testing.T) {
+	packetizer, err := NewPacketizer(protocol.VideoCodecVP8, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Unix(1_700_000_000, 0)
+	frame := []byte{0x82, 0x49, 0x83, 0x42, 0x00, 0x01}
+
+	// 100 burst frames spread across 50 ms wallclock (0.5 ms apart, all < 2ms).
+	// Old code added p.step (1500 ticks) on every frame -> 148,500 ticks (1.65s!).
+	// Wallclock-anchored clock must stay monotonic and within ~100 ticks of 4500.
+	first := packetizer.PacketizeAt(frame, t0)
+	prevTS := first[0].Timestamp
+	for i := 1; i < 100; i++ {
+		ts := packetizer.PacketizeAt(frame, t0.Add(time.Duration(i)*500*time.Microsecond))[0].Timestamp
+		if int32(ts-prevTS) <= 0 {
+			t.Fatalf("frame %d timestamp did not advance monotonically: prev=%d cur=%d", i, prevTS, ts)
+		}
+		prevTS = ts
+	}
+	finalWall := 50 * time.Millisecond
+	final := packetizer.PacketizeAt(frame, t0.Add(finalWall))
+	wantTicks := uint32(finalWall * 90000 / time.Second) // 4500
+	gotTicks := final[0].Timestamp - first[0].Timestamp
+	if gotTicks < wantTicks || gotTicks-wantTicks > 100 {
+		t.Fatalf("100 burst frames in 50ms produced %d ticks, want within [%d, %d]", gotTicks, wantTicks, wantTicks+100)
+	}
+
+	// Even 100 frames at the exact same timestamp only drift <= 100 ticks and snap back on the next real tick.
+	pSame, err := NewPacketizer(protocol.VideoCodecVP8, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := pSame.PacketizeAt(frame, t0)[0].Timestamp
+	prev := base
+	for i := 1; i < 100; i++ {
+		cur := pSame.PacketizeAt(frame, t0)[0].Timestamp
+		if cur != prev+1 {
+			t.Fatalf("same-time burst %d: got %d, want %d", i, cur, prev+1)
+		}
+		prev = cur
+	}
+	if prev-base != 99 {
+		t.Fatalf("same-time burst drift = %d, want 99", prev-base)
+	}
+	recovered := pSame.PacketizeAt(frame, t0.Add(50*time.Millisecond))[0].Timestamp
+	if recovered-base != 4500 {
+		t.Fatalf("post-burst recovery timestamp delta = %d, want exact 4500", recovered-base)
+	}
+}
+
+func TestPacketizeAtCapsIdleJumpAndPreservesMonotonicity(t *testing.T) {
+	packetizer, err := NewPacketizer(protocol.VideoCodecVP8, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Unix(1_700_000_000, 0)
+	frame := []byte{0x82, 0x49, 0x83, 0x42, 0x00, 0x01}
+
+	p0 := packetizer.PacketizeAt(frame, t0)[0].Timestamp
+	// 5s idle gap must cap at 90000 ticks (1s) and re-anchor baseTime.
+	p1 := packetizer.PacketizeAt(frame, t0.Add(5*time.Second))[0].Timestamp
+	if p1-p0 != 90000 {
+		t.Fatalf("5s idle jump delta = %d, want 90000", p1-p0)
+	}
+	// Next frame 20ms later must advance by 1800 ticks (not 4s catch-up!).
+	p2 := packetizer.PacketizeAt(frame, t0.Add(5*time.Second+20*time.Millisecond))[0].Timestamp
+	if p2-p1 != 1800 {
+		t.Fatalf("post-idle 20ms delta = %d, want 1800", p2-p1)
+	}
+}
+
+func TestPacketizerAttachesZeroPlayoutDelayExtensionWhenConfigured(t *testing.T) {
+	packetizer, err := NewPacketizer(protocol.VideoCodecVP8, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := []byte{0x82, 0x49, 0x83, 0x42, 0x00, 0x01}
+
+	// Default (extID=0): no header extension attached.
+	noExt := packetizer.Packetize(frame)
+	if len(noExt) == 0 || noExt[0].Extension {
+		t.Fatalf("expected no extension by default, got Extension=%v", len(noExt) > 0 && noExt[0].Extension)
+	}
+
+	// Configured extID=5: attaches 3-byte zero playout-delay (min=0, max=0).
+	packetizer.SetPlayoutDelayExtID(5)
+	withExt := packetizer.Packetize(frame)
+	if len(withExt) == 0 {
+		t.Fatal("missing packets")
+	}
+	ext := withExt[0].Header.GetExtension(5)
+	if len(ext) != 3 || ext[0] != 0 || ext[1] != 0 || ext[2] != 0 {
+		t.Fatalf("playout-delay extension = %x, want 000000", ext)
+	}
+}

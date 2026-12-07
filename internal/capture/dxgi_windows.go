@@ -150,10 +150,11 @@ type DXGIDisplayStream struct {
 	devCtx      *comObject
 	dupl        *comObject
 	stagingTex  *comObject
-	hideCursor  bool
-	hasFrame    bool
-	lastBGRA    []byte
-	pointerBuf  []byte
+	hideCursor    bool
+	hasFrame      bool
+	lastBGRA      []byte
+	lastBGRAValid bool
+	pointerBuf    []byte
 	pointerInfo dxgiOutDuplPointerShapeInfo
 	pointerX    int
 	pointerY    int
@@ -498,9 +499,6 @@ func (s *DXGIDisplayStream) initOnWorker(monitor Monitor) error {
 	s.device = device
 	s.devCtx = devCtx
 	s.dupl = dupl
-	if !s.hideCursor {
-		s.lastBGRA = make([]byte, w*h*4)
-	}
 	return nil
 }
 
@@ -593,22 +591,55 @@ func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (boo
 		return false, nil
 	}
 
-	if frameInfo.LastPresentTime != 0 || !s.hasFrame {
-		if desktopRes == nil {
-			return false, nil
-		}
-		if s.hideCursor {
+	needsComposite := dxgiNeedsCursorComposite(s.hideCursor, s.pointerVis, s.hasPointer)
+	desktopUpdated := frameInfo.LastPresentTime != 0 || !s.hasFrame
+
+	if !needsComposite {
+		// Fast path: no hardware cursor needs compositing (hideCursor=true,
+		// cursor hidden, or cursor baked into DWM surface). Copy directly into
+		// caller-owned out without allocating or double-copying s.lastBGRA.
+		if desktopUpdated {
+			if desktopRes == nil {
+				return false, nil
+			}
 			if err := s.copyDesktopResourceIntoLocked(desktopRes, out); err != nil {
 				return false, err
 			}
 			s.hasFrame = true
+			s.lastBGRAValid = false
 			s.lastFrameMaskedOut.Store(frameInfo.ProtectedContentMaskedOut != 0)
 			return true, nil
+		}
+		if !s.hasFrame {
+			return false, nil
+		}
+		if s.lastBGRAValid && len(s.lastBGRA) >= s.FrameSize() {
+			copy(out, s.lastBGRA)
+		} else {
+			if desktopRes == nil {
+				return false, nil
+			}
+			if err := s.copyDesktopResourceIntoLocked(desktopRes, out); err != nil {
+				return false, err
+			}
+		}
+		s.lastFrameMaskedOut.Store(frameInfo.ProtectedContentMaskedOut != 0)
+		return true, nil
+	}
+
+	// Visible hardware cursor must be composited onto a clean desktop copy.
+	if desktopUpdated || !s.lastBGRAValid {
+		if desktopRes == nil {
+			return false, nil
+		}
+		if len(s.lastBGRA) < s.FrameSize() {
+			s.lastBGRA = make([]byte, s.FrameSize())
 		}
 		if err := s.copyDesktopResourceIntoLocked(desktopRes, s.lastBGRA); err != nil {
 			return false, err
 		}
 		s.hasFrame = true
+		s.lastBGRAValid = true
 	}
 
 	if !s.hasFrame {
@@ -616,10 +647,12 @@ func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (boo
 	}
 	s.lastFrameMaskedOut.Store(frameInfo.ProtectedContentMaskedOut != 0)
 	copy(out, s.lastBGRA)
-	if !s.hideCursor && s.pointerVis && s.hasPointer {
-		compositeDXGIPointer(out, s.Width, s.Height, s.pointerX, s.pointerY, s.pointerInfo, s.pointerBuf)
-	}
+	compositeDXGIPointer(out, s.Width, s.Height, s.pointerX, s.pointerY, s.pointerInfo, s.pointerBuf)
 	return true, nil
+}
+
+func dxgiNeedsCursorComposite(hideCursor, pointerVis, hasPointer bool) bool {
+	return !hideCursor && pointerVis && hasPointer
 }
 
 func dxgiPointerStateChanged(prevVis, newVis bool, prevX, prevY, newX, newY int, shapeBufSize uint32) bool {

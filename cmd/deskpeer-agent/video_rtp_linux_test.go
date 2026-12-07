@@ -60,7 +60,7 @@ func TestLinuxX11GrabArgsSupportAV1VP9VP8AndDisplayEnv(t *testing.T) {
 		"-draw_mouse 1",
 		"-video_size 1920x1080",
 		"-i :0.0+100,200",
-		"scale=1280:720:flags=bicubic:out_color_matrix=bt709,format=yuv420p",
+		"scale=1280:720:flags=bicubic:out_color_matrix=bt470bg,format=yuv420p",
 		"-c:v libvpx",
 		"-cpu-used 10",
 		"-slices 4",
@@ -87,13 +87,13 @@ func TestLinuxX11GrabArgsSupportAV1VP9VP8AndDisplayEnv(t *testing.T) {
 		t.Fatal("expected DESKPEER_CAPTURE_BACKEND=x11grab to force x11grab")
 	}
 	gst := strings.Join(waylandGstLaunchArgs(42, 1921, 1081, 60), " ")
-	for _, want := range []string{"pipewiresrc fd=3 path=42", "format=I420,width=1922,height=1082", "y4menc", "fdsink fd=1"} {
+	for _, want := range []string{"pipewiresrc fd=3 path=42", "! videoscale ! videoconvert !", "format=I420,width=1922,height=1082,colorimetry=bt709", "y4menc", "fdsink fd=1"} {
 		if !strings.Contains(gst, want) {
 			t.Fatalf("waylandGstLaunchArgs missing %q: %s", want, gst)
 		}
 	}
 	gst444 := strings.Join(waylandGstLaunchArgsWithChroma(42, 1921, 1081, 60, true), " ")
-	if !strings.Contains(gst444, "format=Y444,width=1922,height=1082") {
+	if !strings.Contains(gst444, "format=Y444,width=1922,height=1082,colorimetry=bt709") {
 		t.Fatalf("waylandGstLaunchArgsWithChroma(444) = %s", gst444)
 	}
 	if strings.Contains(gst, "framerate=") {

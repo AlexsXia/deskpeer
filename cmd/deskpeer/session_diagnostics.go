@@ -59,6 +59,7 @@ func (cs *controllerSession) telemetryLoop() {
 			}
 			open := cs.diagnosticsOpen.Load()
 			cs.telemetryMu.Unlock()
+			cs.telemetryVersion.Add(1)
 
 			fpsChanged := false
 			statusText := ""
@@ -156,11 +157,29 @@ func (cs *controllerSession) sendCtrlAltDel() {
 	cs.showSessionToast(tr("Sent Ctrl+Alt+Del"), badgeAccent)
 }
 
+func (cs *controllerSession) activeVideoCodecLabel() string {
+	if cs == nil {
+		return "—"
+	}
+	cs.mu.Lock()
+	codec := cs.activeVideoCodec
+	cs.mu.Unlock()
+	if codec == "" || codec == protocol.VideoCodecAuto {
+		codec = cs.currentVideoCodecPreference()
+	}
+	label := strings.ToUpper(string(codec))
+	if label == "" {
+		return "—"
+	}
+	if cs.videoChroma444Active.Load() {
+		label += " 4:4:4"
+	}
+	return label
+}
+
 func (cs *controllerSession) diagnosticsMarkdownReport() string {
 	snap, _, mbps := cs.telemetrySnapshot()
-	cs.mu.Lock()
-	activeCodec := cs.activeVideoCodec
-	cs.mu.Unlock()
+	codecLabel := cs.activeVideoCodecLabel()
 	lossPct := 0.0
 	totalPkts := float64(snap.PacketsReceived) + float64(snap.PacketsLost)
 	if totalPkts > 0 {
@@ -182,9 +201,18 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 	b.WriteString(fmt.Sprintf("- **Target**: %s (`%s`, `%s`)\n", targetName, cs.targetID, cs.targetPlatform))
 	b.WriteString(fmt.Sprintf("- **Remote Ed25519 Fingerprint**: `%s`\n", fp))
 	b.WriteString(fmt.Sprintf("- **Transport**: %s\n", mode))
-	b.WriteString(fmt.Sprintf("- **Active Codec**: `%s`\n", strings.ToUpper(string(activeCodec))))
+	b.WriteString(fmt.Sprintf("- **Active Codec**: `%s`\n", codecLabel))
 	b.WriteString(fmt.Sprintf("- **RTT / Jitter / Loss**: %.1f ms / %.2f ms / %.2f%%\n", snap.RTTMs, snap.JitterMs, lossPct))
 	b.WriteString(fmt.Sprintf("- **Inbound Video Bitrate**: %.2f Mbps\n", mbps))
+	if cs.hasMeasuredFPS.Load() {
+		presFPS := max(0, int(cs.renderedFPS.Load()))
+		decFPS := max(0, int(cs.decodedFPS.Load()))
+		if decFPS > 0 {
+			b.WriteString(fmt.Sprintf("- **Video FPS (Presented / Decoded)**: %d / %d fps\n", presFPS, decFPS))
+		} else {
+			b.WriteString(fmt.Sprintf("- **Video FPS**: %d fps\n", presFPS))
+		}
+	}
 	if scalePct := int(cs.lastRenderScalePct.Load()); scalePct > 0 {
 		b.WriteString(fmt.Sprintf("- **Display Scale**: %d%%\n", scalePct))
 	}
@@ -201,19 +229,27 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 	return b.String()
 }
 
-// renderScaleSnapshot computes the live viewport scale percentage and drawn
-// pixel dimensions for the active video frame.
+// renderScaleSnapshot computes the live physical viewport scale percentage and
+// drawn physical pixel dimensions for the active video frame, accounting for
+// HiDPI / Retina display backing scale factor (DPR).
 func (cs *controllerSession) renderScaleSnapshot(c *ui.Context) (pct, drawW, drawH int) {
 	if cs == nil || cs.bitmap == nil || c == nil {
 		return 0, 0, 0
 	}
 	bounds := cs.screen.Bounds(c)
-	w, h := cs.bitmap.Size()
+	w, h := cs.remoteFrameSize()
 	if bounds.W <= 0 || bounds.H <= 0 || w <= 0 || h <= 0 {
 		return 0, 0, 0
 	}
-	scaleX := float64(bounds.W) / float64(w)
-	scaleY := float64(bounds.H) / float64(h)
+	if cs.fitMode == sessionFitActual {
+		cs.lastRenderScalePct.Store(100)
+		return 100, w, h
+	}
+	dpr := cs.displayScaleFactor()
+	physW := float64(bounds.W) * dpr
+	physH := float64(bounds.H) * dpr
+	scaleX := physW / float64(w)
+	scaleY := physH / float64(h)
 	scale := math.Min(scaleX, scaleY)
 	if cs.fitMode == sessionFitFill {
 		scale = math.Max(scaleX, scaleY)

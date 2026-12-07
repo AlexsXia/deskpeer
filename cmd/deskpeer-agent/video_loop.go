@@ -26,6 +26,17 @@ func transientCaptureRetryDelay(attempt int) time.Duration {
 }
 
 func (s *liveSession) videoLoop(ctx context.Context) {
+	defer releaseCachedVideoCapture()
+	if s.peer != nil && !s.relayTransportDetected.Load() {
+		if s.probeRelayTransportBounded(ctx, s.peer, startupRelayProbeTimeout) {
+			// Drain any reconfigure token queued by applySelectedCandidatePair
+			// before the very first encoder has even launched.
+			select {
+			case <-s.videoChanged:
+			default:
+			}
+		}
+	}
 	var transientSince time.Time
 	transientWarned := false
 	transientAttempts := 0

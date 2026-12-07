@@ -65,3 +65,9 @@ func TestRunCursorShapeSyncDeduplicatesAndStopsOnCancel(t *testing.T) {
 		}
 	}
 }
+
+func TestCursorShapePollIntervalIs60Hz(t *testing.T) {
+	if cursorShapePollInterval != 16*time.Millisecond {
+		t.Fatalf("cursorShapePollInterval = %v, want 16ms (60Hz)", cursorShapePollInterval)
+	}
+}

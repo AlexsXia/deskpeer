@@ -192,6 +192,50 @@ func TestCanAutoStepDownEncoderSpeedGuards(t *testing.T) {
 	if canAutoStepDownEncoderSpeedForBackend("", "libvpx-vp9", protocol.EncoderSpeedQuality, "avfoundation") {
 		t.Fatal("sparse avfoundation backend must not step down libvpx-vp9")
 	}
+	// P1-1: Wayland PipeWire keepalive-time=500 is sparse (~2fps idle), so even
+	// libsvtav1 must not auto-step-down on wayland-pipewire.
+	if canAutoStepDownEncoderSpeedForBackend("", "libsvtav1", protocol.EncoderSpeedQuality, "wayland-pipewire") {
+		t.Fatal("sparse wayland-pipewire backend must not auto step-down libsvtav1")
+	}
+	// P1-3: libvpx-vp9 balanced and fast both map to -cpu-used 8; balanced -> fast
+	// would be a no-op encoder restart and must be disallowed.
+	if canAutoStepDownEncoderSpeedForBackend("", "libvpx-vp9", protocol.EncoderSpeedBalanced, "dxgi") {
+		t.Fatal("libvpx-vp9 balanced -> fast has identical -cpu-used 8 and must not trigger no-op restart")
+	}
+	if !canAutoStepDownEncoderSpeedForBackend("", "libvpx", protocol.EncoderSpeedBalanced, "dxgi") {
+		t.Fatal("libvpx balanced (10) -> fast (12) should still allow step-down")
+	}
+}
+
+func TestEncoderThroughputTrackerSuppressesPacerBackpressureStrikes(t *testing.T) {
+	tr := newEncoderThroughputTracker(60)
+	t0 := time.Unix(1_700_000_000, 0)
+
+	// Warmup + open window.
+	tr.observeWithBackpressure(t0, 1, 0)
+	tr.observeWithBackpressure(t0.Add(3*time.Second), 60, 0)
+
+	// Narrow TURN pacer blocks reader for 1.0s out of each 3.0s window, leaving
+	// 2.0s unblocked during which the encoder produces 120 frames (60 fps unblocked,
+	// 40 fps raw). Must NOT accumulate strikes or falsely kill SVT-AV1!
+	if tr.observeWithBackpressure(t0.Add(6*time.Second), 180, 1*time.Second) {
+		t.Fatal("pacer-backpressured window #1 falsely triggered step-down")
+	}
+	if tr.observeWithBackpressure(t0.Add(9*time.Second), 300, 2*time.Second) {
+		t.Fatal("pacer-backpressured window #2 falsely triggered step-down")
+	}
+	if tr.slowStrikes != 0 {
+		t.Fatalf("pacer-backpressured windows accumulated %d strikes, want 0", tr.slowStrikes)
+	}
+
+	// Genuine CPU starvation (0ms pacer backpressure, only 120 frames in 3.0s = 40 fps)
+	// still triggers after 2 slow windows.
+	if tr.observeWithBackpressure(t0.Add(12*time.Second), 420, 2*time.Second) {
+		t.Fatal("triggered on first genuine slow window")
+	}
+	if !tr.observeWithBackpressure(t0.Add(15*time.Second), 540, 2*time.Second) {
+		t.Fatal("two genuine slow windows without pacer backpressure must trigger step-down")
+	}
 }
 
 func TestAutoEncoderSpeedForChromaWeights444Load(t *testing.T) {

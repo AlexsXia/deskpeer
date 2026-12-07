@@ -46,7 +46,7 @@ func videoCaptureArgsWithRelayCap(codec protocol.VideoCodec, encoder string, mon
 		"-video_size", fmt.Sprintf("%dx%d", captureWidth, captureHeight),
 		"-i", "desktop",
 		"-an",
-		"-vf", videoScaleFilter(captureWidth, captureHeight, width, height, "bgra", targetPixFmt),
+		"-vf", videoScaleFilterForEncoder(captureWidth, captureHeight, width, height, "bgra", targetPixFmt, encoder),
 	}
 	args = append(args, videoCaptureFPSArgs(encoder, fps)...)
 	return append(args, videoEncoderArgsWithChroma(codec, encoder, bitrate, fps, chroma444)...)

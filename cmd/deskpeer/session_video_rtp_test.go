@@ -210,23 +210,24 @@ func TestVideoReorderTimeoutP2PAndRelay(t *testing.T) {
 	if got := videoReorderTimeoutForRTT(false, 0); got != 50*time.Millisecond {
 		t.Fatalf("videoReorderTimeoutForRTT(false, 0) = %s, want 50ms", got)
 	}
-	// LAN/low-RTT P2P drops below old 100ms hard floor down to 30ms..45ms.
-	if got := videoReorderTimeoutForRTT(false, 1*time.Millisecond); got != 30*time.Millisecond {
-		t.Fatalf("videoReorderTimeoutForRTT(false, 1ms) = %s, want 30ms", got)
+	// LAN/low-RTT P2P uses 50ms floor; medium/high WAN P2P scales as 2*rtt+40ms up to 250ms
+	// so 2 NACK round-trips can complete before declaring a gap.
+	if got := videoReorderTimeoutForRTT(false, 1*time.Millisecond); got != 50*time.Millisecond {
+		t.Fatalf("videoReorderTimeoutForRTT(false, 1ms) = %s, want 50ms", got)
 	}
-	if got := videoReorderTimeoutForRTT(false, 10*time.Millisecond); got != 45*time.Millisecond {
-		t.Fatalf("videoReorderTimeoutForRTT(false, 10ms) = %s, want 45ms", got)
+	if got := videoReorderTimeoutForRTT(false, 10*time.Millisecond); got != 60*time.Millisecond {
+		t.Fatalf("videoReorderTimeoutForRTT(false, 10ms) = %s, want 60ms", got)
 	}
-	// Medium WAN P2P RTT (40ms -> 2*40+25 = 105ms).
-	if got := videoReorderTimeoutForRTT(false, 40*time.Millisecond); got != 105*time.Millisecond {
-		t.Fatalf("videoReorderTimeoutForRTT(false, 40ms) = %s, want 105ms", got)
+	// Medium WAN P2P RTT (40ms -> 2*40+40 = 120ms).
+	if got := videoReorderTimeoutForRTT(false, 40*time.Millisecond); got != 120*time.Millisecond {
+		t.Fatalf("videoReorderTimeoutForRTT(false, 40ms) = %s, want 120ms", got)
 	}
-	// High WAN P2P RTT caps cleanly at 120ms so single drops don't stall playback.
-	if got := videoReorderTimeoutForRTT(false, 80*time.Millisecond); got != 120*time.Millisecond {
-		t.Fatalf("videoReorderTimeoutForRTT(false, 80ms) = %s, want 120ms", got)
+	// 80ms WAN P2P RTT (2*80+40 = 200ms) gives 2 NACK round-trips time to arrive.
+	if got := videoReorderTimeoutForRTT(false, 80*time.Millisecond); got != 200*time.Millisecond {
+		t.Fatalf("videoReorderTimeoutForRTT(false, 80ms) = %s, want 200ms", got)
 	}
-	if got := videoReorderTimeoutForRTT(false, 500*time.Millisecond); got != 120*time.Millisecond {
-		t.Fatalf("videoReorderTimeoutForRTT(false, 500ms) = %s, want 120ms", got)
+	if got := videoReorderTimeoutForRTT(false, 500*time.Millisecond); got != 250*time.Millisecond {
+		t.Fatalf("videoReorderTimeoutForRTT(false, 500ms) = %s, want 250ms", got)
 	}
 	// TURN relay keeps conservative 180ms..350ms bounds untouched.
 	if got := videoReorderTimeoutForRTT(true, 110*time.Millisecond); got != 270*time.Millisecond {

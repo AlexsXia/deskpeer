@@ -1,0 +1,233 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	videoIVFFrameQueueCap         = 8
+	videoKeyframeRetryPLIInterval = 1050 * time.Millisecond
+	videoWatchdogTickInterval     = 250 * time.Millisecond
+)
+
+type queuedIVFFrame struct {
+	buf        *[]byte
+	isKeyframe bool
+}
+
+type videoFeedCounters struct {
+	framesWritten       atomic.Int64
+	firstFrameWrittenAt atomic.Int64
+	waitingForKeyframe  atomic.Bool
+
+	errMu    sync.Mutex
+	stallErr error
+}
+
+func (c *videoFeedCounters) noteFrameSubmitted(now time.Time) {
+	c.framesWritten.Add(1)
+	c.firstFrameWrittenAt.CompareAndSwap(0, now.UnixNano())
+}
+
+func (c *videoFeedCounters) setErr(err error) {
+	if err == nil {
+		return
+	}
+	c.errMu.Lock()
+	if c.stallErr == nil {
+		c.stallErr = err
+	}
+	c.errMu.Unlock()
+}
+
+func (c *videoFeedCounters) err() error {
+	c.errMu.Lock()
+	defer c.errMu.Unlock()
+	return c.stallErr
+}
+
+func videoPLIInterval(waitingForKeyframe bool) time.Duration {
+	if waitingForKeyframe {
+		return videoKeyframeRetryPLIInterval
+	}
+	return videoPeriodicPLIInterval
+}
+
+// enqueueIVFFrame pushes an assembled IVF frame to the bounded writer queue
+// without blocking RTP ingestion. On overflow, keyframes evict stale queued
+// frames so recovery stays fresh, while non-keyframes are dropped so the
+// caller can reset to waiting for a keyframe.
+func enqueueIVFFrame(queue chan queuedIVFFrame, frame queuedIVFFrame) (droppedNonKeyframe bool) {
+	if frame.buf == nil {
+		return false
+	}
+	select {
+	case queue <- frame:
+		return false
+	default:
+	}
+	if frame.isKeyframe {
+		for {
+			select {
+			case stale := <-queue:
+				releaseIVFFrameBuf(stale.buf)
+			default:
+				select {
+				case queue <- frame:
+				default:
+					releaseIVFFrameBuf(frame.buf)
+				}
+				return false
+			}
+		}
+	}
+	releaseIVFFrameBuf(frame.buf)
+	return true
+}
+
+func drainIVFQueue(queue <-chan queuedIVFFrame) {
+	for {
+		select {
+		case stale, ok := <-queue:
+			if !ok {
+				return
+			}
+			releaseIVFFrameBuf(stale.buf)
+		default:
+			return
+		}
+	}
+}
+
+func runVideoIVFStdinWriter(ctx context.Context, writer *ivfStreamWriter, queue <-chan queuedIVFFrame, onErr func(error)) {
+	defer drainIVFQueue(queue)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case frame, ok := <-queue:
+			if !ok {
+				return
+			}
+			if err := writer.WriteEncodedFrame(frame.buf); err != nil {
+				if onErr != nil {
+					onErr(err)
+				}
+				return
+			}
+		}
+	}
+}
+
+type videoWatchdogConfig struct {
+	hardware           bool
+	tickInterval       time.Duration
+	startupTimeout     time.Duration
+	outputTimeout      time.Duration
+	pliWaitingInterval time.Duration
+	pliIdleInterval    time.Duration
+	firstFrameReady    func() bool
+	renderedCount      func() int64
+	requestPLI         func()
+	cancel             context.CancelFunc
+}
+
+func runVideoDecoderWatchdog(ctx context.Context, counters *videoFeedCounters, cfg videoWatchdogConfig) {
+	tickInterval := cfg.tickInterval
+	if tickInterval <= 0 {
+		tickInterval = videoWatchdogTickInterval
+	}
+	startupTimeout := cfg.startupTimeout
+	if startupTimeout <= 0 {
+		if cfg.hardware {
+			startupTimeout = videoHardwareStartupStallTimeout
+		} else {
+			startupTimeout = videoSoftwareStartupStallTimeout
+		}
+	}
+	outputTimeout := cfg.outputTimeout
+	if outputTimeout <= 0 {
+		outputTimeout = videoDecoderStallTimeout
+	}
+	pliWaiting := cfg.pliWaitingInterval
+	if pliWaiting <= 0 {
+		pliWaiting = videoKeyframeRetryPLIInterval
+	}
+	pliIdle := cfg.pliIdleInterval
+	if pliIdle <= 0 {
+		pliIdle = videoPeriodicPLIInterval
+	}
+
+	ticker := time.NewTicker(tickInterval)
+	defer ticker.Stop()
+
+	lastRenderedCount := int64(0)
+	if cfg.renderedCount != nil {
+		lastRenderedCount = cfg.renderedCount()
+	}
+	lastRenderProgressAt := time.Now()
+	framesWrittenAtLastRender := counters.framesWritten.Load()
+	lastPLIAt := time.Now()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			framesWritten := counters.framesWritten.Load()
+			curRendered := lastRenderedCount
+			if cfg.renderedCount != nil {
+				curRendered = cfg.renderedCount()
+			}
+			if curRendered != lastRenderedCount {
+				lastRenderedCount = curRendered
+				lastRenderProgressAt = now
+				framesWrittenAtLastRender = framesWritten
+			}
+			firstReady := cfg.firstFrameReady != nil && cfg.firstFrameReady()
+			sinceRender := now.Sub(lastRenderProgressAt)
+			var sinceFirstWrite time.Duration
+			if firstAt := counters.firstFrameWrittenAt.Load(); firstAt > 0 {
+				sinceFirstWrite = now.Sub(time.Unix(0, firstAt))
+			}
+
+			waiting := counters.waitingForKeyframe.Load()
+			needPLI := shouldRequestPeriodicPLI(waiting, firstReady, sinceRender) ||
+				(!firstReady && framesWritten > 0 && sinceFirstWrite >= videoRenderStallPLIThreshold)
+			if needPLI && cfg.requestPLI != nil {
+				interval := pliIdle
+				if waiting {
+					interval = pliWaiting
+				}
+				if now.Sub(lastPLIAt) >= interval {
+					lastPLIAt = now
+					cfg.requestPLI()
+				}
+			}
+
+			if !firstReady && framesWritten >= videoDecoderStallMinFrames && sinceFirstWrite >= startupTimeout {
+				if cfg.hardware {
+					counters.setErr(fmt.Errorf("video hardware decoder produced no output after %d frames", framesWritten))
+				} else {
+					counters.setErr(fmt.Errorf("video decoder produced no output after %d frames", framesWritten))
+				}
+				if cfg.cancel != nil {
+					cfg.cancel()
+				}
+				return
+			}
+			if firstReady && framesWritten-framesWrittenAtLastRender >= videoDecoderStallMinFrames && sinceRender >= outputTimeout {
+				counters.setErr(errors.New("video decoder stalled without output"))
+				if cfg.cancel != nil {
+					cfg.cancel()
+				}
+				return
+			}
+		}
+	}
+}

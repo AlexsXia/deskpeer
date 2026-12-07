@@ -27,12 +27,9 @@ fun RemoteGestureLayer(
     trackpad: Boolean,
     remoteWidth: Int,
     remoteHeight: Int,
+    viewport: SessionViewportState,
     sensitivity: Float = 1.0f,
     hapticEnabled: Boolean = true,
-    zoomScale: Float = 1f,
-    panOffset: Offset = Offset.Zero,
-    onTransformChange: (Float, Offset) -> Unit = { _, _ -> },
-    onCursorChange: (Float, Float) -> Unit = { _, _ -> },
     leftDragLocked: Boolean = false,
     onReleaseDragLock: () -> Unit = {},
     onToggleControls: () -> Unit = {},
@@ -45,17 +42,13 @@ fun RemoteGestureLayer(
     val currentHaptic by rememberUpdatedState(hapticEnabled)
     val currentRemoteWidth by rememberUpdatedState(remoteWidth)
     val currentRemoteHeight by rememberUpdatedState(remoteHeight)
-    val currentZoomScale by rememberUpdatedState(zoomScale)
-    val currentPanOffset by rememberUpdatedState(panOffset)
-    val currentOnTransformChange by rememberUpdatedState(onTransformChange)
-    val currentOnCursorChange by rememberUpdatedState(onCursorChange)
     val currentLeftDragLocked by rememberUpdatedState(leftDragLocked)
     val currentOnReleaseDragLock by rememberUpdatedState(onReleaseDragLock)
     val currentOnToggleControls by rememberUpdatedState(onToggleControls)
     val currentOnOpenKeyboard by rememberUpdatedState(onOpenKeyboard)
 
     Box(
-        modifier = modifier.pointerInput(engine) {
+        modifier = modifier.pointerInput(engine, viewport) {
             var lastTapUptimeMs = 0L
             var lastTapPos = Offset.Zero
             awaitEachGesture {
@@ -80,9 +73,9 @@ fun RemoteGestureLayer(
                 var dragPending = doubleTapCandidate
                 var trackpadDragging = false
 
-                // Track live transform inside a gesture so rapid 120Hz events do not wait for recomposition.
-                var liveZoom = currentZoomScale
-                var livePan = currentPanOffset
+                // Read live transform from stable holder inside pointerInput (zero composition reads).
+                var liveZoom = viewport.zoomScale
+                var livePan = viewport.panOffset
 
                 var twoFingerOriginCentroid: Offset? = null
                 var twoFingerOriginSpan: Float? = null
@@ -136,7 +129,6 @@ fun RemoteGestureLayer(
                                 if (currentHaptic) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 normalize(start)?.let {
                                     engine.clickAt(it.x, it.y, "right")
-                                    currentOnCursorChange(it.x.toFloat(), it.y.toFloat())
                                 }
                                 continue
                             }
@@ -149,7 +141,6 @@ fun RemoteGestureLayer(
                             if (currentHaptic) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             normalize(start)?.let {
                                 engine.clickAt(it.x, it.y, "right")
-                                currentOnCursorChange(it.x.toFloat(), it.y.toFloat())
                             }
                             continue
                         }
@@ -260,7 +251,7 @@ fun RemoteGestureLayer(
                                             )
                                             liveZoom = next.zoomScale
                                             livePan = Offset(next.panX, next.panY)
-                                            currentOnTransformChange(liveZoom, livePan)
+                                            viewport.updateTransform(liveZoom, livePan)
                                             moved = true
                                         }
                                         TwoFingerIntent.SCROLL -> {
@@ -281,7 +272,6 @@ fun RemoteGestureLayer(
                                                 } else {
                                                     normalize(centroid)?.let { pt ->
                                                         engine.wheelAt(pt.x, pt.y, step.deltaY, step.deltaX)
-                                                        currentOnCursorChange(pt.x.toFloat(), pt.y.toFloat())
                                                     } ?: engine.wheel(step.deltaY, step.deltaX)
                                                 }
                                             }
@@ -324,7 +314,7 @@ fun RemoteGestureLayer(
                                     viewHeight = size.height.toFloat(),
                                 )
                                 val (nx, ny) = engine.currentPointer()
-                                currentOnCursorChange(nx.toFloat(), ny.toFloat())
+                                viewport.updateCursor(nx.toFloat(), ny.toFloat())
                                 if (liveZoom > TouchGestureMath.ZOOM_SNAP_THRESHOLD && size.width > 0 && size.height > 0) {
                                     val rect = RemoteViewport.fitRect(
                                         size.width.toFloat(),
@@ -354,7 +344,7 @@ fun RemoteGestureLayer(
                                                 viewHeight = size.height.toFloat(),
                                             )
                                             livePan = Offset(clampedX, clampedY)
-                                            currentOnTransformChange(liveZoom, livePan)
+                                            viewport.updateTransform(liveZoom, livePan)
                                         }
                                     }
                                 }
@@ -370,7 +360,7 @@ fun RemoteGestureLayer(
                                     viewHeight = size.height.toFloat(),
                                 )
                                 livePan = Offset(clampedX, clampedY)
-                                currentOnTransformChange(liveZoom, livePan)
+                                viewport.updateTransform(liveZoom, livePan)
                             } else {
                                 if (!directButtonDown) {
                                     val mappedStart = normalize(start)
@@ -378,13 +368,11 @@ fun RemoteGestureLayer(
                                         engine.movePointerAbsolute(mappedStart.x, mappedStart.y)
                                         engine.mouseDown()
                                         directButtonDown = true
-                                        currentOnCursorChange(mappedStart.x.toFloat(), mappedStart.y.toFloat())
                                     }
                                 }
                                 if (directButtonDown) {
                                     normalize(change.position)?.let {
                                         engine.movePointerAbsolute(it.x, it.y)
-                                        currentOnCursorChange(it.x.toFloat(), it.y.toFloat())
                                     }
                                 }
                             }
@@ -407,7 +395,6 @@ fun RemoteGestureLayer(
                         } else {
                             normalize(start)?.let {
                                 engine.clickAt(it.x, it.y)
-                                currentOnCursorChange(it.x.toFloat(), it.y.toFloat())
                             }
                         }
                         lastTapUptimeMs = lastUptime
@@ -419,7 +406,6 @@ fun RemoteGestureLayer(
                         } else {
                             normalize(twoFingerOriginCentroid ?: start)?.let {
                                 engine.clickAt(it.x, it.y, "right")
-                                currentOnCursorChange(it.x.toFloat(), it.y.toFloat())
                             }
                         }
                     } else if (maxPointers >= 3 && !moved && duration < 350) {

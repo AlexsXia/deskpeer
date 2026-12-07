@@ -314,8 +314,6 @@ class SessionEngine(
     @Volatile
     private var autoCodecRequested = (preferredCodec == VideoCodec.AUTO)
     @Volatile
-    private var autoCodecPromoted = false
-    @Volatile
     private var lastReportedVideoCodec: VideoCodec? = null
     @Volatile
     private var pendingCodecSwitch: VideoCodec? = null
@@ -432,7 +430,10 @@ class SessionEngine(
     private var inputBufferedAmount = 0L
     @Volatile
     private var pointerBufferedAmount = 0L
+    private val inputDrainCheckPending = AtomicBoolean(false)
+    private val pointerDrainCheckPending = AtomicBoolean(false)
     private val pointerSeq = AtomicLong(0L)
+    private val pointerMoveDeduplicator = PointerMoveDeduplicator()
     @Volatile
     private var localDeviceId: String = ""
     @Volatile
@@ -695,6 +696,7 @@ class SessionEngine(
 
     fun selectMonitor(monitorId: Int) {
         if (stateFlow.value.selectedMonitor == monitorId) return
+        pointerMoveDeduplicator.reset()
         stateFlow.update { it.copy(selectedMonitor = monitorId) }
         sendControl(ControlMessage(type = "monitor.select", monitorId = monitorId))
         sendVideoSettings()
@@ -715,7 +717,6 @@ class SessionEngine(
         if (codec != null) {
             autoCodecRequested = codec == VideoCodec.AUTO
             if (codec == VideoCodec.AUTO) {
-                autoCodecPromoted = false
                 lastReportedVideoCodec = null
             }
         }
@@ -746,10 +747,11 @@ class SessionEngine(
             VideoCodec.AUTO -> {
                 val target = automaticVideoCodec(stateFlow.value.negotiatedVideoCodecs)
                 if (target != null) {
-                    pendingCodecSwitch = target
-                    pendingCodecSwitchPrevious = activeVideoCodec
-                    pendingCodecSwitchAtMs = SystemClock.uptimeMillis()
-                    mainHandler.post { activateVideoCodec(target, forceNewGeneration = true) }
+                    pendingCodecSwitch = null
+                    pendingCodecSwitchPrevious = null
+                    if (!activeVideoCodec.isRtp) {
+                        mainHandler.post { activateVideoCodec(target, forceNewGeneration = true) }
+                    }
                     sendVideoSettings(codecOverride = VideoCodec.AUTO)
                 } else {
                     mainHandler.post {
@@ -810,12 +812,27 @@ class SessionEngine(
 
     fun clickAt(x: Double? = null, y: Double? = null, button: String = "left") {
         if (!canMouse()) return
-        if (x != null && y != null) movePointerAbsolute(x, y)
+        if (x != null && y != null) {
+            lastPointerX = x.coerceIn(0.0, 1.0)
+            lastPointerY = y.coerceIn(0.0, 1.0)
+            cancelPendingPointerMove()
+            val (remoteW, remoteH) = currentRemoteDimensions()
+            pointerMoveDeduplicator.recordSent(lastPointerX, lastPointerY, remoteW, remoteH)
+            sendInput(
+                InputEvent(
+                    type = "mouse",
+                    action = "move",
+                    x = lastPointerX,
+                    y = lastPointerY,
+                    seq = pointerSeq.incrementAndGet(),
+                ),
+            )
+        }
         sendMouseButton(button, down = true)
         sendMouseButton(button, down = false)
     }
 
-    fun clickLast(button: String = "left") = clickAt(lastPointerX, lastPointerY, button)
+    fun clickLast(button: String = "left") = clickAt(null, null, button)
 
     fun mouseDown(button: String = "left") {
         if (canMouse()) sendMouseButton(button, down = true)
@@ -835,6 +852,7 @@ class SessionEngine(
                 y = lastPointerY,
                 delta = delta.takeIf { it != 0 },
                 deltaX = deltaX.takeIf { it != 0 },
+                seq = pointerSeq.incrementAndGet(),
             ),
         )
     }
@@ -844,6 +862,8 @@ class SessionEngine(
         lastPointerX = x.coerceIn(0.0, 1.0)
         lastPointerY = y.coerceIn(0.0, 1.0)
         cancelPendingPointerMove()
+        val (remoteW, remoteH) = currentRemoteDimensions()
+        pointerMoveDeduplicator.recordSent(lastPointerX, lastPointerY, remoteW, remoteH)
         sendInput(
             InputEvent(
                 type = "mouse",
@@ -852,6 +872,7 @@ class SessionEngine(
                 y = lastPointerY,
                 delta = delta.takeIf { it != 0 },
                 deltaX = deltaX.takeIf { it != 0 },
+                seq = pointerSeq.incrementAndGet(),
             ),
         )
     }
@@ -1001,7 +1022,6 @@ class SessionEngine(
             activeVideoTrack = null
             activeVideoTrackId = null
             activeVideoCodec = VideoCodec.AUTO
-            autoCodecPromoted = false
             lastReportedVideoCodec = null
             disposeWebRtcResources()
         }
@@ -1441,14 +1461,20 @@ class SessionEngine(
             override fun onBufferedAmountChange(previousAmount: Long) {
                 if (closed.get()) return
                 if (label == Wire.CHANNEL_INPUT) {
-                    postWebRtc {
-                        val active = inputChannel ?: return@postWebRtc
-                        inputBufferedAmount = runCatching { active.bufferedAmount() }.getOrDefault(0L)
+                    if (inputBufferedAmount > POINTER_BACKPRESSURE_BYTES && inputDrainCheckPending.compareAndSet(false, true)) {
+                        postWebRtc {
+                            inputDrainCheckPending.set(false)
+                            val active = inputChannel ?: return@postWebRtc
+                            inputBufferedAmount = runCatching { active.bufferedAmount() }.getOrDefault(0L)
+                        }
                     }
                 } else if (label == Wire.CHANNEL_POINTER) {
-                    postWebRtc {
-                        val active = pointerChannel ?: return@postWebRtc
-                        pointerBufferedAmount = runCatching { active.bufferedAmount() }.getOrDefault(0L)
+                    if (pointerBufferedAmount > POINTER_BACKPRESSURE_BYTES && pointerDrainCheckPending.compareAndSet(false, true)) {
+                        postWebRtc {
+                            pointerDrainCheckPending.set(false)
+                            val active = pointerChannel ?: return@postWebRtc
+                            pointerBufferedAmount = runCatching { active.bufferedAmount() }.getOrDefault(0L)
+                        }
                     }
                 } else if (label == Wire.CHANNEL_FILES) {
                     postWebRtc {
@@ -2266,11 +2292,10 @@ class SessionEngine(
         val nativeWidth = monitor?.width?.takeIf { it > 0 } ?: 1920
         val height = min(selectedHeight, nativeHeight)
         val width = max(1, (nativeWidth.toDouble() * height / nativeHeight).roundToInt())
-        val codec = codecOverride ?: when {
-            state.videoCodec.isRtp -> state.videoCodec
-            state.quality.codec != VideoCodec.AUTO -> state.quality.codec
-            else -> VideoCodec.AUTO
-        }
+        val codec = resolveOutgoingVideoSettingsCodec(
+            codecOverride = codecOverride,
+            preferredCodec = state.quality.codec,
+        )
         if (codec == VideoCodec.AUTO && automaticVideoCodec(state.negotiatedVideoCodecs) == null) {
             Log.w("DeskPeerSession", "auto video requested without a VP9/VP8 RTP codec")
             return
@@ -2315,8 +2340,18 @@ class SessionEngine(
         return if (pointerReady) pointerBufferedAmount else inputBufferedAmount
     }
 
+    private fun currentRemoteDimensions(): Pair<Int, Int> {
+        val state = stateFlow.value
+        val monitor = state.monitors.firstOrNull { it.id == state.selectedMonitor }
+        val w = (state.frameWidth ?: monitor?.width ?: 1920).coerceAtLeast(1)
+        val h = (state.frameHeight ?: monitor?.height ?: 1080).coerceAtLeast(1)
+        return w to h
+    }
+
     private fun sendPointerMove(x: Double, y: Double) {
         if (closed.get() || !stateFlow.value.inputReady) return
+        val (remoteW, remoteH) = currentRemoteDimensions()
+        if (!pointerMoveDeduplicator.shouldSend(x, y, remoteW, remoteH)) return
         val seq = pointerSeq.incrementAndGet()
         val event = InputEvent(type = "mouse", action = "move", x = x, y = y, seq = seq)
         val payload = Wire.json.encodeToString(InputEvent.serializer(), event).toByteArray(Charsets.UTF_8)
@@ -2356,6 +2391,8 @@ class SessionEngine(
     }
     private fun sendMouseButton(button: String, down: Boolean) {
         cancelPendingPointerMove()
+        val (remoteW, remoteH) = currentRemoteDimensions()
+        pointerMoveDeduplicator.recordSent(lastPointerX, lastPointerY, remoteW, remoteH)
         sendInput(
             InputEvent(
                 type = "mouse",
@@ -2363,6 +2400,7 @@ class SessionEngine(
                 x = lastPointerX,
                 y = lastPointerY,
                 button = button,
+                seq = pointerSeq.incrementAndGet(),
             ),
         )
     }
@@ -2563,51 +2601,22 @@ class SessionEngine(
         }
         if (reported != null) {
             if (autoCodecRequested) {
-                val autoCodec = automaticVideoCodec(stateFlow.value.negotiatedVideoCodecs)
-                if (autoCodec == null) {
+                val decision = resolveAutoVideoStatusDecision(
+                    reported = reported,
+                    negotiated = stateFlow.value.negotiatedVideoCodecs,
+                )
+                if (decision == null) {
                     failMessage(buildNoRtpCodecMessage(lastAgentVideoCodecs, stateFlow.value.negotiatedVideoCodecs))
                     return
                 }
-                val previousReported = lastReportedVideoCodec
                 lastReportedVideoCodec = reported
-                val pending = pendingCodecSwitch
-                val ignoringStaleStatus = pending == autoCodec &&
-                    shouldIgnoreStalePendingCodecStatus(
-                        reported = reported,
-                        pending = pending,
-                        previous = pendingCodecSwitchPrevious,
-                        statusCodecs = statusCodecs,
-                        elapsedMs = SystemClock.uptimeMillis() - pendingCodecSwitchAtMs,
-                    )
-                when {
-                    reported == autoCodec -> {
-                        autoCodecPromoted = true
-                        pendingCodecSwitch = null
-                        pendingCodecSwitchPrevious = null
-                        activateVideoCodec(
-                            autoCodec,
-                            forceNewGeneration = autoCodec != activeVideoCodec || (autoCodec.isRtp && activeVideoTrack == null),
-                        )
-                    }
-                    ignoringStaleStatus -> return
-                    !autoCodecPromoted && previousReported == null && reported != autoCodec -> {
-                        autoCodecPromoted = true
-                        pendingCodecSwitch = autoCodec
-                        pendingCodecSwitchPrevious = reported
-                        pendingCodecSwitchAtMs = SystemClock.uptimeMillis()
-                        activateVideoCodec(
-                            autoCodec,
-                            forceNewGeneration = autoCodec != activeVideoCodec || (autoCodec.isRtp && activeVideoTrack == null),
-                        )
-                        sendVideoSettings(codecOverride = autoCodec)
-                    }
-                    else -> {
-                        autoCodecRequested = false
-                        pendingCodecSwitch = null
-                        pendingCodecSwitchPrevious = null
-                        applyReportedVideoCodec(reported)
-                    }
-                }
+                pendingCodecSwitch = null
+                pendingCodecSwitchPrevious = null
+                val targetCodec = decision.activateCodec
+                activateVideoCodec(
+                    targetCodec,
+                    forceNewGeneration = targetCodec != activeVideoCodec || (targetCodec.isRtp && activeVideoTrack == null),
+                )
             } else {
                 lastReportedVideoCodec = reported
                 val pending = pendingCodecSwitch
@@ -3380,6 +3389,7 @@ class SessionEngine(
                 if (initialized) return
                 PeerConnectionFactory.initialize(
                     PeerConnectionFactory.InitializationOptions.builder(context)
+                        .setFieldTrials(WEBRTC_ZERO_PLAYOUT_DELAY_FIELD_TRIAL)
                         .setEnableInternalTracer(false)
                         .createInitializationOptions(),
                 )

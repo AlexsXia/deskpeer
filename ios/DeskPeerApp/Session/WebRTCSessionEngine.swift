@@ -74,6 +74,7 @@ public struct SessionUiState: Equatable, Sendable {
 
 public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private static let factoryInitialized: Bool = {
+        RTCInitFieldTrialDictionary(["WebRTC-ZeroPlayoutDelay": "Enabled"])
         RTCInitializeSSL()
         return true
     }()
@@ -86,6 +87,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             withStateLock {
                 latestPhase = state.phase
                 latestPermissions = state.permissions
+                let mon = state.monitors.first { $0.id == state.selectedMonitor }
+                latestRemoteWidth = max(state.frameWidth ?? mon?.width ?? 1920, 1)
+                latestRemoteHeight = max(state.frameHeight ?? mon?.height ?? 1080, 1)
             }
             stateContinuation?.yield(state)
         }
@@ -178,7 +182,6 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private var activeVideoCodec: VideoCodec = .auto
     private var activeVideoGeneration: UInt64 = 0
     private var autoCodecRequested: Bool
-    private var autoCodecPromoted: Bool = false
     private var lastReportedVideoCodec: VideoCodec?
     private var pendingCodecSwitch: VideoCodec?
     private var pendingCodecSwitchPrevious: VideoCodec?
@@ -224,6 +227,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private var lastPointerSentAt: TimeInterval = 0
     private var lastCursorX: Double = 0.5
     private var lastCursorY: Double = 0.5
+    private var latestRemoteWidth: Int = 1920
+    private var latestRemoteHeight: Int = 1080
+    private var pointerMoveDeduplicator = PointerMoveDeduplicator()
     private var fatalHandled = false
     var closed = false
 
@@ -712,12 +718,24 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         }
     }
 
+    public func currentPointerPosition() -> (Double, Double) {
+        withStateLock { (lastCursorX, lastCursorY) }
+    }
+
     public func sendInput(_ event: InputEvent) {
         guard isInputAllowed(eventType: event.type) else { return }
         if event.type == "mouse", let x = event.x, let y = event.y {
+            let cx = min(max(x, 0.0), 1.0)
+            let cy = min(max(y, 0.0), 1.0)
             withStateLock {
-                lastCursorX = min(max(x, 0.0), 1.0)
-                lastCursorY = min(max(y, 0.0), 1.0)
+                lastCursorX = cx
+                lastCursorY = cy
+                pointerMoveDeduplicator.recordSent(
+                    x: cx,
+                    y: cy,
+                    remoteWidth: latestRemoteWidth,
+                    remoteHeight: latestRemoteHeight
+                )
                 pointerFlushWorkItem?.cancel()
                 pointerFlushWorkItem = nil
             }
@@ -729,10 +747,14 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
     public func sendPointer(_ event: InputEvent) {
         guard isInputAllowed(eventType: event.type) else { return }
+        var moveCoords: (Double, Double)? = nil
         if event.type == "mouse", let x = event.x, let y = event.y {
+            let cx = min(max(x, 0.0), 1.0)
+            let cy = min(max(y, 0.0), 1.0)
+            moveCoords = (cx, cy)
             withStateLock {
-                lastCursorX = min(max(x, 0.0), 1.0)
-                lastCursorY = min(max(y, 0.0), 1.0)
+                lastCursorX = cx
+                lastCursorY = cy
             }
         }
         let targetChannel = resolvePointerTargetChannel()
@@ -750,6 +772,17 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 if closed { return .waitExisting }
                 let elapsed = now - lastPointerSentAt
                 if !backpressured && elapsed >= Self.pointerMoveMinInterval {
+                    if let (cx, cy) = moveCoords,
+                       !pointerMoveDeduplicator.shouldSend(
+                           x: cx,
+                           y: cy,
+                           remoteWidth: latestRemoteWidth,
+                           remoteHeight: latestRemoteHeight
+                       ) {
+                        pointerFlushWorkItem?.cancel()
+                        pointerFlushWorkItem = nil
+                        return .waitExisting
+                    }
                     pointerFlushWorkItem?.cancel()
                     pointerFlushWorkItem = nil
                     lastPointerSentAt = now
@@ -799,6 +832,14 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         let pending = withStateLock { () -> (Double, Double)? in
             pointerFlushWorkItem = nil
             if closed { return nil }
+            guard pointerMoveDeduplicator.shouldSend(
+                x: lastCursorX,
+                y: lastCursorY,
+                remoteWidth: latestRemoteWidth,
+                remoteHeight: latestRemoteHeight
+            ) else {
+                return nil
+            }
             lastPointerSentAt = ProcessInfo.processInfo.systemUptime
             return (lastCursorX, lastCursorY)
         }
@@ -883,6 +924,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 
     public func switchMonitor(_ monitorId: Int) {
+        withStateLock {
+            pointerMoveDeduplicator.reset()
+        }
         sendControl(ControlMessage(type: "monitor.select", monitorId: monitorId))
         DispatchQueue.main.async {
             var next = self.state
@@ -890,6 +934,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             next.frameWidth = nil
             next.frameHeight = nil
             self.state = next
+            if self.state.controlReady {
+                self.sendVideoSettings()
+            }
         }
     }
 
@@ -901,7 +948,6 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             }
             self.autoCodecRequested = (codec == .auto)
             if codec == .auto {
-                self.autoCodecPromoted = false
                 self.lastReportedVideoCodec = nil
             }
             let target = codec == .auto ? VideoCodecNegotiation.automaticCodec(negotiated: negotiated) : codec
@@ -909,15 +955,28 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 self.fail(L10n.t("没有可用的 RTP 视频编码（AV1/VP9/VP8）。"), canRetryWithTurn: false)
                 return
             }
-            self.pendingCodecSwitch = target
-            self.pendingCodecSwitchPrevious = self.activeVideoCodec
-            self.pendingCodecSwitchAt = ProcessInfo.processInfo.systemUptime
-            self.updateState {
-                $0.selectedCodecPreference = codec
-                $0.warning = nil
+            if codec == .auto {
+                self.pendingCodecSwitch = nil
+                self.pendingCodecSwitchPrevious = nil
+                self.updateState {
+                    $0.selectedCodecPreference = .auto
+                    $0.warning = nil
+                }
+                if !self.activeVideoCodec.isRtp {
+                    self.activateVideoCodecOnMain(target, forceNewGeneration: true)
+                }
+                self.sendVideoSettings(codecOverride: .auto)
+            } else {
+                self.pendingCodecSwitch = target
+                self.pendingCodecSwitchPrevious = self.activeVideoCodec
+                self.pendingCodecSwitchAt = ProcessInfo.processInfo.systemUptime
+                self.updateState {
+                    $0.selectedCodecPreference = codec
+                    $0.warning = nil
+                }
+                self.activateVideoCodecOnMain(target, forceNewGeneration: true)
+                self.sendVideoSettings(codecOverride: codec)
             }
-            self.activateVideoCodecOnMain(target, forceNewGeneration: true)
-            self.sendVideoSettings(codecOverride: codec)
         }
     }
 
@@ -2051,40 +2110,21 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         guard let reported else { return }
 
         if autoCodecRequested {
-            guard let autoCodec = VideoCodecNegotiation.automaticCodec(negotiated: state.negotiatedVideoCodecs) else {
+            guard let decision = VideoCodecNegotiation.resolveAutoVideoStatusDecision(
+                reported: reported,
+                negotiated: state.negotiatedVideoCodecs
+            ) else {
                 fail(L10n.t("没有可用的 RTP 视频编码（AV1/VP9/VP8）。"), canRetryWithTurn: false)
                 return
             }
-            let previousReported = lastReportedVideoCodec
             lastReportedVideoCodec = reported
-            let ignoringStaleStatus = pendingCodecSwitch == autoCodec &&
-                VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
-                    reported: reported,
-                    pending: pendingCodecSwitch,
-                    previous: pendingCodecSwitchPrevious,
-                    statusCodecs: uniqueStatusCodecs,
-                    elapsedSeconds: ProcessInfo.processInfo.systemUptime - pendingCodecSwitchAt
-                )
-            if reported == autoCodec {
-                autoCodecPromoted = true
-                pendingCodecSwitch = nil
-                pendingCodecSwitchPrevious = nil
-                activateVideoCodecOnMain(autoCodec, forceNewGeneration: autoCodec != activeVideoCodec || attachedVideoTrack == nil)
-            } else if ignoringStaleStatus {
-                return
-            } else if !autoCodecPromoted && previousReported == nil && activeVideoCodec != autoCodec {
-                autoCodecPromoted = true
-                pendingCodecSwitch = autoCodec
-                pendingCodecSwitchPrevious = reported
-                pendingCodecSwitchAt = ProcessInfo.processInfo.systemUptime
-                activateVideoCodecOnMain(autoCodec, forceNewGeneration: autoCodec != activeVideoCodec || attachedVideoTrack == nil)
-                sendVideoSettings(codecOverride: autoCodec)
-            } else {
-                autoCodecRequested = false
-                pendingCodecSwitch = nil
-                pendingCodecSwitchPrevious = nil
-                applyReportedVideoCodecOnMain(reported)
-            }
+            pendingCodecSwitch = nil
+            pendingCodecSwitchPrevious = nil
+            let targetCodec = decision.activateCodec
+            activateVideoCodecOnMain(
+                targetCodec,
+                forceNewGeneration: targetCodec != activeVideoCodec || attachedVideoTrack == nil
+            )
         } else {
             lastReportedVideoCodec = reported
             if let pending = pendingCodecSwitch {
@@ -2868,6 +2908,7 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
             guard !self.isClosed() else { return }
             if let monitors = msg.monitors {
                 let hadMonitors = !self.state.monitors.isEmpty
+                let previousSelected = self.state.selectedMonitor
                 var next = self.state
                 next.monitors = monitors
                 let resolved = RemoteSessionPolicy.resolveSelectedMonitor(
@@ -2880,7 +2921,7 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                 if resolved.shouldRequestSelect, let selectedId = resolved.selectedId {
                     self.sendControl(ControlMessage(type: "monitor.select", monitorId: selectedId))
                 }
-                if !hadMonitors && self.state.controlReady {
+                if (!hadMonitors || previousSelected != resolved.selectedId) && self.state.controlReady {
                     self.sendVideoSettings()
                 }
             }

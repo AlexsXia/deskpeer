@@ -1,3 +1,4 @@
+import DeskPeerCore
 import SwiftUI
 import UIKit
 
@@ -119,9 +120,14 @@ struct N4PortraitSplitDeck: View {
                             let dx = value.translation.width - lastTranslation.width
                             let dy = value.translation.height - lastTranslation.height
                             lastTranslation = value.translation
-                            let w = max(Double(geo.size.width), 160.0)
-                            let h = max(Double(geo.size.height), 120.0)
-                            onMoveDelta((Double(dx) / w) * sensitivity * 1.4, (Double(dy) / h) * sensitivity * 1.4)
+                            let (dxNorm, dyNorm) = TouchGestureMath.splitDeckNormalizedDelta(
+                                dxPt: Double(dx),
+                                dyPt: Double(dy),
+                                padWidthPt: Double(geo.size.width),
+                                padHeightPt: Double(geo.size.height),
+                                sensitivity: sensitivity
+                            )
+                            onMoveDelta(dxNorm, dyNorm)
                         }
                         .onEnded { value in
                             let moved = hypot(value.translation.width, value.translation.height)

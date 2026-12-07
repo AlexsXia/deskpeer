@@ -40,13 +40,17 @@ func (m *darwinLockMonitor) changed(now time.Time) bool {
 // monitor forces a capture rebuild when the secure session changes, because
 // macOS invalidates display capture streams on lock and unlock.
 func pumpDarwinFrames(ctx context.Context, stream darwinFrameStream, keepaliveInterval time.Duration, stdin io.WriteCloser, expectedLocked bool) error {
+	return pumpDarwinFramesWithRefresh(ctx, stream, keepaliveInterval, 0, 0, stdin, expectedLocked)
+}
+
+func pumpDarwinFramesWithRefresh(ctx context.Context, stream darwinFrameStream, keepaliveInterval time.Duration, refreshHz, targetFPS int, stdin io.WriteCloser, expectedLocked bool) error {
 	if keepaliveInterval <= 0 {
 		keepaliveInterval = time.Second / 60
 	}
 	if capture.ScreenLocked() != expectedLocked {
 		return fmt.Errorf("%w: macOS screen lock state changed before capture started", errVideoCaptureTransient)
 	}
-	pacer := newRawFramePacer(keepaliveInterval)
+	pacer := newRawFramePacerForRefresh(keepaliveInterval, refreshHz, targetFPS)
 	maxReadTimeoutMs := pacer.maxReadTimeoutMs(100)
 	lockMonitor := darwinLockMonitor{lastCheck: time.Now(), locked: expectedLocked, primed: true}
 
@@ -85,9 +89,6 @@ func pumpDarwinFrames(ctx context.Context, stream darwinFrameStream, keepaliveIn
 				return werr
 			}
 			readTimeoutMs := pacer.readTimeoutMs(now, maxReadTimeoutMs)
-			if readTimeoutMs < 1 {
-				readTimeoutMs = 1
-			}
 			got, err := stream.ReadFrame(buf, readTimeoutMs)
 			if err != nil {
 				if ctx.Err() != nil {

@@ -47,7 +47,7 @@ class LowLatencyHardwareVideoDecoderFactory(
     private val sharedContext: EglBase.Context?,
 ) : VideoDecoderFactory {
     private val stockFactory = HardwareVideoDecoderFactory(sharedContext)
-    private val codecList by lazy { MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos }
+    private val codecList by lazy { MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos }
 
     override fun getSupportedCodecs(): Array<VideoCodecInfo> = stockFactory.supportedCodecs.filter { info ->
         val type = runCatching { VideoCodecMimeType.valueOf(info.name) }.getOrNull()
@@ -89,17 +89,50 @@ class LowLatencyHardwareVideoDecoderFactory(
     }
 
     private fun findHardwareCodecForType(type: VideoCodecMimeType): MediaCodecInfo? {
+        val candidates = mutableListOf<HardwareDecoderCandidate<MediaCodecInfo>>()
         for (info in codecList) {
             if (info.isEncoder) continue
+            if (isSecureDecoderName(info.name)) continue
             if (!MediaCodecUtils.isHardwareAccelerated(info)) continue
             if (!MediaCodecUtils.codecSupportsType(info, type)) continue
             val caps = runCatching { info.getCapabilitiesForType(type.mimeType()) }.getOrNull() ?: continue
+            val requiresSecure = runCatching {
+                caps.isFeatureRequired(MediaCodecInfo.CodecCapabilities.FEATURE_SecurePlayback)
+            }.getOrDefault(false)
+            if (requiresSecure) continue
             if (MediaCodecUtils.selectColorFormat(MediaCodecUtils.DECODER_COLOR_FORMATS, caps) == null) continue
             if (!supportsDeskPeerProfile(type, caps)) continue
-            return info
+            val lowLatency = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && runCatching {
+                caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
+            }.getOrDefault(false)
+            candidates += HardwareDecoderCandidate(
+                name = info.name,
+                requiresSecurePlayback = false,
+                supportsLowLatency = lowLatency,
+                payload = info,
+            )
         }
-        return null
+        return selectPreferredHardwareDecoder(candidates)?.payload
     }
+}
+
+internal data class HardwareDecoderCandidate<T>(
+    val name: String,
+    val requiresSecurePlayback: Boolean,
+    val supportsLowLatency: Boolean,
+    val payload: T,
+)
+
+internal fun isSecureDecoderName(codecName: String): Boolean {
+    val lower = codecName.trim().lowercase()
+    return lower.endsWith(".secure") || lower.contains(".secure.")
+}
+
+internal fun <T> selectPreferredHardwareDecoder(
+    candidates: List<HardwareDecoderCandidate<T>>,
+): HardwareDecoderCandidate<T>? {
+    val eligible = candidates.filter { !it.requiresSecurePlayback && !isSecureDecoderName(it.name) }
+    return eligible.firstOrNull { it.supportsLowLatency } ?: eligible.firstOrNull()
 }
 
 class LowLatencyHardwareOnlyVideoDecoderFactory(

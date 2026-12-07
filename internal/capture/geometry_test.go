@@ -53,6 +53,9 @@ func TestFallbackWaylandMonitors(t *testing.T) {
 	if monitors[0].Bounds.Dx() != 2560 || monitors[0].Bounds.Dy() != 1440 {
 		t.Fatalf("bounds = %v", monitors[0].Bounds)
 	}
+	if monitors[0].RefreshRate != 0 {
+		t.Fatalf("fallback wayland refresh rate = %d, want 0 (unknown, not fabricated 60)", monitors[0].RefreshRate)
+	}
 	t.Setenv("DESKPEER_WAYLAND_SCREEN_WIDTH", "")
 	t.Setenv("DESKPEER_WAYLAND_SCREEN_HEIGHT", "")
 	if monitors := fallbackWaylandMonitors(); len(monitors) != 0 {

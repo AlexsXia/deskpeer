@@ -10,31 +10,9 @@ import (
 	"os"
 	"time"
 
-	"golang.org/x/sys/windows"
-
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/protocol"
 )
-
-var (
-	modWinMM            = windows.NewLazySystemDLL("winmm.dll")
-	procTimeBeginPeriod = modWinMM.NewProc("timeBeginPeriod")
-	procTimeEndPeriod   = modWinMM.NewProc("timeEndPeriod")
-)
-
-func beginWindowsHighResTimer() func() {
-	if procTimeBeginPeriod.Find() != nil || procTimeEndPeriod.Find() != nil {
-		return func() {}
-	}
-	// TIMERR_NOERROR == 0
-	ret, _, _ := procTimeBeginPeriod.Call(1)
-	if ret != 0 {
-		return func() {}
-	}
-	return func() {
-		_, _, _ = procTimeEndPeriod.Call(1)
-	}
-}
 
 func shouldUseDXGICapture() bool {
 	// DXGIDisplayStream attaches its dedicated capture thread to the active
@@ -83,7 +61,7 @@ func startVideoCaptureWithRelayCap(
 			keepaliveInterval := dxgiKeepaliveInterval(encoder, fps)
 			pumpCtx, pumpCancel := context.WithCancel(ctx)
 			proc, encErr := startRawPipeEncoder(pumpCtx, ffmpegPath, args, stderr, stream.Desktop, func(stdin io.WriteCloser) error {
-				return pumpDXGIFrames(pumpCtx, stream, fps, keepaliveInterval, stdin)
+				return pumpDXGIFrames(pumpCtx, stream, monitor.RefreshRate, fps, keepaliveInterval, stdin)
 			}, func() {
 				pumpCancel()
 				_ = stream.Close()
@@ -111,18 +89,12 @@ func startVideoCaptureWithRelayCap(
 	return proc, "gdigrab", nil
 }
 
-func pumpDXGIFrames(ctx context.Context, stream *capture.DXGIDisplayStream, fps int, keepaliveInterval time.Duration, stdin io.WriteCloser) error {
-	// Request 1 ms Windows multimedia timer resolution while streaming so
-	// AcquireNextFrame timeouts and Go timers do not quantize to 15.625 ms
-	// (which previously collapsed 60 fps DXGI streams to ~31.7 fps).
-	endTimer := beginWindowsHighResTimer()
-	defer endTimer()
-
+func pumpDXGIFrames(ctx context.Context, stream *capture.DXGIDisplayStream, refreshHz, fps int, keepaliveInterval time.Duration, stdin io.WriteCloser) error {
 	frameInterval := time.Second / time.Duration(max(fps, 1))
 	if keepaliveInterval <= 0 || keepaliveInterval > frameInterval {
 		keepaliveInterval = frameInterval
 	}
-	pacer := newRawFramePacer(keepaliveInterval)
+	pacer := newRawFramePacerForRefresh(keepaliveInterval, refreshHz, fps)
 	maxTimeoutMs := pacer.maxReadTimeoutMs(40)
 	observer := rawFrameObserverFromContext(ctx)
 

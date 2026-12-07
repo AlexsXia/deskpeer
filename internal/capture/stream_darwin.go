@@ -437,7 +437,7 @@ static void deskpeer_sc_seed_from_cgimage(DeskPeerSCStreamRunner *runner, CGImag
 	free(srcBuf);
 }
 
-static void *deskpeer_sc_begin_start(int displayIndex, int width, int height, int fps, int showCursor, int bgra, int *rcOut, char **errOut) {
+static void *deskpeer_sc_begin_start(int displayIndex, int width, int height, int fps, int showCursor, int bgra, int bt601, int *rcOut, char **errOut) {
 	if (rcOut != NULL) {
 		*rcOut = -1;
 	}
@@ -489,7 +489,13 @@ static void *deskpeer_sc_begin_start(int displayIndex, int width, int height, in
 					config.width = (size_t)width;
 					config.height = (size_t)height;
 					config.pixelFormat = bgra != 0 ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
-					if (bgra == 0) {
+					if (bgra != 0) {
+						config.colorSpaceName = kCGColorSpaceSRGB;
+					} else if (bt601 != 0) {
+						config.colorSpaceName = kCGColorSpaceSRGB;
+						config.colorMatrix = kCGDisplayStreamYCbCrMatrix_ITU_R_601_4;
+					} else {
+						config.colorSpaceName = kCGColorSpaceITUR_709;
 						config.colorMatrix = kCGDisplayStreamYCbCrMatrix_ITU_R_709_2;
 					}
 					config.minimumFrameInterval = CMTimeMake(1, fps > 0 ? fps : 60);
@@ -807,8 +813,15 @@ func StartDisplayStream(ctx context.Context, displayIndex, width, height, fps in
 }
 
 // StartDisplayStreamWithFormat opens a ScreenCaptureKit SCStream delivering
-// either NV12 (bgra=false) or 32-bit BGRA (bgra=true) frames sized to width x height.
+// either NV12 (bgra=false, BT.709) or 32-bit BGRA (bgra=true, sRGB) frames sized to width x height.
 func StartDisplayStreamWithFormat(ctx context.Context, displayIndex, width, height, fps int, hideCursor, bgra bool) (*DisplayStream, error) {
+	return StartDisplayStreamWithOptions(ctx, displayIndex, width, height, fps, hideCursor, bgra, false)
+}
+
+// StartDisplayStreamWithOptions opens a ScreenCaptureKit SCStream delivering
+// either NV12 (bgra=false) or 32-bit BGRA (bgra=true) frames. When bt601 is
+// true (for VP8), NV12 uses ITU-R BT.601 YCbCr matrix instead of BT.709.
+func StartDisplayStreamWithOptions(ctx context.Context, displayIndex, width, height, fps int, hideCursor, bgra, bt601 bool) (*DisplayStream, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -829,6 +842,10 @@ func StartDisplayStreamWithFormat(ctx context.Context, displayIndex, width, heig
 		bgraFlag = 1
 		frameSize = w * h * 4
 	}
+	bt601Flag := C.int(0)
+	if bt601 && !bgra {
+		bt601Flag = 1
+	}
 	var rc C.int
 	var errPtr *C.char
 	handle := C.deskpeer_sc_begin_start(
@@ -838,6 +855,7 @@ func StartDisplayStreamWithFormat(ctx context.Context, displayIndex, width, heig
 		C.int(fps),
 		showCursor,
 		bgraFlag,
+		bt601Flag,
 		&rc,
 		&errPtr,
 	)

@@ -62,6 +62,9 @@ func TestVP9VideoAnswerNegotiatesSendOnly(t *testing.T) {
 	if !strings.Contains(answer.SDP, "transport-cc") {
 		t.Fatalf("answer video missing transport-cc feedback: %s", answer.SDP)
 	}
+	if !strings.Contains(answer.SDP, PlayoutDelayExtensionURI) {
+		t.Fatalf("answer video missing playout-delay header extension: %s", answer.SDP)
+	}
 }
 
 func TestVP9AndVP8TracksNegotiateOnSeparateLines(t *testing.T) {
@@ -161,7 +164,7 @@ func TestVP8RTPFlowsOverLoopback(t *testing.T) {
 	if err := agent.SetRemoteOffer(offer); err != nil {
 		t.Fatal(err)
 	}
-	localTrack, _, err := agent.AddVideoTrack(protocol.VideoCodecVP8)
+	localTrack, localSender, err := agent.AddVideoTrack(protocol.VideoCodecVP8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,6 +174,10 @@ func TestVP8RTPFlowsOverLoopback(t *testing.T) {
 	}
 	if err := controller.SetAnswer(answer); err != nil {
 		t.Fatal(err)
+	}
+	playoutExtID := PlayoutDelayExtensionID(localSender)
+	if playoutExtID == 0 {
+		t.Fatalf("PlayoutDelayExtensionID(localSender) = 0, want negotiated non-zero ID")
 	}
 	go pumpCandidates(ctx, controllerCandidates, agent.AddICECandidate)
 	go pumpCandidates(ctx, agentCandidates, controller.AddICECandidate)
@@ -194,6 +201,7 @@ connected:
 		if packetizerErr != nil {
 			return
 		}
+		packetizer.SetPlayoutDelayExtID(playoutExtID)
 		packets := packetizer.Packetize([]byte{0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x40, 0x01})
 		ticker := time.NewTicker(50 * time.Millisecond)
 		defer ticker.Stop()
@@ -227,6 +235,10 @@ connected:
 	}
 	if len(packet.Payload) == 0 {
 		t.Fatal("received empty RTP payload")
+	}
+	ext := packet.Header.GetExtension(playoutExtID)
+	if len(ext) != 3 || ext[0] != 0 || ext[1] != 0 || ext[2] != 0 {
+		t.Fatalf("received playout-delay extension (id=%d) = %x, want 000000", playoutExtID, ext)
 	}
 	vp8 := &codecs.VP8Packet{}
 	payload, err := vp8.Unmarshal(packet.Payload)

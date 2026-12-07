@@ -58,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.session.TouchGestureMath
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
@@ -243,9 +244,12 @@ fun N4PortraitSplitDeck(
                     if (!canControlMouse) return@pointerInput
                     awaitEachGesture {
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
+                        val wheelStepPx = 8.dp.toPx()
                         var totalMoved = 0f
                         var sawMulti = false
                         var prevTwoCentroid = firstDown.position
+                        var wheelAccumX = 0f
+                        var wheelAccumY = 0f
                         while (true) {
                             val ev = awaitPointerEvent()
                             val pressed = ev.changes.filter { it.pressed }
@@ -253,10 +257,18 @@ fun N4PortraitSplitDeck(
                             if (pressed.size >= 2) {
                                 val centroid = ev.calculateCentroid(useCurrent = true)
                                 if (sawMulti) {
-                                    val dx = (centroid.x - prevTwoCentroid.x)
-                                    val dy = (centroid.y - prevTwoCentroid.y)
-                                    if (abs(dx) > 4f || abs(dy) > 4f) {
-                                        onScrollDelta((dx / 6f).toInt(), (dy / 6f).toInt())
+                                    wheelAccumX += centroid.x - prevTwoCentroid.x
+                                    wheelAccumY += centroid.y - prevTwoCentroid.y
+                                    val step = TouchGestureMath.naturalWheelSteps(
+                                        accumX = wheelAccumX,
+                                        accumY = wheelAccumY,
+                                        stepPx = wheelStepPx,
+                                        deltaPerStep = 60,
+                                    )
+                                    wheelAccumX = step.remainderX
+                                    wheelAccumY = step.remainderY
+                                    if (step.deltaY != 0 || step.deltaX != 0) {
+                                        onScrollDelta(step.deltaX, step.deltaY)
                                     }
                                 }
                                 sawMulti = true
