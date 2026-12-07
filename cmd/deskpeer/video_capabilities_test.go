@@ -153,8 +153,7 @@ func TestHasRawVideoMuxerAndProbeArgsSync(t *testing.T) {
 		"-hwaccel_output_format d3d11",
 		"-vf hwdownload,format=nv12,scale=64:64:flags=fast_bilinear",
 		"-frames:v 1",
-		"-flush_packets 1",
-		"-f rawvideo -pix_fmt nv12 pipe:1",
+		"-threads 1 -flush_packets 1 -f rawvideo -pix_fmt nv12 pipe:1",
 	} {
 		if !strings.Contains(rawArgs, want) {
 			t.Fatalf("rawvideo HW probe args missing %q: %s", want, rawArgs)
@@ -189,9 +188,8 @@ func TestVerifyDesktopHardwareDecoderRawVideoAndY4MFallback(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	hasRaw := probeDesktopRawVideoMuxer(ctx, ffmpeg)
-	if !hasRaw {
-		t.Skip("local ffmpeg lacks rawvideo muxer")
+	if !probeDesktopRawVideoMuxer(ctx, ffmpeg) {
+		t.Skip("local ffmpeg lacks rawvideo muxer/encoder")
 	}
 	if dev, ok := desktopHardwareDecodeDevice(protocol.VideoCodecVP9); ok && dev != "" {
 		if !verifyDesktopHardwareDecoderWithRawVideo(ctx, ffmpeg, protocol.VideoCodecVP9, dev, true) {
@@ -200,5 +198,24 @@ func TestVerifyDesktopHardwareDecoderRawVideoAndY4MFallback(t *testing.T) {
 		if !verifyDesktopHardwareDecoderWithRawVideo(ctx, ffmpeg, protocol.VideoCodecVP9, dev, false) {
 			t.Fatalf("Y4M fallback HW probe failed for verified VP9 device %q", dev)
 		}
+	}
+}
+
+func TestResolveDesktopDecoderBackendSkipsDarwinVP9InAutoMode(t *testing.T) {
+	// macOS Auto + VP9 skips VideoToolbox (VTDecoderXPCService) in favor of lower-latency SW decode.
+	if dev, ok := resolveDesktopDecoderBackendForCodec("darwin", desktopDecoderModeAuto, protocol.VideoCodecVP9, false, "videotoolbox", true); !ok || dev != "" {
+		t.Fatalf("darwin Auto VP9 = (%q, %v), want (\"\", true)", dev, ok)
+	}
+	// Explicit Hardware mode on macOS VP9 still honors VideoToolbox.
+	if dev, ok := resolveDesktopDecoderBackendForCodec("darwin", desktopDecoderModeHardware, protocol.VideoCodecVP9, false, "videotoolbox", true); !ok || dev != "videotoolbox" {
+		t.Fatalf("darwin Hardware VP9 = (%q, %v), want (\"videotoolbox\", true)", dev, ok)
+	}
+	// macOS Auto + AV1 keeps real Apple Silicon VideoToolbox HW decode.
+	if dev, ok := resolveDesktopDecoderBackendForCodec("darwin", desktopDecoderModeAuto, protocol.VideoCodecAV1, false, "videotoolbox", true); !ok || dev != "videotoolbox" {
+		t.Fatalf("darwin Auto AV1 = (%q, %v), want (\"videotoolbox\", true)", dev, ok)
+	}
+	// Windows Auto + VP9 keeps D3D11VA HW decode.
+	if dev, ok := resolveDesktopDecoderBackendForCodec("windows", desktopDecoderModeAuto, protocol.VideoCodecVP9, false, "d3d11va", true); !ok || dev != "d3d11va" {
+		t.Fatalf("windows Auto VP9 = (%q, %v), want (\"d3d11va\", true)", dev, ok)
 	}
 }

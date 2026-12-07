@@ -218,6 +218,7 @@ func videoHardwareProbeArgsForRawVideo(codec protocol.VideoCodec, device string,
 		return append(args,
 			"-vf", "hwdownload,format=nv12,scale=64:64:flags=fast_bilinear",
 			"-frames:v", "1",
+			"-threads", "1",
 			"-flush_packets", "1",
 			"-f", "rawvideo", "-pix_fmt", "nv12", "pipe:1",
 		)
@@ -317,6 +318,24 @@ func probeDesktopRawVideoMuxer(ctx context.Context, ffmpeg string) bool {
 		return false
 	}
 	return hasRawVideoEncoder(string(encOut))
+}
+
+func preferSoftwareDecoderInAutoForOS(goos string, codec protocol.VideoCodec, hardwareDevice string) bool {
+	// Apple Silicon lacks dedicated VP9 hardware silicon: VideoToolbox VP9 routes
+	// through VTDecoderXPCService + hwdownload with ~5.6x higher 1440p60 tail
+	// latency than slice-threaded software VP9. Keep VideoToolbox for AV1 (real
+	// hardware silicon) and honor explicit Hardware mode if selected by the user.
+	return goos == "darwin" &&
+		codec == protocol.VideoCodecVP9 &&
+		strings.EqualFold(strings.TrimSpace(hardwareDevice), "videotoolbox")
+}
+
+func resolveDesktopDecoderBackendForCodec(goos, mode string, codec protocol.VideoCodec, blocked bool, hardwareDevice string, hardwareAvailable bool) (string, bool) {
+	normMode := normalizeDesktopDecoderMode(mode)
+	if normMode == desktopDecoderModeAuto && preferSoftwareDecoderInAutoForOS(goos, codec, hardwareDevice) {
+		return "", true
+	}
+	return resolveDesktopDecoderBackend(normMode, blocked, hardwareDevice, hardwareAvailable)
 }
 
 func parseSupportedHardwareDevices(output string) []string {

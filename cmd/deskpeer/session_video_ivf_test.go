@@ -111,7 +111,7 @@ func TestVideoDecoderArgsUsePassthroughMode(t *testing.T) {
 		t.Fatalf("VP8 software decoder args missing -thread_type slice: %s", vp8)
 	}
 	hw := strings.Join(videoDecoderArgsForCodecWithHardware(protocol.VideoCodecAV1, true, "d3d11va", 1920, 1080), " ")
-	for _, want := range []string{"-threads 1", "-hwaccel d3d11va", "-hwaccel_output_format d3d11", "-c:v av1", "-vf hwdownload,format=nv12,scale=1920:1080:flags=fast_bilinear", "-flush_packets 1", "-f rawvideo -pix_fmt nv12"} {
+	for _, want := range []string{"-threads 1", "-hwaccel d3d11va", "-hwaccel_output_format d3d11", "-c:v av1", "-vf hwdownload,format=nv12,scale=1920:1080:flags=fast_bilinear", "-threads 1 -flush_packets 1 -f rawvideo -pix_fmt nv12"} {
 		if !strings.Contains(hw, want) {
 			t.Fatalf("hardware AV1 args missing %q: %s", want, hw)
 		}
@@ -130,7 +130,7 @@ func TestVideoDecoderArgsUsePassthroughMode(t *testing.T) {
 		t.Fatalf("DXVA2 VP9 args mismatch: %s", dxva)
 	}
 
-	// Hardware decode safely falls back to Y4M when FFmpeg lacks rawvideo muxer.
+	// Hardware decode safely falls back to Y4M when FFmpeg lacks rawvideo muxer/encoder.
 	hwFallback := strings.Join(videoDecoderArgsForOptions(videoDecoderOptions{
 		Codec:          protocol.VideoCodecAV1,
 		UseLibdav1d:    true,
@@ -148,8 +148,7 @@ func TestVideoDecoderArgsUsePassthroughMode(t *testing.T) {
 		t.Fatalf("HW Y4M fallback args unexpectedly contain rawvideo: %s", hwFallback)
 	}
 
-	// Software 4:4:4 with rawvideo uses FFmpeg swscale RGBA output guarded by explicit scale dims
-	// and flags=bilinear so SharpText whites decode to exact (255,255,255) without greenish cast.
+	// Software 4:4:4 with rawvideo uses flags=bilinear:in_color_matrix=bt709 + output -threads 1.
 	sw444 := strings.Join(videoDecoderArgsForOptions(videoDecoderOptions{
 		Codec:       protocol.VideoCodecVP9,
 		Width:       2560,
@@ -160,7 +159,7 @@ func TestVideoDecoderArgsUsePassthroughMode(t *testing.T) {
 	for _, want := range []string{
 		"-thread_type slice",
 		"-vf scale=2560:1440:flags=bilinear:in_color_matrix=bt709,format=rgba",
-		"-flush_packets 1 -f rawvideo -pix_fmt rgba pipe:1",
+		"-threads 1 -flush_packets 1 -f rawvideo -pix_fmt rgba pipe:1",
 	} {
 		if !strings.Contains(sw444, want) {
 			t.Fatalf("SW 4:4:4 RGBA args missing %q: %s", want, sw444)
@@ -170,7 +169,7 @@ func TestVideoDecoderArgsUsePassthroughMode(t *testing.T) {
 		t.Fatalf("SW 4:4:4 RGBA args unexpectedly contain yuv4mpegpipe: %s", sw444)
 	}
 
-	// Software 4:4:4 without rawvideo (or without dimensions) falls back cleanly to Y4M.
+	// Software 4:4:4 without rawvideo falls back cleanly to Y4M.
 	sw444Fallback := strings.Join(videoDecoderArgsForOptions(videoDecoderOptions{
 		Codec:       protocol.VideoCodecVP9,
 		Width:       2560,
@@ -479,7 +478,7 @@ func TestSoftwareRawRGBA444ScaleGuardSurvivesOldResolutionKeyframe(t *testing.T)
 		t.Skipf("ffmpeg not available: %v", err)
 	}
 	if !desktopSupportsRawVideo() {
-		t.Skip("local ffmpeg lacks rawvideo muxer")
+		t.Skip("local ffmpeg lacks rawvideo muxer/encoder")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -491,7 +490,7 @@ func TestSoftwareRawRGBA444ScaleGuardSurvivesOldResolutionKeyframe(t *testing.T)
 			"-hide_banner", "-loglevel", "error",
 			"-f", "lavfi", "-i", "testsrc2=size="+size+":rate=30",
 			"-frames:v", fmt.Sprintf("%d", count),
-			"-vf", "scale="+strings.ReplaceAll(size, "x", ":")+":flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=yuv444p",
+			"-vf", "scale="+strings.ReplaceAll(size, "x", ":")+":flags=bilinear:out_color_matrix=bt709,format=yuv444p",
 			"-c:v", "libvpx-vp9", "-profile:v", "1", "-pix_fmt", "yuv444p",
 			"-deadline", "realtime", "-cpu-used", "8", "-g", "1",
 			"-f", "ivf", "pipe:1",
@@ -516,12 +515,7 @@ func TestSoftwareRawRGBA444ScaleGuardSurvivesOldResolutionKeyframe(t *testing.T)
 		return frames
 	}
 
-	// Build a single 1280x720 IVF stream whose first frame is a stale 1920x1080
-	// 4:4:4 keyframe followed by two 1280x720 4:4:4 keyframes.
-	stale1080p := encodeVP9444Frames("1920x1080", 1)
-	target720p := encodeVP9444Frames("1280x720", 2)
-	allFrames := append(stale1080p, target720p...)
-
+	allFrames := append(encodeVP9444Frames("1920x1080", 1), encodeVP9444Frames("1280x720", 2)...)
 	var ivfBuf bytes.Buffer
 	hdr := make([]byte, 32)
 	copy(hdr[0:4], "DKIF")
@@ -566,11 +560,8 @@ func TestSoftwareRawRGBA444ScaleGuardSurvivesOldResolutionKeyframe(t *testing.T)
 	}
 	readErr := cs.readRawRGBAFrames(ctx, stdout, 1280, 720)
 	waitErr := decCmd.Wait()
-	if readErr != nil {
-		t.Fatalf("readRawRGBAFrames failed on mixed-resolution 4:4:4 stream: %v (stderr=%s)", readErr, strings.TrimSpace(stderr.String()))
-	}
-	if waitErr != nil {
-		t.Fatalf("ffmpeg 4:4:4 RGBA decoder Wait failed: %v (stderr=%s)", waitErr, strings.TrimSpace(stderr.String()))
+	if readErr != nil || waitErr != nil {
+		t.Fatalf("readRawRGBAFrames failed: read=%v wait=%v stderr=%s", readErr, waitErr, strings.TrimSpace(stderr.String()))
 	}
 
 	const wantFrameBytes = 1280 * 720 * 4
@@ -588,7 +579,7 @@ func TestSoftwareRawRGBA444ScaleGuardSurvivesOldResolutionKeyframe(t *testing.T)
 	}
 done:
 	if gotFrames != 3 {
-		t.Fatalf("decoded SW 4:4:4 RGBA frames = %d, want 3 (exact alignment across 1080p->720p switch)", gotFrames)
+		t.Fatalf("decoded SW 4:4:4 RGBA frames = %d, want 3", gotFrames)
 	}
 }
 
@@ -598,7 +589,7 @@ func TestSoftwareRawRGBA444PreservesExactWhiteAndGrayColor(t *testing.T) {
 		t.Skipf("ffmpeg not available: %v", err)
 	}
 	if !desktopSupportsRawVideo() {
-		t.Skip("local ffmpeg lacks rawvideo muxer")
+		t.Skip("local ffmpeg lacks rawvideo muxer/encoder")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -606,19 +597,15 @@ func TestSoftwareRawRGBA444PreservesExactWhiteAndGrayColor(t *testing.T) {
 
 	const width, height = 64, 64
 	for _, tc := range []struct {
-		name      string
-		r, g, b   byte
+		name    string
+		r, g, b byte
 	}{
 		{"white", 255, 255, 255},
 		{"mid_gray", 128, 128, 128},
 	} {
-		// Encode using Agent's exact 1:1 4:4:4 pipeline (bgra -> bilinear bt709 yuv444p -> lossless VP9 Profile 1).
 		bgra := make([]byte, width*height*4)
 		for i := 0; i < len(bgra); i += 4 {
-			bgra[i] = tc.b
-			bgra[i+1] = tc.g
-			bgra[i+2] = tc.r
-			bgra[i+3] = 255
+			bgra[i], bgra[i+1], bgra[i+2], bgra[i+3] = tc.b, tc.g, tc.r, 255
 		}
 		encCmd := exec.CommandContext(ctx, ffmpeg,
 			"-hide_banner", "-loglevel", "error",
@@ -652,18 +639,13 @@ func TestSoftwareRawRGBA444PreservesExactWhiteAndGrayColor(t *testing.T) {
 		if err := decCmd.Start(); err != nil {
 			t.Fatalf("start %s decoder: %v", tc.name, err)
 		}
-
-		cs := &controllerSession{
-			videoFrames: make(chan *decodedVideoFrame, 2),
-			videoFree:   make(chan []byte, 2),
-		}
+		cs := &controllerSession{videoFrames: make(chan *decodedVideoFrame, 2), videoFree: make(chan []byte, 2)}
 		if err := cs.readRawRGBAFrames(ctx, stdout, width, height); err != nil {
 			t.Fatalf("readRawRGBAFrames(%s): %v (stderr=%s)", tc.name, err, strings.TrimSpace(stderr.String()))
 		}
 		if err := decCmd.Wait(); err != nil {
 			t.Fatalf("decoder Wait(%s): %v (stderr=%s)", tc.name, err, strings.TrimSpace(stderr.String()))
 		}
-
 		frame := <-cs.videoFrames
 		if frame == nil || frame.rgba == nil || len(frame.rgba.Pix) < 4 {
 			t.Fatalf("%s: missing decoded RGBA frame", tc.name)
@@ -673,4 +655,149 @@ func TestSoftwareRawRGBA444PreservesExactWhiteAndGrayColor(t *testing.T) {
 			t.Fatalf("%s decoded RGBA = (%d,%d,%d,%d), want exact (%d,%d,%d,255)", tc.name, gotR, gotG, gotB, gotA, tc.r, tc.g, tc.b)
 		}
 	}
+}
+
+func TestRawVideoDecoderFlushesEachFrameBeforeNextFrameArrives(t *testing.T) {
+	ffmpeg, err := mediaexec.FindFFmpeg()
+	if err != nil {
+		t.Skipf("ffmpeg not available: %v", err)
+	}
+	if !desktopSupportsRawVideo() {
+		t.Skip("local ffmpeg lacks rawvideo muxer/encoder")
+	}
+
+	const width, height = 320, 180
+	encodeKeyframes := func(ctx context.Context, pixFmt string, profile string, count int) [][]byte {
+		t.Helper()
+		args := []string{
+			"-hide_banner", "-loglevel", "error",
+			"-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=%dx%d:rate=60", width, height),
+			"-frames:v", fmt.Sprintf("%d", count),
+			"-c:v", "libvpx-vp9", "-pix_fmt", pixFmt,
+			"-deadline", "realtime", "-cpu-used", "8", "-g", "1",
+		}
+		if profile != "" {
+			args = append(args, "-profile:v", profile)
+		}
+		args = append(args, "-f", "ivf", "pipe:1")
+		raw, err := exec.CommandContext(ctx, ffmpeg, args...).Output()
+		if err != nil {
+			t.Fatalf("encode %s IVF: %v", pixFmt, err)
+		}
+		var frames [][]byte
+		for off := 32; off+12 <= len(raw); {
+			sz := int(binary.LittleEndian.Uint32(raw[off : off+4]))
+			off += 12
+			frames = append(frames, raw[off:off+sz])
+			off += sz
+		}
+		if len(frames) != count {
+			t.Fatalf("encoded %d frames, want %d", len(frames), count)
+		}
+		return frames
+	}
+
+	verifyZeroTrappedFrames := func(t *testing.T, opts videoDecoderOptions, frames [][]byte, frameBytes int) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, ffmpeg, videoDecoderArgsForOptions(opts)...)
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatalf("StdinPipe: %v", err)
+		}
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatalf("StdoutPipe: %v", err)
+		}
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start ffmpeg: %v", err)
+		}
+		defer func() {
+			_ = stdin.Close()
+			_ = cmd.Wait()
+		}()
+
+		hdr := make([]byte, 32)
+		copy(hdr[0:4], "DKIF")
+		binary.LittleEndian.PutUint16(hdr[6:8], 32)
+		copy(hdr[8:12], "VP90")
+		binary.LittleEndian.PutUint16(hdr[12:14], width)
+		binary.LittleEndian.PutUint16(hdr[14:16], height)
+		binary.LittleEndian.PutUint32(hdr[16:20], 90000)
+		binary.LittleEndian.PutUint32(hdr[20:24], 1)
+		if _, err := stdin.Write(hdr); err != nil {
+			t.Fatalf("write IVF header: %v", err)
+		}
+
+		readDone := make(chan error, len(frames))
+		go func() {
+			buf := make([]byte, frameBytes)
+			for range frames {
+				if _, err := io.ReadFull(stdout, buf); err != nil {
+					readDone <- err
+					return
+				}
+				readDone <- nil
+			}
+		}()
+
+		// Write all frames while KEEPING stdin OPEN (never sending EOF). Without
+		// output -threads 1 on -f rawvideo, the last frame stays trapped inside
+		// FFmpeg forever until stdin closes.
+		var fhdr [12]byte
+		for i, f := range frames {
+			binary.LittleEndian.PutUint32(fhdr[0:4], uint32(len(f)))
+			binary.LittleEndian.PutUint64(fhdr[4:12], uint64(i*1500))
+			if _, err := stdin.Write(fhdr[:]); err != nil {
+				t.Fatalf("write frame %d header: %v", i, err)
+			}
+			if _, err := stdin.Write(f); err != nil {
+				t.Fatalf("write frame %d payload: %v", i, err)
+			}
+		}
+
+		for i := range frames {
+			select {
+			case err := <-readDone:
+				if err != nil {
+					t.Fatalf("frame %d read failed pre-EOF: %v (stderr=%s)", i, err, strings.TrimSpace(stderr.String()))
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("frame %d/%d trapped inside FFmpeg pre-EOF (missing output -threads 1?); stderr=%s", i+1, len(frames), strings.TrimSpace(stderr.String()))
+			}
+		}
+	}
+
+	t.Run("rawvideo_rgba_444", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		frames := encodeKeyframes(ctx, "yuv444p", "1", 8)
+		verifyZeroTrappedFrames(t, videoDecoderOptions{
+			Codec:       protocol.VideoCodecVP9,
+			Width:       width,
+			Height:      height,
+			Chroma444:   true,
+			UseRawVideo: true,
+		}, frames, width*height*4)
+	})
+
+	t.Run("rawvideo_nv12_hw", func(t *testing.T) {
+		hwDev, ok := desktopHardwareDecodeDevice(protocol.VideoCodecVP9)
+		if !ok || hwDev == "" {
+			t.Skip("no verified VP9 hardware decoder on this host")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		frames := encodeKeyframes(ctx, "yuv420p", "", 12)
+		verifyZeroTrappedFrames(t, videoDecoderOptions{
+			Codec:          protocol.VideoCodecVP9,
+			HardwareDevice: hwDev,
+			Width:          width,
+			Height:         height,
+			UseRawVideo:    true,
+		}, frames, width*height*3/2)
+	})
 }

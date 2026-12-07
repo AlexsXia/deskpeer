@@ -588,24 +588,24 @@ func TestRTCPCurrentEffectiveBitrateUsesEncoderAndChroma444Ceiling(t *testing.T)
 		return s
 	}
 
-	// 1080p60 and 1440p60 libvpx-vp9 4:4:4 with MaxBitrateKbps=100_000 must
-	// report 16 Mbps / 24 Mbps (NOT 37.3M / 66.4M hardware 0.30 bpp ceilings),
-	// so moderate 10% loss does NOT halve after 2 reports and PLI storms do NOT
-	// halve scale.
+	// 1080p60 (24M) and 1440p60 (32M) libvpx-vp9 4:4:4 with MaxBitrateKbps=100_000
+	// must NOT report 37.3M / 66.4M hardware 0.30 bpp ceilings, so moderate 10%
+	// loss does NOT fast-halve after 2 reports (both <= 32M threshold).
 	for _, tc := range []struct {
-		name    string
-		w, h    int
-		wantBps int
+		name           string
+		w, h           int
+		wantBps        int
+		wantPLIScale   int
 	}{
-		{"1080p60_vp9_444", 1920, 1080, 16_000_000},
-		{"1440p60_vp9_444", 2560, 1440, 24_000_000},
+		{"1080p60_vp9_444", 1920, 1080, 24_000_000, 100},
+		{"1440p60_vp9_444", 2560, 1440, 32_000_000, 50},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newSession(protocol.VideoCodecVP9, tc.w, tc.h, protocol.ChromaSubsampling444)
 			if got := s.currentEffectiveBitrateBps(); got != tc.wantBps {
 				t.Fatalf("currentEffectiveBitrateBps() = %d, want %d", got, tc.wantBps)
 			}
-			// Two moderate-loss reports (~10%, fraction=26) must NOT trigger high-bitrate halving.
+			// Two moderate-loss reports (~10%, fraction=26) must NOT trigger >32M fast halving.
 			s.adjustVideoBitrate(26)
 			s.adjustVideoBitrate(26)
 			if got := int(s.videoBitrateScale.Load()); got != 100 {
@@ -618,15 +618,15 @@ func TestRTCPCurrentEffectiveBitrateUsesEncoderAndChroma444Ceiling(t *testing.T)
 			}
 			<-s.videoChanged
 
-			// Reset to 100%; confirmed PLI storm with fresh loss must NOT halve <= 24 Mbps stream.
+			// Reset to 100%; confirmed PLI storm with fresh loss halves only > 24M streams.
 			s.videoBitrateScale.Store(100)
 			s.adjustVideoBitrate(26)
 			for i := 0; i < rtcpPLIStormThreshold; i++ {
 				s.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
 				s.requestKeyframe()
 			}
-			if got := int(s.videoBitrateScale.Load()); got != 100 {
-				t.Fatalf("PLI storm halved <= 24M VP9-444 stream to %d, want 100", got)
+			if got := int(s.videoBitrateScale.Load()); got != tc.wantPLIScale {
+				t.Fatalf("PLI storm scale on %d bps VP9-444 stream = %d, want %d", tc.wantBps, got, tc.wantPLIScale)
 			}
 		})
 	}

@@ -47,7 +47,7 @@ func pumpDarwinFrames(ctx context.Context, stream darwinFrameStream, keepaliveIn
 		return fmt.Errorf("%w: macOS screen lock state changed before capture started", errVideoCaptureTransient)
 	}
 	pacer := newRawFramePacer(keepaliveInterval)
-	maxReadTimeoutMs := min(100, max(int(keepaliveInterval/time.Millisecond), 16))
+	maxReadTimeoutMs := pacer.maxReadTimeoutMs(100)
 	lockMonitor := darwinLockMonitor{lastCheck: time.Now(), locked: expectedLocked, primed: true}
 
 	writer := newAsyncRawPipeWriter(ctx, stream.FrameSize(), stdin)

@@ -163,20 +163,20 @@ func videoQualityCeilingBps(width, height, fps int) int {
 }
 
 // videoQualityCeilingBpsForEncoder separates hardware encoders (0.30 bpp) from
-// CPU software encoders (0.15 bpp: <= 18.7 Mbps @ 1080p60, <= 33.2 Mbps @
-// 1440p60) and CPU libvpx-vp9 SharpText 4:4:4 (<= 16 Mbps @ 1080p60, <= 24 Mbps
+// CPU software encoders (0.20 bpp: <= 24.9 Mbps @ 1080p60, <= 44.2 Mbps @
+// 1440p60) and CPU libvpx-vp9 SharpText 4:4:4 (<= 24 Mbps @ 1080p60, <= 32 Mbps
 // @ 1440p60, scaled proportionally with FPS). Without this separation, a user's
 // 100 Mbps cap forced 66.4 Mbps strict CBR on CPU 1440p60 VP9 4:4:4, collapsing
 // drag FPS to 20-30 fps and emitting ~940 KB frames.
 func videoQualityCeilingBpsForEncoder(width, height, fps int, encoder string, chroma444 bool) int {
 	fps = max(fps, 1)
 	if isSoftwareVideoEncoder(encoder) {
-		ceiling15 := int(int64(width) * int64(height) * int64(fps) * 15 / 100)
-		ceiling := min(maxP2PVideoBitrateBps, max(ceiling15, videoBitrateForFPS(width, height, fps, false, false)))
+		ceiling20 := int(int64(width) * int64(height) * int64(fps) * 20 / 100)
+		ceiling := min(maxP2PVideoBitrateBps, max(ceiling20, videoBitrateForFPS(width, height, fps, false, false)))
 		if chroma444 && encoder == "libvpx-vp9" {
-			baseAt60 := int64(16_000_000)
+			baseAt60 := int64(24_000_000)
 			if int64(width)*int64(height) > 1920*1080 {
-				baseAt60 = 24_000_000
+				baseAt60 = 32_000_000
 			}
 			cap444 := max(minVideoBitrateBps, int(baseAt60*int64(fps)/60))
 			return min(ceiling, cap444)
@@ -304,24 +304,34 @@ func vpxQualityParams(encoder string, bitrate int) (qmin, qmax int) {
 	case bitrate >= 12_000_000:
 		return 8, 34
 	case bitrate <= narrowTurnEncoderBitrateCeiling:
-		return 10, 63
+		return 10, 60
 	default:
 		return 8, 38
 	}
 }
 
-func vpxOvershootParams(bitrate int) (undershootPct, overshootPct int) {
+func vpxOvershootParamsForEncoder(encoder string, bitrate int) (undershootPct, overshootPct int) {
 	if bitrate <= narrowTurnEncoderBitrateCeiling {
+		if encoder == "libvpx-vp9" {
+			return 50, 5
+		}
 		return 15, 5
 	}
 	return 95, 15
 }
 
-func vpxMaxIntraRatePct(bitrate int) int {
+func vpxMaxIntraRatePctForEncoder(encoder string, bitrate int) int {
 	if bitrate <= narrowTurnEncoderBitrateCeiling {
+		if encoder == "libvpx-vp9" {
+			return 200
+		}
 		return 150
 	}
 	return 300
+}
+
+func vpxMaxIntraRatePct(bitrate int) int {
+	return vpxMaxIntraRatePctForEncoder("libvpx", bitrate)
 }
 
 func vpxBufsize(bitrate int) int {
@@ -467,7 +477,7 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 	case "libvpx-vp9":
 		strictCBR = true
 		qmin, qmax := vpxQualityParams(encoder, bitrate)
-		undershoot, overshoot := vpxOvershootParams(bitrate)
+		undershoot, overshoot := vpxOvershootParamsForEncoder(encoder, bitrate)
 		profile := "0"
 		pixFmt := "yuv420p"
 		if chroma444 {
@@ -483,7 +493,7 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 			"-qmax", strconv.Itoa(qmax),
 			"-undershoot-pct", strconv.Itoa(undershoot),
 			"-overshoot-pct", strconv.Itoa(overshoot),
-			"-max-intra-rate", strconv.Itoa(vpxMaxIntraRatePct(bitrate)),
+			"-max-intra-rate", strconv.Itoa(vpxMaxIntraRatePctForEncoder(encoder, bitrate)),
 			"-static-thresh", "1",
 			"-tile-columns", "2",
 			"-threads", threads,
@@ -501,7 +511,7 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 	case "libvpx":
 		strictCBR = true
 		qmin, qmax := vpxQualityParams(encoder, bitrate)
-		undershoot, overshoot := vpxOvershootParams(bitrate)
+		undershoot, overshoot := vpxOvershootParamsForEncoder(encoder, bitrate)
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-deadline", "realtime",
@@ -511,7 +521,7 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 			"-qmax", strconv.Itoa(qmax),
 			"-undershoot-pct", strconv.Itoa(undershoot),
 			"-overshoot-pct", strconv.Itoa(overshoot),
-			"-max-intra-rate", strconv.Itoa(vpxMaxIntraRatePct(bitrate)),
+			"-max-intra-rate", strconv.Itoa(vpxMaxIntraRatePctForEncoder(encoder, bitrate)),
 			"-screen-content-mode", "1",
 			"-threads", threads,
 			"-lag-in-frames", "0",

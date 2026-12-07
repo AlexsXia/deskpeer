@@ -386,8 +386,8 @@ func TestHandleKeyAndIMESafetyAndDragClamping(t *testing.T) {
 	}
 
 	// Verify scroll clamping and InputCommand return value.
-	if got := clampScrollDelta(99999); got != 12000 {
-		t.Fatalf("clampScrollDelta(99999) = %d, want 12000", got)
+	if got := clampScrollDelta(99999); got != maxScrollDelta {
+		t.Fatalf("clampScrollDelta(99999) = %d, want %d", got, maxScrollDelta)
 	}
 	if !cs.handleInput(viewCtx, ui.InputEvent{Kind: ui.InputCommand, Text: "copy"}) {
 		t.Fatal("InputCommand(copy) returned false")

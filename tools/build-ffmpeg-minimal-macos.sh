@@ -269,7 +269,7 @@ dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
 head -c 9 "$smoke_y4m" | grep -Fq YUV4MPEG2
 "$dest/ffmpeg" -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i "$smoke_ivf" -vf "scale=320:180:flags=fast_bilinear,format=nv12" -f rawvideo -pix_fmt nv12 "$smoke_nv12"
 test "$(wc -c < "$smoke_nv12")" -eq $((320 * 180 * 3 / 2 * 2))
-"$dest/ffmpeg" -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i "$smoke_ivf" -vf "scale=320:180:flags=fast_bilinear:out_color_matrix=bt709,format=rgba" -f rawvideo -pix_fmt rgba "$smoke_rgba"
+"$dest/ffmpeg" -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i "$smoke_ivf" -vf "scale=320:180:flags=bilinear:in_color_matrix=bt709,format=rgba" -f rawvideo -pix_fmt rgba "$smoke_rgba"
 test "$(wc -c < "$smoke_rgba")" -eq $((320 * 180 * 4 * 2))
 rm -f "$smoke_ivf" "$smoke_y4m" "$smoke_nv12" "$smoke_rgba"
 
