@@ -370,7 +370,7 @@ private struct N4ConnectionPrepSheet: View {
                 sessionKind = .desktop
             }
         }
-        .onChange(of: forceTurn) { _, newValue in
+        .onChange(of: forceTurn) { newValue in
             if newValue != vm.defaultTurn {
                 Task { await vm.setDefaultTurn(newValue) }
             }

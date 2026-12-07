@@ -566,7 +566,7 @@ private struct ConnectionSheetView: View {
                 pinMode = true
             }
         }
-        .onChange(of: forceTurn) { _, newValue in
+        .onChange(of: forceTurn) { newValue in
             if newValue != vm.defaultTurn {
                 Task { await vm.setDefaultTurn(newValue) }
             }
