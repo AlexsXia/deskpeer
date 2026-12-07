@@ -106,7 +106,18 @@ public struct SessionMediaPolicy {
     public static let maxBitrateCapMbps = 100
     public static let defaultP2PAutoBitrateMbps = 16
     public static let defaultRelayFallbackCapKbps = 3_200
+    public static let tightTURNRelayCapKbps = 6_000
     public static let sharpTextRelayMinCapKbps = 12_000
+
+    /// Returns the safe video payload cap (in kbps) for a TURN relay wire cap.
+    /// On narrow TURN relays (`<= 6 Mbps`), reserves 15% headroom for RTP/SRTP/TURN
+    /// overhead, audio, and RTCP so manual selections cannot overrun the relay policer.
+    public static func turnVideoPayloadCapKbps(_ relayCapKbps: Int) -> Int {
+        if (1...tightTURNRelayCapKbps).contains(relayCapKbps) {
+            return relayCapKbps * 85 / 100
+        }
+        return relayCapKbps
+    }
 
     public static func shouldApplyPolicyFps(videoFrameSeen: Bool, currentFps: Int?) -> Bool {
         if videoFrameSeen {
@@ -163,7 +174,7 @@ public struct SessionMediaPolicy {
         let relayCapKbps = (1_000...1_000_000).contains(relayNodeMaxKbps)
             ? relayNodeMaxKbps
             : defaultRelayFallbackCapKbps
-        let relayMaxMbps = max(1, relayCapKbps / 1000)
+        let relayMaxMbps = max(1, turnVideoPayloadCapKbps(relayCapKbps) / 1000)
         let maxMbps = max(1, min(safeMax, relayMaxMbps))
         let minMbps = (maxMbps <= safeMin) ? 1 : safeMin
         let autoKbps = max(1000, relayCapKbps * 7 / 8)
@@ -179,7 +190,9 @@ public struct SessionMediaPolicy {
         }
         let presets = deduplicatedPresets(raw: rawPresets, minMbps: minMbps, maxMbps: maxMbps)
 
-        let effectiveKbps = (relayCapKbps < maxMbps * 1000 + 1000) ? relayCapKbps : maxMbps * 1000
+        let effectiveKbps = (relayCapKbps <= tightTURNRelayCapKbps || relayCapKbps < maxMbps * 1000 + 1000)
+            ? relayCapKbps
+            : maxMbps * 1000
         let capLabel: String
         if effectiveKbps % 1000 == 0 {
             capLabel = "TURN ≤ \(effectiveKbps / 1000) Mbps"
@@ -207,16 +220,17 @@ public struct SessionMediaPolicy {
         relayBitrateCapMbps: Int,
         range: SessionBitrateRange
     ) -> Int {
+        let videoCapKbps = turnVideoPayloadCapKbps(range.relayCapKbps)
         if range.isLowBandwidthRelay {
             guard relayBitrateCapMbps > 0 else { return 0 }
             let clamped = min(max(relayBitrateCapMbps, range.minMbps), range.maxMbps)
-            return min(clamped * 1000, range.relayCapKbps)
+            return min(clamped * 1000, videoCapKbps)
         }
         guard savedP2PCapMbps > 0 else { return 0 }
         let normalizedMbps = normalizeBitrateCapMbps(savedP2PCapMbps)
-        if range.relayCapKbps > 0 {
-            let ceilingKbps = (range.relayCapKbps < range.maxMbps * 1000 + 1000)
-                ? range.relayCapKbps
+        if videoCapKbps > 0 {
+            let ceilingKbps = (range.relayCapKbps <= tightTURNRelayCapKbps || range.relayCapKbps < range.maxMbps * 1000 + 1000)
+                ? videoCapKbps
                 : range.maxMbps * 1000
             return min(normalizedMbps * 1000, ceilingKbps)
         }

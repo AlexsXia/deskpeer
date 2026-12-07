@@ -27,8 +27,19 @@ func TestVideoFrameSizeDoesNotCapRelayTo720p(t *testing.T) {
 		t.Fatalf("small relay size = %dx%d, want 1024x600", width, height)
 	}
 
+	// Default narrow TURN (3.2 Mbps <= 4 Mbps) caps 4K to 1920x1080 so 60 fps
+	// stays sharp instead of starving 1440p at ~0.01 bpp; P2P & wide TURN (> 4M)
+	// retain the 2560x1440 codec cap.
 	width, height = videoFrameSizeForCodec(protocol.VideoSettings{Width: 3840, Height: 2160}, true, protocol.VideoCodecVP9)
+	if width != 1920 || height != 1080 {
+		t.Fatalf("narrow relay 4K codec cap = %dx%d, want 1920x1080", width, height)
+	}
+	width, height = videoFrameSizeForCodec(protocol.VideoSettings{Width: 3840, Height: 2160}, false, protocol.VideoCodecVP9)
 	if width != 2560 || height != 1440 {
-		t.Fatalf("relay 4K codec cap = %dx%d, want 2560x1440", width, height)
+		t.Fatalf("p2p 4K codec cap = %dx%d, want 2560x1440", width, height)
+	}
+	width, height = videoFrameSizeForCodecWithRelayCap(protocol.VideoSettings{Width: 3840, Height: 2160}, true, protocol.VideoCodecVP9, 16_000)
+	if width != 2560 || height != 1440 {
+		t.Fatalf("wide relay 4K codec cap = %dx%d, want 2560x1440", width, height)
 	}
 }

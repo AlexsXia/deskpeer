@@ -170,7 +170,8 @@ internal fun N4TerminalCommandInputBar(
                     onCommandChange(next)
                 },
                 enabled = enabled,
-                singleLine = true,
+                singleLine = false,
+                maxLines = 5,
                 textStyle = TextStyle(
                     color = if (enabled) n4.stageText else n4.stageMuted,
                     fontFamily = FontFamily.Monospace,

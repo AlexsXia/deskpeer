@@ -38,7 +38,7 @@ type windowsInjector struct {
 	lastX       float64
 	lastY       float64
 
-	workerOnce        sync.Once
+	workerMu          sync.Mutex
 	tasks             chan inputTask
 	forceDesktopCheck atomic.Bool
 }
@@ -53,63 +53,105 @@ func newPlatformInjector() Injector {
 	}
 }
 
-func (w *windowsInjector) startWorker() {
-	w.tasks = make(chan inputTask, 64)
-	go func() {
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-		var attachedDesk uintptr
-		var attachedName string
-		var lastDesktopCheck time.Time
-		defer func() {
-			if attachedDesk != 0 {
-				_, _, _ = procCloseDesktop.Call(attachedDesk)
-			}
-		}()
-		for task := range w.tasks {
-			checkInterval := 200 * time.Millisecond
-			shouldCheck := attachedDesk == 0 || w.forceDesktopCheck.Swap(false)
-			if !shouldCheck {
-				if task.isMove {
-					if currentProcessElevated() {
-						checkInterval = 500 * time.Millisecond
-						shouldCheck = time.Since(lastDesktopCheck) >= checkInterval
-					}
-				} else {
-					shouldCheck = time.Since(lastDesktopCheck) >= checkInterval
-				}
-			}
-			if shouldCheck {
-				if _, err := attachActiveInputDesktop(&attachedDesk, &attachedName); err != nil {
-					lastDesktopCheck = time.Time{}
-					task.done <- err
-					continue
-				}
-				lastDesktopCheck = time.Now()
-			}
-			err := task.fn()
-			if err != nil {
-				if errors.Is(err, ErrPrivilegeBlocked) && !errors.Is(err, ErrSASRequiresService) {
-					switched, attachErr := attachActiveInputDesktop(&attachedDesk, &attachedName)
-					if attachErr != nil {
-						err = attachErr
-						lastDesktopCheck = time.Time{}
-					} else if shouldRetryInputAfterDesktopSwitch(err, currentProcessIsLocalSystem(), switched) {
-						lastDesktopCheck = time.Now()
-						err = task.fn()
-						if err != nil {
-							lastDesktopCheck = time.Time{}
-						}
-					} else {
-						lastDesktopCheck = time.Time{}
-					}
-				} else {
-					lastDesktopCheck = time.Time{}
-				}
-			}
-			task.done <- err
+func (w *windowsInjector) ensureWorker() chan inputTask {
+	w.workerMu.Lock()
+	defer w.workerMu.Unlock()
+	if w.tasks != nil {
+		return w.tasks
+	}
+	tasks := make(chan inputTask, 64)
+	w.tasks = tasks
+	go w.runWorker(tasks)
+	return tasks
+}
+
+func (w *windowsInjector) retireWorker(tasks chan inputTask) {
+	w.workerMu.Lock()
+	if w.tasks == tasks {
+		w.tasks = nil
+	}
+	w.workerMu.Unlock()
+	for {
+		select {
+		case pending := <-tasks:
+			pending.done <- errInputWorkerTainted
+		default:
+			return
+		}
+	}
+}
+
+func (w *windowsInjector) runWorker(tasks chan inputTask) {
+	runtime.LockOSThread()
+	tainted := false
+	defer func() {
+		if !tainted {
+			runtime.UnlockOSThread()
 		}
 	}()
+	var attachedDesk uintptr
+	var attachedName string
+	var lastDesktopCheck time.Time
+	defer func() {
+		if attachedDesk != 0 {
+			_, _, _ = procCloseDesktop.Call(attachedDesk)
+		}
+	}()
+	for task := range tasks {
+		checkInterval := 200 * time.Millisecond
+		shouldCheck := attachedDesk == 0 || w.forceDesktopCheck.Swap(false)
+		if !shouldCheck {
+			if task.isMove {
+				if currentProcessElevated() {
+					checkInterval = 500 * time.Millisecond
+					shouldCheck = time.Since(lastDesktopCheck) >= checkInterval
+				}
+			} else {
+				shouldCheck = time.Since(lastDesktopCheck) >= checkInterval
+			}
+		}
+		if shouldCheck {
+			if _, err := attachActiveInputDesktop(&attachedDesk, &attachedName); err != nil {
+				lastDesktopCheck = time.Time{}
+				if errors.Is(err, errInputWorkerTainted) {
+					tainted = true
+					task.done <- errInputWorkerTainted
+					w.retireWorker(tasks)
+					return
+				}
+				task.done <- err
+				continue
+			}
+			lastDesktopCheck = time.Now()
+		}
+		err := task.fn()
+		if err != nil {
+			if errors.Is(err, ErrPrivilegeBlocked) && !errors.Is(err, ErrSASRequiresService) {
+				switched, attachErr := attachActiveInputDesktop(&attachedDesk, &attachedName)
+				if attachErr != nil {
+					if errors.Is(attachErr, errInputWorkerTainted) {
+						tainted = true
+						task.done <- errInputWorkerTainted
+						w.retireWorker(tasks)
+						return
+					}
+					err = attachErr
+					lastDesktopCheck = time.Time{}
+				} else if shouldRetryInputAfterDesktopSwitch(err, currentProcessIsLocalSystem(), switched) {
+					lastDesktopCheck = time.Now()
+					err = task.fn()
+					if err != nil {
+						lastDesktopCheck = time.Time{}
+					}
+				} else {
+					lastDesktopCheck = time.Time{}
+				}
+			} else {
+				lastDesktopCheck = time.Time{}
+			}
+		}
+		task.done <- err
+	}
 }
 
 func (w *windowsInjector) runOnInputDesktop(fn func() error) error {
@@ -117,10 +159,20 @@ func (w *windowsInjector) runOnInputDesktop(fn func() error) error {
 }
 
 func (w *windowsInjector) runOnInputDesktopMode(isMove bool, fn func() error) error {
-	w.workerOnce.Do(w.startWorker)
-	done := make(chan error, 1)
-	w.tasks <- inputTask{isMove: isMove, fn: fn, done: done}
-	return <-done
+	for attempt := 0; attempt < 2; attempt++ {
+		tasks := w.ensureWorker()
+		done := make(chan error, 1)
+		tasks <- inputTask{isMove: isMove, fn: fn, done: done}
+		err := <-done
+		if errors.Is(err, errInputWorkerTainted) {
+			if attempt == 0 {
+				continue
+			}
+			return desktopAccessDeniedError(currentProcessIsLocalSystem())
+		}
+		return err
+	}
+	return desktopAccessDeniedError(currentProcessIsLocalSystem())
 }
 
 func (w *windowsInjector) Inject(event Event) error {
@@ -468,6 +520,9 @@ func attachActiveInputDesktop(attachedDesk *uintptr, attachedName *string) (bool
 	if ok, _, setErr := procSetThreadDesktop.Call(hDesk); ok == 0 {
 		_, _, _ = procCloseDesktop.Call(hDesk)
 		errno, okErrno := setErr.(syscall.Errno)
+		if okErrno && shouldRespawnInputWorkerOnDesktopSwitchFailure(uint32(errno), name, *attachedName) {
+			return false, errInputWorkerTainted
+		}
 		accessDenied := okErrno && uint32(errno) == winErrorAccessDenied
 		if err := setThreadDesktopFailedError(name, accessDenied, currentProcessIsLocalSystem()); err != nil {
 			return false, err

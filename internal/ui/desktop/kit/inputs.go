@@ -145,20 +145,27 @@ func SearchPill(c *ui.Context, tok styles.Tokens, value, placeholder string, wid
 	return box
 }
 
+func switchKnobOffColor(tok styles.Tokens) ui.Color {
+	if tok.Dark {
+		return tok.ColorTextMuted
+	}
+	return tok.SurfaceActiveThumb.From
+}
+
 func renderSwitchPillVisual(c *ui.Context, tok styles.Tokens, on, hovered, pressed, reduceMotion bool) {
 	pill := ui.Row(c).Width(40).Height(22).Radius(styles.RadiusPill).Padding(3).AlignItems(ui.Center).Shrink(0)
 	motion.ApplySurfaceTransition(pill, reduceMotion)
 	if on {
 		styles.ApplySurface(pill, tok, styles.SurfacePrimary, false, false)
 	} else {
-		styles.ApplySurface(pill, tok, styles.SurfaceKeycap, hovered, false)
+		styles.ApplySurface(pill, tok, styles.SurfaceGroove, hovered, false)
 	}
 	pill.Children(func() {
 		knob := ui.Box(c).Width(16).Height(16).Radius(styles.RadiusPill)
 		if on {
 			knob.Background(tok.ColorTextOnPrimary)
 		} else {
-			knob.Background(tok.SurfaceActiveThumb.From).Border(1, tok.ColorDivider)
+			knob.Background(switchKnobOffColor(tok)).Border(1, tok.ColorDivider)
 		}
 		targetX := float32(0)
 		if on {
@@ -198,7 +205,7 @@ func ToggleSwitch(c *ui.Context, tok styles.Tokens, label string, on, disabled, 
 		if on {
 			knob.Background(tok.ColorTextOnPrimary)
 		} else {
-			knob.Background(tok.SurfaceActiveThumb.From).Border(1, tok.ColorDivider)
+			knob.Background(switchKnobOffColor(tok)).Border(1, tok.ColorDivider)
 		}
 		targetX := float32(0)
 		if on {
@@ -233,7 +240,11 @@ func ToggleRow(c *ui.Context, tok styles.Tokens, title, subtitle string, on, dis
 		motion.ApplyTactilePose(row, false, row.Pressed(), reduceMotion)
 	}
 	hovered := row.Hovered() && !disabled
-	styles.ApplySurface(row, tok, styles.SurfaceListRow, hovered, row.Focused()).Children(func() {
+	surf := styles.SurfaceListRow
+	if on && !disabled {
+		surf = styles.SurfaceThumb
+	}
+	styles.ApplySurface(row, tok, surf, hovered, row.Focused()).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, title).FontSize(styles.TextSM).FontWeight(500).TextColor(tok.ColorTextPrimary).SingleLine()
 			if subtitle != "" {

@@ -125,8 +125,14 @@ func (a *agent) sendSessionEnd(s *liveSession, reason string) {
 	}
 }
 
-func shouldDeferPrivacyCurtainForAutoUnlock(policy hostsession.Policy, trusted bool, controllerID string, sessionLocked, usesVDD bool) bool {
-	if !policy.PrivacyCurtain || !usesVDD || !sessionLocked {
+// shouldDeferPrivacyCurtainForAutoUnlock defers enabling Windows privacy
+// blackout while an eligible auto-unlock is about to transition the host across
+// LockApp (Default) -> Winlogon -> unlocked Default desktop. Applying either a
+// WDA_EXCLUDEFROMCAPTURE topmost window + Magnification cursor hide or a VDD
+// display topology switch mid-unlock can leave DWM/input state wedged once the
+// unlocked desktop returns.
+func shouldDeferPrivacyCurtainForAutoUnlock(policy hostsession.Policy, trusted bool, controllerID string, sessionLocked, _ bool) bool {
+	if !policy.PrivacyCurtain || !sessionLocked {
 		return false
 	}
 	return shouldAttemptAutoUnlock(policy, trusted, controllerID)

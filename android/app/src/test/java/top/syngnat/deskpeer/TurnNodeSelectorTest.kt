@@ -13,6 +13,7 @@ import top.syngnat.deskpeer.core.model.TurnNodeInfo
 import top.syngnat.deskpeer.core.net.NatProbe
 import top.syngnat.deskpeer.core.session.CommitNodeResult
 import top.syngnat.deskpeer.core.session.CustomTurnNodeEditorState
+import top.syngnat.deskpeer.core.session.DEFAULT_UNCAPPED_CUSTOM_TURN_MAX_KBPS
 import top.syngnat.deskpeer.core.session.IceServerSpec
 import top.syngnat.deskpeer.core.session.PrepareCustomIceSubmitResult
 import top.syngnat.deskpeer.core.session.TurnNodeProbeResult
@@ -37,6 +38,7 @@ import top.syngnat.deskpeer.core.session.resolveSessionBitrateDisplayState
 import top.syngnat.deskpeer.core.session.resolveSessionBitrateRange
 import top.syngnat.deskpeer.core.session.selectTurnCredentials
 import top.syngnat.deskpeer.core.session.turnNodeMaxKbps
+import top.syngnat.deskpeer.core.session.turnVideoPayloadCapKbps
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -572,6 +574,52 @@ class TurnNodeSelectorTest {
         assertEquals(160000, selected200M.turnNodes.single().maxKbps)
     }
 
+    @Test fun uncappedCustomTurnNodeResolvesToDefaultHighBandwidthCap() {
+        val creds = IceCredentials(
+            urls = emptyList(),
+            username = "u",
+            credential = "p",
+            expiresAt = 0L,
+            turnNodes = listOf(
+                TurnNodeInfo(host = "custom-unlimited.example.com", label = "My VPS", maxKbps = 0, custom = true),
+                TurnNodeInfo(host = "custom-capped.example.com", label = "My 20M", maxKbps = 20_000, custom = true),
+                TurnNodeInfo(host = "custom-invalid.example.com", label = "Bad", maxKbps = 500, custom = true),
+                TurnNodeInfo(host = "official-legacy.example.com", label = "Official", maxKbps = 0, custom = false),
+            ),
+        )
+        val uncappedCap = turnNodeMaxKbps(creds, "custom-unlimited.example.com")
+        assertEquals(DEFAULT_UNCAPPED_CUSTOM_TURN_MAX_KBPS, uncappedCap)
+        assertEquals(20_000, turnNodeMaxKbps(creds, "custom-capped.example.com"))
+        assertEquals(0, turnNodeMaxKbps(creds, "custom-invalid.example.com"))
+        assertEquals(0, turnNodeMaxKbps(creds, "official-legacy.example.com"))
+
+        // Uncapped custom node unlocks P2P-grade 4..100 Mbps bitrate slider and SharpText 4:4:4.
+        val range = resolveSessionBitrateRange(isTurn = true, relayNodeMaxKbps = uncappedCap)
+        assertEquals(4, range.minMbps)
+        assertEquals(100, range.maxMbps)
+        assertEquals(16, range.autoMbps)
+        assertEquals("TURN ≤ 100 Mbps", range.capLabel)
+        assertFalse(isSharpTextDisabledForRelay(isTurn = true, relayNodeMaxKbps = uncappedCap))
+
+        // Empty host returns 100_000 across all-uncapped custom nodes, or conservative min with official 3200.
+        val customOnly = creds.copy(
+            turnNodes = listOf(
+                TurnNodeInfo(host = "custom-a.example.com", maxKbps = 0, custom = true),
+                TurnNodeInfo(host = "custom-b.example.com", maxKbps = 0, custom = true),
+            ),
+        )
+        assertEquals(DEFAULT_UNCAPPED_CUSTOM_TURN_MAX_KBPS, turnNodeMaxKbps(customOnly, ""))
+
+        val merged = creds.copy(
+            turnNodes = listOf(
+                TurnNodeInfo(host = "custom-a.example.com", maxKbps = 0, custom = true),
+                TurnNodeInfo(host = "43.139.148.5", maxKbps = 3_200, custom = false),
+            ),
+        )
+        assertEquals(3_200, turnNodeMaxKbps(merged, ""))
+        assertEquals(DEFAULT_UNCAPPED_CUSTOM_TURN_MAX_KBPS, resolveActiveTurnMaxKbps(merged, "custom-a.example.com", ""))
+    }
+
     @Test fun resolveSessionBitrateRangeCoversAllTurnBandwidthsAndP2P() {
         data class Case(
             val name: String,
@@ -587,10 +635,10 @@ class TurnNodeSelectorTest {
 
         val cases = listOf(
             Case("3M TURN", true, 2400, 1, 2, 2, listOf(1, 2), "TURN ≤ 2.4 Mbps", true),
-            Case("4M TURN", true, 3200, 1, 3, 3, listOf(1, 2, 3), "TURN ≤ 3.2 Mbps", true),
-            Case("4M legacy TURN default", true, 0, 1, 3, 3, listOf(1, 2, 3), "TURN ≤ 3.2 Mbps", true),
-            Case("5M TURN", true, 4000, 1, 4, 4, listOf(1, 2, 3, 4), "TURN ≤ 4 Mbps", true),
-            Case("7.5M TURN", true, 6000, 4, 6, 5, listOf(4, 6), "TURN ≤ 6 Mbps", true),
+            Case("4M TURN", true, 3200, 1, 2, 2, listOf(1, 2), "TURN ≤ 3.2 Mbps", true),
+            Case("4M legacy TURN default", true, 0, 1, 2, 2, listOf(1, 2), "TURN ≤ 3.2 Mbps", true),
+            Case("5M TURN", true, 4000, 1, 3, 3, listOf(1, 2, 3), "TURN ≤ 4 Mbps", true),
+            Case("7.5M TURN", true, 6000, 4, 5, 5, listOf(4, 5), "TURN ≤ 6 Mbps", true),
             Case("20M TURN", true, 16000, 4, 16, 14, listOf(4, 8, 16), "TURN ≤ 16 Mbps", false),
             Case("200M TURN", true, 160000, 4, 100, 16, listOf(8, 24, 50, 100), "TURN ≤ 100 Mbps", false),
             Case("1G TURN", true, 800000, 4, 100, 16, listOf(8, 24, 50, 100), "TURN ≤ 100 Mbps", false),
@@ -674,6 +722,24 @@ class TurnNodeSelectorTest {
         assertTrue(pick100M.persistP2PPreference)
         assertEquals(100, pick100M.p2pBitrateCapMbps)
         assertEquals(100000, pick100M.effectiveMaxBitrateKbps)
+
+        // Tight-TURN 85% video payload cap (<= 6000 kbps):
+        assertEquals(2040, turnVideoPayloadCapKbps(2400))
+        assertEquals(2720, turnVideoPayloadCapKbps(3200))
+        assertEquals(3400, turnVideoPayloadCapKbps(4000))
+        assertEquals(5100, turnVideoPayloadCapKbps(6000))
+        assertEquals(6001, turnVideoPayloadCapKbps(6001))
+        assertEquals(16000, turnVideoPayloadCapKbps(16000))
+        // 4M official TURN (3200 kbps): slider clamps 3 Mbps request to 2 Mbps (2000 kbps),
+        // and stale explicit 3 Mbps relay cap clamps outgoing bitrate to 2720 kbps (85%).
+        val pick3MOn4M = applySessionBitrateSelection(3, true, 3200, currentP2pBitrateCapMbps = 50)
+        assertFalse(pick3MOn4M.persistP2PPreference)
+        assertEquals(50, pick3MOn4M.p2pBitrateCapMbps)
+        assertEquals(2, pick3MOn4M.relayBitrateCapMbps)
+        assertEquals(2000, pick3MOn4M.effectiveMaxBitrateKbps)
+        assertEquals(2720, resolveEffectiveMaxBitrateKbps(true, 3200, p2pBitrateCapMbps = 50, relayBitrateCapMbps = 3))
+        // 7.5M TURN (6000 kbps): non-low-BW relay clamps saved P2P 50M to 5100 kbps (85% payload headroom).
+        assertEquals(5100, resolveEffectiveMaxBitrateKbps(true, 6000, p2pBitrateCapMbps = 50, relayBitrateCapMbps = 0))
     }
 
     @Test fun probeTurnNodesMeasuresLocalUdpStunAndTcpFallbackInOrder() = runBlocking {

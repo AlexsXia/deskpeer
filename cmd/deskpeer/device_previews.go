@@ -255,6 +255,70 @@ func cloneYUVImage(src *ui.YUVImage) *ui.YUVImage {
 	}
 }
 
+func cloneRGBAPreview(src *image.RGBA) *image.RGBA {
+	if src == nil {
+		return nil
+	}
+	bounds := src.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	if src.Stride == dst.Stride && bounds.Min == (image.Point{}) && len(src.Pix) >= len(dst.Pix) {
+		copy(dst.Pix, src.Pix[:len(dst.Pix)])
+		return dst
+	}
+	for y := 0; y < h; y++ {
+		srcOff := src.PixOffset(bounds.Min.X, bounds.Min.Y+y)
+		copy(dst.Pix[y*dst.Stride:(y+1)*dst.Stride], src.Pix[srcOff:srcOff+dst.Stride])
+	}
+	return dst
+}
+
+// captureOwnedFramePreview transfers ownership of a previously-presented frame
+// buffer (no longer read by MyGo) to a background preview thumbnail worker with
+// zero synchronous full-frame copy on videoDisplayLoop or the UI main thread.
+// When it returns true, the background worker recycles frame back to videoFree;
+// when it returns false, the caller remains responsible for recycling frame.
+func (cs *controllerSession) captureOwnedFramePreview(frame *decodedVideoFrame) bool {
+	if cs == nil || cs.app == nil || frame == nil || (frame.image == nil && (frame.rgba == nil || len(frame.rgba.Pix) == 0)) {
+		return false
+	}
+	if !cs.reservePreviewCapture() {
+		return false
+	}
+	if !cs.previewBusy.CompareAndSwap(false, true) {
+		return false
+	}
+	owner, deviceID := cs.previewOwner, cs.targetID
+	go func() {
+		defer cs.previewBusy.Store(false)
+		defer cs.recycleVideoBuffer(frame)
+		if frame.rgba != nil {
+			thumb := scaleDevicePreview(frame.rgba)
+			// When <= 1600x1000, scaleDevicePreview returns frame.rgba verbatim
+			// and ui.NewBitmap aliases RGBA.Pix without copying. Detach into an
+			// independent RGBA buffer here in the background worker before defer
+			// recycles frame.buffer back into cs.videoFree.
+			if thumb == frame.rgba {
+				thumb = cloneRGBAPreview(frame.rgba)
+			}
+			if thumb == nil {
+				return
+			}
+			cs.app.storeDevicePreview(owner, deviceID, thumb)
+			return
+		}
+		img := yuvImageToThumbnail(frame.image, devicePreviewMaxWidth, devicePreviewMaxHeight)
+		if img == nil {
+			return
+		}
+		cs.app.storeDevicePreview(owner, deviceID, img)
+	}()
+	return true
+}
+
 func (cs *controllerSession) captureYUVPreview(src *ui.YUVImage) {
 	if src == nil || !cs.reservePreviewCapture() {
 		return

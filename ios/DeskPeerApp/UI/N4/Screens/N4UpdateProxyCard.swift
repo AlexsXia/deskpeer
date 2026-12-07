@@ -1,0 +1,185 @@
+import DeskPeerCore
+import SwiftUI
+
+struct N4UpdateProxyCard: View {
+    @EnvironmentObject private var vm: AppViewModel
+    @Environment(\.n4Palette) private var n4
+
+    @State private var mode: String = UpdateProxyConfig.modeSystem
+    @State private var scheme: String = UpdateProxyConfig.schemeHTTP
+    @State private var address: String = ""
+    @State private var username: String = ""
+    @State private var password: String = ""
+    @State private var showPassword = false
+    @FocusState private var focusedField: Field?
+
+    private enum Field { case address, username, password }
+
+    private let modes = [
+        UpdateProxyConfig.modeSystem,
+        UpdateProxyConfig.modeDirect,
+        UpdateProxyConfig.modeManual,
+    ]
+    private let schemes = [
+        UpdateProxyConfig.schemeHTTP,
+        UpdateProxyConfig.schemeSOCKS5,
+    ]
+
+    private func loadFromSaved() {
+        let cfg = vm.updateProxy.normalized()
+        mode = cfg.mode
+        scheme = cfg.scheme
+        address = cfg.address
+        username = cfg.username
+        password = cfg.password
+    }
+
+    private func draft() -> UpdateProxyConfig {
+        UpdateProxyConfig(
+            mode: mode,
+            scheme: scheme,
+            address: address,
+            username: username,
+            password: password
+        )
+    }
+
+    private var savedBadgeText: String {
+        switch vm.updateProxy.mode {
+        case UpdateProxyConfig.modeDirect:
+            return L10n.t("直连")
+        case UpdateProxyConfig.modeManual:
+            return vm.updateProxy.displaySummary()
+        default:
+            return L10n.t("跟随系统")
+        }
+    }
+
+    private var modeHintText: String {
+        switch mode {
+        case UpdateProxyConfig.modeDirect:
+            return L10n.t("强制直连 GitHub 获取更新，忽略系统代理设置。")
+        case UpdateProxyConfig.modeManual:
+            return L10n.t("仅将更新检查与 IPA 下载经下方代理转发（仅保存在本机钥匙串）。")
+        default:
+            return L10n.t("自动跟随系统代理进行更新检查与下载。")
+        }
+    }
+
+    var body: some View {
+        N4RaisedCard(padding: N4TokensGen.spaceS4) {
+            HStack(spacing: 8) {
+                N4SectionLabel(text: L10n.t("更新下载代理"))
+                Spacer(minLength: 6)
+                N4StatusPill(
+                    text: savedBadgeText,
+                    fg: vm.updateProxy.mode == UpdateProxyConfig.modeManual ? n4.focusRing : n4.textMuted,
+                    bg: n4.grooveStart
+                )
+            }
+            Text(L10n.t("仅用于检查更新与下载安装包，不影响信令与远控连接。"))
+                .font(.system(size: N4TokensGen.textXs))
+                .foregroundStyle(n4.textMuted)
+            Spacer().frame(height: N4TokensGen.spaceS3)
+
+            N4SegmentedRow(
+                items: [L10n.t("跟随系统"), L10n.t("直连"), L10n.t("手动代理")],
+                selectedIndex: modes.firstIndex(of: mode) ?? 0
+            ) { idx in
+                mode = modes[idx]
+                if mode != UpdateProxyConfig.modeManual {
+                    vm.saveUpdateProxy(draft())
+                }
+            }
+            Spacer().frame(height: N4TokensGen.spaceS2)
+            Text(modeHintText)
+                .font(.system(size: N4TokensGen.textXs))
+                .foregroundStyle(n4.textSecondary)
+
+            if mode == UpdateProxyConfig.modeManual {
+                Spacer().frame(height: N4TokensGen.spaceS3)
+                N4SegmentedRow(
+                    items: ["HTTP", "SOCKS5"],
+                    selectedIndex: schemes.firstIndex(of: scheme) ?? 0
+                ) { idx in
+                    scheme = schemes[idx]
+                }
+                Spacer().frame(height: N4TokensGen.spaceS2)
+                N4FieldBox(label: L10n.t("代理地址（主机:端口）"), focused: focusedField == .address) {
+                    TextField("127.0.0.1:7890", text: $address)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .focused($focusedField, equals: .address)
+                }
+                Spacer().frame(height: N4TokensGen.spaceS2)
+                N4FieldBox(label: L10n.t("用户名（可选）"), focused: focusedField == .username) {
+                    TextField(L10n.t("用户名（可选）"), text: $username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($focusedField, equals: .username)
+                }
+                Spacer().frame(height: N4TokensGen.spaceS2)
+                N4FieldBox(label: L10n.t("密码（可选）"), focused: focusedField == .password) {
+                    HStack(spacing: 6) {
+                        Group {
+                            if showPassword {
+                                TextField(L10n.t("密码（可选）"), text: $password)
+                            } else {
+                                SecureField(L10n.t("密码（可选）"), text: $password)
+                            }
+                        }
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($focusedField, equals: .password)
+                        Button {
+                            showPassword.toggle()
+                        } label: {
+                            Image(systemName: showPassword ? "eye.slash" : "eye")
+                                .foregroundStyle(n4.textMuted)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if let err = vm.updateProxyError, !err.isEmpty {
+                Spacer().frame(height: N4TokensGen.spaceS2)
+                Text(err)
+                    .font(.system(size: N4TokensGen.textXs, weight: .medium))
+                    .foregroundStyle(n4.danger)
+            } else if let notice = vm.updateProxyNotice, !notice.isEmpty {
+                Spacer().frame(height: N4TokensGen.spaceS2)
+                Text(notice)
+                    .font(.system(size: N4TokensGen.textXs, weight: .medium))
+                    .foregroundStyle(n4.success)
+            }
+
+            Spacer().frame(height: N4TokensGen.spaceS3)
+            HStack(spacing: N4TokensGen.spaceS2) {
+                N4SecondaryButton(
+                    title: vm.updateProxyTesting ? L10n.t("测试中…") : L10n.t("测试代理"),
+                    disabled: vm.updateProxyTesting
+                ) {
+                    vm.testUpdateProxy(draft())
+                }
+                if mode == UpdateProxyConfig.modeManual {
+                    N4PrimaryButton(
+                        title: L10n.t("保存代理"),
+                        disabled: vm.updateProxyTesting
+                    ) {
+                        vm.saveUpdateProxy(draft())
+                    }
+                }
+                if mode != UpdateProxyConfig.modeSystem || vm.updateProxy.mode != UpdateProxyConfig.modeSystem || !address.isEmpty {
+                    N4SecondaryButton(title: L10n.t("恢复默认"), disabled: vm.updateProxyTesting) {
+                        vm.resetUpdateProxy()
+                        loadFromSaved()
+                    }
+                }
+            }
+        }
+        .onAppear { loadFromSaved() }
+        .onChange(of: vm.updateProxy) { _ in loadFromSaved() }
+    }
+}

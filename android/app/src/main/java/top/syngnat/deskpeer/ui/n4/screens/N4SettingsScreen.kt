@@ -14,9 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.QrCodeScanner
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -37,9 +35,9 @@ import top.syngnat.deskpeer.core.model.AccountPreferences
 import top.syngnat.deskpeer.core.model.CustomIceRequest
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.core.session.DecoderMode
+import top.syngnat.deskpeer.core.update.UpdateProxyConfig
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
-import top.syngnat.deskpeer.ui.components.UpdateDialog
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
 import top.syngnat.deskpeer.ui.n4.kit.N4HeroCard
 import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
@@ -56,7 +54,7 @@ import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 
 /**
  * M01-4 & M07-2: N4 Ceramic Light / Dark Settings screen.
- * Includes themePreset (N4 / 12T / Classic) + colorMode sync, defaultPointerMode,
+ * Includes themePreset (N4 / 12T) + colorMode sync, defaultPointerMode,
  * trackpad sensitivity, TURN, decoder mode, biometric lock,
  * Desktop QR login approval, server RTT/URL, and in-app APK updater.
  */
@@ -72,6 +70,9 @@ fun N4SettingsScreen(
     onRefreshTurnNodes: () -> Unit = {},
     onSaveCustomIce: (CustomIceRequest) -> Unit = {},
     onResetCustomIce: () -> Unit = {},
+    onSaveUpdateProxy: (UpdateProxyConfig) -> Unit = {},
+    onTestUpdateProxy: (UpdateProxyConfig) -> Unit = {},
+    onResetUpdateProxy: () -> Unit = {},
     onUpdatePreferences: (AccountPreferences) -> Unit,
     onUpdateTouchSettings: (Float, Boolean, Boolean) -> Unit,
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit,
@@ -86,6 +87,7 @@ fun N4SettingsScreen(
     onDismissUpdateDialog: () -> Unit,
     onInstallUpdate: () -> Unit,
     onOpenUpdateInstallSettings: () -> Unit,
+    onOpenUpdateReleases: () -> Unit = {},
     applyBottomInsets: Boolean = false,
 ) {
     val n4 = LocalN4Palette.current
@@ -106,7 +108,7 @@ fun N4SettingsScreen(
     }
     val availableUpdate = updateState.available
     if (updateState.showDialog && availableUpdate != null) {
-        UpdateDialog(
+        N4UpdateDialog(
             state = updateState,
             available = availableUpdate,
             onDismiss = onDismissUpdateDialog,
@@ -114,6 +116,7 @@ fun N4SettingsScreen(
             onCancelDownload = onCancelUpdateDownload,
             onInstall = onInstallUpdate,
             onOpenInstallSettings = onOpenUpdateInstallSettings,
+            onOpenReleases = onOpenUpdateReleases,
         )
     }
 
@@ -171,14 +174,13 @@ fun N4SettingsScreen(
             // 2. Theme & Color Mode Sync Card
             N4RaisedCard(padding = N4TokensGen.SpaceS4) {
                 N4SectionLabel(stringResource(R.string.settings_theme_sync_title))
-                val presetKeys = listOf("n4", "12t", "classic")
+                val presetKeys = listOf("n4", "12t")
                 N4SegmentedRow(
                     items = listOf(
                         stringResource(R.string.settings_preset_n4),
                         stringResource(R.string.settings_preset_12t),
-                        stringResource(R.string.settings_preset_classic),
                     ),
-                    selectedIndex = presetKeys.indexOf(prefs.themePreset.lowercase()).coerceAtLeast(0),
+                    selectedIndex = if (prefs.themePreset.equals("n4", ignoreCase = true)) 0 else 1,
                     onSelect = { idx -> onUpdatePreferences(prefs.copy(themePreset = presetKeys[idx])) },
                 )
                 Spacer(Modifier.height(N4TokensGen.SpaceS2))
@@ -242,27 +244,6 @@ fun N4SettingsScreen(
                     Text("2.5x", color = n4.textMuted, fontSize = N4TokensGen.TextXs, modifier = Modifier.align(Alignment.CenterEnd))
                 }
                 Spacer(Modifier.height(N4TokensGen.SpaceS3))
-
-                N4ToggleRow(
-                    title = stringResource(R.string.settings_use_turn),
-                    subtitle = stringResource(R.string.settings_use_turn_hint),
-                    checked = uiState.forceTurn,
-                    onCheckedChange = onSetForceTurn,
-                )
-                Spacer(Modifier.height(N4TokensGen.SpaceS2))
-                N4TurnNodeSelector(
-                    preferredTurnNode = uiState.preferredTurnNode,
-                    turnNodes = uiState.turnNodes,
-                    turnProbes = uiState.turnProbes,
-                    turnProbeBusy = uiState.turnProbeBusy,
-                    activeTurnHost = uiState.activeTurnHost,
-                    onStage = false,
-                    isForceTurn = uiState.forceTurn,
-                    loggedIn = uiState.loggedIn,
-                    onSelectTurnNode = onSelectTurnNode,
-                    onRefreshTurnNodes = onRefreshTurnNodes,
-                )
-                Spacer(Modifier.height(N4TokensGen.SpaceS2))
                 N4DecoderModeSection(uiState = uiState, onSelect = onSetDecoderMode)
                 Spacer(Modifier.height(N4TokensGen.SpaceS2))
                 N4ToggleRow(
@@ -317,7 +298,7 @@ fun N4SettingsScreen(
                 }
             }
 
-            // 5. Server & Updates Card
+            // 5. Server Card
             N4RaisedCard(padding = N4TokensGen.SpaceS4) {
                 N4SectionLabel(stringResource(R.string.settings_server))
                 N4TextField(
@@ -339,26 +320,30 @@ fun N4SettingsScreen(
                         onClick = { onSaveServer(server) },
                     )
                 }
-                Spacer(Modifier.height(N4TokensGen.SpaceS3))
-                if (updateState.downloading) {
-                    LinearProgressIndicator(
-                        progress = { updateState.downloadProgress ?: 0f },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(N4TokensGen.SpaceS2))
-                }
-                N4SecondaryButton(
-                    text = if (updateState.available != null) {
-                        stringResource(R.string.update_view_details)
-                    } else {
-                        stringResource(R.string.update_check)
-                    },
-                    icon = Icons.Outlined.Download,
-                    onClick = {
-                        if (updateState.available != null) onOpenUpdateDialog() else onCheckUpdate()
-                    },
-                )
             }
+
+            // 6. Update Download Proxy Card
+            N4UpdateProxySection(
+                savedConfig = uiState.updateProxy,
+                testing = uiState.updateProxyTesting,
+                error = uiState.updateProxyError,
+                notice = uiState.updateProxyNotice,
+                onSave = onSaveUpdateProxy,
+                onTest = onTestUpdateProxy,
+                onReset = onResetUpdateProxy,
+            )
+
+            // 7. App Updates Card
+            N4UpdateSection(
+                updateState = updateState,
+                onCheckUpdate = onCheckUpdate,
+                onOpenUpdateDialog = onOpenUpdateDialog,
+                onDownloadAndInstallUpdate = onDownloadAndInstallUpdate,
+                onCancelUpdateDownload = onCancelUpdateDownload,
+                onInstallUpdate = onInstallUpdate,
+                onOpenInstallSettings = onOpenUpdateInstallSettings,
+                onOpenReleases = onOpenUpdateReleases,
+            )
 
             if (uiState.loggedIn) {
                 N4SecondaryButton(

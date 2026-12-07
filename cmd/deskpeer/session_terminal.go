@@ -17,6 +17,7 @@ import (
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/terminal"
+	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
 const terminalResizeDebounce = 140 * time.Millisecond
@@ -31,6 +32,7 @@ type sessionTerminalState struct {
 	mu               sync.Mutex
 	screen           *terminal.Screen
 	ptyInput         ptyInputEncoder
+	selection        terminalSelectionController
 	handle           ui.Handle
 	focusPending     bool
 	scroll           ui.ScrollState
@@ -375,6 +377,7 @@ func (cs *controllerSession) restartRemoteTerminal() {
 	ts.scrollSeq++
 	ts.mu.Unlock()
 	ts.ptyInput.reset()
+	ts.selection.clear()
 	ts.openSent.Store(false)
 	ts.screen.Clear()
 	cs.openRemoteTerminalWithShell(shellID)
@@ -400,6 +403,7 @@ func (cs *controllerSession) switchRemoteShell(shellID string) {
 	ts.scrollSeq++
 	ts.mu.Unlock()
 	ts.ptyInput.reset()
+	ts.selection.clear()
 	ts.screen.Clear()
 	ts.ready.Store(false)
 	ts.openSent.Store(false)
@@ -689,6 +693,10 @@ func (cs *controllerSession) handleTerminalInput(ev ui.InputEvent) bool {
 	if ts == nil {
 		return false
 	}
+	_, lines, _, _, _ := windowedTerminalSnapshot(ts.screen)
+	if ts.selection.handleSelectionInput(ev, ts.ptyInput.effectiveGOOS(), lines, cs.copyTerminalTextToClipboard) {
+		return true
+	}
 	ts.mu.Lock()
 	active := ts.ready.Load() && !ts.exited
 	ts.mu.Unlock()
@@ -700,10 +708,12 @@ func (cs *controllerSession) handleTerminalInput(ev ui.InputEvent) bool {
 		return false
 	}
 	if isPaste {
+		ts.selection.clear()
 		cs.pasteToTerminal()
 		return true
 	}
 	if len(data) > 0 {
+		ts.selection.clear()
 		cs.sendTerminalBytes(data)
 	}
 	return true
@@ -719,11 +729,21 @@ func (cs *controllerSession) sendTerminalBytes(raw []byte) {
 		reqID = ts.activeRequestID
 		ts.mu.Unlock()
 	}
-	_ = cs.sendTerminalMsg(protocol.TerminalMessage{
-		Type:      protocol.TerminalMsgInput,
-		RequestID: reqID,
-		Data:      protocol.EncodeTerminalData(raw),
-	})
+	for len(raw) > 0 {
+		n := len(raw)
+		if n > protocol.TerminalMaxChunk {
+			n = protocol.TerminalMaxChunk
+		}
+		chunk := raw[:n]
+		raw = raw[n:]
+		if err := cs.sendTerminalMsg(protocol.TerminalMessage{
+			Type:      protocol.TerminalMsgInput,
+			RequestID: reqID,
+			Data:      protocol.EncodeTerminalData(chunk),
+		}); err != nil {
+			return
+		}
+	}
 }
 
 var terminalSpecialKeySeq = map[string]string{
@@ -767,7 +787,7 @@ func (cs *controllerSession) submitTerminalDraft() {
 	cmd := ts.draft
 	ts.draft = ""
 	ts.mu.Unlock()
-	cs.sendTerminalBytes([]byte(cmd + "\r"))
+	cs.sendTerminalBytes(terminal.FormatCommandInput(cmd))
 	cs.updateSessionUI(func() {})
 }
 
@@ -786,6 +806,7 @@ func (cs *controllerSession) clearTerminalScreen() {
 	if ts == nil {
 		return
 	}
+	ts.selection.clear()
 	ts.screen.Clear()
 	cs.updateSessionUI(func() {})
 }
@@ -795,21 +816,27 @@ func (cs *controllerSession) copyTerminalOutput() {
 	if ts == nil || ts.screen == nil {
 		return
 	}
-	lines, _, _, _, _, _ := ts.screen.Snapshot()
-	txt := strings.TrimRight(strings.Join(lines, "\n"), "\n ")
+	_, lines, _, _, _ := windowedTerminalSnapshot(ts.screen)
+	if selected := ts.selection.selectedText(lines); selected != "" {
+		cs.copyTerminalTextToClipboard(selected)
+		return
+	}
+	allLines, _, _, _, _, _ := ts.screen.Snapshot()
+	txt := strings.TrimRight(strings.Join(allLines, "\n"), "\n ")
 	if txt == "" {
 		return
 	}
-	_ = clipboard.New().Write(clipboard.KindText, []byte(txt))
-	cs.showSessionToast(tr("Copied to clipboard"), badgeSuccess)
+	cs.copyTerminalTextToClipboard(txt)
 }
 
 func (cs *controllerSession) pasteToTerminal() {
-	kind, data, err := clipboard.New().Read()
+	kind, data, err := terminalClipboardRead()
 	if err != nil || kind != clipboard.KindText || len(data) == 0 {
 		return
 	}
-	cs.sendTerminalBytes(data)
+	ts := cs.ensureTerminalState()
+	bracketed := ts != nil && ts.screen != nil && ts.screen.BracketedPaste()
+	cs.sendTerminalBytes(terminal.FormatPasteInput(data, bracketed))
 }
 
 func (cs *controllerSession) terminalSnapshot() uibridge.TerminalSessionState {
@@ -817,15 +844,8 @@ func (cs *controllerSession) terminalSnapshot() uibridge.TerminalSessionState {
 		return uibridge.TerminalSessionState{}
 	}
 	ts := cs.term
-	lines, curRow, curCol, _, _, title := ts.screen.Snapshot()
-	if len(lines) > 400 {
-		drop := len(lines) - 400
-		lines = lines[drop:]
-		curRow -= drop
-		if curRow < 0 {
-			curRow = 0
-		}
-	}
+	styledLines, lines, curRow, curCol, title := windowedTerminalSnapshot(ts.screen)
+	sel := ts.selection.snapshot()
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	shells := make([]uibridge.ShellOption, 0, len(ts.shells))
@@ -859,6 +879,8 @@ func (cs *controllerSession) terminalSnapshot() uibridge.TerminalSessionState {
 		CanManageShells: ts.canManageShells,
 		Title:           title,
 		Lines:           lines,
+		StyledLines:     styledLines,
+		Selection:       sel,
 		CurRow:          curRow,
 		CurCol:          curCol,
 		Draft:           ts.draft,
@@ -962,14 +984,30 @@ func (cs *controllerSession) renderLegacyTerminalStage(c *ui.Context, p palette)
 		caretRect := uibridge.ComputeTerminalCaretRect(st.CurRow, st.CurCol, st.Scroll, 10, 10, 12.5, 1.4)
 		termScroll := ui.Scroll(c).WidthPercent(100).Grow(1).MinHeight(0).Padding(10).Radius(8).
 			Background(p.CardBG).Border(1, p.Border).
+			Cursor(ui.CursorText).
 			Focusable().
 			TextCaret(caretRect).
+			ContextMenu(func(m *ui.Menu) {
+				if m.Item(tr("Copy")).Chosen() {
+					cs.copyTerminalOutput()
+				}
+				if m.Item(tr("Paste")).Disabled(inputDisabled).Chosen() {
+					cs.pasteToTerminal()
+				}
+				m.Separator()
+				if m.Item(tr("Select all")).Chosen() {
+					cs.selectAllTerminalOutput()
+				}
+				if m.Item(tr("Clear")).Chosen() {
+					cs.clearTerminalScreen()
+				}
+			}).
 			HandleInput(func(ev ui.InputEvent) bool {
-				if ev.Kind == ui.InputPointerDown {
-					if st.Handle != nil {
+				if ev.Kind == ui.InputPointerDown || ev.Kind == ui.InputPointerMove || ev.Kind == ui.InputPointerUp {
+					if ev.Kind == ui.InputPointerDown && st.Handle != nil {
 						st.Handle.Focus(c)
 					}
-					return true
+					return cs.handleTerminalPointer(ev, 10, 10, 12.5, 1.4)
 				}
 				return cs.handleTerminalInput(ev)
 			})
@@ -986,25 +1024,45 @@ func (cs *controllerSession) renderLegacyTerminalStage(c *ui.Context, p palette)
 			cs.updateTerminalViewport(cols, rows)
 		}
 		termScroll.Children(func() {
-			output := uibridge.RenderTerminalLinesWithCursor(st.Lines, st.CurRow, st.CurCol, st.Ready && !st.Exited)
-			if output == "" {
-				output = tr("Waiting for remote shell…")
+			spans := uibridge.BuildTerminalRichSpans(st.StyledLines, st.Lines, st.CurRow, st.CurCol, st.Ready && !st.Exited, st.Selection, p.Dark, p.Text, p.CardBG)
+			if len(spans) == 0 {
+				ui.Text(c, tr("Waiting for remote shell…")).Font(styles.TerminalFontFamily).FontSize(12.5).LineHeight(1.4).TextColor(p.TextMuted)
+			} else {
+				ui.RichText(c, spans...).Font(styles.TerminalFontFamily).FontSize(12.5).LineHeight(1.4).TextColor(p.Text)
 			}
-			ui.Text(c, output).Font("monospace").FontSize(12.5).LineHeight(1.4).TextColor(p.Text)
 		})
 
 		draft := st.Draft
-		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.Row(c).Grow(1).Height(34).Padding(0, 10).Radius(6).Background(p.CardBG).Border(1, p.Border).AlignItems(ui.Center).Children(func() {
-				inp := ui.TextInputBase(c, &draft).
+		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.End).Shrink(0).Children(func() {
+			ui.Box(c).Grow(1).MinWidth(0).MinHeight(34).Padding(6, 10).Radius(6).Background(p.CardBG).Border(1, p.Border).Children(func() {
+				ta := ui.TextAreaBase(c, &draft).
+					Label(tr("Type command and press Enter…")).
 					Placeholder(tr("Type command and press Enter…")).
-					Grow(1).HeightPercent(100).FocusRing(false).FontSize(12.5).
-					TextColor(p.Text).PlaceholderColor(p.TextMuted).Disabled(inputDisabled)
-				if inp.Changed() {
+					Lines(1, 6).
+					WidthPercent(100).
+					FocusRing(false).
+					Font(styles.TerminalFontFamily).
+					FontSize(12.5).
+					TextColor(p.Text).
+					PlaceholderColor(p.TextMuted).
+					Disabled(inputDisabled).
+					OnTextKey(func(k ui.TextKey) bool {
+						if k.Key != ui.KeyEnter {
+							return false
+						}
+						if k.Mods != 0 && k.Mods != ui.Ctrl && k.Mods != ui.Super {
+							return false
+						}
+						if inputDisabled {
+							return true
+						}
+						cs.setTerminalDraft(k.Text())
+						cs.submitTerminalDraft()
+						k.SetText("")
+						return true
+					})
+				if ta.Changed() {
 					cs.setTerminalDraft(draft)
-				}
-				if inp.Submitted() && !inputDisabled {
-					cs.submitTerminalDraft()
 				}
 			})
 			primaryButton(c, p, "Send", nil, inputDisabled, cs.submitTerminalDraft).Height(34)

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(\.deskPeerPalette) private var p
+    @Environment(\.openURL) private var openURL
     @EnvironmentObject private var vm: AppViewModel
 
     var onBack: (() -> Void)? = nil
@@ -102,7 +103,7 @@ struct SettingsView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "paintpalette")
                             .foregroundStyle(p.accent)
-                        Text(vm.themePreset == "n4" ? "N4 柔光陶瓷" : (vm.themePreset == "classic" ? "经典蓝石面板" : "12T 光学跳线台"))
+                        Text(vm.themePreset == "n4" ? "N4 柔光陶瓷" : "12T 光学跳线台")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(p.textPrimary)
                             .lineLimit(1)
@@ -116,11 +117,8 @@ struct SettingsView: View {
                         OptionPillChip(label: "N4 瓷感", selected: vm.themePreset == "n4") {
                             Task { await vm.setThemePreset("n4") }
                         }
-                        OptionPillChip(label: "12T", selected: vm.themePreset != "classic" && vm.themePreset != "n4") {
+                        OptionPillChip(label: "12T", selected: vm.themePreset != "n4") {
                             Task { await vm.setThemePreset("12t") }
-                        }
-                        OptionPillChip(label: "Classic", selected: vm.themePreset == "classic") {
-                            Task { await vm.setThemePreset("classic") }
                         }
                     }
                     Spacer().frame(height: 10)
@@ -264,49 +262,6 @@ struct SettingsView: View {
                 SectionLabel(text: "连接方式")
                 Spacer().frame(height: 8)
                 PaperPanel(padding: 16) {
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("使用 TURN 中继")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(p.textPrimary)
-                            Text("默认关闭，只走 P2P 直连；打开后新会话会手动走 TURN 中继。")
-                                .font(.caption)
-                                .foregroundStyle(p.textMuted)
-                        }
-                        Spacer()
-                        Toggle("", isOn: Binding(
-                            get: { vm.defaultTurn },
-                            set: { v in Task { await vm.setDefaultTurn(v) } }
-                        ))
-                        .labelsHidden()
-                        .tint(p.accent)
-                    }
-                    Spacer().frame(height: 14)
-                    Rectangle()
-                        .fill(p.border)
-                        .frame(height: 1)
-                    Spacer().frame(height: 14)
-                    TurnNodeSelectorView(
-                        preferredHost: vm.preferredTurnNode,
-                        nodes: vm.displayTurnNodes,
-                        probes: vm.turnProbes,
-                        probeBusy: vm.turnProbeBusy,
-                        activeHost: vm.activeTurnHost,
-                        isTurnActive: false,
-                        isSignedIn: vm.user != nil,
-                        inSession: false,
-                        onSelect: { host in
-                            vm.selectTurnNode(host, reconnectSession: false)
-                        },
-                        onRefresh: {
-                            Task { await vm.refreshTurnNodes(force: true) }
-                        }
-                    )
-                    Spacer().frame(height: 14)
-                    Rectangle()
-                        .fill(p.border)
-                        .frame(height: 1)
-                    Spacer().frame(height: 14)
                     Text("解码方式")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(p.textPrimary)
@@ -370,6 +325,11 @@ struct SettingsView: View {
 
                 // 8. In-App Update Check
                 Spacer().frame(height: 18)
+                SectionLabel(text: "更新下载代理")
+                Spacer().frame(height: 8)
+                UpdateProxyCard()
+
+                Spacer().frame(height: 18)
                 SectionLabel(text: "应用更新")
                 Spacer().frame(height: 8)
                 PaperPanel(padding: 16) {
@@ -405,6 +365,50 @@ struct SettingsView: View {
                         }
                     }
 
+                    if let guide = vm.updateState.errorGuide {
+                        Spacer().frame(height: 12)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(guide.summary)
+                                .font(.caption)
+                                .foregroundStyle(p.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            ForEach(Array(guide.steps.enumerated()), id: \.offset) { index, step in
+                                HStack(alignment: .top, spacing: 6) {
+                                    Text("\(index + 1).")
+                                        .font(.caption.monospaced().weight(.semibold))
+                                        .foregroundStyle(p.textMuted)
+                                    Text(step)
+                                        .font(.caption)
+                                        .foregroundStyle(p.textPrimary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            if !guide.technicalDetail.isEmpty {
+                                HStack {
+                                    Text(L10n.t("技术详情"))
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(p.textMuted)
+                                    Spacer()
+                                    Button(L10n.t("复制")) {
+                                        vm.copyUpdateErrorDetail(guide.technicalDetail)
+                                    }
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(p.accent)
+                                    .buttonStyle(.plain)
+                                }
+                                Text(guide.technicalDetail)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(p.textMuted)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(p.dangerSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+
                     Spacer().frame(height: 14)
                     if vm.updateState.downloading {
                         SecondaryActionButton(title: "取消下载") {
@@ -416,6 +420,22 @@ struct SettingsView: View {
                             icon: "arrow.down.circle"
                         ) {
                             vm.openUpdatePrompt()
+                        }
+                    } else if let guide = vm.updateState.errorGuide {
+                        PrimaryActionButton(
+                            title: vm.updateState.checking ? "正在检查更新…" : L10n.t("重试"),
+                            icon: "arrow.clockwise",
+                            loading: vm.updateState.checking,
+                            disabled: vm.updateState.checking
+                        ) {
+                            Task { await vm.checkForUpdates() }
+                        }
+                        Spacer().frame(height: 8)
+                        SecondaryActionButton(
+                            title: L10n.t("前往 GitHub 手动下载"),
+                            icon: "safari"
+                        ) {
+                            openURL(guide.manualDownloadURL)
                         }
                     } else {
                         PrimaryActionButton(

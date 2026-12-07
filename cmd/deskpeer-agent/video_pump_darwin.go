@@ -59,36 +59,48 @@ func pumpDarwinFrames(ctx context.Context, stream darwinFrameStream, keepaliveIn
 		if lockMonitor.changed(now) {
 			return fmt.Errorf("%w: macOS screen lock state changed", errVideoCaptureTransient)
 		}
-		slot := pendingSlot
-		var buf []byte
-		if slot >= 0 {
-			buf = writer.slots[slot]
+		if pendingSlot >= 0 {
+			// Wake promptly at minReady rather than sleeping until nextTick in ReadFrame.
+			if wait := pacer.waitUntilReady(now); wait > 0 {
+				if !sleepContext(ctx, wait) {
+					return nil
+				}
+			}
+			// Non-blocking 0ms peek right at minReady to pick up any newer frame.
+			if _, err := stream.ReadFrame(writer.slots[pendingSlot], 0); err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				if expectedLocked || capture.ScreenLocked() {
+					return fmt.Errorf("%w: %v", errVideoCaptureTransient, err)
+				}
+				return err
+			}
 		} else {
-			var werr error
-			slot, buf, werr = writer.captureBuffer()
+			slot, buf, werr := writer.captureBuffer()
 			if werr != nil {
 				if ctx.Err() != nil {
 					return nil
 				}
 				return werr
 			}
-		}
-		readTimeoutMs := pacer.readTimeoutMs(now, maxReadTimeoutMs)
-		if readTimeoutMs < 1 {
-			readTimeoutMs = 1
-		}
-		got, err := stream.ReadFrame(buf, readTimeoutMs)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
+			readTimeoutMs := pacer.readTimeoutMs(now, maxReadTimeoutMs)
+			if readTimeoutMs < 1 {
+				readTimeoutMs = 1
 			}
-			if expectedLocked || capture.ScreenLocked() {
-				return fmt.Errorf("%w: %v", errVideoCaptureTransient, err)
+			got, err := stream.ReadFrame(buf, readTimeoutMs)
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				if expectedLocked || capture.ScreenLocked() {
+					return fmt.Errorf("%w: %v", errVideoCaptureTransient, err)
+				}
+				return err
 			}
-			return err
-		}
-		if got {
-			pendingSlot = slot
+			if got {
+				pendingSlot = slot
+			}
 		}
 		emitNow := time.Now()
 		if !pacer.shouldEmit(emitNow, pendingSlot >= 0) {
@@ -113,7 +125,7 @@ func pumpDarwinFrames(ctx context.Context, stream darwinFrameStream, keepaliveIn
 			return err
 		}
 		if lastBuf != nil {
-			pacer.markEmitted(emitNow)
+			pacer.markEmittedRepeat(emitNow)
 		}
 	}
 	return nil

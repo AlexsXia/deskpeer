@@ -235,3 +235,52 @@ func TestTURNNodeMaxKbpsResolvesByHostAndConservativeFallback(t *testing.T) {
 		t.Fatalf("unspecified host conservative min max_kbps = %d, want 2400", got)
 	}
 }
+
+func TestTURNNodeMaxKbpsUncappedCustomNodePolicy(t *testing.T) {
+	uncappedCustomOnly := ICECredentials{
+		TurnNodes: []TURNNode{
+			{Host: "my-relay.example", Label: "My Relay", Custom: true, MaxKbps: 0, URLs: []string{"turn:my-relay.example:3478?transport=udp"}},
+		},
+	}
+	if got := TURNNodeMaxKbps(uncappedCustomOnly, "my-relay.example"); got != DefaultUncappedCustomTURNMaxKbps {
+		t.Fatalf("uncapped custom host max_kbps = %d, want %d", got, DefaultUncappedCustomTURNMaxKbps)
+	}
+	if got := TURNNodeMaxKbps(uncappedCustomOnly, ""); got != DefaultUncappedCustomTURNMaxKbps {
+		t.Fatalf("uncapped custom-only empty host max_kbps = %d, want %d", got, DefaultUncappedCustomTURNMaxKbps)
+	}
+
+	// Custom node with explicit MaxKbps strictly preserves its configured cap.
+	mixed := ICECredentials{
+		TurnNodes: []TURNNode{
+			{Host: "custom-uncapped.example", Custom: true, MaxKbps: 0, URLs: []string{"turn:custom-uncapped.example:3478?transport=udp"}},
+			{Host: "custom-8m.example", Custom: true, MaxKbps: 8000, URLs: []string{"turn:custom-8m.example:3478?transport=udp"}},
+			{Host: "official-4m.example", Custom: false, MaxKbps: 3200, URLs: []string{"turn:official-4m.example:3478?transport=udp"}},
+		},
+	}
+	if got := TURNNodeMaxKbps(mixed, "custom-uncapped.example"); got != DefaultUncappedCustomTURNMaxKbps {
+		t.Fatalf("custom-uncapped max_kbps = %d, want %d", got, DefaultUncappedCustomTURNMaxKbps)
+	}
+	if got := TURNNodeMaxKbps(mixed, "custom-8m.example"); got != 8000 {
+		t.Fatalf("custom-8m max_kbps = %d, want 8000", got)
+	}
+	if got := TURNNodeMaxKbps(mixed, "official-4m.example"); got != 3200 {
+		t.Fatalf("official-4m max_kbps = %d, want 3200", got)
+	}
+	if got := TURNNodeMaxKbps(mixed, ""); got != 3200 {
+		t.Fatalf("mixed conservative min max_kbps = %d, want 3200", got)
+	}
+
+	// Non-custom legacy node with MaxKbps == 0 still returns 0 (preserving 3.2M/30fps fallback).
+	legacyOfficial := ICECredentials{
+		TurnNodes: []TURNNode{
+			{Host: "custom-uncapped.example", Custom: true, MaxKbps: 0, URLs: []string{"turn:custom-uncapped.example:3478?transport=udp"}},
+			{Host: "legacy-official.example", Custom: false, MaxKbps: 0, URLs: []string{"turn:legacy-official.example:3478?transport=udp"}},
+		},
+	}
+	if got := TURNNodeMaxKbps(legacyOfficial, "legacy-official.example"); got != 0 {
+		t.Fatalf("legacy official max_kbps = %d, want 0", got)
+	}
+	if got := TURNNodeMaxKbps(legacyOfficial, ""); got != 0 {
+		t.Fatalf("mixed with legacy official max_kbps = %d, want 0", got)
+	}
+}

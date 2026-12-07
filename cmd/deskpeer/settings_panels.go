@@ -72,21 +72,15 @@ func (a *app) settingsMediaPanel(c *ui.Context, p palette) {
 	// Card A: Sharp Text & Session Video Controls Note
 	elevatedCard(c, p, 16, 18, 12, func() {
 		tText(c, "Session Channels & Display").FontSize(13).FontWeight(700).TextColor(p.Text)
-		prevSharp444 := a.localPrefs.SharpText444
-		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(10).Children(func() {
-			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-				tText(c, "Sharp Text (4:4:4)").FontSize(12).FontWeight(600).TextColor(p.Text)
-				tText(c, "Full-chroma VP9 for crisp text on P2P.").FontSize(10).TextColor(p.TextMuted)
-			})
-			tToggle(c, &a.localPrefs.SharpText444, "Sharp Text (4:4:4)")
-		})
-		if a.localPrefs.SharpText444 != prevSharp444 {
+		sharp444 := a.localPrefs.SharpText444
+		compactToggleRow(c, p, "Sharp Text (4:4:4)", "Full-chroma VP9 for crisp text on P2P.", &sharp444, func(v bool) {
+			a.localPrefs.SharpText444 = v
 			_ = saveLocalPrefs(a.localPrefs)
-			if a.session != nil && a.session.sharpText444 != a.localPrefs.SharpText444 {
-				a.session.sharpText444 = a.localPrefs.SharpText444
+			if a.session != nil && a.session.sharpText444 != v {
+				a.session.sharpText444 = v
 				go a.session.sendVideoSettings()
 			}
-		}
+		})
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 		tText(c, "Adjust video codec and bitrate cap directly from the Display menu while controlling a remote device.").FontSize(11).TextColor(p.TextMuted)
 	})
@@ -117,10 +111,10 @@ func (a *app) settingsMediaPanel(c *ui.Context, p palette) {
 }
 
 func (a *app) settingsNetworkPanel(c *ui.Context, p palette) {
-	// Card A: Signaling, STUN & TURN
+	// Card A: Signaling Server
 	elevatedCard(c, p, 16, 18, 12, func() {
 		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-			tText(c, "Signaling, STUN & TURN").FontSize(13).FontWeight(700).TextColor(p.Text)
+			tText(c, "Signaling Server").FontSize(13).FontWeight(700).TextColor(p.Text)
 			ui.Box(c).Grow(1)
 			if a.signalOnline && a.signalRTTMs > 0 {
 				pillBadge(c, p, formatSignalRTTBadge(a.signalRTTMs, a.signalEdgePOP), badgeSuccess)
@@ -142,16 +136,10 @@ func (a *app) settingsNetworkPanel(c *ui.Context, p palette) {
 				}).Height(33)
 			})
 		})
-		turnDefault := a.accountPrefs.DefaultTurn
-		compactToggleRow(c, p, "TURN Relay", "P2P direct by default; TURN is only enabled manually.", &turnDefault, func(v bool) {
-			a.persistSettingsChange(func(next *client.AccountPreferences) {
-				next.DefaultTurn = v
-			})
-		})
-		a.renderLegacyTURNNodeSelector(c, p, false)
 	})
 
 	a.renderLegacyCustomICESection(c, p)
+	a.renderLegacyUpdateProxySection(c, p)
 
 	// Card B: Window & Tray Behavior
 	elevatedCard(c, p, 16, 18, 12, func() {

@@ -133,30 +133,15 @@ func renderSessionToolbar(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 
 		// Right Layered Control Keycaps
 		if !st.Terminal.Active {
-			kit.KeycapButton(c, tok, act.Translate("Display"), kit.ButtonOpts{
-				Icon:         icons.Monitor,
-				TrailingIcon: icons.ChevronDown,
-				Height:       30,
-				ReduceMotion: reduceMotion,
-			}, func() { act.TogglePopover("display") })
+			renderToolbarToggleButton(c, tok, act.Translate("Display"), icons.Monitor, icons.ChevronDown, st.OpenPopover == "display", false, reduceMotion, func() { act.TogglePopover("display") })
 
 			audioIc := icons.Volume
 			if !st.AudioEnabled {
 				audioIc = icons.VolumeOff
 			}
-			kit.KeycapButton(c, tok, act.Translate("Audio"), kit.ButtonOpts{
-				Icon:         audioIc,
-				TrailingIcon: icons.ChevronDown,
-				Height:       30,
-				ReduceMotion: reduceMotion,
-			}, func() { act.TogglePopover("audio") })
+			renderToolbarToggleButton(c, tok, act.Translate("Audio"), audioIc, icons.ChevronDown, st.OpenPopover == "audio", false, reduceMotion, func() { act.TogglePopover("audio") })
 
-			kit.KeycapButton(c, tok, act.Translate("Actions"), kit.ButtonOpts{
-				Icon:         icons.Sliders,
-				TrailingIcon: icons.ChevronDown,
-				Height:       30,
-				ReduceMotion: reduceMotion,
-			}, func() { act.TogglePopover("actions") })
+			renderToolbarToggleButton(c, tok, act.Translate("Actions"), icons.Sliders, icons.ChevronDown, st.OpenPopover == "actions", false, reduceMotion, func() { act.TogglePopover("actions") })
 		}
 
 		if !st.Terminal.IsShellSession {
@@ -164,36 +149,33 @@ func renderSessionToolbar(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 			if st.Files.ActiveTaskCount > 0 {
 				filesBtnLabel = fmt.Sprintf("%s (%d)", filesBtnLabel, st.Files.ActiveTaskCount)
 			}
-			if st.Files.Open {
-				kit.PrimaryButton(c, tok, filesBtnLabel, kit.ButtonOpts{
-					Icon:         icons.Folder,
-					Height:       30,
-					Disabled:     st.FilesDisabled,
-					ReduceMotion: reduceMotion,
-				}, act.Files.ToggleOpen)
-			} else {
-				kit.KeycapButton(c, tok, filesBtnLabel, kit.ButtonOpts{
-					Icon:         icons.Folder,
-					Height:       30,
-					Disabled:     st.FilesDisabled,
-					ReduceMotion: reduceMotion,
-				}, act.Files.ToggleOpen)
-			}
+			renderToolbarToggleButton(c, tok, filesBtnLabel, icons.Folder, 0, st.Files.Open, st.FilesDisabled, reduceMotion, act.Files.ToggleOpen)
 
-			kit.KeycapButton(c, tok, act.Translate("Diagnostics"), kit.ButtonOpts{
-				Icon:         icons.Activity,
-				Height:       30,
-				ReduceMotion: reduceMotion,
-			}, act.ToggleDiagnostics)
+			renderToolbarToggleButton(c, tok, act.Translate("Diagnostics"), icons.Activity, 0, st.Diagnostics.Open, false, reduceMotion, act.ToggleDiagnostics)
 		}
 
-		kit.IconKeycap(c, tok, icons.Maximize, act.Translate("Fullscreen"), 30, false, false, reduceMotion, act.ToggleFullscreen)
+		kit.IconKeycap(c, tok, icons.Maximize, act.Translate("Fullscreen"), 30, false, st.Fullscreen, reduceMotion, act.ToggleFullscreen)
 
 		kit.DangerButton(c, tok, act.Translate("Disconnect"), true, kit.ButtonOpts{
 			Height:       30,
 			ReduceMotion: reduceMotion,
 		}, act.Disconnect)
 	})
+}
+
+func renderToolbarToggleButton(c *ui.Context, tok styles.Tokens, label string, icon, trailing icons.Name, active, disabled, reduceMotion bool, onClick func()) {
+	opts := kit.ButtonOpts{
+		Icon:         icon,
+		TrailingIcon: trailing,
+		Height:       30,
+		Disabled:     disabled,
+		ReduceMotion: reduceMotion,
+	}
+	if active {
+		kit.PrimaryButton(c, tok, label, opts, onClick)
+	} else {
+		kit.KeycapButton(c, tok, label, opts, onClick)
+	}
 }
 
 func renderAlertBanners(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {

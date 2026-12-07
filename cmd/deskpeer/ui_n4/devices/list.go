@@ -170,35 +170,18 @@ func renderDeviceInspector(c *ui.Context, tok styles.Tokens, st uibridge.AppStat
 		}
 
 		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-			modeIdx := 0
-			if st.Connect.UnattendedMode {
-				modeIdx = 1
+			turnIdx := 0
+			if st.Signal.ForceTURN {
+				turnIdx = 1
 			}
 			kit.SegmentedGroove(c, tok, []kit.SegmentItem{
-				{Label: act.Translate("Manual")},
-				{Label: act.Translate("PIN")},
-			}, modeIdx, false, false, reduceMotion, func(i int) {
-				act.SetUnattendedMode(i == 1)
+				{Label: "P2P"},
+				{Label: "TURN"},
+			}, turnIdx, false, false, reduceMotion, func(i int) {
+				act.SetForceTURN(i == 1)
 			})
-			if st.Connect.UnattendedMode {
-				showPIN := st.Connect.ShowPIN
-				kit.TextField(c, tok, st.Connect.UnattendedPIN, kit.TextFieldOpts{
-					Label:       act.Translate("6-digit PIN"),
-					Placeholder: "••••••",
-					Icon:        icons.Key,
-					Height:      36,
-					Password:    true,
-					ShowSecret:  &showPIN,
-					MaxLength:   6,
-					OnChange:    act.SetUnattendedPIN,
-					OnSubmit: func() {
-						act.ConnectDevice(dev.ID)
-					},
-				}).Grow(1)
-				if showPIN != st.Connect.ShowPIN {
-					act.SetShowUnattendedPIN(showPIN)
-				}
-			} else if !dev.Online && dev.WakeMAC != "" {
+			ui.Box(c).Grow(1)
+			if !dev.Online && dev.WakeMAC != "" {
 				kit.KeycapButton(c, tok, act.Translate("Wake PC"), kit.ButtonOpts{
 					Icon:         icons.Power,
 					Height:       36,

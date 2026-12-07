@@ -25,9 +25,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.CircularProgressIndicator
@@ -61,7 +63,9 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AccountPreferences
 import top.syngnat.deskpeer.core.model.CustomIceRequest
 import top.syngnat.deskpeer.core.net.ApiClient
+import top.syngnat.deskpeer.core.update.UpdateProxyConfig
 import top.syngnat.deskpeer.core.update.UpdateUiState
+import top.syngnat.deskpeer.core.update.classifyUpdateError
 import top.syngnat.deskpeer.ui.components.CustomIceCard
 import top.syngnat.deskpeer.ui.components.DecoderModeSelector
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
@@ -74,9 +78,9 @@ import top.syngnat.deskpeer.ui.components.SecondaryActionButton
 import top.syngnat.deskpeer.ui.components.SectionLabel
 import top.syngnat.deskpeer.ui.components.StatusPill
 import top.syngnat.deskpeer.ui.components.TopBackBar
-import top.syngnat.deskpeer.ui.components.TurnNodeSelectorSection
 import top.syngnat.deskpeer.ui.components.UpdateDialog
-import top.syngnat.deskpeer.ui.components.updateErrorText
+import top.syngnat.deskpeer.ui.components.UpdateErrorGuideCard
+import top.syngnat.deskpeer.ui.components.UpdateProxyCard
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.core.session.DecoderMode
 import kotlin.math.roundToInt
@@ -93,6 +97,9 @@ fun SettingsScreen(
     onRefreshTurnNodes: () -> Unit = {},
     onSaveCustomIce: (CustomIceRequest) -> Unit = {},
     onResetCustomIce: () -> Unit = {},
+    onSaveUpdateProxy: (UpdateProxyConfig) -> Unit = {},
+    onTestUpdateProxy: (UpdateProxyConfig) -> Unit = {},
+    onResetUpdateProxy: () -> Unit = {},
     onUpdatePreferences: (AccountPreferences) -> Unit = {},
     onUpdateTouchSettings: (Float, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
@@ -108,6 +115,7 @@ fun SettingsScreen(
     onDismissUpdateDialog: () -> Unit = {},
     onInstallUpdate: () -> Unit = {},
     onOpenUpdateInstallSettings: () -> Unit = {},
+    onOpenUpdateReleases: () -> Unit = {},
     applyBottomInsets: Boolean = true,
 ) {
     val p = LocalDeskPeerPalette.current
@@ -137,6 +145,7 @@ fun SettingsScreen(
             onCancelDownload = onCancelUpdateDownload,
             onInstall = onInstallUpdate,
             onOpenInstallSettings = onOpenUpdateInstallSettings,
+            onOpenReleases = onOpenUpdateReleases,
         )
     }
 
@@ -195,7 +204,7 @@ fun SettingsScreen(
                     Icon(Icons.Outlined.Palette, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(8.dp))
                     Text(
-                        text = stringResource(if (prefs.themePreset == "classic") R.string.settings_preset_classic else R.string.settings_preset_12t),
+                        text = stringResource(if (prefs.themePreset.equals("n4", ignoreCase = true)) R.string.settings_preset_n4 else R.string.settings_preset_12t),
                         color = p.textPrimary,
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
@@ -207,14 +216,11 @@ fun SettingsScreen(
                 Text(stringResource(R.string.settings_theme_sync_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(12.dp))
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ThemeOptionChip(stringResource(R.string.settings_preset_n4), prefs.themePreset == "n4", Modifier.weight(1f).fillMaxHeight()) {
+                    ThemeOptionChip(stringResource(R.string.settings_preset_n4), prefs.themePreset.equals("n4", ignoreCase = true), Modifier.weight(1f).fillMaxHeight()) {
                         onUpdatePreferences(prefs.copy(themePreset = "n4"))
                     }
-                    ThemeOptionChip(stringResource(R.string.settings_preset_12t), prefs.themePreset == "12t" || (prefs.themePreset != "n4" && prefs.themePreset != "classic"), Modifier.weight(1f).fillMaxHeight()) {
+                    ThemeOptionChip(stringResource(R.string.settings_preset_12t), !prefs.themePreset.equals("n4", ignoreCase = true), Modifier.weight(1f).fillMaxHeight()) {
                         onUpdatePreferences(prefs.copy(themePreset = "12t"))
-                    }
-                    ThemeOptionChip(stringResource(R.string.settings_preset_classic), prefs.themePreset == "classic", Modifier.weight(1f).fillMaxHeight()) {
-                        onUpdatePreferences(prefs.copy(themePreset = "classic"))
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -375,33 +381,10 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. Media & P2P/TURN Transport Policy
+            // 6. Media Decoder
             Spacer(Modifier.height(18.dp))
             SectionLabel(stringResource(R.string.settings_connection), Modifier.padding(start = 4.dp, bottom = 8.dp))
             PaperPanel(padding = 16.dp) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.settings_use_turn), color = p.textPrimary, style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(4.dp))
-                        Text(stringResource(R.string.settings_use_turn_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Spacer(Modifier.size(14.dp))
-                    Switch(checked = uiState.forceTurn, onCheckedChange = onSetForceTurn)
-                }
-                Spacer(Modifier.height(14.dp))
-                TurnNodeSelectorSection(
-                    preferredTurnNode = uiState.preferredTurnNode,
-                    turnNodes = uiState.turnNodes,
-                    turnProbes = uiState.turnProbes,
-                    turnProbeBusy = uiState.turnProbeBusy,
-                    activeTurnHost = uiState.activeTurnHost,
-                    inSession = false,
-                    isForceTurn = uiState.forceTurn,
-                    loggedIn = uiState.loggedIn,
-                    onSelectTurnNode = onSelectTurnNode,
-                    onRefreshTurnNodes = onRefreshTurnNodes,
-                )
-                Spacer(Modifier.height(14.dp))
                 DecoderModeSelector(uiState = uiState, onSelect = onSetDecoderMode)
             }
 
@@ -457,13 +440,27 @@ fun SettingsScreen(
             }
 
             Spacer(Modifier.height(18.dp))
+            SectionLabel(stringResource(R.string.update_proxy_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
+            UpdateProxyCard(
+                savedConfig = uiState.updateProxy,
+                testing = uiState.updateProxyTesting,
+                error = uiState.updateProxyError,
+                notice = uiState.updateProxyNotice,
+                onSave = onSaveUpdateProxy,
+                onTest = onTestUpdateProxy,
+                onReset = onResetUpdateProxy,
+            )
+
+            Spacer(Modifier.height(18.dp))
             UpdateCard(
                 state = updateState,
                 onCheck = onCheckUpdate,
                 onOpenDialog = onOpenUpdateDialog,
+                onDownloadAndInstall = onDownloadAndInstallUpdate,
                 onCancelDownload = onCancelUpdateDownload,
                 onInstall = onInstallUpdate,
                 onOpenInstallSettings = onOpenUpdateInstallSettings,
+                onOpenReleases = onOpenUpdateReleases,
             )
 
             if (uiState.loggedIn) {
@@ -512,11 +509,16 @@ private fun UpdateCard(
     state: UpdateUiState,
     onCheck: () -> Unit,
     onOpenDialog: () -> Unit,
+    onDownloadAndInstall: () -> Unit,
     onCancelDownload: () -> Unit,
     onInstall: () -> Unit,
     onOpenInstallSettings: () -> Unit,
+    onOpenReleases: () -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
+    val errorGuide = state.error?.let {
+        classifyUpdateError(it, state.errorDetail, hasAvailableRelease = state.available != null)
+    }
     PaperPanel(padding = 16.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -536,20 +538,23 @@ private fun UpdateCard(
             }
         }
         Spacer(Modifier.height(12.dp))
-        val status = when {
-            state.error != null -> updateErrorText(state.error)
-            state.installing -> stringResource(R.string.update_installing)
-            state.downloading -> stringResource(R.string.update_downloading)
-            state.downloaded -> stringResource(R.string.update_downloaded)
-            state.available != null -> stringResource(R.string.update_available, state.available.version)
-            state.checked -> stringResource(R.string.update_latest)
-            else -> stringResource(R.string.update_current_version, state.currentVersion)
+        if (errorGuide != null) {
+            UpdateErrorGuideCard(guide = errorGuide)
+        } else {
+            val status = when {
+                state.installing -> stringResource(R.string.update_installing)
+                state.downloading -> stringResource(R.string.update_downloading)
+                state.downloaded -> stringResource(R.string.update_downloaded)
+                state.available != null -> stringResource(R.string.update_available, state.available.version)
+                state.checked -> stringResource(R.string.update_latest)
+                else -> stringResource(R.string.update_current_version, state.currentVersion)
+            }
+            Text(
+                status,
+                color = p.textSecondary,
+                style = MaterialTheme.typography.bodyMedium,
+            )
         }
-        Text(
-            status,
-            color = if (state.error != null) p.danger else p.textSecondary,
-            style = MaterialTheme.typography.bodyMedium,
-        )
         if (state.available != null && !state.downloading && !state.downloaded) {
             Spacer(Modifier.height(5.dp))
             Text(
@@ -583,6 +588,23 @@ private fun UpdateCard(
         when {
             state.downloaded -> PrimaryActionButton(text = stringResource(R.string.update_install), onClick = onInstall)
             state.downloading -> SecondaryActionButton(text = stringResource(R.string.update_cancel_download), onClick = onCancelDownload)
+            errorGuide != null && !state.checking -> {
+                if (errorGuide.showRetry) {
+                    PrimaryActionButton(
+                        text = stringResource(R.string.update_retry),
+                        icon = Icons.Outlined.Refresh,
+                        onClick = if (state.available != null) onDownloadAndInstall else onCheck,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (errorGuide.showGitHubDownload) {
+                    SecondaryActionButton(
+                        text = stringResource(R.string.update_download_github),
+                        icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                        onClick = onOpenReleases,
+                    )
+                }
+            }
             state.available != null -> PrimaryActionButton(text = stringResource(R.string.update_view_details), onClick = onOpenDialog)
             !state.checking -> PrimaryActionButton(text = stringResource(R.string.update_check), onClick = onCheck)
         }

@@ -12,6 +12,7 @@ import top.syngnat.deskpeer.core.i18n.AppLanguage
 import top.syngnat.deskpeer.core.model.AccountPreferences
 import top.syngnat.deskpeer.core.model.User
 import top.syngnat.deskpeer.core.session.normalizeTurnHost
+import top.syngnat.deskpeer.core.update.UpdateProxyConfig
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -59,7 +60,9 @@ class SecureStore(context: Context) {
 
     fun loadAccountPreferences(): AccountPreferences {
         val raw = plainPrefs.getString(KEY_ACCOUNT_PREFS, null) ?: return AccountPreferences()
-        return runCatching { json.decodeFromString<AccountPreferences>(raw) }.getOrElse { AccountPreferences() }
+        val loaded = runCatching { json.decodeFromString<AccountPreferences>(raw) }.getOrElse { AccountPreferences() }
+        val normalizedPreset = if (loaded.themePreset.trim().equals("n4", ignoreCase = true)) "n4" else "12t"
+        return if (loaded.themePreset == normalizedPreset) loaded else loaded.copy(themePreset = normalizedPreset)
     }
 
     fun saveAccountPreferences(value: AccountPreferences) {
@@ -161,6 +164,16 @@ class SecureStore(context: Context) {
         put(KEY_IDENTITY, json.encodeToString(identity))
     }
 
+    fun loadUpdateProxy(): UpdateProxyConfig {
+        val raw = get(KEY_UPDATE_PROXY) ?: return UpdateProxyConfig()
+        return runCatching { json.decodeFromString<UpdateProxyConfig>(raw).normalized() }
+            .getOrElse { UpdateProxyConfig() }
+    }
+
+    fun saveUpdateProxy(config: UpdateProxyConfig) {
+        put(KEY_UPDATE_PROXY, json.encodeToString(config.normalized()))
+    }
+
     private fun put(key: String, value: String) {
         val encrypted = encrypt(value)
         prefs.edit { putString(key, encrypted) }
@@ -222,6 +235,7 @@ class SecureStore(context: Context) {
         private const val KEY_USER = "user"
         private const val KEY_CONTROLLER_ID = "controller_device_id"
         private const val KEY_IDENTITY = "identity"
+        private const val KEY_UPDATE_PROXY = "update_proxy_v1"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_LAST_EMAIL = "last_email"
         private const val KEY_ACCOUNT_PREFS = "account_prefs_v1"

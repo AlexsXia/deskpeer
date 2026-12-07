@@ -40,6 +40,15 @@ func (cs *controllerSession) applyVideoCodecChoice(idx int) {
 	}
 }
 
+const tightTURNRelayCapKbps = 6000
+
+func turnVideoPayloadCapKbps(relayCapKbps int) int {
+	if relayCapKbps > 0 && relayCapKbps <= tightTURNRelayCapKbps {
+		return relayCapKbps * 85 / 100
+	}
+	return relayCapKbps
+}
+
 func sessionBitrateRange(relayCapKbps, p2pMaxMbps, p2pAutoMbps int) (minMbps, maxMbps, autoMbps int) {
 	if p2pMaxMbps < desktopBitrateMinMbps {
 		p2pMaxMbps = desktopBitrateMaxMbps
@@ -47,7 +56,7 @@ func sessionBitrateRange(relayCapKbps, p2pMaxMbps, p2pAutoMbps int) (minMbps, ma
 	if relayCapKbps <= 0 {
 		return desktopBitrateMinMbps, p2pMaxMbps, min(p2pAutoMbps, p2pMaxMbps)
 	}
-	relayMaxMbps := max(1, relayCapKbps/1000)
+	relayMaxMbps := max(1, turnVideoPayloadCapKbps(relayCapKbps)/1000)
 	maxMbps = min(p2pMaxMbps, min(desktopBitrateMaxMbps, relayMaxMbps))
 	if maxMbps < 1 {
 		maxMbps = 1
@@ -66,7 +75,7 @@ func sessionBitrateRange(relayCapKbps, p2pMaxMbps, p2pAutoMbps int) (minMbps, ma
 
 func formatTURNBitrateCapLabel(relayCapKbps, maxSliderMbps int) string {
 	effectiveKbps := min(relayCapKbps, maxSliderMbps*1000)
-	if relayCapKbps > 0 && relayCapKbps < maxSliderMbps*1000+1000 {
+	if relayCapKbps > 0 && (relayCapKbps <= tightTURNRelayCapKbps || relayCapKbps < maxSliderMbps*1000+1000) {
 		effectiveKbps = relayCapKbps
 	}
 	if effectiveKbps%1000 == 0 {
@@ -107,16 +116,17 @@ func (cs *controllerSession) effectiveSessionMaxBitrateKbps() int {
 		return 0
 	}
 	relayCapKbps := cs.activeTURNBitrateCapKbps()
+	videoCapKbps := turnVideoPayloadCapKbps(relayCapKbps)
 	if relayCapKbps > 0 && relayCapKbps <= desktopBitrateMinMbps*1000 {
 		if cs.relayBitrateCapMbps > 0 {
-			return min(cs.relayBitrateCapMbps*1000, relayCapKbps)
+			return min(cs.relayBitrateCapMbps*1000, videoCapKbps)
 		}
 		return 0
 	}
 	if cs.app.accountPrefs.BitrateCapMbps > 0 {
 		kbps := cs.app.accountPrefs.BitrateCapMbps * 1000
-		if relayCapKbps > 0 && kbps > relayCapKbps {
-			return relayCapKbps
+		if videoCapKbps > 0 && kbps > videoCapKbps {
+			return videoCapKbps
 		}
 		return kbps
 	}

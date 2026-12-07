@@ -80,6 +80,7 @@ type SessionState struct {
 	PrivacyAvail      bool
 	Monitors          []MonitorOption
 	OpenPopover       string // "", "display", "audio", "actions"
+	Fullscreen        bool
 	Diagnostics       SessionDiagnosticsState
 	FileTransfer      FileTransferCardState
 	Files             FileManagerState

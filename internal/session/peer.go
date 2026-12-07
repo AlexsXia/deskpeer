@@ -14,6 +14,7 @@ import (
 	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/nack"
+	"github.com/pion/rtcp"
 	"github.com/pion/transport/v5"
 	"github.com/pion/transport/v5/stdnet"
 	"github.com/pion/webrtc/v4"
@@ -43,7 +44,132 @@ const (
 	defaultICEDisconnectedTimeout        = 12 * time.Second
 	defaultICEFailedTimeout              = 18 * time.Second
 	defaultICEKeepaliveInterval          = 2 * time.Second
+	videoNACKGeneratorInterval           = 6 * time.Millisecond
+	videoNACKRetryCooldown               = 30 * time.Millisecond
+	videoNACKMaxSentPerPacket            = 8
 )
+
+type nackSentRecord struct {
+	lastSent time.Time
+	count    int
+}
+
+type nackPacerFactory struct {
+	cooldown time.Duration
+	maxSent  int
+}
+
+func (f nackPacerFactory) NewInterceptor(_ string) (interceptor.Interceptor, error) {
+	return &nackPacerInterceptor{
+		cooldown: f.cooldown,
+		maxSent:  f.maxSent,
+		sent:     make(map[uint32]map[uint16]nackSentRecord),
+	}, nil
+}
+
+// nackPacerInterceptor sits below Pion's nack.Generator so the very first NACK
+// for a newly missing sequence number goes out immediately on the 6ms tick
+// (sub-frame LAN P2P recovery) while duplicate retries for the same sequence
+// wait at least cooldown (preventing NACK storms before RTCP SR/RR measures RTT).
+type nackPacerInterceptor struct {
+	interceptor.NoOp
+	mu        sync.Mutex
+	cooldown  time.Duration
+	maxSent   int
+	sent      map[uint32]map[uint16]nackSentRecord
+	lastPrune time.Time
+}
+
+func (p *nackPacerInterceptor) BindRTCPWriter(writer interceptor.RTCPWriter) interceptor.RTCPWriter {
+	return interceptor.RTCPWriterFunc(func(pkts []rtcp.Packet, attributes interceptor.Attributes) (int, error) {
+		filtered := p.filterPackets(pkts, time.Now())
+		if len(filtered) == 0 {
+			return 0, nil
+		}
+		return writer.Write(filtered, attributes)
+	})
+}
+
+func (p *nackPacerInterceptor) filterPackets(pkts []rtcp.Packet, now time.Time) []rtcp.Packet {
+	var out []rtcp.Packet
+	changed := false
+	for idx, pkt := range pkts {
+		nackPkt, ok := pkt.(*rtcp.TransportLayerNack)
+		if !ok {
+			if changed {
+				out = append(out, pkt)
+			}
+			continue
+		}
+		allowed := p.filterNACK(nackPkt.MediaSSRC, nackPkt.Nacks, now)
+		if len(allowed) == 0 {
+			if !changed {
+				changed = true
+				out = append(out, pkts[:idx]...)
+			}
+			continue
+		}
+		if !changed {
+			changed = true
+			out = append(out, pkts[:idx]...)
+		}
+		out = append(out, &rtcp.TransportLayerNack{
+			SenderSSRC: nackPkt.SenderSSRC,
+			MediaSSRC:  nackPkt.MediaSSRC,
+			Nacks:      rtcp.NackPairsFromSequenceNumbers(allowed),
+		})
+	}
+	if !changed {
+		return pkts
+	}
+	return out
+}
+
+func (p *nackPacerInterceptor) filterNACK(ssrc uint32, pairs []rtcp.NackPair, now time.Time) []uint16 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.lastPrune.IsZero() || now.Sub(p.lastPrune) >= time.Second {
+		p.lastPrune = now
+		for s, m := range p.sent {
+			for seq, rec := range m {
+				if now.Sub(rec.lastSent) >= 2*time.Second {
+					delete(m, seq)
+				}
+			}
+			if len(m) == 0 {
+				delete(p.sent, s)
+			}
+		}
+	}
+	bySeq := p.sent[ssrc]
+	if bySeq == nil {
+		bySeq = make(map[uint16]nackSentRecord)
+		p.sent[ssrc] = bySeq
+	}
+	var allowed []uint16
+	for i := range pairs {
+		pairs[i].Range(func(seq uint16) bool {
+			rec, ok := bySeq[seq]
+			if ok && now.Sub(rec.lastSent) >= 2*time.Second {
+				ok = false
+			}
+			if !ok {
+				bySeq[seq] = nackSentRecord{lastSent: now, count: 1}
+				allowed = append(allowed, seq)
+				return true
+			}
+			if (p.maxSent > 0 && rec.count >= p.maxSent) || now.Sub(rec.lastSent) < p.cooldown {
+				return true
+			}
+			rec.lastSent = now
+			rec.count++
+			bySeq[seq] = rec
+			allowed = append(allowed, seq)
+			return true
+		})
+	}
+	return allowed
+}
 
 type Peer struct {
 	pc        *webrtc.PeerConnection
@@ -147,14 +273,18 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 		return nil, err
 	}
 	interceptorRegistry := &interceptor.Registry{}
+	interceptorRegistry.Add(nackPacerFactory{
+		cooldown: videoNACKRetryCooldown,
+		maxSent:  videoNACKMaxSentPerPacket,
+	})
 	if err := webrtc.RegisterDefaultInterceptorsWithOptions(
 		mediaEngine,
 		interceptorRegistry,
 		webrtc.WithNackGeneratorOptions(
-			nack.GeneratorInterval(15*time.Millisecond),
+			nack.GeneratorInterval(videoNACKGeneratorInterval),
 			nack.GeneratorSize(8192),
 			nack.GeneratorSkipLastN(2),
-			nack.GeneratorMaxNacksPerPacket(16),
+			nack.GeneratorMaxNacksPerPacket(64),
 		),
 		webrtc.WithNackResponderOptions(
 			nack.ResponderSize(8192),

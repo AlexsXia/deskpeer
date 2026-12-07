@@ -61,6 +61,20 @@ object TerminalKeys {
         }
         return byteArrayOf(code.toByte())
     }
+
+    fun normalizeLineEndingsCR(raw: String): String {
+        if (!raw.contains('\n') && !raw.contains('\r')) return raw
+        return raw.replace("\r\n", "\r").replace('\n', '\r')
+    }
+
+    fun formatCommandInput(raw: String): String {
+        if (raw.isEmpty()) return "\r"
+        val norm = normalizeLineEndingsCR(raw)
+        val trimmed = norm.trimEnd('\r')
+        return if (trimmed.isEmpty()) norm else "$trimmed\r"
+    }
+
+    fun formatPasteInput(raw: String): String = normalizeLineEndingsCR(raw)
 }
 
 object TerminalLayoutMath {

@@ -105,40 +105,6 @@ val DeskPeer12TLightPalette = DeskPeerPalette(
     stageDanger = Color(0xFFFB7185),
 )
 
-val DeskPeerClassicDarkPalette = DeskPeer12TDarkPalette.copy(
-    id = "classic",
-    bg = Color(0xFF0E131A),
-    surface = Color(0xFF161D26),
-    surfaceAlt = Color(0xFF1D2632),
-    surfaceHover = Color(0xFF253141),
-    border = Color(0xFF2B384A),
-    controlBorder = Color(0xFF6B7F99),
-    textPrimary = Color(0xFFF1F5F9),
-    textSecondary = Color(0xFFA0AFC2),
-    textMuted = Color(0xFF7D8EA3),
-    accent = Color(0xFF38BDF8),
-    accentSoft = Color(0xFF162C3B),
-    accentBorder = Color(0xFF2C6585),
-    accentText = Color(0xFF0B1118),
-)
-
-val DeskPeerClassicLightPalette = DeskPeer12TLightPalette.copy(
-    id = "classic",
-    bg = Color(0xFFF3F6FA),
-    surface = Color(0xFFFFFFFF),
-    surfaceAlt = Color(0xFFE7EDF5),
-    surfaceHover = Color(0xFFDBE4F0),
-    border = Color(0xFFD0DBE8),
-    controlBorder = Color(0xFF6B7E96),
-    textPrimary = Color(0xFF0F172A),
-    textSecondary = Color(0xFF475569),
-    textMuted = Color(0xFF64748B),
-    accent = Color(0xFF0369A1),
-    accentSoft = Color(0xFFE0F2FE),
-    accentBorder = Color(0xFFBAE6FD),
-    accentText = Color(0xFFFFFFFF),
-)
-
 val DeskPeerN4LightPalette = DeskPeer12TLightPalette.copy(
     id = "n4",
     dark = false,
@@ -206,19 +172,15 @@ val DeskPeerN4DarkPalette = DeskPeer12TDarkPalette.copy(
 object ThemePresetRegistry {
     const val PRESET_N4 = "n4"
     const val PRESET_12T = "12t"
-    const val PRESET_CLASSIC = "classic"
 
     fun normalizePresetId(id: String?): String = when (id?.trim()?.lowercase()) {
         PRESET_N4 -> PRESET_N4
-        PRESET_CLASSIC -> PRESET_CLASSIC
-        PRESET_12T -> PRESET_12T
         else -> PRESET_12T
     }
 
     fun resolve(presetId: String?, darkTheme: Boolean): DeskPeerPalette {
         return when (normalizePresetId(presetId)) {
             PRESET_N4 -> if (darkTheme) DeskPeerN4DarkPalette else DeskPeerN4LightPalette
-            PRESET_CLASSIC -> if (darkTheme) DeskPeerClassicDarkPalette else DeskPeerClassicLightPalette
             else -> if (darkTheme) DeskPeer12TDarkPalette else DeskPeer12TLightPalette
         }
     }

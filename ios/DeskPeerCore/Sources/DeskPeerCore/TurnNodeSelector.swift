@@ -323,19 +323,33 @@ public enum TurnNodeSelector {
         return specs
     }
 
-    /// Returns the server-advertised relay video bitrate cap (in kbps) for `host`, or `0` if unset.
-    /// Accepts `1_000...1_000_000` kbps.
+    /// Default effective bitrate cap (100 Mbps) for user-owned custom TURN nodes configured
+    /// without an explicit bandwidth cap (`maxKbps == 0`), matching Go `client.DefaultUncappedCustomTURNMaxKbps`.
+    public static let defaultUncappedCustomTURNMaxKbps = 100_000
+
+    private static func effectiveNodeMaxKbps(_ node: TurnNodeInfo) -> Int {
+        if (1_000...1_000_000).contains(node.maxKbps) {
+            return node.maxKbps
+        }
+        if node.custom && node.maxKbps == 0 {
+            return defaultUncappedCustomTURNMaxKbps
+        }
+        return 0
+    }
+
+    /// Returns the effective relay video bitrate cap (in kbps) for `host`, or `0` if unset on a non-custom node.
+    /// Accepts explicit caps in `1_000...1_000_000` kbps; custom TURN nodes with `maxKbps == 0` ("unlimited")
+    /// resolve to `defaultUncappedCustomTURNMaxKbps` (100 Mbps).
     /// - When `host` is non-empty, looks up the matching node in `creds.turnNodes` directly (even if `urls` is empty).
-    /// - When `host` is empty and every non-empty-host node carries a valid cap, returns the conservative minimum.
+    /// - When `host` is empty and every non-empty-host node carries an effective cap, returns the conservative minimum.
     public static func nodeMaxKbps(in creds: IceCredentials, host: String) -> Int {
         guard let turnNodes = creds.turnNodes, !turnNodes.isEmpty else {
             return 0
         }
-        let validRange = 1_000...1_000_000
         let norm = normalizeHost(host)
         if !norm.isEmpty {
             for node in turnNodes where normalizeHost(node.host) == norm {
-                return validRange.contains(node.maxKbps) ? node.maxKbps : 0
+                return effectiveNodeMaxKbps(node)
             }
             return 0
         }
@@ -344,11 +358,12 @@ public enum TurnNodeSelector {
             if normalizeHost(node.host).isEmpty {
                 continue
             }
-            guard validRange.contains(node.maxKbps) else {
+            let cap = effectiveNodeMaxKbps(node)
+            guard cap > 0 else {
                 return 0
             }
-            if minCap == 0 || node.maxKbps < minCap {
-                minCap = node.maxKbps
+            if minCap == 0 || cap < minCap {
+                minCap = cap
             }
         }
         return minCap

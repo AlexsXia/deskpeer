@@ -42,6 +42,7 @@ type SettingsState struct {
 	MaxBitrateMbps    int
 	MidBitrateMbps    int
 	LinkSpeedLabel    string
+	SharpText444      bool
 	AllowClipboard    bool
 	AllowFileTransfer bool
 	AllowAudio        bool
@@ -61,6 +62,7 @@ type SettingsState struct {
 	TURNNodes         []TURNNodeItem
 	TURNProbeBusy     bool
 	CustomICE         CustomICEState
+	UpdateProxy       UpdateProxyState
 	CloseBehavior     int // 0=Ask/Tray, 1=Minimize to tray, 2=Quit
 	ReleaseChannel    string
 
@@ -108,6 +110,7 @@ type SettingsActions struct {
 	ChangeBitrate             func(int)
 	CommitBitrate             func(int)
 	RefreshLinkSpeed          func()
+	SetSharpText444           func(bool)
 	SetDefaultChannel         func(key string, on bool)
 	SetShortcutsEnabled       func(bool)
 	SetCrossOSMapping         func(int)
@@ -122,6 +125,7 @@ type SettingsActions struct {
 	SelectTURNNode            func(host string)
 	RefreshTURNNodes          func()
 	CustomICE                 CustomICEActions
+	UpdateProxy               UpdateProxyActions
 	SetCloseBehavior          func(int)
 	SetUnattendedPINInput     func(string)
 	SetShowUnattendedPIN      func(bool)
@@ -166,6 +170,9 @@ func (a SettingsActions) safe() SettingsActions {
 	}
 	if out.RefreshLinkSpeed == nil {
 		out.RefreshLinkSpeed = func() {}
+	}
+	if out.SetSharpText444 == nil {
+		out.SetSharpText444 = func(bool) {}
 	}
 	if out.SetDefaultChannel == nil {
 		out.SetDefaultChannel = func(string, bool) {}
@@ -273,6 +280,7 @@ func (a SettingsActions) safe() SettingsActions {
 		out.SetHostDefaultShell = func(string) {}
 	}
 	out.CustomICE = out.CustomICE.safe()
+	out.UpdateProxy = out.UpdateProxy.safe()
 	out.AgentCLI = out.AgentCLI.safe()
 	return out
 }

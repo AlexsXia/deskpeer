@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"time"
 
@@ -140,10 +141,16 @@ func (cs *controllerSession) clipboardLoop() {
 			}
 		}
 		kind, data, err := backend.Read()
-		if validSeq {
-			lastChange, hasLastChange = seq, true
+		if err != nil {
+			if !errors.Is(err, clipboard.ErrBusy) && validSeq {
+				lastChange, hasLastChange = seq, true
+			}
+			continue
 		}
-		if err != nil || len(data) == 0 || len(data) > clipboard.MaxBytes {
+		if len(data) == 0 || len(data) > clipboard.MaxBytes {
+			if validSeq {
+				lastChange, hasLastChange = seq, true
+			}
 			continue
 		}
 		if kind == clipboard.KindFiles {
@@ -157,6 +164,9 @@ func (cs *controllerSession) clipboardLoop() {
 			cs.clipboardMu.Lock()
 			cs.clipboardHash = sum
 			cs.clipboardMu.Unlock()
+			if validSeq {
+				lastChange, hasLastChange = seq, true
+			}
 			continue
 		}
 		sum := clipboardHash(kind, data)
@@ -164,6 +174,9 @@ func (cs *controllerSession) clipboardLoop() {
 		same := sum == cs.clipboardHash
 		cs.clipboardMu.Unlock()
 		if same {
+			if validSeq {
+				lastChange, hasLastChange = seq, true
+			}
 			continue
 		}
 		frame := session.EncodeFrame(byte(kind), data)
@@ -175,6 +188,9 @@ func (cs *controllerSession) clipboardLoop() {
 		}
 		if sendErr != nil {
 			continue
+		}
+		if validSeq {
+			lastChange, hasLastChange = seq, true
 		}
 		cs.clipboardMu.Lock()
 		cs.clipboardHash = sum

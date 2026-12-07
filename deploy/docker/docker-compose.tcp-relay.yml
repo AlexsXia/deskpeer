@@ -1,0 +1,46 @@
+# Standalone Zero-UDP single-port virtual TURN-TCP/TLS media relay powered by
+# `deskpeer-server relay` (no coturn, no network_mode: host, ZERO UDP ports!).
+#
+# Use when your cloud security group / firewall only allows ONE TCP port
+# (e.g. 3478, 443, 8443, 8080, 10000) or blocks inbound UDP entirely.
+# Note: UDP coturn (`docker-compose.turn-only.yml`) remains the primary low-latency
+# choice when UDP ports can be opened; this template is the zero-UDP fallback.
+#
+# Required inbound firewall port:
+#   - ${DESKPEER_TCP_RELAY_PORT:-3478}/tcp ONLY (0 UDP ports)
+#
+# Quick start:
+#   cp tcp-relay.env.example tcp-relay.env && chmod 600 tcp-relay.env
+#   # Set DESKPEER_TURN_SECRET (openssl rand -hex 32) in tcp-relay.env
+#   docker compose -f docker-compose.tcp-relay.yml up -d
+#   docker compose -f docker-compose.tcp-relay.yml logs --tail=20
+#
+# To expose any host TCP port (including 443, 8443, 8080, 10000), keep the container
+# listening on unprivileged :3478 (non-root UID 10001) and set ONLY DESKPEER_TCP_RELAY_PORT:
+#   DESKPEER_TCP_RELAY_PORT=443 docker compose -f docker-compose.tcp-relay.yml up -d
+services:
+  tcp-relay:
+    image: ghcr.io/syngnat/deskpeer-server:latest
+    # To build locally from this repository instead of pulling GHCR, uncomment:
+    # build:
+    #   context: ../..
+    #   dockerfile: Dockerfile
+    container_name: deskpeer-tcp-relay
+    restart: unless-stopped
+    # Dockerfile ENTRYPOINT is /usr/local/bin/deskpeer-server, so this runs `deskpeer-server relay`.
+    command: ["relay"]
+    env_file:
+      - ./tcp-relay.env
+    ports:
+      # Maps host ${DESKPEER_TCP_RELAY_PORT:-3478}/tcp -> container unprivileged 3478/tcp
+      - "${DESKPEER_TCP_RELAY_PORT:-3478}:3478/tcp"
+    # Uncomment if enabling TLS (`turns://`) via DESKPEER_TCP_RELAY_TLS_CERT / _KEY:
+    # volumes:
+    #   - ./tls:/etc/deskpeer/tls:ro
+    # Override the image's HTTP /healthz check with a passive TCP LISTEN socket check.
+    healthcheck:
+      test: ["CMD-SHELL", "port=\"$${DESKPEER_TCP_RELAY_LISTEN##*:}\"; netstat -lnt | grep -Eq \":$${port:-3478}[[:space:]]\""]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+      retries: 3

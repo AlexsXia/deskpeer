@@ -1,6 +1,10 @@
 package main
 
 import (
+	"encoding/json"
+	"log"
+	"math"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -11,13 +15,104 @@ import (
 )
 
 const (
-	pointerMoveInterval      = 4 * time.Millisecond
-	pointerBackpressureBytes = 16 << 10
+	pointerMoveIntervalDefault  = 8 * time.Millisecond
+	pointerMoveIntervalHighFPS  = 4 * time.Millisecond
+	pointerMoveIntervalFallback = 16 * time.Millisecond
+	pointerBackpressureBytes    = 16 << 10
+	orderedInputQueueSoftCap    = 256
+	orderedInputQueueHardCap    = 1024
 )
+
+type orderedInputQueue struct {
+	mu     sync.Mutex
+	once   sync.Once
+	notify chan struct{}
+	items  []input.Event
+	head   int
+}
+
+func pointerMoveCadence(usePointerChannel bool, targetFPS int) time.Duration {
+	if !usePointerChannel {
+		return pointerMoveIntervalFallback
+	}
+	if targetFPS >= 90 {
+		return pointerMoveIntervalHighFPS
+	}
+	return pointerMoveIntervalDefault
+}
+
+func sameRemotePointerPixel(x1, y1, x2, y2 float64, width, height int) bool {
+	if width > 0 && height > 0 {
+		clamp := func(v float64) float64 {
+			if v < 0 {
+				return 0
+			}
+			if v > 1 {
+				return 1
+			}
+			return v
+		}
+		px1 := int(math.Round(clamp(x1) * float64(width-1)))
+		py1 := int(math.Round(clamp(y1) * float64(height-1)))
+		px2 := int(math.Round(clamp(x2) * float64(width-1)))
+		py2 := int(math.Round(clamp(y2) * float64(height-1)))
+		return px1 == px2 && py1 == py2
+	}
+	return x1 == x2 && y1 == y2
+}
+
+func (cs *controllerSession) bindAtomicInputChannels() {
+	if cs == nil {
+		return
+	}
+	cs.inputChAtomic.Store(cs.channels.Input)
+	cs.pointerChAtomic.Store(cs.channels.Pointer)
+	cs.channelsBound.Store(true)
+}
+
+func (cs *controllerSession) setInputReady(ready bool) {
+	if cs == nil {
+		return
+	}
+	cs.inputReadyAtomic.Store(ready)
+	cs.mu.Lock()
+	cs.inputReady = ready
+	cs.mu.Unlock()
+}
+
+func (cs *controllerSession) setPointerReady(ready bool) {
+	if cs == nil {
+		return
+	}
+	cs.pointerReadyAtomic.Store(ready)
+	cs.mu.Lock()
+	cs.pointerReady = ready
+	cs.mu.Unlock()
+}
+
+func (cs *controllerSession) inputDataChannel() *webrtc.DataChannel {
+	if cs == nil {
+		return nil
+	}
+	if cs.channelsBound.Load() {
+		return cs.inputChAtomic.Load()
+	}
+	cs.mu.Lock()
+	ch := cs.channels.Input
+	cs.mu.Unlock()
+	return ch
+}
 
 func (cs *controllerSession) pointerMoveChannel() (*webrtc.DataChannel, bool) {
 	if cs == nil {
 		return nil, false
+	}
+	if cs.channelsBound.Load() {
+		ch := cs.pointerChAtomic.Load()
+		if ch != nil && (cs.pointerReadyAtomic.Load() || ch.ReadyState() == webrtc.DataChannelStateOpen) {
+			return ch, true
+		}
+		return cs.inputChAtomic.Load(), false
 	}
 	cs.mu.Lock()
 	ch := cs.channels.Pointer
@@ -30,12 +125,202 @@ func (cs *controllerSession) pointerMoveChannel() (*webrtc.DataChannel, bool) {
 	return inputCh, false
 }
 
-func (cs *controllerSession) pointerBufferedAmount() uint64 {
-	ch, _ := cs.pointerMoveChannel()
+func (cs *controllerSession) pointerBufferedAmountAndMode() (uint64, bool) {
+	ch, usePointer := cs.pointerMoveChannel()
 	if ch == nil {
-		return 0
+		return 0, usePointer
 	}
-	return ch.BufferedAmount()
+	return ch.BufferedAmount(), usePointer
+}
+
+func (cs *controllerSession) currentPointerMoveInterval(usePointer bool) time.Duration {
+	if cs == nil {
+		return pointerMoveCadence(usePointer, 60)
+	}
+	return pointerMoveCadence(usePointer, int(cs.targetVideoFPSAtomic.Load()))
+}
+
+func (cs *controllerSession) remotePointerDimensions() (int, int) {
+	if cs == nil {
+		return 0, 0
+	}
+	return int(cs.remoteVideoWidth.Load()), int(cs.remoteVideoHeight.Load())
+}
+
+func (q *orderedInputQueue) compactLocked() {
+	if q.head == 0 {
+		return
+	}
+	remaining := copy(q.items, q.items[q.head:])
+	clear(q.items[remaining:])
+	q.items = q.items[:remaining]
+	q.head = 0
+}
+
+func (q *orderedInputQueue) push(event input.Event) (accepted bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.head >= 64 || (q.head > 0 && len(q.items) >= orderedInputQueueSoftCap) {
+		q.compactLocked()
+	}
+	queued := len(q.items) - q.head
+	isRelease := event.Action == "up"
+	isWheel := event.Type == "mouse" && event.Action == "wheel"
+	if queued >= orderedInputQueueSoftCap {
+		if isWheel {
+			// Coalesce into a trailing wheel event if present; otherwise drop stateless wheel.
+			if last := len(q.items) - 1; last >= q.head && q.items[last].Type == "mouse" && q.items[last].Action == "wheel" {
+				q.items[last].X = event.X
+				q.items[last].Y = event.Y
+				q.items[last].Delta = clampScrollDelta(q.items[last].Delta + event.Delta)
+				q.items[last].DeltaX = clampScrollDelta(q.items[last].DeltaX + event.DeltaX)
+				return true
+			}
+			return false
+		}
+		// Make room by evicting the oldest stateless mouse/wheel event first.
+		for i := q.head; i < len(q.items); i++ {
+			if q.items[i].Type == "mouse" && q.items[i].Action == "wheel" {
+				copy(q.items[i:], q.items[i+1:])
+				q.items[len(q.items)-1] = input.Event{}
+				q.items = q.items[:len(q.items)-1]
+				queued--
+				break
+			}
+		}
+		if queued >= orderedInputQueueSoftCap {
+			if !isRelease {
+				return false
+			}
+			// Never drop key/up or mouse/up below hard cap; even at hard cap,
+			// evict the oldest non-release event so buttons/keys cannot stick.
+			if queued >= orderedInputQueueHardCap {
+				evicted := false
+				for i := q.head; i < len(q.items); i++ {
+					if q.items[i].Action != "up" {
+						copy(q.items[i:], q.items[i+1:])
+						q.items[len(q.items)-1] = input.Event{}
+						q.items = q.items[:len(q.items)-1]
+						evicted = true
+						break
+					}
+				}
+				if !evicted {
+					return false
+				}
+			}
+		}
+	}
+	q.items = append(q.items, event)
+	return true
+}
+
+func (q *orderedInputQueue) pop() (input.Event, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.head >= len(q.items) {
+		q.items = q.items[:0]
+		q.head = 0
+		return input.Event{}, false
+	}
+	ev := q.items[q.head]
+	q.items[q.head] = input.Event{}
+	q.head++
+	if q.head >= len(q.items) {
+		q.items = q.items[:0]
+		q.head = 0
+	} else if q.head >= 64 {
+		q.compactLocked()
+	}
+	return ev, true
+}
+
+func (cs *controllerSession) ensureInputSendLoop() chan struct{} {
+	if cs == nil || cs.done == nil {
+		return nil
+	}
+	cs.inputQueue.once.Do(func() {
+		notify := make(chan struct{}, 1)
+		cs.inputQueue.mu.Lock()
+		cs.inputQueue.notify = notify
+		cs.inputQueue.mu.Unlock()
+		go cs.inputSendLoop(notify)
+	})
+	cs.inputQueue.mu.Lock()
+	notify := cs.inputQueue.notify
+	cs.inputQueue.mu.Unlock()
+	return notify
+}
+
+func (cs *controllerSession) inputSendLoop(notify <-chan struct{}) {
+	for {
+		for {
+			ev, ok := cs.inputQueue.pop()
+			if !ok {
+				break
+			}
+			cs.sendInputDirect(ev)
+		}
+		select {
+		case <-notify:
+		case <-cs.done:
+			for {
+				ev, ok := cs.inputQueue.pop()
+				if !ok {
+					return
+				}
+				cs.sendInputDirect(ev)
+			}
+		}
+	}
+}
+
+func (cs *controllerSession) enqueueOrderedInput(event input.Event) {
+	if event.Type == "mouse" && event.Seq == 0 {
+		event.Seq = cs.pointerSeq.Add(1)
+	}
+	notify := cs.ensureInputSendLoop()
+	if notify == nil {
+		cs.sendInputDirect(event)
+		return
+	}
+	if !cs.inputQueue.push(event) {
+		now := time.Now().Unix()
+		prev := cs.lastInputSendErr.Load()
+		if now-prev >= 5 && cs.lastInputSendErr.CompareAndSwap(prev, now) {
+			log.Printf("session %s ordered input queue full; dropped %s/%s", cs.id, event.Type, event.Action)
+		}
+		return
+	}
+	select {
+	case notify <- struct{}{}:
+	default:
+	}
+}
+
+func (cs *controllerSession) sendInputDirect(event input.Event) {
+	target := cs.inputDataChannel()
+	if event.Type == "mouse" {
+		if event.Seq == 0 {
+			event.Seq = cs.pointerSeq.Add(1)
+		}
+		if event.Action == "move" {
+			if ch, usePointer := cs.pointerMoveChannel(); usePointer && ch != nil {
+				target = ch
+			}
+		}
+	}
+	data, err := json.Marshal(event)
+	if err != nil || target == nil {
+		return
+	}
+	if err := target.Send(data); err != nil {
+		now := time.Now().Unix()
+		prev := cs.lastInputSendErr.Load()
+		if now-prev >= 5 && cs.lastInputSendErr.CompareAndSwap(prev, now) {
+			log.Printf("session %s input send failed (%s/%s): %v", cs.id, event.Type, event.Action, err)
+		}
+	}
 }
 
 func (cs *controllerSession) ensurePointerLoop() {
@@ -58,8 +343,13 @@ func (cs *controllerSession) queuePointerMove(x, y float64) {
 		return
 	}
 	cs.ensurePointerLoop()
+	w, h := cs.remotePointerDimensions()
 	cs.pointerMu.Lock()
 	if cs.closed.Load() {
+		cs.pointerMu.Unlock()
+		return
+	}
+	if !cs.pendingPointer && cs.hasSentPointer && sameRemotePointerPixel(x, y, cs.lastSentPointerX, cs.lastSentPointerY, w, h) {
 		cs.pointerMu.Unlock()
 		return
 	}
@@ -119,16 +409,18 @@ func (cs *controllerSession) pointerSendLoop(notify <-chan struct{}) {
 		cs.pointerMu.Unlock()
 
 		if pending && !cs.closed.Load() {
-			buffered := cs.pointerBufferedAmount()
+			buffered, usePointer := cs.pointerBufferedAmountAndMode()
+			interval := cs.currentPointerMoveInterval(usePointer)
 			now := time.Now()
 			elapsed := now.Sub(lastSent)
 			switch {
 			case buffered > pointerBackpressureBytes:
-				armTimer(pointerMoveInterval)
-			case !lastSent.IsZero() && elapsed < pointerMoveInterval:
-				armTimer(pointerMoveInterval - elapsed)
+				armTimer(interval)
+			case !lastSent.IsZero() && elapsed < interval:
+				armTimer(interval - elapsed)
 			default:
 				stopTimer()
+				w, h := cs.remotePointerDimensions()
 				cs.pointerMu.Lock()
 				if cs.closed.Load() || !cs.pendingPointer {
 					cs.pointerMu.Unlock()
@@ -136,6 +428,13 @@ func (cs *controllerSession) pointerSendLoop(notify <-chan struct{}) {
 				}
 				x, y := cs.pendingPointerX, cs.pendingPointerY
 				cs.pendingPointer = false
+				if cs.hasSentPointer && sameRemotePointerPixel(x, y, cs.lastSentPointerX, cs.lastSentPointerY, w, h) {
+					cs.pointerMu.Unlock()
+					continue
+				}
+				cs.hasSentPointer = true
+				cs.lastSentPointerX = x
+				cs.lastSentPointerY = y
 				cs.lastPointerSent = now
 				cs.pointerMu.Unlock()
 				cs.sendInput(input.Event{Type: "mouse", Action: "move", X: x, Y: y})
@@ -160,6 +459,7 @@ func (cs *controllerSession) cancelPendingPointerMove() {
 	}
 	cs.pointerMu.Lock()
 	cs.pendingPointer = false
+	cs.hasSentPointer = false
 	cs.pointerMu.Unlock()
 }
 
@@ -200,11 +500,19 @@ func (cs *controllerSession) activePointerCursor() (ui.Cursor, bool) {
 	if cs == nil || cs.showLocalCursor {
 		return 0, false
 	}
-	if code, msg := cs.activeRemoteWarning(); msg != "" && (code == protocol.ErrorCodeInputPrivilege || code == protocol.ErrorCodeInputSecureDesktop || code == protocol.ErrorCodeAccessibilityPermission) {
-		return 0, false
+	if cs.remoteInputBlockedWarning.Load() {
+		if code, msg := cs.activeRemoteWarning(); msg != "" && (code == protocol.ErrorCodeInputPrivilege || code == protocol.ErrorCodeInputSecureDesktop || code == protocol.ErrorCodeAccessibilityPermission) {
+			return 0, false
+		}
 	}
 	if !(cs.firstFrameReady.Load() && cs.inputChannelOpen() && cs.permissionSnapshot().Mouse) {
 		return 0, false
+	}
+	if cs.remoteCursorBound.Load() {
+		if cs.remoteCursorHiddenAtomic.Load() {
+			return ui.Cursor(cs.remoteCursorUIAtomic.Load()), true
+		}
+		return ui.CursorNone, true
 	}
 	cs.mu.Lock()
 	hiddenRemote := cs.remoteCursorHidden

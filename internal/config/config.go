@@ -3,6 +3,8 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -24,6 +26,13 @@ type Config struct {
 	TURNURLs             []string
 	TURNLabels           map[string]string
 	TURNMaxKbps          map[string]int
+	TCPRelayMux          bool
+	TCPRelayListen       string
+	TCPRelayTLSCert      string
+	TCPRelayTLSKey       string
+	TCPRelayPublicIP     string
+	TCPRelayMaxKbps      int
+	TCPRelayRealm        string
 	AccessTTL            time.Duration
 	RefreshTTL           time.Duration
 	EnrollmentTTL        time.Duration
@@ -33,7 +42,24 @@ type Config struct {
 	TrustedProxies       []string
 }
 
+type RelayConfig struct {
+	Dev        bool
+	Listen     string
+	TURNSecret string
+	TLSCert    string
+	TLSKey     string
+	PublicIP   string
+	PublicURL  string
+	MaxKbps    int
+	Realm      string
+}
+
 func Load() (Config, error) {
+	tcpRelayMaxKbps, err := envNonNegativeInt("DESKPEER_TCP_RELAY_MAX_KBPS", 0)
+	if err != nil {
+		return Config{}, err
+	}
+	turnURLsEnvSet := strings.TrimSpace(os.Getenv("DESKPEER_TURN_URLS")) != ""
 	cfg := Config{
 		Dev:                  envBool("DESKPEER_DEV", false),
 		Listen:               envString("DESKPEER_LISTEN", "127.0.0.1:8080"),
@@ -49,6 +75,13 @@ func Load() (Config, error) {
 		TURNURLs:             splitList(envString("DESKPEER_TURN_URLS", "turn:turn.syngnat.top:3478?transport=udp,turn:turn.syngnat.top:3478?transport=tcp,turns:turn.syngnat.top:5349?transport=tcp")),
 		TURNLabels:           parseTURNLabels(envString("DESKPEER_TURN_LABELS", "")),
 		TURNMaxKbps:          parseTURNMaxKbps(envString("DESKPEER_TURN_MAX_KBPS", "")),
+		TCPRelayMux:          envBool("DESKPEER_TCP_RELAY_MUX", false),
+		TCPRelayListen:       envString("DESKPEER_TCP_RELAY_LISTEN", ""),
+		TCPRelayTLSCert:      envString("DESKPEER_TCP_RELAY_TLS_CERT", ""),
+		TCPRelayTLSKey:       envString("DESKPEER_TCP_RELAY_TLS_KEY", ""),
+		TCPRelayPublicIP:     envString("DESKPEER_TCP_RELAY_PUBLIC_IP", ""),
+		TCPRelayMaxKbps:      tcpRelayMaxKbps,
+		TCPRelayRealm:        envString("DESKPEER_TCP_RELAY_REALM", "deskpeer"),
 		AccessTTL:            envDuration("DESKPEER_ACCESS_TTL", 15*time.Minute),
 		RefreshTTL:           envDuration("DESKPEER_REFRESH_TTL", 30*24*time.Hour),
 		EnrollmentTTL:        envDuration("DESKPEER_ENROLLMENT_TTL", 10*time.Minute),
@@ -70,21 +103,71 @@ func Load() (Config, error) {
 	if cfg.TURNSecret == "" {
 		return Config{}, errors.New("DESKPEER_TURN_SECRET is required outside development mode")
 	}
+	if cfg.TLSCert != "" || cfg.TLSKey != "" {
+		if cfg.TLSCert == "" || cfg.TLSKey == "" {
+			return Config{}, errors.New("both DESKPEER_TLS_CERT and DESKPEER_TLS_KEY are required for TLS")
+		}
+	}
+	if cfg.TCPRelayTLSCert != "" || cfg.TCPRelayTLSKey != "" {
+		if cfg.TCPRelayTLSCert == "" || cfg.TCPRelayTLSKey == "" {
+			return Config{}, errors.New("both DESKPEER_TCP_RELAY_TLS_CERT and DESKPEER_TCP_RELAY_TLS_KEY are required for TCP relay TLS")
+		}
+	}
+	if !turnURLsEnvSet && (cfg.TCPRelayMux || cfg.TCPRelayListen != "") {
+		if derived := deriveTCPRelayTURNURLs(cfg); len(derived) > 0 {
+			cfg.TURNURLs = derived
+		}
+	}
 	if len(cfg.TURNURLs) == 0 {
 		return Config{}, errors.New("DESKPEER_TURN_URLS must contain at least one URL")
 	}
 	if cfg.AccessTTL <= 0 || cfg.RefreshTTL <= 0 || cfg.EnrollmentTTL <= 0 || cfg.TURNTTL <= 0 {
 		return Config{}, errors.New("token TTLs must be positive")
 	}
+	return cfg, nil
+}
+
+// LoadRelay loads standalone configuration for `deskpeer-server relay` without
+// requiring SQLite database or control-plane settings.
+func LoadRelay() (RelayConfig, error) {
+	maxKbps, err := envNonNegativeInt("DESKPEER_TCP_RELAY_MAX_KBPS", 0)
+	if err != nil {
+		return RelayConfig{}, err
+	}
+	cfg := RelayConfig{
+		Dev:        envBool("DESKPEER_DEV", false),
+		Listen:     envString("DESKPEER_TCP_RELAY_LISTEN", ":3478"),
+		TURNSecret: envString("DESKPEER_TURN_SECRET", ""),
+		TLSCert:    envString("DESKPEER_TCP_RELAY_TLS_CERT", ""),
+		TLSKey:     envString("DESKPEER_TCP_RELAY_TLS_KEY", ""),
+		PublicIP:   envString("DESKPEER_TCP_RELAY_PUBLIC_IP", ""),
+		PublicURL:  strings.TrimRight(envString("DESKPEER_PUBLIC_URL", ""), "/"),
+		MaxKbps:    maxKbps,
+		Realm:      envString("DESKPEER_TCP_RELAY_REALM", "deskpeer"),
+	}
+	if cfg.Dev && cfg.TURNSecret == "" {
+		cfg.TURNSecret = "deskpeer-dev-turn-secret-change-me"
+	}
+	if cfg.TURNSecret == "" {
+		return RelayConfig{}, errors.New("DESKPEER_TURN_SECRET is required outside development mode")
+	}
 	if cfg.TLSCert != "" || cfg.TLSKey != "" {
 		if cfg.TLSCert == "" || cfg.TLSKey == "" {
-			return Config{}, errors.New("both DESKPEER_TLS_CERT and DESKPEER_TLS_KEY are required for TLS")
+			return RelayConfig{}, errors.New("both DESKPEER_TCP_RELAY_TLS_CERT and DESKPEER_TCP_RELAY_TLS_KEY are required for TCP relay TLS")
 		}
 	}
 	return cfg, nil
 }
 
 func (c Config) TLSConfigured() bool {
+	return c.TLSCert != "" && c.TLSKey != ""
+}
+
+func (c Config) TCPRelayTLSConfigured() bool {
+	return c.TCPRelayTLSCert != "" && c.TCPRelayTLSKey != ""
+}
+
+func (c RelayConfig) TLSConfigured() bool {
 	return c.TLSCert != "" && c.TLSKey != ""
 }
 
@@ -149,6 +232,106 @@ func envDuration(name string, fallback time.Duration) time.Duration {
 		return fallback
 	}
 	return parsed
+}
+
+func envNonNegativeInt(name string, fallback int) (int, error) {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed < 0 {
+		return 0, fmt.Errorf("%s must be a non-negative integer", name)
+	}
+	return parsed, nil
+}
+
+func deriveTCPRelayTURNURLs(cfg Config) []string {
+	var out []string
+	seen := make(map[string]struct{}, 2)
+	add := func(u string) {
+		if u == "" {
+			return
+		}
+		if _, ok := seen[u]; ok {
+			return
+		}
+		seen[u] = struct{}{}
+		out = append(out, u)
+	}
+
+	pubHost, pubPort, pubScheme := parsePublicURLParts(cfg.PublicURL)
+	explicitHost := strings.Trim(strings.TrimSpace(cfg.TCPRelayPublicIP), "[]")
+
+	if cfg.TCPRelayMux {
+		host := pubHost
+		if isWildcardHost(host) && !isWildcardHost(explicitHost) {
+			host = explicitHost
+		}
+		port := pubPort
+		if port == "" {
+			if _, listenPort, err := net.SplitHostPort(cfg.Listen); err == nil {
+				port = listenPort
+			}
+		}
+		if !isWildcardHost(host) && port != "" {
+			scheme := "turn"
+			if cfg.TLSConfigured() || pubScheme == "https" {
+				scheme = "turns"
+			}
+			add(fmt.Sprintf("%s:%s?transport=tcp", scheme, net.JoinHostPort(host, port)))
+		}
+	}
+
+	if cfg.TCPRelayListen != "" {
+		listenHost, port, err := net.SplitHostPort(cfg.TCPRelayListen)
+		if err == nil && port != "" {
+			host := explicitHost
+			if isWildcardHost(host) && !isWildcardHost(pubHost) {
+				host = pubHost
+			}
+			if isWildcardHost(host) && !isWildcardHost(listenHost) {
+				host = strings.Trim(strings.TrimSpace(listenHost), "[]")
+			}
+			if !isWildcardHost(host) {
+				scheme := "turn"
+				if cfg.TCPRelayTLSConfigured() {
+					scheme = "turns"
+				}
+				add(fmt.Sprintf("%s:%s?transport=tcp", scheme, net.JoinHostPort(host, port)))
+			}
+		}
+	}
+
+	return out
+}
+
+func parsePublicURLParts(raw string) (host, port, scheme string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", "", ""
+	}
+	scheme = strings.ToLower(u.Scheme)
+	host = strings.Trim(strings.TrimSpace(u.Hostname()), "[]")
+	port = u.Port()
+	if port == "" {
+		switch scheme {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
+		}
+	}
+	return host, port, scheme
+}
+
+func isWildcardHost(host string) bool {
+	h := strings.Trim(strings.TrimSpace(host), "[]")
+	return h == "" || h == "0.0.0.0" || h == "::"
 }
 
 func splitList(value string) []string {

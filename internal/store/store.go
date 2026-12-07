@@ -85,7 +85,7 @@ func DefaultAccountPreferences(userID string) AccountPreferences {
 	return AccountPreferences{
 		UserID:                userID,
 		ThemePreset:           "12t",
-		ColorMode:             "dark",
+		ColorMode:             "system",
 		Language:              "system",
 		DefaultCodec:          "auto",
 		BitrateCapMbps:        0,
@@ -223,7 +223,7 @@ func (s *Store) initialize(ctx context.Context, path string) error {
 		`CREATE TABLE IF NOT EXISTS user_preferences (
 			user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
 			theme_preset TEXT NOT NULL DEFAULT '12t',
-			color_mode TEXT NOT NULL DEFAULT 'dark',
+			color_mode TEXT NOT NULL DEFAULT 'system',
 			language TEXT NOT NULL DEFAULT 'system',
 			default_codec TEXT NOT NULL DEFAULT 'auto',
 			bitrate_cap_mbps INTEGER NOT NULL DEFAULT 0,
@@ -524,11 +524,14 @@ func normalizePreferenceLanguage(val string) string {
 }
 
 func normalizePreferences(prefs AccountPreferences) AccountPreferences {
-	if strings.TrimSpace(prefs.ThemePreset) == "" {
+	preset := strings.ToLower(strings.TrimSpace(prefs.ThemePreset))
+	if preset == "" || preset == "classic" {
 		prefs.ThemePreset = "12t"
+	} else {
+		prefs.ThemePreset = preset
 	}
 	if strings.TrimSpace(prefs.ColorMode) == "" {
-		prefs.ColorMode = "dark"
+		prefs.ColorMode = "system"
 	}
 	prefs.Language = normalizePreferenceLanguage(prefs.Language)
 	if strings.TrimSpace(prefs.DefaultCodec) == "" {

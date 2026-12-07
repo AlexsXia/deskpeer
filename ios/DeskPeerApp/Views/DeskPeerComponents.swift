@@ -15,7 +15,7 @@ struct BrandLockup: View {
                     .foregroundStyle(p.textPrimary)
                     .lineLimit(1)
                 if !compact {
-                    Text(p.id == "classic" ? "12T CLASSIC" : "12T OPTICAL")
+                    Text("12T OPTICAL")
                         .font(.system(size: 9.5, weight: .bold))
                         .tracking(1.2)
                         .foregroundStyle(p.accent)

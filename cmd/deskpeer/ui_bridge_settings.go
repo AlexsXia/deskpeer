@@ -95,6 +95,7 @@ func (a *app) buildN4SettingsState() uibridge.SettingsState {
 		MaxBitrateMbps:    maxMbps,
 		MidBitrateMbps:    midMbps,
 		LinkSpeedLabel:    linkLbl,
+		SharpText444:      a.localPrefs.SharpText444,
 		AllowClipboard:    a.preConnectChannels.Clipboard,
 		AllowFileTransfer: a.preConnectChannels.FileTransfer,
 		AllowAudio:        a.preConnectChannels.Audio,
@@ -112,6 +113,7 @@ func (a *app) buildN4SettingsState() uibridge.SettingsState {
 		TURNNodes:         turnItems,
 		TURNProbeBusy:     turnProbing,
 		CustomICE:         a.buildBridgeCustomICEState(),
+		UpdateProxy:       a.buildBridgeUpdateProxyState(),
 		CloseBehavior:     closeIdx,
 		ReleaseChannel:    a.releaseChannel,
 
@@ -192,6 +194,14 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 			})
 		},
 		RefreshLinkSpeed: a.refreshLocalLinkSpeedAsync,
+		SetSharpText444: func(on bool) {
+			a.localPrefs.SharpText444 = on
+			_ = saveLocalPrefs(a.localPrefs)
+			if a.session != nil && a.session.sharpText444 != on {
+				a.session.sharpText444 = on
+				go a.session.sendVideoSettings()
+			}
+		},
 		SetDefaultChannel: func(key string, on bool) {
 			switch key {
 			case "clipboard":
@@ -257,6 +267,7 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 			a.refreshTURNNodesAsync(true)
 		},
 		CustomICE: a.buildBridgeCustomICEActions(),
+		UpdateProxy: a.buildBridgeUpdateProxyActions(),
 		SetCloseBehavior: func(idx int) {
 			a.setCloseBehavior(idx)
 		},
@@ -444,6 +455,19 @@ func (a *app) buildN4UpdateState() uibridge.UpdateState {
 			}
 		}
 	}
+	errText := a.updates.errorText
+	var errTitle, errSummary, errDetail string
+	var errSteps []string
+	var errCanResume bool
+	if a.updates.phase == updateError {
+		guide := classifyUpdateError(a.updates.errorText, a.updates.release != nil)
+		errTitle = guide.Title
+		errSummary = guide.Summary
+		errSteps = guide.Steps
+		errDetail = guide.TechnicalDetail
+		errCanResume = guide.CanResume
+		errText = guide.Summary
+	}
 	return uibridge.UpdateState{
 		Open:             a.updates.open && !a.hostApprovalOpen,
 		HasUpdate:        a.hasUpdateBadge(),
@@ -453,7 +477,12 @@ func (a *app) buildN4UpdateState() uibridge.UpdateState {
 		ReleaseNotes:     notes,
 		Progress:         a.updateProgress(),
 		ProgressDetail:   progDetail,
-		ErrorText:        a.updates.errorText,
+		ErrorText:        errText,
+		ErrorTitle:       errTitle,
+		ErrorSummary:     errSummary,
+		ErrorSteps:       errSteps,
+		ErrorDetail:      errDetail,
+		ErrorCanResume:   errCanResume,
 		DisabledReason:   disabledUpdateMessage(currentInstallIssue()),
 		Channel:          a.releaseChannel,
 	}
@@ -461,14 +490,15 @@ func (a *app) buildN4UpdateState() uibridge.UpdateState {
 
 func (a *app) buildN4UpdateActions() uibridge.UpdateActions {
 	return uibridge.UpdateActions{
-		Open:     a.openUpdateDrawer,
-		Close:    func() { a.updates.open = false },
-		CheckNow: func() { a.checkForUpdates(true) },
-		Download: a.downloadUpdate,
-		Retry:    a.retryUpdate,
-		Cancel:   a.cancelUpdateDownload,
-		Install:  a.restartForUpdate,
-		OpenURL:  a.openUpdateReleasesPage,
+		Open:            a.openUpdateDrawer,
+		Close:           func() { a.updates.open = false },
+		CheckNow:        func() { a.checkForUpdates(true) },
+		Download:        a.downloadUpdate,
+		Retry:           a.retryUpdate,
+		Cancel:          a.cancelUpdateDownload,
+		Install:         a.restartForUpdate,
+		OpenURL:         a.openUpdateReleasesPage,
+		CopyErrorDetail: a.copyUpdateErrorDetail,
 	}
 }
 

@@ -191,7 +191,7 @@ struct N4AgentPtyView: View {
                 if let clip = UIPasteboard.general.string, !clip.isEmpty {
                     autoFollowBottom = true
                     ctrlLatched = false
-                    agentStore.sendPtyText(clip)
+                    agentStore.sendPtyText(TerminalInputHelper.formatPasteInput(clip))
                 }
             }
             softActionButton(label: L10n.t("清空"), disabled: false) {
@@ -229,7 +229,8 @@ struct N4AgentPtyView: View {
                 .font(.system(size: N4TokensGen.textBase, weight: .bold, design: .monospaced))
                 .foregroundStyle(n4.stageAccent)
 
-            TextField(ctrlLatched ? L10n.t("Ctrl 已锁，输入单字母发送控制键…") : L10n.t("输入终端内容后回车发送…"), text: $inputText)
+            TextField(ctrlLatched ? L10n.t("Ctrl 已锁，输入单字母发送控制键…") : L10n.t("输入终端内容后回车发送…"), text: $inputText, axis: .vertical)
+                .lineLimit(1...5)
                 .font(.system(size: N4TokensGen.textBase, design: .monospaced))
                 .foregroundStyle(n4.stageText)
                 .autocorrectionDisabled(true)
@@ -304,7 +305,7 @@ struct N4AgentPtyView: View {
             return
         }
         ctrlLatched = false
-        agentStore.sendPtyText(payload + "\r")
+        agentStore.sendPtyText(TerminalInputHelper.formatCommandInput(payload))
     }
 
     private func copyOutput() {

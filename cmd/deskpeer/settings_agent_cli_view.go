@@ -8,6 +8,41 @@ import (
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 )
 
+func renderLegacyTogglePill(c *ui.Context, p palette, on, disabled bool) {
+	pillBG := p.Border
+	pillBorder := p.ControlBorder
+	dotAlign := ui.Start
+	knob := p.CardBG
+	if p.Dark {
+		knob = p.TextMuted
+	}
+	if on && !disabled {
+		pillBG = p.Accent
+		pillBorder = p.AccentBorder
+		dotAlign = ui.End
+		knob = p.AccentText
+	} else if on {
+		dotAlign = ui.End
+	}
+	ui.Row(c).Width(38).Height(22).Radius(999).Padding(2).Background(pillBG).Border(1, pillBorder).AlignItems(ui.Center).Justify(dotAlign).Shrink(0).Children(func() {
+		ui.Box(c).Width(16).Height(16).Radius(8).Background(knob)
+	})
+}
+
+func compactToggleSwitch(c *ui.Context, p palette, label string, on, disabled bool, onToggle func(bool)) ui.Element {
+	btn := ui.ButtonBase(c).Label(tr(label)).Width(38).Height(22).Radius(999).Center().Disabled(disabled).Shrink(0)
+	if disabled {
+		btn.Opacity(0.55)
+	}
+	btn.Children(func() {
+		renderLegacyTogglePill(c, p, on, disabled)
+	})
+	if btn.Clicked() && !disabled && onToggle != nil {
+		onToggle(!on)
+	}
+	return btn
+}
+
 func compactToggleRowDisabled(c *ui.Context, p palette, title, subtitle string, on *bool, disabled bool, onToggle func(bool)) {
 	btn := ui.ButtonBase(c).
 		Label(tr(title)).
@@ -18,7 +53,7 @@ func compactToggleRowDisabled(c *ui.Context, p palette, title, subtitle string, 
 		Border(1, p.Border).
 		Disabled(disabled)
 	if *on && !disabled {
-		btn.Border(1, p.AccentSoftBorder)
+		btn.Background(p.AccentSoft).Border(1, p.AccentSoftBorder)
 	}
 	if disabled {
 		btn.Opacity(0.55)
@@ -35,21 +70,7 @@ func compactToggleRowDisabled(c *ui.Context, p palette, title, subtitle string, 
 					tText(c, subtitle).FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
 				}
 			})
-			pillBG := p.FlatTrackBG
-			pillBorder := p.Border
-			dotAlign := ui.Start
-			knob := p.TextMuted
-			if *on && !disabled {
-				pillBG = p.Accent
-				pillBorder = p.AccentBorder
-				dotAlign = ui.End
-				knob = p.AccentText
-			} else if *on {
-				dotAlign = ui.End
-			}
-			ui.Row(c).Width(34).Height(20).Radius(999).Padding(2).Background(pillBG).Border(1, pillBorder).AlignItems(ui.Center).Justify(dotAlign).Shrink(0).Children(func() {
-				ui.Box(c).Width(14).Height(14).Radius(7).Background(knob)
-			})
+			renderLegacyTogglePill(c, p, *on, disabled)
 		})
 	})
 	if btn.Clicked() && !disabled {
@@ -155,6 +176,9 @@ func (a *app) renderLegacyAgentCLIRow(c *ui.Context, p palette, s uibridge.Agent
 					if item.Custom {
 						pillBadge(c, p, tr("Custom"), badgeAccent)
 					}
+					if item.Enabled {
+						pillBadge(c, p, tr("Enabled"), badgeSuccess)
+					}
 				})
 				pathStr := strings.TrimSpace(item.BinaryPath)
 				if pathStr == "" {
@@ -183,11 +207,9 @@ func (a *app) renderLegacyAgentCLIRow(c *ui.Context, p palette, s uibridge.Agent
 				secondaryButton(c, p, "Remove", nil, false, func() { act.RemoveCustomAgent(item.ID) }).Height(24)
 			}
 			disableToggle := !item.Detected && !item.Enabled && !item.Custom
-			en := item.Enabled
-			tToggle(c, &en, item.Name).Disabled(disableToggle)
-			if en != item.Enabled && !disableToggle {
-				act.ToggleAgent(item.ID, en)
-			}
+			compactToggleSwitch(c, p, item.Name, item.Enabled, disableToggle, func(next bool) {
+				act.ToggleAgent(item.ID, next)
+			})
 		})
 		if editing {
 			a.renderLegacyAgentConfigEditor(c, p, s, item, act)

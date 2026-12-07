@@ -144,7 +144,7 @@ private val DeskPeerShapes = Shapes(
 @Composable
 fun DeskPeerTheme(
     themePreset: String = ThemePresetRegistry.PRESET_12T,
-    colorMode: String = "dark",
+    colorMode: String = "system",
     content: @Composable () -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()

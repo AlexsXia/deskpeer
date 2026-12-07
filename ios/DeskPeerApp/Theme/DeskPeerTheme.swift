@@ -118,84 +118,6 @@ public struct DeskPeerPalette: Sendable {
         stageSuccess: Color(hex: 0x34D399)
     )
 
-    public static let classicDark = DeskPeerPalette(
-        id: "classic",
-        dark: true,
-        bg: Color(hex: 0x0E131A),
-        surface: Color(hex: 0x161D26),
-        surfaceAlt: Color(hex: 0x1D2632),
-        surfaceHover: Color(hex: 0x253141),
-        border: Color(hex: 0x2B384A),
-        controlBorder: Color(hex: 0x6B7F99),
-        textPrimary: Color(hex: 0xF1F5F9),
-        textSecondary: Color(hex: 0xA0AFC2),
-        textMuted: Color(hex: 0x7D8EA3),
-        accent: Color(hex: 0x38BDF8),
-        accentSoft: Color(hex: 0x162C3B),
-        accentBorder: Color(hex: 0x2C6585),
-        accentText: Color(hex: 0x0B1118),
-        amethyst: obsidian12T.amethyst,
-        amethystSoft: obsidian12T.amethystSoft,
-        success: obsidian12T.success,
-        successSoft: obsidian12T.successSoft,
-        warning: obsidian12T.warning,
-        warningSoft: obsidian12T.warningSoft,
-        danger: obsidian12T.danger,
-        dangerSoft: obsidian12T.dangerSoft,
-        stageBlack: obsidian12T.stageBlack,
-        stageSurface: obsidian12T.stageSurface,
-        stageRaised: obsidian12T.stageRaised,
-        stageBorder: obsidian12T.stageBorder,
-        stageText: obsidian12T.stageText,
-        stageMuted: obsidian12T.stageMuted,
-        stageAccent: obsidian12T.stageAccent,
-        stageAccentText: obsidian12T.stageAccentText,
-        stageDanger: obsidian12T.stageDanger,
-        stageDangerSoft: obsidian12T.stageDangerSoft,
-        stageWarning: obsidian12T.stageWarning,
-        stageWarningSoft: obsidian12T.stageWarningSoft,
-        stageSuccess: obsidian12T.stageSuccess
-    )
-
-    public static let classicLight = DeskPeerPalette(
-        id: "classic",
-        dark: false,
-        bg: Color(hex: 0xF3F6FA),
-        surface: Color(hex: 0xFFFFFF),
-        surfaceAlt: Color(hex: 0xE7EDF5),
-        surfaceHover: Color(hex: 0xDBE4F0),
-        border: Color(hex: 0xD0DBE8),
-        controlBorder: Color(hex: 0x6B7E96),
-        textPrimary: Color(hex: 0x0F172A),
-        textSecondary: Color(hex: 0x475569),
-        textMuted: Color(hex: 0x64748B),
-        accent: Color(hex: 0x0369A1),
-        accentSoft: Color(hex: 0xE0F2FE),
-        accentBorder: Color(hex: 0xBAE6FD),
-        accentText: Color(hex: 0xFFFFFF),
-        amethyst: paper12T.amethyst,
-        amethystSoft: paper12T.amethystSoft,
-        success: paper12T.success,
-        successSoft: paper12T.successSoft,
-        warning: paper12T.warning,
-        warningSoft: paper12T.warningSoft,
-        danger: paper12T.danger,
-        dangerSoft: paper12T.dangerSoft,
-        stageBlack: paper12T.stageBlack,
-        stageSurface: paper12T.stageSurface,
-        stageRaised: paper12T.stageRaised,
-        stageBorder: paper12T.stageBorder,
-        stageText: paper12T.stageText,
-        stageMuted: paper12T.stageMuted,
-        stageAccent: paper12T.stageAccent,
-        stageAccentText: paper12T.stageAccentText,
-        stageDanger: paper12T.stageDanger,
-        stageDangerSoft: paper12T.stageDangerSoft,
-        stageWarning: paper12T.stageWarning,
-        stageWarningSoft: paper12T.stageWarningSoft,
-        stageSuccess: paper12T.stageSuccess
-    )
-
     public static let n4Light = DeskPeerPalette(
         id: "n4",
         dark: false,
@@ -281,8 +203,6 @@ public struct DeskPeerPalette: Sendable {
         switch preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "n4":
             return dark ? n4Dark : n4Light
-        case "classic":
-            return dark ? classicDark : classicLight
         default:
             return dark ? obsidian12T : paper12T
         }

@@ -28,7 +28,7 @@ ENV DESKPEER_LISTEN=0.0.0.0:8080 \
     DESKPEER_DB=/var/lib/deskpeer/deskpeer.db
 
 VOLUME ["/var/lib/deskpeer"]
-EXPOSE 8080 8443 3479/udp
+EXPOSE 8080 8443 3478/tcp 3479/udp
 
 LABEL org.opencontainers.image.title="DeskPeer Server" \
       org.opencontainers.image.description="Self-hosted signaling control plane and stateless alternate STUN server for DeskPeer" \
@@ -39,7 +39,7 @@ USER deskpeer:deskpeer
 WORKDIR /var/lib/deskpeer
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD sh -c 'port="${DESKPEER_LISTEN##*:}"; if [ -n "${DESKPEER_TLS_CERT:-}" ]; then wget -qO- --no-check-certificate "https://127.0.0.1:${port}/healthz" >/dev/null; else wget -qO- "http://127.0.0.1:${port}/healthz" >/dev/null; fi'
+  CMD sh -c 'if tr "\0" " " < /proc/1/cmdline 2>/dev/null | grep -qw relay; then rport="${DESKPEER_TCP_RELAY_LISTEN##*:}"; netstat -lnt | grep -Eq ":${rport:-3478}[[:space:]]"; else port="${DESKPEER_LISTEN##*:}"; if [ -n "${DESKPEER_TLS_CERT:-}" ]; then wget -qO- --no-check-certificate "https://127.0.0.1:${port}/healthz" >/dev/null; else wget -qO- "http://127.0.0.1:${port}/healthz" >/dev/null; fi; fi'
 
 ENTRYPOINT ["/usr/local/bin/deskpeer-server"]
 CMD ["serve"]

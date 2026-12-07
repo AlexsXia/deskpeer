@@ -24,14 +24,30 @@ func renderAgentPTYStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionSt
 		caretRect := uibridge.ComputeTerminalCaretRect(ag.PtyCurRow, ag.PtyCurCol, ag.PtyScroll, 12, 12, styles.TextSM, 1.45)
 		ptyScroll := ui.Scroll(c).WidthPercent(100).Grow(1).MinHeight(0).Padding(12).Radius(styles.RadiusMD).
 			Background(tok.ColorStageSurface).Border(1, tok.ColorStageBorder).
+			Cursor(ui.CursorText).
 			Focusable().
 			TextCaret(caretRect).
+			ContextMenu(func(m *ui.Menu) {
+				if m.Item(act.Translate("Copy")).Chosen() {
+					aAct.CopyPtyOutput()
+				}
+				if m.Item(act.Translate("Paste")).Disabled(ptyInputDisabled).Chosen() {
+					aAct.PastePty()
+				}
+				m.Separator()
+				if m.Item(act.Translate("Select all")).Chosen() {
+					aAct.SelectAllPty()
+				}
+				if m.Item(act.Translate("Clear")).Chosen() {
+					aAct.ClearPty()
+				}
+			}).
 			HandleInput(func(ev ui.InputEvent) bool {
-				if ev.Kind == ui.InputPointerDown {
-					if ag.PtyHandle != nil {
+				if ev.Kind == ui.InputPointerDown || ev.Kind == ui.InputPointerMove || ev.Kind == ui.InputPointerUp {
+					if ev.Kind == ui.InputPointerDown && ag.PtyHandle != nil {
 						ag.PtyHandle.Focus(c)
 					}
-					return true
+					return aAct.HandlePtyPointer(ev, 12, 12, styles.TextSM, 1.45)
 				}
 				return aAct.HandlePtyInput(ev)
 			})
@@ -48,21 +64,28 @@ func renderAgentPTYStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionSt
 			aAct.ResizePty(cols, rows)
 		}
 		ptyScroll.Children(func() {
-			output := uibridge.RenderTerminalLinesWithCursor(ag.PtyLines, ag.PtyCurRow, ag.PtyCurCol, ag.PtyReady && !ag.PtyExited)
-			if output == "" {
-				output = act.Translate("Waiting for Agent CLI terminal…")
+			spans := uibridge.BuildTerminalRichSpans(ag.PtyStyledLines, ag.PtyLines, ag.PtyCurRow, ag.PtyCurCol, ag.PtyReady && !ag.PtyExited, ag.PtySelection, true, tok.ColorStageText, tok.ColorStageSurface)
+			if len(spans) == 0 {
+				ui.Text(c, act.Translate("Waiting for Agent CLI terminal…")).Font(styles.TerminalFontFamily).FontSize(styles.TextSM).LineHeight(1.45).TextColor(tok.ColorStageMuted)
+			} else {
+				ui.RichText(c, spans...).Font(styles.TerminalFontFamily).FontSize(styles.TextSM).LineHeight(1.45).TextColor(tok.ColorStageText)
 			}
-			ui.Text(c, output).Font(styles.FontMono).FontSize(styles.TextSM).LineHeight(1.45).TextColor(tok.ColorStageText)
 		})
 
-		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.End).Shrink(0).Children(func() {
 			ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-				kit.TextField(c, tok, ag.PtyDraft, kit.TextFieldOpts{
+				kit.CommandTextArea(c, tok, ag.PtyDraft, kit.CommandTextAreaOpts{
 					Placeholder: act.Translate("Send input to Agent CLI…"),
-					Height:      36,
+					Font:        styles.TerminalFontFamily,
+					MinLines:    1,
+					MaxLines:    6,
+					MinHeight:   36,
 					Disabled:    ptyInputDisabled,
 					OnChange:    aAct.ChangePtyDraft,
-					OnSubmit:    aAct.SubmitPtyDraft,
+					OnSubmit: func(text string) {
+						aAct.ChangePtyDraft(text)
+						aAct.SubmitPtyDraft()
+					},
 				})
 			})
 			kit.PrimaryButton(c, tok, act.Translate("Send"), kit.ButtonOpts{

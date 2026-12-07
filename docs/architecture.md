@@ -80,6 +80,7 @@ Go 单进程控制面，部署在腾讯云广州 `43.139.148.5`：
 - 登录和注册在读取凭据前按来源 IP 限流（登录 20 次/5 分钟，注册 10 次/30 分钟）；注册时拒绝已知一次性邮箱域名；邮箱和密码长度在哈希与查询前校验；SQLite 查询全部使用参数绑定，不拼接用户输入。
 - 设备使用 Ed25519 身份密钥；设备注册时绑定用户。设备记录区分 `controller` 与 `target`：控制端身份在登录后静默注册并从所有客户端设备列表隐藏；被控端 Agent 启动时自动注册 `target` 设备，UI 只显示本机 Agent 状态，不再要求手动“注册本机”。
 - 生成 coturn 的短期 HMAC 凭证，不向客户端下发长期 TURN 密码。
+- 可选内置零 UDP 单端口虚拟 TURN-TCP/TLS 中继（`internal/tcprelay`，支持 `deskpeer-server relay` 独立单端口模式与 `DESKPEER_TCP_RELAY_MUX=1` 单端口直连 TLS 复用 HTTPS/WebSocket/`turns://`）：通过纯内存 `VirtualRelayBus` 转发，零宿主机 UDP 端口，严格限制仅允许同总线虚拟 IP 互转（消除 SSRF/开放中继风险），并复用与 `internal/auth/turn.go` 一致的短期 HMAC-SHA1 鉴权；该能力面向无法开放 UDP 端口的受限自部署环境，正常场景仍优先使用 UDP `coturn`。
 - 只保存会话开始/结束、设备、字节数等元数据，不保存画面、声音、剪贴板或文件内容。
 
 生产配置由 systemd 管理：

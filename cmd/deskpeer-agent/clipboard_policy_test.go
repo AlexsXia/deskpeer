@@ -729,3 +729,47 @@ func TestHostPermissionsHygieneClipboardFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestPollClipboardRetriesSameSequenceAfterTransientErrBusy(t *testing.T) {
+	clipDC, _, clipMsgs, _ := newConnectedClipboardAndFilesPair(t)
+	s := &liveSession{
+		id:          "sess-clip-retry-busy",
+		permissions: protocol.Permissions{Screen: true, Clipboard: true},
+		done:        make(chan struct{}),
+	}
+	s.clipboardEnabled.Store(true)
+	s.channels.Clipboard = clipDC
+
+	backend := &fakeClipboardBackend{
+		kind: clipboard.KindText,
+		data: []byte("admin powershell logs"),
+		err:  clipboard.ErrBusy,
+		seq:  7,
+	}
+	var lastChange uint64
+	var hasLastChange bool
+
+	// First tick hits transient ErrBusy (e.g. Windows Terminal / Clipboard History contention).
+	s.pollClipboardOnce(backend, backend, true, &lastChange, &hasLastChange)
+	if hasLastChange {
+		t.Fatalf("transient ErrBusy must not advance lastChange (got seq=%d)", lastChange)
+	}
+
+	// Clipboard becomes readable with the SAME OS sequence number (7).
+	backend.mu.Lock()
+	backend.err = nil
+	backend.mu.Unlock()
+	s.pollClipboardOnce(backend, backend, true, &lastChange, &hasLastChange)
+	if !hasLastChange || lastChange != 7 {
+		t.Fatalf("expected successful read+send to record lastChange=7, got (%v, %d)", hasLastChange, lastChange)
+	}
+	select {
+	case frame := <-clipMsgs:
+		kind, payload, err := session.DecodeFrame(frame)
+		if err != nil || clipboard.Kind(kind) != clipboard.KindText || string(payload) != "admin powershell logs" {
+			t.Fatalf("unexpected clipboard frame: kind=%d payload=%q err=%v", kind, string(payload), err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for clipboard retry after transient ErrBusy")
+	}
+}

@@ -96,3 +96,30 @@ func TestChooseWindowsCurtainModeCoversLTSC2019AndModernWindows(t *testing.T) {
 		t.Fatalf("Win10 1703 (< IddCx 1.2) = %v, want WindowsModeUnsupported", got)
 	}
 }
+
+func TestCurtainWindowStylesForceDisabledAndClickThrough(t *testing.T) {
+	style := curtainWindowStyle()
+	if style&winStylePopup == 0 || style&winStyleDisabled == 0 {
+		t.Fatalf("curtainWindowStyle() = 0x%x, want WS_POPUP|WS_DISABLED", style)
+	}
+	exStyle := curtainWindowExStyle()
+	wantEx := winExStyleTopMost | winExStyleToolWindow | winExStyleNoActivate | winExStyleLayered | winExStyleTransparent
+	if exStyle&wantEx != wantEx {
+		t.Fatalf("curtainWindowExStyle() = 0x%x, missing bits from 0x%x", exStyle, wantEx)
+	}
+	if next, changed := ensureClickThroughExStyle(exStyle); changed || next != exStyle {
+		t.Fatalf("ensureClickThroughExStyle(already set) = (0x%x, %v), want unchanged", next, changed)
+	}
+	stripped := exStyle &^ winExStyleTransparent
+	next, changed := ensureClickThroughExStyle(stripped)
+	if !changed || next&winExStyleTransparent == 0 {
+		t.Fatalf("ensureClickThroughExStyle(stripped transparent) = (0x%x, %v), want restored", next, changed)
+	}
+	const wdaExclude uint32 = 0x00000011
+	if shouldReapplyDisplayAffinity(true, wdaExclude, wdaExclude) {
+		t.Fatal("must not spam SetWindowDisplayAffinity when DWM already holds WDA_EXCLUDEFROMCAPTURE")
+	}
+	if !shouldReapplyDisplayAffinity(true, 0, wdaExclude) || !shouldReapplyDisplayAffinity(false, wdaExclude, wdaExclude) {
+		t.Fatal("must reapply SetWindowDisplayAffinity when DWM affinity is missing or unreadable")
+	}
+}

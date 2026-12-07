@@ -146,28 +146,32 @@ import (
 )
 
 const (
-	darwinInputCacheTTL    = 2 * time.Second
-	darwinMaxUnicodeUnit   = 20
-	darwinDoubleClickMaxMs = 500 * time.Millisecond
-	darwinDoubleClickDist  = 5.0
+	darwinInputCacheTTL      = 2 * time.Second
+	darwinBoundsCacheTTL     = 30 * time.Second
+	darwinBoundsRetryBackoff = 5 * time.Second
+	darwinMaxUnicodeUnit     = 20
+	darwinDoubleClickMaxMs   = 500 * time.Millisecond
+	darwinDoubleClickDist    = 5.0
 )
 
 type darwinInjector struct {
-	mu           sync.Mutex
-	heldMask     uint32
-	heldKeys     map[uint16]bool
-	modFlags     uint64
-	hasLastPos   bool
-	lastX        float64
-	lastY        float64
-	lastClickBtn int
-	lastClickAt  time.Time
-	lastClickX   float64
-	lastClickY   float64
-	clickState   [3]int64
-	cachedBounds image.Rectangle
-	boundsAt     time.Time
-	trustedUntil time.Time
+	mu               sync.Mutex
+	heldMask         uint32
+	heldKeys         map[uint16]bool
+	modFlags         uint64
+	hasLastPos       bool
+	lastX            float64
+	lastY            float64
+	lastClickBtn     int
+	lastClickAt      time.Time
+	lastClickX       float64
+	lastClickY       float64
+	clickState       [3]int64
+	cachedBounds     image.Rectangle
+	boundsAt         time.Time
+	boundsRefreshing bool
+	fetchBounds      func() image.Rectangle
+	trustedUntil     time.Time
 }
 
 func newPlatformInjector() Injector { return &darwinInjector{lastClickBtn: -1} }
@@ -215,17 +219,44 @@ func (d *darwinInjector) checkAccessibility() error {
 	return nil
 }
 
+func (d *darwinInjector) queryVirtualBounds() image.Rectangle {
+	if d.fetchBounds != nil {
+		return d.fetchBounds()
+	}
+	return capture.VirtualBounds(capture.New().Monitors())
+}
+
+func (d *darwinInjector) refreshBoundsAsync() {
+	virtual := d.queryVirtualBounds()
+	now := time.Now()
+	d.mu.Lock()
+	if virtual.Dx() > 0 && virtual.Dy() > 0 {
+		d.cachedBounds = virtual
+		d.boundsAt = now
+	} else {
+		// Back off retries for 5s when displays are asleep/empty so mouse moves
+		// do not spawn a 125 Hz background CoreGraphics polling storm.
+		d.boundsAt = now.Add(-darwinBoundsCacheTTL + darwinBoundsRetryBackoff)
+	}
+	d.boundsRefreshing = false
+	d.mu.Unlock()
+}
+
 func (d *darwinInjector) virtualBounds() (image.Rectangle, error) {
 	now := time.Now()
 	d.mu.Lock()
-	if !d.boundsAt.IsZero() && now.Sub(d.boundsAt) < darwinInputCacheTTL && d.cachedBounds.Dx() > 0 && d.cachedBounds.Dy() > 0 {
+	if d.cachedBounds.Dx() > 0 && d.cachedBounds.Dy() > 0 {
 		bounds := d.cachedBounds
+		if now.Sub(d.boundsAt) >= darwinBoundsCacheTTL && !d.boundsRefreshing {
+			d.boundsRefreshing = true
+			go d.refreshBoundsAsync()
+		}
 		d.mu.Unlock()
 		return bounds, nil
 	}
 	d.mu.Unlock()
 
-	virtual := capture.VirtualBounds(capture.New().Monitors())
+	virtual := d.queryVirtualBounds()
 	if virtual.Dx() <= 0 || virtual.Dy() <= 0 {
 		return image.Rectangle{}, errors.New("macOS virtual screen bounds are unavailable")
 	}

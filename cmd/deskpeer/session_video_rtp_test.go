@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"image"
 	"io"
 	"os"
 	"os/exec"
@@ -199,28 +200,35 @@ func TestComputeStreamFPSNormalizesElapsedWindow(t *testing.T) {
 }
 
 func TestVideoReorderTimeoutP2PAndRelay(t *testing.T) {
-	if got := videoReorderTimeout(false); got != 100*time.Millisecond {
-		t.Fatalf("videoReorderTimeout(false) = %s, want 100ms", got)
+	if got := videoReorderTimeout(false); got != 50*time.Millisecond {
+		t.Fatalf("videoReorderTimeout(false) = %s, want 50ms", got)
 	}
 	if got := videoReorderTimeout(true); got != 180*time.Millisecond {
 		t.Fatalf("videoReorderTimeout(true) = %s, want 180ms", got)
 	}
-	// Low/unknown RTT keeps the baseline 100ms P2P / 180ms relay floors.
-	if got := videoReorderTimeoutForRTT(false, 0); got != 100*time.Millisecond {
-		t.Fatalf("videoReorderTimeoutForRTT(false, 0) = %s, want 100ms", got)
+	// Unknown RTT uses 50ms P2P / 180ms relay defaults.
+	if got := videoReorderTimeoutForRTT(false, 0); got != 50*time.Millisecond {
+		t.Fatalf("videoReorderTimeoutForRTT(false, 0) = %s, want 50ms", got)
 	}
-	if got := videoReorderTimeoutForRTT(false, 10*time.Millisecond); got != 100*time.Millisecond {
-		t.Fatalf("videoReorderTimeoutForRTT(false, 10ms) = %s, want 100ms", got)
+	// LAN/low-RTT P2P drops below old 100ms hard floor down to 30ms..45ms.
+	if got := videoReorderTimeoutForRTT(false, 1*time.Millisecond); got != 30*time.Millisecond {
+		t.Fatalf("videoReorderTimeoutForRTT(false, 1ms) = %s, want 30ms", got)
 	}
-	// Higher WAN P2P RTT (e.g. 80ms) expands enough for 1st-attempt NACK recovery (>120ms).
-	if got := videoReorderTimeoutForRTT(false, 80*time.Millisecond); got != 165*time.Millisecond {
-		t.Fatalf("videoReorderTimeoutForRTT(false, 80ms) = %s, want 165ms", got)
+	if got := videoReorderTimeoutForRTT(false, 10*time.Millisecond); got != 45*time.Millisecond {
+		t.Fatalf("videoReorderTimeoutForRTT(false, 10ms) = %s, want 45ms", got)
 	}
-	// Extreme RTT stays capped so frozen streams do not stall indefinitely.
-	if got := videoReorderTimeoutForRTT(false, 500*time.Millisecond); got != 260*time.Millisecond {
-		t.Fatalf("videoReorderTimeoutForRTT(false, 500ms) = %s, want 260ms", got)
+	// Medium WAN P2P RTT (40ms -> 2*40+25 = 105ms).
+	if got := videoReorderTimeoutForRTT(false, 40*time.Millisecond); got != 105*time.Millisecond {
+		t.Fatalf("videoReorderTimeoutForRTT(false, 40ms) = %s, want 105ms", got)
 	}
-	// High-RTT relay (e.g. 110ms TURN) expands enough for a 2nd NACK attempt.
+	// High WAN P2P RTT caps cleanly at 120ms so single drops don't stall playback.
+	if got := videoReorderTimeoutForRTT(false, 80*time.Millisecond); got != 120*time.Millisecond {
+		t.Fatalf("videoReorderTimeoutForRTT(false, 80ms) = %s, want 120ms", got)
+	}
+	if got := videoReorderTimeoutForRTT(false, 500*time.Millisecond); got != 120*time.Millisecond {
+		t.Fatalf("videoReorderTimeoutForRTT(false, 500ms) = %s, want 120ms", got)
+	}
+	// TURN relay keeps conservative 180ms..350ms bounds untouched.
 	if got := videoReorderTimeoutForRTT(true, 110*time.Millisecond); got != 270*time.Millisecond {
 		t.Fatalf("videoReorderTimeoutForRTT(true, 110ms) = %s, want 270ms", got)
 	}
@@ -583,5 +591,171 @@ func TestReadY4MFramesQueuesRGBAForC444AndHandlesSwitching(t *testing.T) {
 	f2 := <-cs.videoFrames
 	if f2.image == nil || f2.rgba != nil || f2.image.Format != ui.NV12 {
 		t.Fatalf("expected NV12 ui.YUVImage after transition to C420, got %#v", f2)
+	}
+}
+
+func TestVideoPeriodicPLIIntervalCoversNaturalGOP(t *testing.T) {
+	// With Agent's 5s GOP and 5-PLI-in-10s storm threshold, a 2s periodic PLI
+	// sends at most 3 PLIs before a natural keyframe recovers a single dropped packet.
+	if videoPeriodicPLIInterval != 2000*time.Millisecond {
+		t.Fatalf("videoPeriodicPLIInterval = %s, want 2s", videoPeriodicPLIInterval)
+	}
+}
+
+func TestReadRawNV12FramesDecodesPackedNV12Directly(t *testing.T) {
+	cs := &controllerSession{videoFrames: make(chan *decodedVideoFrame, 2), videoFree: make(chan []byte, 3)}
+	// 2x2 NV12: 4 bytes Y + 2 bytes interleaved UV per frame, 2 frames total.
+	payload := []byte{
+		16, 32, 64, 128, 90, 210,
+		200, 210, 220, 230, 100, 150,
+	}
+	if err := cs.readRawNV12Frames(context.Background(), bytes.NewReader(payload), 2, 2); err != nil {
+		t.Fatalf("readRawNV12Frames: %v", err)
+	}
+	f1 := <-cs.videoFrames
+	f2 := <-cs.videoFrames
+	if f1.image == nil || f1.image.Format != ui.NV12 || f1.image.Width != 2 || f1.image.Height != 2 {
+		t.Fatalf("frame1 = %#v", f1)
+	}
+	if !bytes.Equal(f1.image.Planes[0], []byte{16, 32, 64, 128}) || !bytes.Equal(f1.image.Planes[1], []byte{90, 210}) {
+		t.Fatalf("frame1 planes = %v / %v", f1.image.Planes[0], f1.image.Planes[1])
+	}
+	if f1.image.Strides != [3]int{2, 2, 0} {
+		t.Fatalf("frame1 strides = %v, want [2 2 0]", f1.image.Strides)
+	}
+	if !bytes.Equal(f2.image.Planes[0], []byte{200, 210, 220, 230}) || !bytes.Equal(f2.image.Planes[1], []byte{100, 150}) {
+		t.Fatalf("frame2 planes = %v / %v", f2.image.Planes[0], f2.image.Planes[1])
+	}
+	if err := cs.readRawNV12Frames(context.Background(), bytes.NewReader(nil), 8193, 1080); err == nil {
+		t.Fatal("expected oversized NV12 dimensions to fail")
+	}
+}
+
+func TestVideoFrameStagingCoalescesWithoutBlockingAndRecyclesDropped(t *testing.T) {
+	invalidations := 0
+	cs := &controllerSession{
+		videoFree: make(chan []byte, 4),
+		startedAt: time.Now(),
+	}
+	cs.videoPresent.invalidateFn = func() { invalidations++ }
+
+	makeFrame := func(tag byte) *decodedVideoFrame {
+		buf := []byte{tag, tag, tag, tag, 128, 128}
+		return &decodedVideoFrame{
+			image: &ui.YUVImage{
+				Format:  ui.NV12,
+				Width:   2,
+				Height:  2,
+				Planes:  [3][]byte{buf[:4], buf[4:], nil},
+				Strides: [3]int{2, 2, 0},
+				Matrix:  ui.BT709,
+			},
+			buffer: buf,
+		}
+	}
+
+	// Staging 3 frames before the UI consumes coalesces into 1 Invalidate call
+	// and immediately recycles the 2 superseded buffers to videoFree.
+	cs.stageVideoFrame(makeFrame(1), "", nil)
+	cs.stageVideoFrame(makeFrame(2), "", nil)
+	cs.stageVideoFrame(makeFrame(3), "VP9 stream: 60 fps · 2x2", nil)
+	if invalidations != 1 {
+		t.Fatalf("invalidations = %d, want 1 (coalesced)", invalidations)
+	}
+	if got := len(cs.videoFree); got != 2 {
+		t.Fatalf("recycled dropped buffers = %d, want 2", got)
+	}
+
+	// Committing presents frame #3, sets firstFrameReady, and counts 1 rendered frame.
+	if !cs.commitPendingVideoFrame() {
+		t.Fatal("expected commitPendingVideoFrame() = true")
+	}
+	if !cs.firstFrameReady.Load() || cs.renderedFrameCount.Load() != 1 {
+		t.Fatalf("firstFrameReady=%v rendered=%d, want true / 1", cs.firstFrameReady.Load(), cs.renderedFrameCount.Load())
+	}
+	// Staging frame #4 after commit triggers a fresh Invalidate() and recycles frame #3 on commit.
+	cs.stageVideoFrame(makeFrame(4), "", nil)
+	if invalidations != 2 {
+		t.Fatalf("invalidations after second stage = %d, want 2", invalidations)
+	}
+	if !cs.commitPendingVideoFrame() {
+		t.Fatal("expected second commitPendingVideoFrame() = true")
+	}
+	if got := len(cs.videoFree); got != 3 {
+		t.Fatalf("videoFree after replacing frame #3 = %d, want 3", got)
+	}
+}
+
+func TestCaptureOwnedFramePreviewDetachesRGBAFromRecycledBuffer(t *testing.T) {
+	t.Setenv("DESKPEER_PREVIEW_DIR", t.TempDir())
+
+	doneCh := make(chan struct{}, 1)
+	a := &app{
+		devicePreviews: make(map[string]devicePreviewState),
+	}
+	a.updateFn = func(fn func()) {
+		fn()
+		select {
+		case doneCh <- struct{}{}:
+		default:
+		}
+	}
+
+	const w, h = 1280, 720
+	buf := make([]byte, w*h*4)
+	for i := 0; i < len(buf); i += 4 {
+		buf[i] = 0x22
+		buf[i+1] = 0x77
+		buf[i+2] = 0xcc
+		buf[i+3] = 0xff
+	}
+	cs := &controllerSession{
+		app:          a,
+		targetID:     "dev-444",
+		previewOwner: "",
+		videoFree:    make(chan []byte, 2),
+	}
+	frame := &decodedVideoFrame{
+		rgba: &image.RGBA{
+			Pix:    buf,
+			Stride: w * 4,
+			Rect:   image.Rect(0, 0, w, h),
+		},
+		buffer: buf,
+	}
+
+	if !cs.captureOwnedFramePreview(frame) {
+		t.Fatal("expected captureOwnedFramePreview to accept initial frame")
+	}
+
+	// Wait for both storeDevicePreview and buffer recycling back to cs.videoFree.
+	select {
+	case <-doneCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for storeDevicePreview")
+	}
+	var recycled []byte
+	select {
+	case recycled = <-cs.videoFree:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for frame.buffer to recycle into videoFree")
+	}
+
+	// Simulate next decoded frame overwriting the recycled buffer concurrently with rendering.
+	for i := range recycled {
+		recycled[i] = 0xee
+	}
+
+	preview, ok := a.devicePreview("dev-444")
+	if !ok || preview.Bitmap == nil {
+		t.Fatal("expected stored device preview bitmap")
+	}
+	rendered := ui.Render(func(c *ui.Context) {
+		ui.Image(c, preview.Bitmap).Size(32, 18).Fit(ui.Cover)
+	}, 32, 18, 1)
+	r, g, b, _ := rendered.At(16, 9).RGBA()
+	r8, g8, b8 := uint8(r>>8), uint8(g>>8), uint8(b>>8)
+	if r8 > 0x40 || g8 < 0x55 || g8 > 0x95 || b8 < 0xaa {
+		t.Fatalf("preview bitmap was corrupted by recycled buffer overwrite: got RGB(%#x,%#x,%#x), want near (0x22,0x77,0xcc)", r8, g8, b8)
 	}
 }

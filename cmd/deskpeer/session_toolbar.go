@@ -82,12 +82,12 @@ func sessionCompactPillButton(
 		Shrink(0).
 		Disabled(disabled)
 	bg := p.FlatButtonBG
-	border := p.ControlBorder
+	border := p.Border
 	fg := p.Text
 	if active {
-		bg = p.AccentSoft
-		border = p.AccentSoftBorder
-		fg = p.AccentOnSurface
+		bg = p.Accent
+		border = p.AccentBorder
+		fg = p.AccentText
 	}
 	if danger {
 		bg = p.DangerSoft
@@ -101,10 +101,7 @@ func sessionCompactPillButton(
 			bg = p.FlatButtonHoverBG
 		}
 	}
-	btn.Background(bg)
-	if active || danger || c.Preferences().HighContrast {
-		btn.Border(1, border)
-	}
+	btn.Background(bg).Border(1, border)
 	btn.Children(func() {
 		if icon != nil {
 			ui.Icon(c, icon).Size(13, 13).TextColor(fg)
@@ -198,7 +195,7 @@ func sessionPopoverToggleRow(c *ui.Context, p palette, title, subtitle, shortcut
 		Border(1, p.Border).
 		Disabled(disabled)
 	if on && !disabled {
-		btn.Border(1, p.AccentSoftBorder)
+		btn.Background(p.AccentSoft).Border(1, p.AccentSoftBorder)
 	}
 	if !disabled {
 		if btn.Pressed() {
@@ -226,19 +223,7 @@ func sessionPopoverToggleRow(c *ui.Context, p palette, title, subtitle, shortcut
 					tText(c, subtitle).FontSize(10.5).LineHeight(1.3).TextColor(p.TextMuted)
 				}
 			})
-			pillBG := p.FlatTrackBG
-			pillBorder := p.Border
-			dotAlign := ui.Start
-			knob := p.TextMuted
-			if on && !disabled {
-				pillBG = p.Accent
-				pillBorder = p.AccentBorder
-				dotAlign = ui.End
-				knob = p.AccentText
-			}
-			ui.Row(c).Width(32).Height(18).Radius(999).Padding(2).Background(pillBG).Border(1, pillBorder).AlignItems(ui.Center).Justify(dotAlign).Shrink(0).Children(func() {
-				ui.Box(c).Width(12).Height(12).Radius(6).Background(knob)
-			})
+			renderLegacyTogglePill(c, p, on, disabled)
 		})
 	})
 	if btn.Clicked() && !disabled && onToggle != nil {
@@ -302,7 +287,7 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 				}
 				fps := ui.Segmented(c, &cs.videoFPSIndex, "30", "60", "90", "120").
 					Label(tr("Frame rate")).
-					Tooltip(tr("Supports up to 120 fps on P2P (60 fps default). TURN relay is capped at 30 fps to keep latency stable."))
+					Tooltip(tr("Up to 120 fps on P2P (60 fps default). TURN supports up to 60 fps on standard relays (<16 Mbps) and up to 120 fps on ≥16 Mbps or uncapped custom relays."))
 				if fps.Changed() {
 					if cs.videoFPSIndex < 0 || cs.videoFPSIndex >= len(protocol.VideoFPSOptions) {
 						cs.videoFPSIndex = protocol.FPSIndex(60)

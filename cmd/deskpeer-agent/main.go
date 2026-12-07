@@ -324,18 +324,23 @@ type liveSession struct {
 	lastFileProgSent    atomic.Int64
 	clipboardBatch      filetransfer.ClipboardBatch
 	sendFilesMu         sync.Mutex
-	relayTransport      atomic.Bool
-	relayMaxBitrateKbps atomic.Int32
-	videoSettings       atomic.Pointer[protocol.VideoSettings]
-	videoSettingsMon    atomic.Int32 // monitor ID the stored videoSettings were normalized for
-	videoChanged        chan struct{}
-	videoBitrateScale   atomic.Uint32
-	lastBitrateChange   atomic.Int64
-	bitrateMu           sync.Mutex
-	highLossStreak      int
-	lowLossStreak       int
-	bitrateCeilingScale int
-	lastCongestionAt    time.Time
+	relayTransport       atomic.Bool
+	relayMaxBitrateKbps  atomic.Int32
+	iceCreds             client.ICECredentials
+	videoSettings        atomic.Pointer[protocol.VideoSettings]
+	videoSettingsMon     atomic.Int32 // monitor ID the stored videoSettings were normalized for
+	videoChanged         chan struct{}
+	videoBitrateScale    atomic.Uint32
+	lastBitrateChange    atomic.Int64
+	bitrateMu            sync.Mutex
+	highLossStreak       int
+	lowLossStreak        int
+	bitrateCeilingScale  int
+	lastCongestionAt     time.Time
+	ceilingProbePending  bool
+	ceilingProbeFailures int
+	lastLossPct          int
+	lastLossAt           time.Time
 	lastKeyframeRequest atomic.Int64
 	pliMu               sync.Mutex
 	pliWindowStart      time.Time
@@ -1399,6 +1404,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		shellOnly:             shellOnly,
 		filesOnly:             filesOnly,
 		peer:                  peer,
+		iceCreds:              creds,
 		permissions:           permissions,
 		ctx:                   lsCtx,
 		cancel:                lsCancel,
@@ -1660,7 +1666,7 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			if err := json.Unmarshal(msg.Data, &event); err != nil {
 				return
 			}
-			if !s.inputAllowed(event.Type) {
+			if !s.inputPermitted(event.Type) {
 				return
 			}
 			if event.Type == "mouse" && event.Seq > 0 {
@@ -1681,7 +1687,7 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			if err := json.Unmarshal(msg.Data, &event); err != nil {
 				return
 			}
-			if event.Type != "mouse" || event.Action != "move" || !s.inputAllowed(event.Type) {
+			if event.Type != "mouse" || event.Action != "move" || !s.inputPermitted(event.Type) {
 				return
 			}
 			if event.Seq > 0 && !s.acceptPointerSeq(event.Seq) {
@@ -1848,8 +1854,11 @@ func (s *liveSession) localPreemptActive() bool {
 	return false
 }
 
-func (s *liveSession) inputAllowed(eventType string) bool {
-	if s.agentOnly || s.shellOnly || s.filesOnly || s.paused.Load() || s.localPreemptActive() {
+// inputPermitted performs fast, syscall-free permission checks suitable for
+// Pion DataChannel receive callbacks (deferring localPreemptActive OS cursor
+// polling to the single inputQueue worker).
+func (s *liveSession) inputPermitted(eventType string) bool {
+	if s.agentOnly || s.shellOnly || s.filesOnly || s.paused.Load() {
 		return false
 	}
 	perms := s.currentPermissions()
@@ -1861,6 +1870,13 @@ func (s *liveSession) inputAllowed(eventType string) bool {
 	default:
 		return true
 	}
+}
+
+func (s *liveSession) inputAllowed(eventType string) bool {
+	if !s.inputPermitted(eventType) || s.localPreemptActive() {
+		return false
+	}
+	return true
 }
 
 func (s *liveSession) sendPermissions() {
@@ -1905,7 +1921,7 @@ func (s *liveSession) sendVideoPolicy() {
 	if chroma444 {
 		chroma = protocol.ChromaSubsampling444
 	}
-	width, height := videoFrameSizeForCodec(settings, relay, codec)
+	width, height := videoFrameSizeForCodecWithRelayCap(settings, relay, codec, relayCapKbps)
 	transport := protocol.VideoTransport(codec)
 	fps := effectiveVideoFPSWithRelayCap(codec, settings.FPS, width, height, relay, s.currentRefreshRate(), relayCapKbps)
 	if s.fileTransferActive() {
@@ -2551,7 +2567,7 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 		active := prevCodec
 		requested := normalized.Codec
 		if normalized.ChromaSubsampling == protocol.ChromaSubsampling444 &&
-			!s.relayTransport.Load() &&
+			(!s.relayTransport.Load() || effectiveRelayCapBps(int(s.relayMaxBitrateKbps.Load())) >= 12_000_000) &&
 			protocol.VideoCodecSupported(protocol.VideoCodecVP9, s.videoCodecs) {
 			requested = protocol.VideoCodecVP9
 		}
@@ -2592,7 +2608,7 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 		previous.Width != normalized.Width || previous.Height != normalized.Height ||
 		previous.FPS != normalized.FPS {
 		s.resetAdaptiveBitrateCeiling()
-		if previous != nil && previous.MaxBitrateKbps != normalized.MaxBitrateKbps {
+		if previous != nil {
 			s.videoBitrateScale.Store(100)
 		}
 	}
@@ -2626,11 +2642,22 @@ func videoFrameSize(settings protocol.VideoSettings, _ bool) (int, int) {
 }
 
 func videoFrameSizeForCodec(settings protocol.VideoSettings, relay bool, codec protocol.VideoCodec) (int, int) {
+	return videoFrameSizeForCodecWithRelayCap(settings, relay, codec, 0)
+}
+
+func videoFrameSizeForCodecWithRelayCap(settings protocol.VideoSettings, relay bool, codec protocol.VideoCodec, relayNodeMaxKbps int) (int, int) {
 	width, height := videoFrameSize(settings, relay)
 	if codec == protocol.VideoCodecAuto {
 		return width, height
 	}
-	const maxWidth, maxHeight = 2560, 1440
+	maxWidth, maxHeight := 2560, 1440
+	// Narrow TURN relays (<= 4 Mbps, e.g. 3M/4M official nodes) cannot sustain
+	// crisp 1440p/4K at 60 fps (~0.01 bpp). Cap unconditionally to 1920x1080
+	// (matching how 4K is already capped to 2560x1440) because Desktop/Android/iOS
+	// clients all send concrete monitor dimensions for their "Native" preset.
+	if relay && effectiveRelayCapBps(relayNodeMaxKbps) <= 4_000_000 {
+		maxWidth, maxHeight = 1920, 1080
+	}
 	if width > maxWidth {
 		height = max(2, height*maxWidth/width)
 		width = maxWidth
@@ -2919,10 +2946,16 @@ func (s *liveSession) mapInput(event input.Event) (input.Event, error) {
 	if event.Type != "mouse" {
 		return event, nil
 	}
-	s.monitorsMu.Lock()
-	defer s.monitorsMu.Unlock()
+	s.monitorsMu.RLock()
 	if len(s.monitors) == 0 {
-		s.monitors = capture.New().Monitors()
+		s.monitorsMu.RUnlock()
+		fetched := capture.New().Monitors()
+		s.monitorsMu.Lock()
+		if len(s.monitors) == 0 {
+			s.monitors = fetched
+		}
+		s.monitorsMu.Unlock()
+		s.monitorsMu.RLock()
 	}
 	monitor, ok := s.resolveMonitorLocked(s.monitors)
 	monitorID := int(s.monitorID.Load())
@@ -2930,6 +2963,7 @@ func (s *liveSession) mapInput(event input.Event) (input.Event, error) {
 		monitorID = monitor.ID
 	}
 	x, y, err := capture.MapMonitorPoint(s.monitors, monitorID, event.X, event.Y)
+	s.monitorsMu.RUnlock()
 	if err != nil {
 		return event, err
 	}

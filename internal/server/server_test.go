@@ -924,8 +924,13 @@ func TestPreferencesSyncDevicePatchAndQRAuth(t *testing.T) {
 	if err := json.Unmarshal(prefBody, &prefOut); err != nil {
 		t.Fatal(err)
 	}
-	if prefOut.Preferences.ThemePreset != "12t" || len(prefOut.AvailablePresets) < 2 {
+	if prefOut.Preferences.ThemePreset != "12t" || len(prefOut.AvailablePresets) != 2 {
 		t.Fatalf("unexpected default preferences: %+v", prefOut)
+	}
+	for _, p := range prefOut.AvailablePresets {
+		if id, _ := p["id"].(string); id == "classic" {
+			t.Fatalf("retired classic preset must not be advertised in available_presets: %+v", prefOut.AvailablePresets)
+		}
 	}
 
 	// Connect mobile controller via WS and verify live preferences.update push
@@ -1014,6 +1019,17 @@ func TestPreferencesSyncDevicePatchAndQRAuth(t *testing.T) {
 	n4Preset := "n4"
 	if st, _ := env.request(http.MethodPut, "/api/v1/account/preferences", tok, updatePreferencesRequest{ThemePreset: &n4Preset}); st != http.StatusOK {
 		t.Fatalf("n4 preset status = %d, want 200", st)
+	}
+	legacyClassic := "classic"
+	if st, body := env.request(http.MethodPut, "/api/v1/account/preferences", tok, updatePreferencesRequest{ThemePreset: &legacyClassic}); st != http.StatusOK {
+		t.Fatalf("legacy classic preset status = %d, want 200 (normalized to 12t)", st)
+	} else {
+		var normOut struct {
+			Preferences store.AccountPreferences `json:"preferences"`
+		}
+		if err := json.Unmarshal(body, &normOut); err != nil || normOut.Preferences.ThemePreset != "12t" {
+			t.Fatalf("expected legacy classic preset normalized to 12t, got status=%d body=%s", st, body)
+		}
 	}
 	badPreset := "unknown-preset"
 	if st, _ := env.request(http.MethodPut, "/api/v1/account/preferences", tok, updatePreferencesRequest{ThemePreset: &badPreset}); st != http.StatusBadRequest {

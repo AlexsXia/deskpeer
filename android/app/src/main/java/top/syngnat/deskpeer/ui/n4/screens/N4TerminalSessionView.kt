@@ -141,7 +141,7 @@ fun N4TerminalSessionView(
         if (!inputEnabled) return
         if (command.isEmpty()) {
             viewModel.sendTerminalBytes(TerminalKeys.ENTER)
-        } else if (viewModel.sendTerminalText("$command\r")) {
+        } else if (viewModel.sendTerminalText(TerminalKeys.formatCommandInput(command))) {
             command = ""
             followOutput = true
         }
@@ -231,7 +231,7 @@ fun N4TerminalSessionView(
             onSendBytes = { viewModel.sendTerminalBytes(it) },
             onPaste = {
                 val text = clipboard.getText()?.text
-                if (!text.isNullOrEmpty()) viewModel.sendTerminalText(text)
+                if (!text.isNullOrEmpty()) viewModel.sendTerminalText(TerminalKeys.formatPasteInput(text))
             },
             onClear = viewModel::clearTerminal,
             appCursorKeys = state.terminalAppCursorKeys,

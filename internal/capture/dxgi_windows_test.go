@@ -82,3 +82,44 @@ func TestCompositeDXGIPointerBoundsGuards(t *testing.T) {
 		Pitch:  1,
 	}, []byte{0xFF, 0xFF})
 }
+
+func TestDXGISkipUnchangedFrameAndPointerState(t *testing.T) {
+	// hideCursor=true + LastPresentTime==0 + hasFrame=true MUST skip (0 bytes copied).
+	if !shouldSkipDXGIUnchangedFrame(true, true, 0, true) {
+		t.Fatal("hideCursor=true mouse-only update must skip copy")
+	}
+	if !shouldSkipDXGIUnchangedFrame(true, true, 0, false) {
+		t.Fatal("hideCursor=true unchanged update must skip copy")
+	}
+	// First frame (hasFrame=false) or real desktop present (LastPresentTime!=0) must never skip.
+	if shouldSkipDXGIUnchangedFrame(true, false, 0, false) {
+		t.Fatal("initial frame must not be skipped")
+	}
+	if shouldSkipDXGIUnchangedFrame(true, true, 12345, false) {
+		t.Fatal("real desktop present must not be skipped")
+	}
+	// hideCursor=false skips only when pointer position/visibility/shape did not change.
+	if !shouldSkipDXGIUnchangedFrame(false, true, 0, false) {
+		t.Fatal("hideCursor=false unchanged pointer with LastPresentTime==0 must skip copy")
+	}
+	if shouldSkipDXGIUnchangedFrame(false, true, 0, true) {
+		t.Fatal("hideCursor=false pointer change must emit frame")
+	}
+
+	// Pointer state diff checks.
+	if dxgiPointerStateChanged(true, true, 100, 200, 100, 200, 0) {
+		t.Fatal("identical visible pointer must report unchanged")
+	}
+	if dxgiPointerStateChanged(false, false, 100, 200, 300, 400, 0) {
+		t.Fatal("hidden pointer position delta without shape change must report unchanged")
+	}
+	if !dxgiPointerStateChanged(true, true, 100, 200, 101, 200, 0) {
+		t.Fatal("visible pointer move must report changed")
+	}
+	if !dxgiPointerStateChanged(false, true, 100, 200, 100, 200, 0) {
+		t.Fatal("pointer visibility toggle must report changed")
+	}
+	if !dxgiPointerStateChanged(true, true, 100, 200, 100, 200, 64) {
+		t.Fatal("pointer shape update must report changed")
+	}
+}

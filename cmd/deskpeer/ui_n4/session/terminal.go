@@ -31,14 +31,30 @@ func renderTerminalStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionSt
 		caretRect := uibridge.ComputeTerminalCaretRect(term.CurRow, term.CurCol, term.Scroll, 12, 12, styles.TextSM, 1.45)
 		termScroll := ui.Scroll(c).WidthPercent(100).Grow(1).MinHeight(0).Padding(12).Radius(styles.RadiusMD).
 			Background(tok.ColorStageSurface).Border(1, tok.ColorStageBorder).
+			Cursor(ui.CursorText).
 			Focusable().
 			TextCaret(caretRect).
+			ContextMenu(func(m *ui.Menu) {
+				if m.Item(act.Translate("Copy")).Chosen() {
+					tAct.CopyOutput()
+				}
+				if m.Item(act.Translate("Paste")).Disabled(inputDisabled).Chosen() {
+					tAct.Paste()
+				}
+				m.Separator()
+				if m.Item(act.Translate("Select all")).Chosen() {
+					tAct.SelectAll()
+				}
+				if m.Item(act.Translate("Clear")).Chosen() {
+					tAct.Clear()
+				}
+			}).
 			HandleInput(func(ev ui.InputEvent) bool {
-				if ev.Kind == ui.InputPointerDown {
-					if term.Handle != nil {
+				if ev.Kind == ui.InputPointerDown || ev.Kind == ui.InputPointerMove || ev.Kind == ui.InputPointerUp {
+					if ev.Kind == ui.InputPointerDown && term.Handle != nil {
 						term.Handle.Focus(c)
 					}
-					return true
+					return tAct.HandlePointer(ev, 12, 12, styles.TextSM, 1.45)
 				}
 				return tAct.SendInputEvent(ev)
 			})
@@ -55,21 +71,28 @@ func renderTerminalStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionSt
 			tAct.Resize(cols, rows)
 		}
 		termScroll.Children(func() {
-			output := uibridge.RenderTerminalLinesWithCursor(term.Lines, term.CurRow, term.CurCol, term.Ready && !term.Exited)
-			if output == "" {
-				output = act.Translate("Waiting for remote shell…")
+			spans := uibridge.BuildTerminalRichSpans(term.StyledLines, term.Lines, term.CurRow, term.CurCol, term.Ready && !term.Exited, term.Selection, true, tok.ColorStageText, tok.ColorStageSurface)
+			if len(spans) == 0 {
+				ui.Text(c, act.Translate("Waiting for remote shell…")).Font(styles.TerminalFontFamily).FontSize(styles.TextSM).LineHeight(1.45).TextColor(tok.ColorStageMuted)
+			} else {
+				ui.RichText(c, spans...).Font(styles.TerminalFontFamily).FontSize(styles.TextSM).LineHeight(1.45).TextColor(tok.ColorStageText)
 			}
-			ui.Text(c, output).Font(styles.FontMono).FontSize(styles.TextSM).LineHeight(1.45).TextColor(tok.ColorStageText)
 		})
 
-		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.End).Shrink(0).Children(func() {
 			ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-				kit.TextField(c, tok, term.Draft, kit.TextFieldOpts{
+				kit.CommandTextArea(c, tok, term.Draft, kit.CommandTextAreaOpts{
 					Placeholder: act.Translate("Type command and press Enter…"),
-					Height:      36,
+					Font:        styles.TerminalFontFamily,
+					MinLines:    1,
+					MaxLines:    6,
+					MinHeight:   36,
 					Disabled:    inputDisabled,
 					OnChange:    tAct.ChangeDraft,
-					OnSubmit:    tAct.SubmitDraft,
+					OnSubmit: func(text string) {
+						tAct.ChangeDraft(text)
+						tAct.SubmitDraft()
+					},
 				})
 			})
 			kit.PrimaryButton(c, tok, act.Translate("Send"), kit.ButtonOpts{

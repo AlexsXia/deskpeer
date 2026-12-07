@@ -107,7 +107,7 @@ func (p *AccountPreferences) UnmarshalJSON(data []byte) error {
 func DefaultAccountPreferences() AccountPreferences {
 	return AccountPreferences{
 		ThemePreset:           "12t",
-		ColorMode:             "dark",
+		ColorMode:             "system",
 		Language:              "system",
 		DefaultCodec:          "auto",
 		BitrateCapMbps:        0,

@@ -8,6 +8,7 @@ import (
 
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
 func (cs *controllerSession) renderLegacyNonVideoStage(c *ui.Context, p palette) bool {
@@ -97,20 +98,75 @@ func (a *app) renderLegacyDeviceConnectButtons(c *ui.Context, p palette, device 
 	label := a.legacyConnectCTALabel()
 	primaryButton(c, p, label, playSVG, a.busy || a.session != nil || !device.Online, func() {
 		a.selected = device.ID
+		a.connectMode = 0
+		a.unattendedConnect = false
+		a.pinPopoverOpen = false
+		a.unattendedPassword = ""
 		a.startSession()
 	}).WidthPercent(100).Height(36)
 }
 
-func (a *app) renderLegacyWorkbenchConnectControls(c *ui.Context, p palette, device client.Device) {
-	craftedSegmented(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell", "File Transfer")
-	label := a.legacyConnectCTALabel()
-	if a.connectSessionKind == 0 && a.unattendedConnect {
-		label = "Connect unattended"
+func workbenchDockActionWidth() float32 {
+	if strings.HasPrefix(strings.ToLower(appLocale()), "zh") {
+		return 142
 	}
+	return 172
+}
+
+func (a *app) renderLegacyWorkbenchActionDock(c *ui.Context, p palette, device client.Device) {
+	actionW := workbenchDockActionWidth()
+
+	// Row 1: Pre-connect channels / mode note (only show offline warning here;
+	// P2P / TURN status already lives in the bottom-right global status bar)
+	ui.Row(c).WidthPercent(100).Height(34).Padding(0, 12).Gap(10).AlignItems(ui.Center).Background(p.SurfaceSubtle).Shrink(0).Children(func() {
+		a.renderLegacyWorkbenchChannelsRow(c, p)
+		ui.Box(c).Grow(1)
+		if !device.Online {
+			ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
+				ui.Box(c).Width(6).Height(6).Radius(3).Background(p.TextMuted).Shrink(0)
+				tText(c, "Device offline").FontSize(10.5).FontWeight(600).TextColor(p.TextMuted).SingleLine()
+			})
+		}
+	})
+	ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+
+	// Row 2: 4-way session kind selector + Device details (keeps all 4 modes
+	// unclipped at 1060px+ in both Chinese and English, with right-edge button
+	// aligned cleanly to the Connect CTA directly below)
+	ui.Row(c).WidthPercent(100).Height(44).Padding(0, 12).Gap(8).Justify(ui.SpaceBetween).AlignItems(ui.Center).Background(p.CardBG).Shrink(0).Children(func() {
+		craftedSegmented(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell", "File Transfer")
+		secondaryButton(c, p, "Device details", serverSVG, false, func() {
+			a.selected = device.ID
+			a.selectNav(navFleet)
+		}).Width(actionW).Height(34).PaddingX(8)
+	})
+	ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+
+	// Row 3: Transport (P2P / TURN) & primary Connect CTA anchored at right.
+	// Same-account workbench devices always connect directly via SessionModeTrusted
+	// without needing an unattended PIN.
+	ui.Row(c).WidthPercent(100).Height(44).Padding(0, 12).Gap(8).Justify(ui.SpaceBetween).AlignItems(ui.Center).Background(p.CardBG).Shrink(0).Children(func() {
+		if craftedSegmented(c, p, &a.transportMode, tr("Transport"), "P2P", "TURN") {
+			if a.transportMode == 1 {
+				a.showToast(tr("TURN relay enabled manually for next session"), badgeAccent)
+			} else {
+				a.showToast(tr("Switched back to P2P-first direct mode"), badgeSuccess)
+			}
+		}
+		a.renderLegacyWorkbenchConnectControls(c, p, device, actionW)
+	})
+}
+
+func (a *app) renderLegacyWorkbenchConnectControls(c *ui.Context, p palette, device client.Device, width float32) {
+	label := a.legacyConnectCTALabel()
 	primaryButton(c, p, label, playSVG, a.busy || a.session != nil || !device.Online, func() {
 		a.selected = device.ID
+		a.connectMode = 0
+		a.unattendedConnect = false
+		a.pinPopoverOpen = false
+		a.unattendedPassword = ""
 		a.startSession()
-	}).Height(34).PaddingX(14)
+	}).Width(width).Height(34).PaddingX(8)
 }
 
 func (a *app) renderLegacyQuickConnectSessionControls(c *ui.Context, p palette, fp string) {
@@ -634,14 +690,31 @@ func (cs *controllerSession) renderLegacyAgentPTYBody(c *ui.Context, p palette, 
 	uibridge.ApplyAutoScroll(st.PtyScroll, st.PtyScrollFollow, false)
 	caretRect := uibridge.ComputeTerminalCaretRect(st.PtyCurRow, st.PtyCurCol, st.PtyScroll, 10, 10, 12.5, 1.4)
 	ptyScroll := ui.Scroll(c).WidthPercent(100).Grow(1).MinHeight(0).Padding(10).Radius(8).
-		Background(p.CardBG).Border(1, p.Border).Focusable().
+		Background(p.CardBG).Border(1, p.Border).
+		Cursor(ui.CursorText).
+		Focusable().
 		TextCaret(caretRect).
+		ContextMenu(func(m *ui.Menu) {
+			if m.Item(tr("Copy")).Chosen() {
+				cs.copyAgentPtyOutput()
+			}
+			if m.Item(tr("Paste")).Disabled(ptyInputDisabled).Chosen() {
+				cs.pasteToAgentPty()
+			}
+			m.Separator()
+			if m.Item(tr("Select all")).Chosen() {
+				cs.selectAllAgentPtyOutput()
+			}
+			if m.Item(tr("Clear")).Chosen() {
+				cs.clearAgentPtyScreen()
+			}
+		}).
 		HandleInput(func(ev ui.InputEvent) bool {
-			if ev.Kind == ui.InputPointerDown {
-				if st.PtyHandle != nil {
+			if ev.Kind == ui.InputPointerDown || ev.Kind == ui.InputPointerMove || ev.Kind == ui.InputPointerUp {
+				if ev.Kind == ui.InputPointerDown && st.PtyHandle != nil {
 					st.PtyHandle.Focus(c)
 				}
-				return true
+				return cs.handleAgentPtyPointer(ev, 10, 10, 12.5, 1.4)
 			}
 			return cs.handleAgentPtyInput(ev)
 		})
@@ -658,24 +731,44 @@ func (cs *controllerSession) renderLegacyAgentPTYBody(c *ui.Context, p palette, 
 		cs.updateAgentPtyViewport(cols, rows)
 	}
 	ptyScroll.Children(func() {
-		output := uibridge.RenderTerminalLinesWithCursor(st.PtyLines, st.PtyCurRow, st.PtyCurCol, st.PtyReady && !st.PtyExited)
-		if output == "" {
-			output = tr("Waiting for Agent CLI terminal…")
+		spans := uibridge.BuildTerminalRichSpans(st.PtyStyledLines, st.PtyLines, st.PtyCurRow, st.PtyCurCol, st.PtyReady && !st.PtyExited, st.PtySelection, p.Dark, p.Text, p.CardBG)
+		if len(spans) == 0 {
+			ui.Text(c, tr("Waiting for Agent CLI terminal…")).Font(styles.TerminalFontFamily).FontSize(12.5).LineHeight(1.4).TextColor(p.TextMuted)
+		} else {
+			ui.RichText(c, spans...).Font(styles.TerminalFontFamily).FontSize(12.5).LineHeight(1.4).TextColor(p.Text)
 		}
-		ui.Text(c, output).Font("monospace").FontSize(12.5).LineHeight(1.4).TextColor(p.Text)
 	})
 	draft := st.PtyDraft
-	ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Row(c).Grow(1).Height(34).Padding(0, 10).Radius(6).Background(p.CardBG).Border(1, p.Border).AlignItems(ui.Center).Children(func() {
-			inp := ui.TextInputBase(c, &draft).
+	ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.End).Shrink(0).Children(func() {
+		ui.Box(c).Grow(1).MinWidth(0).MinHeight(34).Padding(6, 10).Radius(6).Background(p.CardBG).Border(1, p.Border).Children(func() {
+			ta := ui.TextAreaBase(c, &draft).
+				Label(tr("Send input to Agent CLI…")).
 				Placeholder(tr("Send input to Agent CLI…")).
-				Grow(1).HeightPercent(100).FocusRing(false).FontSize(12.5).
-				TextColor(p.Text).PlaceholderColor(p.TextMuted).Disabled(ptyInputDisabled)
-			if inp.Changed() {
+				Lines(1, 6).
+				WidthPercent(100).
+				FocusRing(false).
+				Font(styles.TerminalFontFamily).
+				FontSize(12.5).
+				TextColor(p.Text).
+				PlaceholderColor(p.TextMuted).
+				Disabled(ptyInputDisabled).
+				OnTextKey(func(k ui.TextKey) bool {
+					if k.Key != ui.KeyEnter {
+						return false
+					}
+					if k.Mods != 0 && k.Mods != ui.Ctrl && k.Mods != ui.Super {
+						return false
+					}
+					if ptyInputDisabled {
+						return true
+					}
+					cs.setAgentPtyDraft(k.Text())
+					cs.submitAgentPtyDraft()
+					k.SetText("")
+					return true
+				})
+			if ta.Changed() {
 				cs.setAgentPtyDraft(draft)
-			}
-			if inp.Submitted() && !ptyInputDisabled {
-				cs.submitAgentPtyDraft()
 			}
 		})
 		primaryButton(c, p, "Send", nil, ptyInputDisabled, cs.submitAgentPtyDraft).Height(34)

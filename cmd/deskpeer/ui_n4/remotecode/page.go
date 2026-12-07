@@ -25,7 +25,6 @@ func Render(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act uibridge
 					lbl = act.Translate("P2P Mesh Ready")
 				}
 				kit.StatusPill(c, tok, lbl, tone, true)
-				ui.Text(c, st.Signal.TransportLabel).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextSecondary)
 				ui.Box(c).Grow(1)
 				ui.Icon(c, icons.SVG(icons.Shield)).Size(float32(icons.SizeXS), float32(icons.SizeXS)).TextColor(tok.ColorSuccess)
 				ui.Text(c, fmt.Sprintf("X25519 · %s", nonEmpty(st.LocalShare.Fingerprint, "VERIFIED"))).

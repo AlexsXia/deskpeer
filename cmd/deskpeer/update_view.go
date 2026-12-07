@@ -216,11 +216,8 @@ func (a *app) updateDrawerCopy() (string, string, string) {
 	case updateUpToDate:
 		return "UP TO DATE", tr("You're up to date"), trf("DeskPeer %s is the latest version.", "v"+currentVersion())
 	case updateError:
-		detail := strings.TrimSpace(a.updates.errorText)
-		if detail == "" {
-			detail = tr("Please try again later.")
-		}
-		return "UPDATE ERROR", tr("Update failed"), detail
+		guide := classifyUpdateError(a.updates.errorText, a.updates.release != nil)
+		return "UPDATE ERROR", tr("Update failed"), guide.Title
 	case updateDisabled:
 		detail := strings.TrimSpace(a.updates.errorText)
 		if detail == "" {
@@ -316,6 +313,8 @@ func (a *app) updateDrawerBody(c *ui.Context, p palette) {
 	case updateDownloading, updateInstalling, updateReady:
 		a.updateProgressCard(c, p)
 		a.updateNotesSection(c, p)
+	case updateError:
+		a.updateErrorCard(c, p)
 	default:
 		a.updateStateCard(c, p)
 	}
@@ -492,6 +491,79 @@ func (a *app) updateProgressCard(c *ui.Context, p palette) {
 		})
 }
 
+func (a *app) updateErrorCard(c *ui.Context, p palette) {
+	guide := classifyUpdateError(a.updates.errorText, a.updates.release != nil)
+	ui.Scroll(c).Grow(1).MinHeight(0).WidthPercent(100).Children(func() {
+		ui.Column(c).WidthPercent(100).Gap(10).Children(func() {
+			// 1. Localized Error Category & Cause Summary
+			ui.Column(c).
+				WidthPercent(100).
+				Padding(14, 15).
+				Gap(8).
+				Background(p.DangerSoft).
+				Border(1, p.DangerBorder).
+				Radius(12).
+				Children(func() {
+					ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+						ui.Icon(c, alertSVG).Size(16, 16).TextColor(p.Danger).Shrink(0)
+						ui.Text(c, guide.Title).FontSize(13.5).FontWeight(700).TextColor(p.Text).Grow(1)
+						if guide.CanResume {
+							pillBadge(c, p, tr("Resumable"), badgeAccent)
+						}
+					})
+					ui.Text(c, guide.Summary).FontSize(11).LineHeight(1.5).TextColor(p.TextMuted)
+				})
+
+			// 2. Numbered Suggested Resolution Steps
+			if len(guide.Steps) > 0 {
+				ui.Column(c).
+					WidthPercent(100).
+					Padding(13, 15).
+					Gap(8).
+					Background(p.SurfaceSubtle).
+					Border(1, p.Border).
+					Radius(12).
+					Children(func() {
+						tText(c, "How to fix").FontSize(11).FontWeight(700).TextColor(p.Text)
+						for idx, step := range guide.Steps {
+							num := fmt.Sprintf("%d", idx+1)
+							stepText := step
+							ui.Row(c).WidthPercent(100).AlignItems(ui.Start).Gap(8).Children(func() {
+								ui.Column(c).Width(18).Height(18).Radius(9).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).Center().Margin(1, 0, 0, 0).Shrink(0).Children(func() {
+									ui.Text(c, num).FontSize(9.5).FontWeight(700).TextColor(p.AccentOnSurface)
+								})
+								ui.Text(c, stepText).FontSize(11).LineHeight(1.45).TextColor(p.Text).Grow(1)
+							})
+						}
+					})
+			}
+
+			// 3. Recessed Technical Detail (selectable & copyable for bug reports)
+			if guide.TechnicalDetail != "" {
+				ui.Column(c).
+					WidthPercent(100).
+					Padding(11, 13).
+					Gap(6).
+					Background(p.SurfaceSubtle).
+					Border(1, p.Border).
+					Radius(10).
+					Children(func() {
+						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+							tText(c, "Technical details (copy for bug reports)").FontSize(10).FontWeight(650).TextColor(p.TextMuted).Grow(1)
+							secondaryButton(c, p, "Copy", copySVG, false, a.copyUpdateErrorDetail).Height(22).PaddingX(8)
+						})
+						ui.Text(c, guide.TechnicalDetail).
+							Font("monospace").
+							FontSize(10).
+							LineHeight(1.45).
+							TextColor(p.TextMuted).
+							Selectable()
+					})
+			}
+		})
+	})
+}
+
 func (a *app) updateStateCard(c *ui.Context, p palette) {
 	icon := infoSVG
 	if a.updates.phase == updateUpToDate {
@@ -534,6 +606,7 @@ func (a *app) updateDrawerActions(c *ui.Context, p palette) {
 			primaryButton(c, p, "Restart now", nil, false, a.restartForUpdate).Height(32)
 		case updateError:
 			secondaryButton(c, p, "Close", nil, false, func() { a.updates.open = false }).Height(32)
+			secondaryButton(c, p, "Download on GitHub", nil, false, a.openUpdateReleasesPage).Height(32)
 			primaryButton(c, p, "Retry", nil, false, a.retryUpdate).Height(32)
 		case updateDisabled:
 			if canMoveMacAppToApplications() {

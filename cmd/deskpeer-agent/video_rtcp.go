@@ -64,11 +64,11 @@ func (s *liveSession) readVideoRTCP(codec protocol.VideoCodec, sender *webrtc.RT
 			continue
 		}
 		fractionLost, hasLoss, hasPLI := receiverReportFractionLost(packets, senderActiveSSRC(sender))
-		if hasPLI {
-			s.requestKeyframe()
-		}
 		if hasLoss {
 			s.adjustVideoBitrate(fractionLost)
+		}
+		if hasPLI {
+			s.requestKeyframe()
 		}
 	}
 }
@@ -81,11 +81,14 @@ const (
 	rtcpSevereBitrateDownCooldown  = 5 * time.Second
 	rtcpBitrateUpCooldown          = 15 * time.Second
 	rtcpBitrateCeilingRelaxWindow  = 90 * time.Second
+	rtcpBitrateCeilingRelaxMax     = 360 * time.Second
 	rtcpBitrateCeilingDropPct      = 85
 	rtcpBitrateCeilingProbeStep    = 10
 	rtcpMinUpscaleDelta            = 8
 	rtcpHighBitrateThresholdBps    = 32_000_000
 	rtcpPLIHighBitrateThresholdBps = 24_000_000
+	rtcpPLILossConfirmMinPct       = 5
+	rtcpPLILossConfirmWindow       = 10 * time.Second
 	// rtcpEncoderSettleWindow ignores loss reports and PLIs right after each
 	// encoder (re)start. Receiver reports lag by ~1 s and describe the previous
 	// process; the controller also PLIs while it waits for the first keyframe.
@@ -103,13 +106,27 @@ func (s *liveSession) resetAdaptiveBitrateCeiling() {
 	s.lowLossStreak = 0
 	s.bitrateCeilingScale = 0
 	s.lastCongestionAt = time.Time{}
+	s.ceilingProbePending = false
+	s.ceilingProbeFailures = 0
+	s.lastLossPct = 0
+	s.lastLossAt = time.Time{}
 	s.bitrateMu.Unlock()
+}
+
+func (s *liveSession) ceilingRelaxWindowLocked() time.Duration {
+	shift := min(max(s.ceilingProbeFailures, 0), 4)
+	window := rtcpBitrateCeilingRelaxWindow << shift
+	if window > rtcpBitrateCeilingRelaxMax {
+		return rtcpBitrateCeilingRelaxMax
+	}
+	return window
 }
 
 // recordCongestionCeilingLocked lowers the adaptive recovery ceiling below the
 // scale that just suffered packet loss or a high-bitrate PLI storm so ABR does
 // not sawtooth back into the same uplink wall every 15 seconds (killing and
-// restarting FFmpeg + capture on every bounce).
+// restarting FFmpeg + capture on every bounce). Repeated failed ceiling probes
+// back off exponentially (90s -> 180s -> 360s).
 func (s *liveSession) recordCongestionCeilingLocked(congestedScale int, now time.Time) {
 	if congestedScale <= 0 {
 		congestedScale = 100
@@ -117,6 +134,12 @@ func (s *liveSession) recordCongestionCeilingLocked(congestedScale int, now time
 	ceiling := max(minVideoBitrateScale, min(congestedScale-1, congestedScale*rtcpBitrateCeilingDropPct/100))
 	if s.bitrateCeilingScale == 0 || ceiling < s.bitrateCeilingScale {
 		s.bitrateCeilingScale = ceiling
+	}
+	if s.ceilingProbePending {
+		if s.ceilingProbeFailures < 4 {
+			s.ceilingProbeFailures++
+		}
+		s.ceilingProbePending = false
 	}
 	s.lastCongestionAt = now
 }
@@ -145,10 +168,12 @@ func (s *liveSession) currentEffectiveBitrateBps() int {
 	}
 	relay := s.relayTransport.Load()
 	relayCapKbps := int(s.relayMaxBitrateKbps.Load())
-	fps := effectiveVideoFPSWithRelayCap(s.currentVideoCodec(), settings.FPS, settings.Width, settings.Height, relay, s.currentRefreshRate(), relayCapKbps)
+	codec := s.currentVideoCodec()
+	width, height := videoFrameSizeForCodecWithRelayCap(*settings, relay, codec, relayCapKbps)
+	fps := effectiveVideoFPSWithRelayCap(codec, settings.FPS, width, height, relay, s.currentRefreshRate(), relayCapKbps)
 	return effectiveVideoBitrateForFPSWithRelayCap(
-		settings.Width,
-		settings.Height,
+		width,
+		height,
 		fps,
 		relay,
 		s.fileTransferActive(),
@@ -168,6 +193,10 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 	s.bitrateMu.Lock()
 	defer s.bitrateMu.Unlock()
 
+	nowTime := time.Now()
+	s.lastLossPct = loss
+	s.lastLossAt = nowTime
+
 	current := int(s.videoBitrateScale.Load())
 	if current <= 0 {
 		current = 100
@@ -182,7 +211,6 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 		return
 	}
 
-	nowTime := time.Now()
 	now := nowTime.UnixNano()
 	var cooldown time.Duration
 	if next < current {
@@ -199,7 +227,8 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 		}
 	} else {
 		ceiling := s.bitrateCeilingScale
-		if ceiling > 0 && ceiling < 100 && !s.lastCongestionAt.IsZero() && nowTime.Sub(s.lastCongestionAt) >= rtcpBitrateCeilingRelaxWindow {
+		relaxWindow := s.ceilingRelaxWindowLocked()
+		if ceiling > 0 && ceiling < 100 && !s.lastCongestionAt.IsZero() && nowTime.Sub(s.lastCongestionAt) >= relaxWindow {
 			ceiling = min(100, ceiling+rtcpBitrateCeilingProbeStep)
 		}
 		if ceiling > 0 && next > ceiling {
@@ -232,8 +261,12 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 	if next < current {
 		s.recordCongestionCeilingLocked(current, nowTime)
 	} else if s.bitrateCeilingScale > 0 && next > s.bitrateCeilingScale {
+		if s.ceilingProbePending && !s.lastCongestionAt.IsZero() && nowTime.Sub(s.lastCongestionAt) >= s.ceilingRelaxWindowLocked() {
+			s.ceilingProbeFailures = 0
+		}
 		s.bitrateCeilingScale = next
 		s.lastCongestionAt = nowTime
+		s.ceilingProbePending = true
 	}
 	if s.videoBitrateScale.CompareAndSwap(uint32(current), uint32(next)) {
 		if s.agent != nil {
@@ -267,8 +300,8 @@ func nextVideoBitrateScale(current int, fractionLost uint8) int {
 }
 
 const (
-	rtcpPLIStormWindow          = 6 * time.Second
-	rtcpPLIStormThreshold       = 3
+	rtcpPLIStormWindow          = 10 * time.Second
+	rtcpPLIStormThreshold       = 5
 	rtcpPLIStormRecoveryBackoff = 8 * time.Second
 )
 
@@ -313,24 +346,30 @@ func (s *liveSession) requestKeyframe() {
 	if shouldRecover {
 		if s.currentEffectiveBitrateBps() > rtcpPLIHighBitrateThresholdBps {
 			s.bitrateMu.Lock()
-			current := int(s.videoBitrateScale.Load())
-			if current <= 0 {
-				current = 100
-			}
-			next := max(minVideoBitrateScale, current/2)
-			if next < current && s.videoBitrateScale.CompareAndSwap(uint32(current), uint32(next)) {
-				s.lastBitrateChange.Store(now)
-				s.highLossStreak = 0
-				s.lowLossStreak = 0
-				s.recordCongestionCeilingLocked(current, nowTime)
-				if s.agent != nil {
-					s.agent.log.Warn(
-						"halving high video bitrate scale during sustained PLI storm",
-						"codec", s.currentVideoCodec(),
-						"prev_scale", current,
-						"next_scale", next,
-						"ceiling", s.bitrateCeilingScale,
-					)
+			recentLoss := !s.lastLossAt.IsZero() &&
+				nowTime.Sub(s.lastLossAt) <= rtcpPLILossConfirmWindow &&
+				s.lastLossPct >= rtcpPLILossConfirmMinPct
+			if recentLoss {
+				current := int(s.videoBitrateScale.Load())
+				if current <= 0 {
+					current = 100
+				}
+				next := max(minVideoBitrateScale, current/2)
+				if next < current && s.videoBitrateScale.CompareAndSwap(uint32(current), uint32(next)) {
+					s.lastBitrateChange.Store(now)
+					s.highLossStreak = 0
+					s.lowLossStreak = 0
+					s.recordCongestionCeilingLocked(current, nowTime)
+					if s.agent != nil {
+						s.agent.log.Warn(
+							"halving high video bitrate scale during sustained PLI storm",
+							"codec", s.currentVideoCodec(),
+							"prev_scale", current,
+							"next_scale", next,
+							"loss_percent", s.lastLossPct,
+							"ceiling", s.bitrateCeilingScale,
+						)
+					}
 				}
 			}
 			s.bitrateMu.Unlock()

@@ -79,6 +79,29 @@ func setThreadDesktopFailedError(name string, accessDenied, isLocalSystem bool) 
 	return nil
 }
 
+const winErrorBusy uint32 = 170
+
+// errInputWorkerTainted signals that the dedicated OS-locked Windows input
+// worker thread failed SetThreadDesktop with ERROR_BUSY (170) while trying to
+// follow a desktop switch (for example Winlogon -> Default) and must be
+// retired and replaced by a fresh OS thread.
+var errInputWorkerTainted = errors.New("input worker thread cannot switch active desktop (ERROR_BUSY)")
+
+// shouldRespawnInputWorkerOnDesktopSwitchFailure reports whether a failed
+// SetThreadDesktop call indicates a GUI-tainted worker thread stuck on a stale
+// desktop rather than a transient no-op on the same desktop.
+func shouldRespawnInputWorkerOnDesktopSwitchFailure(errno uint32, targetDesktop, attachedDesktop string) bool {
+	if errno != winErrorBusy {
+		return false
+	}
+	target := strings.TrimSpace(targetDesktop)
+	if target == "" {
+		return false
+	}
+	attached := strings.TrimSpace(attachedDesktop)
+	return attached == "" || !strings.EqualFold(target, attached)
+}
+
 // shouldRetryInputAfterDesktopSwitch reports whether a failed input event
 // should be retried once immediately after LocalSystem re-attaches to a newly
 // switched active input desktop (for example Default -> Winlogon).

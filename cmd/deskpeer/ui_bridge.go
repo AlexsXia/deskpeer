@@ -397,6 +397,10 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 		SelectDevice: func(id string) { a.selected = id },
 		ConnectDevice: func(id string) {
 			a.selected = id
+			a.connectMode = 0
+			a.unattendedConnect = false
+			a.pinPopoverOpen = false
+			a.unattendedPassword = ""
 			a.startSession()
 		},
 		SetSessionKind: func(kind int) {
@@ -404,6 +408,15 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 				kind = 0
 			}
 			a.connectSessionKind = kind
+		},
+		SetForceTURN: func(force bool) {
+			if force {
+				a.transportMode = 1
+				a.showToast(tr("TURN relay enabled manually for next session"), badgeAccent)
+			} else {
+				a.transportMode = 0
+				a.showToast(tr("Switched back to P2P-first direct mode"), badgeSuccess)
+			}
 		},
 		RefreshDevices:  a.refreshDevices,
 		SetDeviceQuery:  func(q string) { a.deviceQuery = q },

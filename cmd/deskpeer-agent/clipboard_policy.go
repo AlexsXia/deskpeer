@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"runtime"
 	"time"
 
@@ -143,10 +144,16 @@ func (s *liveSession) pollClipboardOnce(backend clipboard.Backend, counter clipb
 		}
 	}
 	kind, data, err := backend.Read()
-	if validSeq && lastChange != nil && hasLastChange != nil {
-		*lastChange, *hasLastChange = seq, true
+	if err != nil {
+		if !errors.Is(err, clipboard.ErrBusy) && validSeq && lastChange != nil && hasLastChange != nil {
+			*lastChange, *hasLastChange = seq, true
+		}
+		return
 	}
-	if err != nil || len(data) == 0 || len(data) > clipboard.MaxBytes {
+	if len(data) == 0 || len(data) > clipboard.MaxBytes {
+		if validSeq && lastChange != nil && hasLastChange != nil {
+			*lastChange, *hasLastChange = seq, true
+		}
 		return
 	}
 	if kind == clipboard.KindFiles {
@@ -156,9 +163,15 @@ func (s *liveSession) pollClipboardOnce(backend clipboard.Backend, counter clipb
 		s.clipboardMu.Lock()
 		s.clipboardHash = sum
 		s.clipboardMu.Unlock()
+		if validSeq && lastChange != nil && hasLastChange != nil {
+			*lastChange, *hasLastChange = seq, true
+		}
 		return
 	}
 	if err := clipboard.ValidateWire(kind, data); err != nil {
+		if validSeq && lastChange != nil && hasLastChange != nil {
+			*lastChange, *hasLastChange = seq, true
+		}
 		return
 	}
 	sum := clipboardHash(kind, data)
@@ -166,6 +179,9 @@ func (s *liveSession) pollClipboardOnce(backend clipboard.Backend, counter clipb
 	same := sum == s.clipboardHash
 	s.clipboardMu.Unlock()
 	if same {
+		if validSeq && lastChange != nil && hasLastChange != nil {
+			*lastChange, *hasLastChange = seq, true
+		}
 		return
 	}
 	perms = s.currentPermissions()
@@ -174,6 +190,9 @@ func (s *liveSession) pollClipboardOnce(backend clipboard.Backend, counter clipb
 	}
 	if err := clipboardCh.Send(session.EncodeFrame(byte(kind), data)); err != nil {
 		return
+	}
+	if validSeq && lastChange != nil && hasLastChange != nil {
+		*lastChange, *hasLastChange = seq, true
 	}
 	s.clipboardMu.Lock()
 	s.clipboardHash = sum

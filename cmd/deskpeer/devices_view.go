@@ -15,7 +15,6 @@ import (
 
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
-	"syngnat.top/deskpeer/internal/unattended"
 	"syngnat.top/deskpeer/internal/wol"
 )
 
@@ -382,6 +381,9 @@ func fleetMatrixCard(c *ui.Context, a *app, p palette, device client.Device, sel
 					})
 					if connectBtn.Clicked() {
 						a.selected = device.ID
+						a.connectMode = 0
+						a.unattendedConnect = false
+						a.unattendedPassword = ""
 						a.startSession()
 					}
 				}
@@ -429,6 +431,9 @@ func fleetListRow(c *ui.Context, a *app, p palette, device client.Device, select
 			} else if device.Online {
 				primaryButton(c, p, "Connect", playSVG, a.busy || a.session != nil, func() {
 					a.selected = device.ID
+					a.connectMode = 0
+					a.unattendedConnect = false
+					a.unattendedPassword = ""
 					a.startSession()
 				}).Height(26).PaddingX(9)
 			}
@@ -743,41 +748,6 @@ func remoteCodeStrip(c *ui.Context, a *app, p palette) {
 		secondaryButton(c, p, "Enter code", arrowRightSVG, false, func() {
 			a.selectNav(navQuickConnect)
 		}).Height(29)
-	})
-}
-
-func unattendedConnectCard(c *ui.Context, a *app, p palette) {
-	elevatedCard(c, p, 10, 12, 8, func() {
-		ui.Row(c).WidthPercent(100).Gap(11).AlignItems(ui.Center).Children(func() {
-			iconWell(c, p, keySVG, 32, true)
-			ui.Column(c).Width(240).Shrink(0).Children(func() {
-				passwordInputField(c, p, &a.unattendedPassword, passwordInputOptions{
-					Label:       "Unattended PIN",
-					Placeholder: "Enter the 6-digit unattended PIN",
-					ShowLabel:   "Show unattended PIN",
-					HideLabel:   "Hide unattended PIN",
-					Show:        &a.showUnattendedPassword,
-					Height:      34,
-					HasError:    a.sessionAuthErr != "",
-					OnSubmit:    a.startSession,
-					OnChange: func() {
-						if pin := unattended.NormalizePIN(a.unattendedPassword); pin != a.unattendedPassword {
-							a.unattendedPassword = pin
-						}
-						if a.sessionAuthErr != "" {
-							a.sessionAuthErr = ""
-							a.err = ""
-						}
-					},
-				})
-			})
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				tText(c, "Encrypts the unattended PIN to the target device's X25519 key with no local prompt.").FontSize(10.5).LineHeight(1.4).TextColor(p.TextMuted)
-				if a.sessionAuthErr != "" {
-					tText(c, a.sessionAuthErr).FontSize(10.5).TextColor(p.Danger)
-				}
-			})
-		})
 	})
 }
 

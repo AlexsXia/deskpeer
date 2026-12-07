@@ -205,8 +205,8 @@ func IconKeycap(c *ui.Context, tok styles.Tokens, ic icons.Name, label string, s
 	kind := styles.SurfaceKeycap
 	fg := tok.ColorTextSecondary
 	if active {
-		kind = styles.SurfaceThumb
-		fg = tok.ColorTextPrimary
+		kind = styles.SurfacePrimary
+		fg = tok.ColorTextOnPrimary
 	}
 	styles.ApplySurface(btn, tok, kind, btn.Hovered(), btn.Focused()).Children(func() {
 		ui.Icon(c, icons.SVG(ic)).Size(float32(icons.SizeSM), float32(icons.SizeSM)).TextColor(fg)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -14,11 +15,77 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
+type parsedWindowShortcut struct {
+	actionID string
+	mods     ui.Modifiers
+	key      ui.Key
+	code     ui.KeyCode
+}
+
+type n4SessionCacheKey struct {
+	version        uint64
+	dark           bool
+	highContrast   bool
+	reduceMotion   bool
+	fullscreen     bool
+	locale         string
+	connected      bool
+	diagOpen       bool
+	audioSystem    bool
+	audioMic       bool
+	clipboardSync  bool
+	relayActive    bool
+	chroma444      bool
+	renderedFPS    int32
+	hasMeasuredFPS bool
+	status         string
+	toastText      string
+	toastTone      badgeTone
+	stageTitle     string
+	bitrateDirty   bool
+}
+
+type n4SessionViewCache struct {
+	valid           bool
+	key             n4SessionCacheKey
+	builtAt         time.Time
+	state           uibridge.SessionState
+	actionsValid    bool
+	actions         uibridge.SessionActions
+	shortcutsValid  bool
+	shortcutEnabled bool
+	shortcutRaw     [10]string
+	parsedShortcuts []parsedWindowShortcut
+	builds          int
+	fullscreenFn    func() bool // optional test hook overriding sessionWin.IsFullScreen
+}
+
+func sessionWindowFullscreen(a *app, cs *controllerSession) bool {
+	if cs != nil && cs.n4Cache.fullscreenFn != nil {
+		return cs.n4Cache.fullscreenFn()
+	}
+	if a != nil {
+		if win := a.sessionWin.Load(); win != nil {
+			return win.IsFullScreen()
+		}
+	}
+	return false
+}
+
+func (cs *controllerSession) markUIStateDirty() {
+	if cs != nil {
+		cs.uiStateVersion.Add(1)
+	}
+}
+
 func (a *app) renderN4SessionView(c *ui.Context) {
 	cs := a.session
+	if cs != nil {
+		cs.commitPendingVideoFrame()
+	}
 	stageStatus := buildSessionStageStatus(cs, a.status, a.err)
-	st := a.buildN4SessionState(c, cs, stageStatus)
-	act := a.buildN4SessionActions(cs)
+	st := a.cachedN4SessionState(c, cs, stageStatus)
+	act := a.cachedN4SessionActions(cs)
 
 	a.registerSessionWindowShortcuts(c, cs)
 
@@ -42,6 +109,157 @@ func (a *app) renderN4SessionView(c *ui.Context) {
 			}
 		}
 	})
+}
+
+func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage sessionStageStatus) uibridge.SessionState {
+	if cs == nil || stage.Visible || cs.isNonDesktopMode() || cs.isFileManagerOpen() ||
+		cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen {
+		if cs != nil {
+			cs.n4Cache.valid = false
+			cs.n4Cache.builds++
+		}
+		return a.buildN4SessionState(c, cs, stage)
+	}
+	key := n4SessionCacheKey{
+		version:        cs.uiStateVersion.Load(),
+		dark:           a.resolveDarkMode(c),
+		highContrast:   c.Preferences().HighContrast,
+		reduceMotion:   c.Preferences().ReduceMotion,
+		fullscreen:     sessionWindowFullscreen(a, cs),
+		locale:         appLocale(),
+		connected:      cs.mediaConnected.Load(),
+		diagOpen:       cs.diagnosticsOpen.Load(),
+		audioSystem:    cs.audioSystemOn.Load(),
+		audioMic:       cs.audioMicOn.Load(),
+		clipboardSync:  cs.clipboardSyncEnabled.Load(),
+		relayActive:    cs.videoRelayActive.Load(),
+		chroma444:      cs.videoChroma444Active.Load(),
+		renderedFPS:    cs.renderedFPS.Load(),
+		hasMeasuredFPS: cs.hasMeasuredFPS.Load(),
+		status:         cs.status,
+		toastText:      cs.sessionToastText,
+		toastTone:      cs.sessionToastTone,
+		stageTitle:     stage.Title,
+		bitrateDirty:   a.bitrateSliderDirty,
+	}
+	now := time.Now()
+	if cs.n4Cache.valid && cs.n4Cache.key == key && now.Sub(cs.n4Cache.builtAt) < time.Second {
+		return cs.n4Cache.state
+	}
+	st := a.buildN4SessionState(c, cs, stage)
+	cs.n4Cache.valid = true
+	cs.n4Cache.key = key
+	cs.n4Cache.builtAt = now
+	cs.n4Cache.state = st
+	cs.n4Cache.builds++
+	return st
+}
+
+func (a *app) cachedN4SessionActions(cs *controllerSession) uibridge.SessionActions {
+	if cs == nil {
+		return a.buildN4SessionActions(nil)
+	}
+	if !cs.n4Cache.actionsValid {
+		cs.n4Cache.actions = a.buildN4SessionActions(cs)
+		cs.n4Cache.actionsValid = true
+	}
+	return cs.n4Cache.actions
+}
+
+func (a *app) registerCachedSessionWindowShortcuts(c *ui.Context, cs *controllerSession) {
+	if a == nil || c == nil || (cs != nil && (cs.isNonDesktopMode() || cs.isHeadlessMode() || cs.isFileManagerOpen())) {
+		return
+	}
+	rawPrefs := a.localPrefs.Shortcuts
+	enabled := rawPrefs.Enabled == nil || *rawPrefs.Enabled
+	if !enabled {
+		if cs != nil {
+			cs.n4Cache.shortcutsValid = true
+			cs.n4Cache.shortcutEnabled = false
+			cs.n4Cache.parsedShortcuts = cs.n4Cache.parsedShortcuts[:0]
+		}
+		return
+	}
+	var entries []parsedWindowShortcut
+	if cs != nil && len(shortcutSpecs) <= len(cs.n4Cache.shortcutRaw) {
+		var sig [10]string
+		for i, spec := range shortcutSpecs {
+			if rawPrefs.Bindings != nil {
+				if v, ok := rawPrefs.Bindings[spec.ID]; ok {
+					sig[i] = v
+					continue
+				}
+			}
+			sig[i] = spec.DefaultCombo
+		}
+		if cs.n4Cache.shortcutsValid && cs.n4Cache.shortcutEnabled && cs.n4Cache.shortcutRaw == sig {
+			entries = cs.n4Cache.parsedShortcuts
+		} else {
+			prefs := a.shortcutPrefs()
+			entries = make([]parsedWindowShortcut, 0, len(shortcutSpecs))
+			for _, spec := range shortcutSpecs {
+				binding := prefs.Binding(spec.ID)
+				if binding == "" {
+					continue
+				}
+				mods, key, code, ok := parseShortcutForMyGo(binding)
+				if !ok {
+					continue
+				}
+				entries = append(entries, parsedWindowShortcut{
+					actionID: spec.ID,
+					mods:     mods,
+					key:      key,
+					code:     code,
+				})
+			}
+			cs.n4Cache.shortcutsValid = true
+			cs.n4Cache.shortcutEnabled = true
+			cs.n4Cache.shortcutRaw = sig
+			cs.n4Cache.parsedShortcuts = entries
+		}
+	} else {
+		prefs := a.shortcutPrefs()
+		if !prefs.IsEnabled() {
+			return
+		}
+		for _, spec := range shortcutSpecs {
+			binding := prefs.Binding(spec.ID)
+			if binding == "" {
+				continue
+			}
+			mods, key, code, ok := parseShortcutForMyGo(binding)
+			if !ok {
+				continue
+			}
+			entries = append(entries, parsedWindowShortcut{
+				actionID: spec.ID,
+				mods:     mods,
+				key:      key,
+				code:     code,
+			})
+		}
+	}
+	for _, entry := range entries {
+		actionID := entry.actionID
+		code := entry.code
+		c.OnWindowShortcut(entry.mods, entry.key, func() {
+			if c.ShortcutRepeated() {
+				return
+			}
+			if cs != nil {
+				if cs.isIMEComposing() {
+					return
+				}
+				cs.suppressShortcutCode(uint32(code))
+				cs.releaseHeldKeys()
+				cs.executeSessionShortcut(actionID)
+				cs.markUIStateDirty()
+				return
+			}
+			a.executePreSessionShortcut(actionID)
+		})
+	}
 }
 
 func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage sessionStageStatus) uibridge.SessionState {
@@ -90,97 +308,106 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.SwapCmdCtrlVisible = runtime.GOOS == "darwin" || strings.EqualFold(cs.targetPlatform, "darwin") || cs.swapCmdCtrl
 	st.SwapCmdCtrl = cs.swapCmdCtrl
 
-	for _, m := range cs.monitors {
-		lbl := fmt.Sprintf("%s %d (%dx%d)", tr("Display"), m.ID+1, m.Width, m.Height)
-		st.Monitors = append(st.Monitors, uibridge.MonitorOption{
-			Index:  m.ID,
-			Label:  lbl,
-			Active: m.ID == cs.selectedMonitor,
-		})
-	}
-
-	fpsIdx := cs.videoFPSIndex
-	if fpsIdx < 0 || fpsIdx >= len(protocol.VideoFPSOptions) {
-		fpsIdx = protocol.FPSIndex(60)
-	}
-	st.SelectedFPSIdx = fpsIdx
-
-	if len(cs.resolutionPresets) > 0 {
-		st.Resolutions = make([]string, len(cs.resolutionPresets))
-		for i, preset := range cs.resolutionPresets {
-			st.Resolutions[i] = preset.Name
+	if st.OpenPopover == "display" {
+		for _, m := range cs.monitors {
+			lbl := fmt.Sprintf("%s %d (%dx%d)", tr("Display"), m.ID+1, m.Width, m.Height)
+			st.Monitors = append(st.Monitors, uibridge.MonitorOption{
+				Index:  m.ID,
+				Label:  lbl,
+				Active: m.ID == cs.selectedMonitor,
+			})
 		}
-		st.SelectedResIdx = clampSegmentedIndex(cs.videoResolutionIndex, len(cs.resolutionPresets))
-		st.QualityPreset = st.SelectedResIdx
-	}
 
-	choices := cs.videoCodecChoicesSnapshot()
-	if len(choices) > 0 {
-		st.CodecOptions = make([]string, len(choices))
-		for i, codec := range choices {
-			if codec == protocol.VideoCodecAuto {
-				st.CodecOptions[i] = tr("Auto")
-			} else {
-				st.CodecOptions[i] = strings.ToUpper(string(codec))
+		fpsIdx := cs.videoFPSIndex
+		if fpsIdx < 0 || fpsIdx >= len(protocol.VideoFPSOptions) {
+			fpsIdx = protocol.FPSIndex(60)
+		}
+		st.SelectedFPSIdx = fpsIdx
+
+		if len(cs.resolutionPresets) > 0 {
+			st.Resolutions = make([]string, len(cs.resolutionPresets))
+			for i, preset := range cs.resolutionPresets {
+				st.Resolutions[i] = preset.Name
 			}
+			st.SelectedResIdx = clampSegmentedIndex(cs.videoResolutionIndex, len(cs.resolutionPresets))
+			st.QualityPreset = st.SelectedResIdx
 		}
-		st.SelectedCodecIdx = cs.clampedVideoCodecIndex(len(choices))
-		st.ActiveCodec = st.CodecOptions[st.SelectedCodecIdx]
+
+		choices := cs.videoCodecChoicesSnapshot()
+		if len(choices) > 0 {
+			st.CodecOptions = make([]string, len(choices))
+			for i, codec := range choices {
+				if codec == protocol.VideoCodecAuto {
+					st.CodecOptions[i] = tr("Auto")
+				} else {
+					st.CodecOptions[i] = strings.ToUpper(string(codec))
+				}
+			}
+			st.SelectedCodecIdx = cs.clampedVideoCodecIndex(len(choices))
+			st.ActiveCodec = st.CodecOptions[st.SelectedCodecIdx]
+		}
+		decoderChoices := cs.decoderModeChoicesForActiveCodec()
+		st.DecoderOptions = make([]string, len(decoderChoices))
+		for index, choice := range decoderChoices {
+			st.DecoderOptions[index] = desktopDecoderModeLabel(choice)
+		}
+		st.SelectedDecoderIdx = desktopDecoderModeChoiceIndex(cs.decoderModeSnapshot(), decoderChoices)
+		st.PreferredTURNNode, st.TURNNodes, st.ActiveTURNLabel, st.TURNProbeBusy = a.buildBridgeTURNNodes()
+
+		curMbps, minMbps, maxMbps, midMbps, isAuto, linkLbl := cs.bitrateDisplaySnapshot()
+		st.BitrateMbps = curMbps
+		st.BitrateAuto = isAuto
+		st.MinBitrateMbps = minMbps
+		st.MaxBitrateMbps = maxMbps
+		st.MidBitrateMbps = midMbps
+		st.LinkSpeedLabel = linkLbl
+		relaySharp := cs.sharpTextDisabledForRelay()
+		st.SharpText444 = cs.sharpText444 && !relaySharp
+		st.SharpTextDisabled = relaySharp
 	}
 	st.EncoderSpeedOptions = desktopEncoderSpeedOptionLabels()
 	st.SelectedEncoderSpeedIdx = desktopEncoderSpeedIndex(cs.encoderSpeed)
 	if cs.encoderSpeed == "" {
 		st.ActiveEncoderSpeedLabel = cs.activeEncoderSpeedLabel()
 	}
-	decoderChoices := cs.decoderModeChoicesForActiveCodec()
-	st.DecoderOptions = make([]string, len(decoderChoices))
-	for index, choice := range decoderChoices {
-		st.DecoderOptions[index] = desktopDecoderModeLabel(choice)
-	}
-	st.SelectedDecoderIdx = desktopDecoderModeChoiceIndex(cs.decoderModeSnapshot(), decoderChoices)
-	st.PreferredTURNNode, st.TURNNodes, st.ActiveTURNLabel, st.TURNProbeBusy = a.buildBridgeTURNNodes()
+	st.Fullscreen = sessionWindowFullscreen(a, cs)
 
-	curMbps, minMbps, maxMbps, midMbps, isAuto, linkLbl := cs.bitrateDisplaySnapshot()
-	st.BitrateMbps = curMbps
-	st.BitrateAuto = isAuto
-	st.MinBitrateMbps = minMbps
-	st.MaxBitrateMbps = maxMbps
-	st.MidBitrateMbps = midMbps
-	st.LinkSpeedLabel = linkLbl
-	relaySharp := cs.sharpTextDisabledForRelay()
-	st.SharpText444 = cs.sharpText444 && !relaySharp
-	st.SharpTextDisabled = relaySharp
-
-	tel, rttHist, bitrate := cs.telemetrySnapshot()
-	pathLbl := "P2P"
-	if cs.forceRelay || cs.videoRelayActive.Load() {
-		pathLbl = "TURN"
-	}
-	resLbl := "—"
-	fpsVal := 0.0
-	if vset, ok := cs.currentVideoSettings(); ok {
-		if vset.Width > 0 && vset.Height > 0 {
-			resLbl = fmt.Sprintf("%dx%d", vset.Width, vset.Height)
+	diagOpen := cs.diagnosticsOpen.Load()
+	if diagOpen || st.Terminal.IsShellSession || st.Agent.Active || st.Files.Standalone {
+		tel, rttHist, bitrate := cs.telemetrySnapshot()
+		pathLbl := "P2P"
+		if cs.forceRelay || cs.videoRelayActive.Load() {
+			pathLbl = "TURN"
 		}
-		if vset.FPS > 0 {
-			fpsVal = float64(vset.FPS)
+		resLbl := "—"
+		fpsVal := 0.0
+		if vset, ok := cs.currentVideoSettings(); ok {
+			if vset.Width > 0 && vset.Height > 0 {
+				resLbl = fmt.Sprintf("%dx%d", vset.Width, vset.Height)
+			}
+			if vset.FPS > 0 {
+				fpsVal = float64(vset.FPS)
+			}
 		}
-	}
-	lossPct := 0.0
-	if total := float64(tel.PacketsReceived) + float64(tel.PacketsLost); total > 0 {
-		lossPct = float64(tel.PacketsLost) * 100.0 / total
-	}
-	st.Diagnostics = uibridge.SessionDiagnosticsState{
-		Open:        cs.diagnosticsOpen.Load(),
-		RTTMs:       tel.RTTMs,
-		FPS:         fpsVal,
-		PacketLoss:  lossPct,
-		BitrateMbps: bitrate,
-		CodecLabel:  strings.ToUpper(string(cs.currentVideoCodecPreference())),
-		Resolution:  resLbl,
-		PathLabel:   pathLbl,
-		DecodeMode:  cs.decoderModeDiagnostic(),
-		RTTHistory:  rttHist,
+		if cs.hasMeasuredFPS.Load() {
+			fpsVal = float64(max(0, int(cs.renderedFPS.Load())))
+		}
+		lossPct := 0.0
+		if total := float64(tel.PacketsReceived) + float64(tel.PacketsLost); total > 0 {
+			lossPct = float64(tel.PacketsLost) * 100.0 / total
+		}
+		st.Diagnostics = uibridge.SessionDiagnosticsState{
+			Open:        diagOpen,
+			RTTMs:       tel.RTTMs,
+			FPS:         fpsVal,
+			PacketLoss:  lossPct,
+			BitrateMbps: bitrate,
+			CodecLabel:  strings.ToUpper(string(cs.currentVideoCodecPreference())),
+			Resolution:  resLbl,
+			PathLabel:   pathLbl,
+			DecodeMode:  cs.decoderModeDiagnostic(),
+			RTTHistory:  rttHist,
+		}
 	}
 
 	ft := cs.fileTransferSnapshot()
@@ -222,16 +449,19 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 					cs.actionsPopoverOpen = true
 				}
 			}
+			cs.markUIStateDirty()
 		},
 		ClosePopovers: func() {
 			if cs != nil {
 				cs.closeAllSessionPopovers()
+				cs.markUIStateDirty()
 			}
 		},
 		SelectMonitor: func(idx int) {
 			if cs != nil {
 				cs.selectMonitor(idx)
 				cs.closeAllSessionPopovers()
+				cs.markUIStateDirty()
 			}
 		},
 		SetQualityPreset: func(preset int) {
@@ -242,6 +472,7 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 				cs.videoResolutionIndex = preset
 				cs.status = fmt.Sprintf(tr("Resolution: %s"), cs.resolutionPresets[preset].Name)
 				cs.sendVideoSettings()
+				cs.markUIStateDirty()
 			}
 		},
 		SetFPSIdx: func(idx int) {
@@ -251,6 +482,7 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 			cs.videoFPSIndex = idx
 			cs.status = fmt.Sprintf(tr("Frame rate: %d fps"), protocol.VideoFPSOptions[idx])
 			cs.sendVideoSettings()
+			cs.markUIStateDirty()
 		},
 		SetResolutionIdx: func(idx int) {
 			if cs == nil || idx < 0 || idx >= len(cs.resolutionPresets) {
@@ -260,36 +492,45 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 				cs.videoResolutionIndex = idx
 				cs.status = fmt.Sprintf(tr("Resolution: %s"), cs.resolutionPresets[idx].Name)
 				cs.sendVideoSettings()
+				cs.markUIStateDirty()
 			}
 		},
 		SetCodecIdx: func(idx int) {
 			if cs != nil {
 				cs.applyVideoCodecChoice(idx)
+				cs.markUIStateDirty()
 			}
 		},
 		SetEncoderSpeedIdx: func(idx int) {
 			if cs != nil {
 				cs.applyEncoderSpeedChoice(idx)
+				cs.markUIStateDirty()
 			}
 		},
 		SetDecoderIdx: func(idx int) {
 			if cs != nil {
 				cs.applyDecoderModeChoice(idx)
+				cs.markUIStateDirty()
 			}
 		},
 		SelectTURNNode: func(host string) {
 			if cs != nil {
 				cs.closeAllSessionPopovers()
+				cs.markUIStateDirty()
 			}
 			a.setPreferredTURNNode(host, true)
 		},
 		RefreshTURNNodes: func() {
+			if cs != nil {
+				cs.markUIStateDirty()
+			}
 			a.refreshTURNNodesAsync(true)
 		},
 		ChangeBitrate: func(v int) {
 			minMbps, maxMbps := desktopBitrateMinMbps, a.effectiveMaxBitrateMbps()
 			if cs != nil {
 				_, minMbps, maxMbps, _, _, _ = cs.bitrateDisplaySnapshot()
+				cs.markUIStateDirty()
 			}
 			a.settingsBitrateMbps = clampInt(v, minMbps, maxMbps)
 			a.bitrateSliderDirty = true
@@ -297,11 +538,13 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 		CommitBitrate: func(v int) {
 			if cs != nil {
 				cs.applyBitrateCapMbps(v)
+				cs.markUIStateDirty()
 			}
 		},
 		ResetBitrateAuto: func() {
 			if cs != nil {
 				cs.applyBitrateCapMbps(0)
+				cs.markUIStateDirty()
 			}
 		},
 		RefreshLinkSpeed: a.refreshLocalLinkSpeedAsync,
@@ -362,11 +605,13 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 		DismissFileTransfer: func() {
 			if cs != nil {
 				cs.dismissFileTransferCard()
+				cs.markUIStateDirty()
 			}
 		},
 		ToggleDiagnostics: func() {
 			if cs != nil {
 				cs.diagnosticsOpen.Store(!cs.diagnosticsOpen.Load())
+				cs.markUIStateDirty()
 			}
 		},
 		CopyDiagnostics: func() {
@@ -383,6 +628,9 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 			}
 		},
 		ToggleFullscreen: func() {
+			if cs != nil {
+				cs.markUIStateDirty()
+			}
 			if win := a.sessionWin.Load(); win != nil {
 				win.SetFullScreen(!win.IsFullScreen())
 			}
@@ -529,6 +777,12 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 				}
 				return false
 			},
+			HandlePointer: func(ev ui.InputEvent, padX, padY, fontSize, lineHeight float32) bool {
+				if cs != nil {
+					return cs.handleTerminalPointer(ev, padX, padY, fontSize, lineHeight)
+				}
+				return false
+			},
 			Resize: func(cols, rows int) {
 				if cs != nil {
 					cs.updateTerminalViewport(cols, rows)
@@ -542,6 +796,11 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 			CopyOutput: func() {
 				if cs != nil {
 					cs.copyTerminalOutput()
+				}
+			},
+			SelectAll: func() {
+				if cs != nil {
+					cs.selectAllTerminalOutput()
 				}
 			},
 			Clear: func() {

@@ -169,8 +169,10 @@ func TestAdaptiveBitrateCeilingPreventsSawtoothOscillation(t *testing.T) {
 		MaxBitrateKbps: 100_000,
 	})
 
-	// High-bitrate PLI storm at 100% (37.3 Mbps) halves scale to 50% and records
-	// an 85% congestion ceiling so recovery stops below the failing 100% wall.
+	// High-bitrate PLI storm at 100% (37.3 Mbps) with confirmed recent RTCP loss
+	// (>= 5% within 10s) halves scale to 50% and records an 85% congestion ceiling
+	// so recovery stops below the failing 100% wall.
+	session.adjustVideoBitrate(26) // ~10% loss confirms real network congestion
 	for i := 0; i < rtcpPLIStormThreshold; i++ {
 		session.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
 		session.requestKeyframe()
@@ -395,5 +397,144 @@ func TestHighBitrateFastBackoffAndPLIStormStepDown(t *testing.T) {
 	case <-normalSession.videoChanged:
 	default:
 		t.Fatal("standard-bitrate PLI storm did not trigger reconfigure")
+	}
+}
+
+func TestHighBitratePLIStormRequiresRecentLossToHalveScale(t *testing.T) {
+	newHighSession := func() *liveSession {
+		s := &liveSession{videoChanged: make(chan struct{}, 2)}
+		s.videoBitrateScale.Store(100)
+		s.videoFrameSent.Store(true)
+		s.videoFrameAt.Store(time.Now().Add(-10 * time.Second).UnixNano())
+		s.videoSettings.Store(&protocol.VideoSettings{
+			Width:          1920,
+			Height:         1080,
+			FPS:            60,
+			MaxBitrateKbps: 100_000,
+		})
+		return s
+	}
+
+	// 1) Zero/low RTCP loss (< 5%): PLI storm restarts encoder without halving scale.
+	clean := newHighSession()
+	clean.adjustVideoBitrate(5) // ~1% loss (< 5% threshold)
+	for i := 0; i < rtcpPLIStormThreshold; i++ {
+		clean.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
+		clean.requestKeyframe()
+	}
+	if got := int(clean.videoBitrateScale.Load()); got != 100 {
+		t.Fatalf("clean-link high-bitrate PLI storm halved scale to %d, want 100", got)
+	}
+	select {
+	case <-clean.videoChanged:
+	default:
+		t.Fatal("clean-link PLI storm did not trigger keyframe restart")
+	}
+
+	// 2) Stale loss (> 10s old): PLI storm restarts without halving scale.
+	stale := newHighSession()
+	stale.lastLossPct = 20
+	stale.lastLossAt = time.Now().Add(-15 * time.Second)
+	for i := 0; i < rtcpPLIStormThreshold; i++ {
+		stale.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
+		stale.requestKeyframe()
+	}
+	if got := int(stale.videoBitrateScale.Load()); got != 100 {
+		t.Fatalf("stale-loss high-bitrate PLI storm halved scale to %d, want 100", got)
+	}
+
+	// 3) Fresh elevated loss (>= 5% within 10s): PLI storm halves scale 100 -> 50.
+	congested := newHighSession()
+	congested.adjustVideoBitrate(16) // 16*100/256 = 6% >= 5%
+	for i := 0; i < rtcpPLIStormThreshold; i++ {
+		congested.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
+		congested.requestKeyframe()
+	}
+	if got := int(congested.videoBitrateScale.Load()); got != 50 {
+		t.Fatalf("congested high-bitrate PLI storm scale = %d, want 50", got)
+	}
+}
+
+func TestAdaptiveBitrateCeilingProbeExponentialBackoff(t *testing.T) {
+	s := &liveSession{videoChanged: make(chan struct{}, 16)}
+	s.videoBitrateScale.Store(100)
+	s.videoFrameSent.Store(true)
+	s.videoFrameAt.Store(time.Now().Add(-10 * time.Second).UnixNano())
+
+	// Initial congestion sets ceiling=85 with base relax window 90s.
+	for i := 0; i < rtcpHighLossReportsRequired; i++ {
+		s.adjustVideoBitrate(30) // ~11% loss -> 100 -> 89, ceiling=85
+	}
+	if s.ceilingRelaxWindowLocked() != 90*time.Second {
+		t.Fatalf("initial relax window = %v, want 90s", s.ceilingRelaxWindowLocked())
+	}
+	s.videoBitrateScale.Store(85)
+
+	// Probe #1 succeeds in raising ceiling 85 -> 95 after 90s, then hits congestion -> backoff doubles to 180s.
+	s.lastCongestionAt = time.Now().Add(-95 * time.Second)
+	s.lastBitrateChange.Store(time.Now().Add(-20 * time.Second).UnixNano())
+	for i := 0; i < rtcpLowLossReportsRequired; i++ {
+		s.adjustVideoBitrate(0)
+	}
+	if got := int(s.videoBitrateScale.Load()); got != 95 {
+		t.Fatalf("scale after 1st 90s ceiling probe = %d, want 95", got)
+	}
+	s.lastBitrateChange.Store(time.Now().Add(-20 * time.Second).UnixNano())
+	for i := 0; i < rtcpHighLossReportsRequired; i++ {
+		s.adjustVideoBitrate(30)
+	}
+	if s.ceilingRelaxWindowLocked() != 180*time.Second {
+		t.Fatalf("relax window after 1st failed probe = %v, want 180s", s.ceilingRelaxWindowLocked())
+	}
+
+	// At 120s (< 180s), ceiling must NOT relax yet.
+	s.videoBitrateScale.Store(80)
+	s.bitrateCeilingScale = 80
+	s.lastCongestionAt = time.Now().Add(-120 * time.Second)
+	s.lastBitrateChange.Store(time.Now().Add(-20 * time.Second).UnixNano())
+	for i := 0; i < rtcpLowLossReportsRequired; i++ {
+		s.adjustVideoBitrate(0)
+	}
+	if got := int(s.videoBitrateScale.Load()); got != 80 {
+		t.Fatalf("scale probed before 180s backoff expired: %d, want 80", got)
+	}
+
+	// At 185s (>= 180s), probe #2 fires (80 -> 90), then fails -> backoff doubles to 360s (cap).
+	s.lastCongestionAt = time.Now().Add(-185 * time.Second)
+	s.lastBitrateChange.Store(time.Now().Add(-20 * time.Second).UnixNano())
+	for i := 0; i < rtcpLowLossReportsRequired; i++ {
+		s.adjustVideoBitrate(0)
+	}
+	if got := int(s.videoBitrateScale.Load()); got != 90 {
+		t.Fatalf("scale after 180s ceiling probe = %d, want 90", got)
+	}
+	s.lastBitrateChange.Store(time.Now().Add(-20 * time.Second).UnixNano())
+	for i := 0; i < rtcpHighLossReportsRequired; i++ {
+		s.adjustVideoBitrate(30)
+	}
+	if s.ceilingRelaxWindowLocked() != 360*time.Second {
+		t.Fatalf("relax window after 2nd failed probe = %v, want 360s", s.ceilingRelaxWindowLocked())
+	}
+
+	// Probe #3 fails -> still capped at 360s.
+	s.bitrateCeilingScale = 76
+	s.videoBitrateScale.Store(76)
+	s.lastCongestionAt = time.Now().Add(-365 * time.Second)
+	s.lastBitrateChange.Store(time.Now().Add(-20 * time.Second).UnixNano())
+	for i := 0; i < rtcpLowLossReportsRequired; i++ {
+		s.adjustVideoBitrate(0)
+	}
+	s.lastBitrateChange.Store(time.Now().Add(-20 * time.Second).UnixNano())
+	for i := 0; i < rtcpHighLossReportsRequired; i++ {
+		s.adjustVideoBitrate(30)
+	}
+	if s.ceilingRelaxWindowLocked() != 360*time.Second {
+		t.Fatalf("relax window after 3rd failed probe = %v, want capped 360s", s.ceilingRelaxWindowLocked())
+	}
+
+	// Resetting ceiling restores base 90s relax window.
+	s.resetAdaptiveBitrateCeiling()
+	if s.ceilingRelaxWindowLocked() != 90*time.Second {
+		t.Fatalf("relax window after reset = %v, want 90s", s.ceilingRelaxWindowLocked())
 	}
 }

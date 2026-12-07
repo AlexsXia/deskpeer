@@ -498,7 +498,9 @@ func (s *DXGIDisplayStream) initOnWorker(monitor Monitor) error {
 	s.device = device
 	s.devCtx = devCtx
 	s.dupl = dupl
-	s.lastBGRA = make([]byte, w*h*4)
+	if !s.hideCursor {
+		s.lastBGRA = make([]byte, w*h*4)
+	}
 	return nil
 }
 
@@ -569,20 +571,41 @@ func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (boo
 		}
 	}()
 
+	pointerChanged := false
 	if !s.hideCursor && frameInfo.LastMouseUpdateTime != 0 {
-		s.pointerVis = frameInfo.PointerPosition.Visible != 0
-		s.pointerX = int(frameInfo.PointerPosition.Position.X)
-		s.pointerY = int(frameInfo.PointerPosition.Position.Y)
+		newVis := frameInfo.PointerPosition.Visible != 0
+		newX := int(frameInfo.PointerPosition.Position.X)
+		newY := int(frameInfo.PointerPosition.Position.Y)
+		pointerChanged = dxgiPointerStateChanged(
+			s.pointerVis, newVis,
+			s.pointerX, s.pointerY, newX, newY,
+			frameInfo.PointerShapeBufferSize,
+		)
+		s.pointerVis = newVis
+		s.pointerX = newX
+		s.pointerY = newY
 		if frameInfo.PointerShapeBufferSize > 0 {
 			s.updatePointerShape(frameInfo.PointerShapeBufferSize)
 		}
+	}
+
+	if shouldSkipDXGIUnchangedFrame(s.hideCursor, s.hasFrame, frameInfo.LastPresentTime, pointerChanged) {
+		return false, nil
 	}
 
 	if frameInfo.LastPresentTime != 0 || !s.hasFrame {
 		if desktopRes == nil {
 			return false, nil
 		}
-		if err := s.copyDesktopResourceLocked(desktopRes); err != nil {
+		if s.hideCursor {
+			if err := s.copyDesktopResourceIntoLocked(desktopRes, out); err != nil {
+				return false, err
+			}
+			s.hasFrame = true
+			s.lastFrameMaskedOut.Store(frameInfo.ProtectedContentMaskedOut != 0)
+			return true, nil
+		}
+		if err := s.copyDesktopResourceIntoLocked(desktopRes, s.lastBGRA); err != nil {
 			return false, err
 		}
 		s.hasFrame = true
@@ -597,6 +620,26 @@ func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (boo
 		compositeDXGIPointer(out, s.Width, s.Height, s.pointerX, s.pointerY, s.pointerInfo, s.pointerBuf)
 	}
 	return true, nil
+}
+
+func dxgiPointerStateChanged(prevVis, newVis bool, prevX, prevY, newX, newY int, shapeBufSize uint32) bool {
+	if shapeBufSize > 0 {
+		return true
+	}
+	if prevVis != newVis {
+		return true
+	}
+	return newVis && (prevX != newX || prevY != newY)
+}
+
+func shouldSkipDXGIUnchangedFrame(hideCursor, hasFrame bool, lastPresentTime int64, pointerChanged bool) bool {
+	if !hasFrame || lastPresentTime != 0 {
+		return false
+	}
+	if hideCursor {
+		return true
+	}
+	return !pointerChanged
 }
 
 func (s *DXGIDisplayStream) updatePointerShape(needed uint32) {
@@ -623,7 +666,7 @@ func (s *DXGIDisplayStream) updatePointerShape(needed uint32) {
 	}
 }
 
-func (s *DXGIDisplayStream) copyDesktopResourceLocked(desktopRes *comObject) error {
+func (s *DXGIDisplayStream) copyDesktopResourceIntoLocked(desktopRes *comObject, dst []byte) error {
 	srcTex, hr := comQueryInterface(desktopRes, &iidID3D11Texture2)
 	if !hresultOK(hr) || srcTex == nil || srcTex.vtbl == nil {
 		return fmt.Errorf("QueryInterface(ID3D11Texture2D) failed: 0x%08x", uint32(hr))
@@ -673,12 +716,12 @@ func (s *DXGIDisplayStream) copyDesktopResourceLocked(desktopRes *comObject) err
 	if pitch < rowBytes {
 		return fmt.Errorf("unexpected DXGI row pitch %d < %d", pitch, rowBytes)
 	}
-	if len(s.lastBGRA) < s.Height*rowBytes {
-		return errors.New("DXGI frame cache buffer smaller than frame")
+	if len(dst) < s.Height*rowBytes {
+		return errors.New("DXGI frame buffer smaller than frame")
 	}
 	srcBase := unsafe.Slice((*byte)(mapped.PData), pitch*s.Height)
 	for row := 0; row < s.Height; row++ {
-		copy(s.lastBGRA[row*rowBytes:(row+1)*rowBytes], srcBase[row*pitch:row*pitch+rowBytes])
+		copy(dst[row*rowBytes:(row+1)*rowBytes], srcBase[row*pitch:row*pitch+rowBytes])
 	}
 	return nil
 }

@@ -34,9 +34,12 @@ const (
 	wsExNoActivate  = 0x08000000
 
 	swShowNoActivate = 4
+	swpFrameChanged  = 0x0020
 	swpNoActivate    = 0x0010
 	swpShowWindow    = 0x0040
-	hwndTopMost      = ^uintptr(0) // (HWND)-1
+	swpNoOwnerZOrder = 0x0200
+	gwlExStyle       = ^uintptr(19) // (int)-20
+	hwndTopMost      = ^uintptr(0)  // (HWND)-1
 
 	lwaAlpha              = 0x00000002
 	wdaExcludeFromCapture = 0x00000011
@@ -89,6 +92,8 @@ var (
 	procShowWindow               = user32.NewProc("ShowWindow")
 	procUpdateWindow             = user32.NewProc("UpdateWindow")
 	procSetWindowPos             = user32.NewProc("SetWindowPos")
+	procGetWindowLongW           = user32.NewProc("GetWindowLongW")
+	procSetWindowLongW           = user32.NewProc("SetWindowLongW")
 	procGetSystemMetrics         = user32.NewProc("GetSystemMetrics")
 	procEnumDisplayMonitors      = user32.NewProc("EnumDisplayMonitors")
 	procGetMonitorInfoW          = user32.NewProc("GetMonitorInfoW")
@@ -481,13 +486,34 @@ func applyAndVerifyExcludeAffinity(hwnd uintptr) error {
 	return nil
 }
 
+// verifyOrReapplyExcludeAffinity avoids re-calling SetWindowDisplayAffinity on
+// every periodic timer tick when DWM already holds WDA_EXCLUDEFROMCAPTURE.
+func verifyOrReapplyExcludeAffinity(hwnd uintptr) error {
+	var actual uint32
+	okGet, _, _ := procGetWindowDisplayAffinity.Call(hwnd, uintptr(unsafe.Pointer(&actual)))
+	if !shouldReapplyDisplayAffinity(okGet != 0, actual, wdaExcludeFromCapture) {
+		return nil
+	}
+	return applyAndVerifyExcludeAffinity(hwnd)
+}
+
+func reassertClickThroughExStyle(hwnd uintptr) bool {
+	cur, _, _ := procGetWindowLongW.Call(hwnd, gwlExStyle)
+	next, changed := ensureClickThroughExStyle(uint32(cur))
+	if !changed {
+		return false
+	}
+	_, _, _ = procSetWindowLongW.Call(hwnd, gwlExStyle, uintptr(next))
+	return true
+}
+
 func (c *windowsCurtain) createMonitorWindowOnLoop(r curtainRect) (uintptr, error) {
-	exStyle := uintptr(wsExTopMost | wsExToolWindow | wsExNoActivate | wsExLayered | wsExTransparent)
+	exStyle := uintptr(curtainWindowExStyle())
 	hwnd, _, createErr := procCreateWindowExW.Call(
 		exStyle,
 		uintptr(unsafe.Pointer(c.classUTF16)),
 		uintptr(unsafe.Pointer(c.titleUTF16)),
-		uintptr(wsPopup),
+		uintptr(curtainWindowStyle()),
 		uintptr(r.Left),
 		uintptr(r.Top),
 		uintptr(r.Width()),
@@ -516,6 +542,7 @@ func (c *windowsCurtain) createMonitorWindowOnLoop(r curtainRect) (uintptr, erro
 
 	curtainInstances.Store(hwnd, c)
 	_, _, _ = procShowWindow.Call(hwnd, swShowNoActivate)
+	reassertClickThroughExStyle(hwnd)
 	_, _, _ = procSetWindowPos.Call(
 		hwnd,
 		hwndTopMost,
@@ -523,13 +550,13 @@ func (c *windowsCurtain) createMonitorWindowOnLoop(r curtainRect) (uintptr, erro
 		uintptr(r.Top),
 		uintptr(r.Width()),
 		uintptr(r.Height()),
-		swpNoActivate|swpShowWindow,
+		swpNoActivate|swpShowWindow|swpNoOwnerZOrder|swpFrameChanged,
 	)
 	_, _, _ = procUpdateWindow.Call(hwnd)
 
 	// Re-verify affinity AFTER mapping the window onto its monitor so a driver
 	// or compositor downgrade can never leave the remote controller seeing black.
-	if err := applyAndVerifyExcludeAffinity(hwnd); err != nil {
+	if err := verifyOrReapplyExcludeAffinity(hwnd); err != nil {
 		curtainInstances.Delete(hwnd)
 		_, _, _ = procDestroyWindow.Call(hwnd)
 		return 0, err
@@ -563,6 +590,10 @@ func (c *windowsCurtain) syncMonitorsOnLoop() {
 	for i, r := range rects {
 		if i < len(c.hwnds) {
 			hwnd := c.hwnds[i]
+			posFlags := uintptr(swpNoActivate | swpNoOwnerZOrder)
+			if reassertClickThroughExStyle(hwnd) {
+				posFlags |= swpFrameChanged
+			}
 			_, _, _ = procSetWindowPos.Call(
 				hwnd,
 				hwndTopMost,
@@ -570,9 +601,9 @@ func (c *windowsCurtain) syncMonitorsOnLoop() {
 				uintptr(r.Top),
 				uintptr(r.Width()),
 				uintptr(r.Height()),
-				swpNoActivate|swpShowWindow,
+				posFlags,
 			)
-			if err := applyAndVerifyExcludeAffinity(hwnd); err != nil {
+			if err := verifyOrReapplyExcludeAffinity(hwnd); err != nil {
 				c.cursor.restore()
 				c.triggerLocalEscape()
 				c.destroyAllWindowsOnLoop()

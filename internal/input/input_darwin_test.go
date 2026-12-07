@@ -2,7 +2,12 @@
 
 package input
 
-import "testing"
+import (
+	"image"
+	"sync/atomic"
+	"testing"
+	"time"
+)
 
 func TestDarwinScrollLinesPreservesSignAndClamps(t *testing.T) {
 	cases := []struct {
@@ -85,5 +90,149 @@ func TestDarwinModifierFlagsAndCGEventCreation(t *testing.T) {
 	}
 	if evFlags&cmdMask != 0 {
 		t.Fatalf("Command up retained command mask: 0x%x", evFlags)
+	}
+}
+
+func TestDarwinVirtualBoundsCaches30sAndRefreshesAsync(t *testing.T) {
+	if darwinBoundsCacheTTL != 30*time.Second {
+		t.Fatalf("darwinBoundsCacheTTL = %v, want 30s", darwinBoundsCacheTTL)
+	}
+	var calls atomic.Int32
+	gate := make(chan struct{})
+	refreshDone := make(chan struct{})
+	first := image.Rect(0, 0, 1920, 1080)
+	second := image.Rect(0, 0, 2560, 1440)
+
+	inj := &darwinInjector{
+		lastClickBtn: -1,
+		fetchBounds: func() image.Rectangle {
+			n := calls.Add(1)
+			if n == 1 {
+				return first
+			}
+			<-gate
+			defer close(refreshDone)
+			return second
+		},
+	}
+
+	// Cold call populates synchronously.
+	got, err := inj.virtualBounds()
+	if err != nil || got != first {
+		t.Fatalf("initial virtualBounds = (%v, %v), want (%v, nil)", got, err, first)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("initial calls = %d, want 1", calls.Load())
+	}
+
+	// Within 30s TTL: returns cached bounds without re-querying.
+	got, err = inj.virtualBounds()
+	if err != nil || got != first || calls.Load() != 1 {
+		t.Fatalf("fresh cached virtualBounds = (%v, %v, calls=%d), want (%v, nil, 1)", got, err, calls.Load(), first)
+	}
+
+	// Expire TTL (> 30s): hot-path call MUST return cached bounds immediately
+	// without blocking on the slow fetchBounds gate, and refresh asynchronously.
+	inj.mu.Lock()
+	inj.boundsAt = time.Now().Add(-31 * time.Second)
+	inj.mu.Unlock()
+
+	start := time.Now()
+	got, err = inj.virtualBounds()
+	elapsed := time.Since(start)
+	if err != nil || got != first {
+		t.Fatalf("stale virtualBounds = (%v, %v), want cached (%v, nil)", got, err, first)
+	}
+	if elapsed > 20*time.Millisecond {
+		t.Fatalf("stale virtualBounds blocked input hot path for %v, want non-blocking", elapsed)
+	}
+
+	// Second call while async refresh is in-flight must not spawn duplicate refreshes.
+	_, _ = inj.virtualBounds()
+	close(gate)
+	select {
+	case <-refreshDone:
+	case <-time.After(time.Second):
+		t.Fatal("async bounds refresh did not finish")
+	}
+
+	// Wait briefly for refreshBoundsAsync to commit cachedBounds after defer close.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		got, err = inj.virtualBounds()
+		if err == nil && got == second {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got != second {
+		t.Fatalf("post-refresh virtualBounds = %v, want %v", got, second)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("total fetchBounds calls = %d, want 2 (no duplicate concurrent refresh)", calls.Load())
+	}
+}
+
+func TestDarwinVirtualBoundsEmptyRefreshBacksOff5s(t *testing.T) {
+	var calls atomic.Int32
+	emptyDone := make(chan struct{})
+	initial := image.Rect(0, 0, 1920, 1080)
+
+	inj := &darwinInjector{
+		lastClickBtn: -1,
+		fetchBounds: func() image.Rectangle {
+			if calls.Add(1) == 1 {
+				return initial
+			}
+			defer func() {
+				select {
+				case <-emptyDone:
+				default:
+					close(emptyDone)
+				}
+			}()
+			return image.Rectangle{} // simulate sleeping/detached display
+		},
+	}
+
+	got, err := inj.virtualBounds()
+	if err != nil || got != initial {
+		t.Fatalf("initial virtualBounds = (%v, %v), want (%v, nil)", got, err, initial)
+	}
+
+	// Expire 30s cache to trigger async refresh that returns empty bounds.
+	inj.mu.Lock()
+	inj.boundsAt = time.Now().Add(-darwinBoundsCacheTTL - time.Second)
+	inj.mu.Unlock()
+
+	if got, err = inj.virtualBounds(); err != nil || got != initial {
+		t.Fatalf("stale virtualBounds = (%v, %v), want cached %v", got, err, initial)
+	}
+	select {
+	case <-emptyDone:
+	case <-time.After(time.Second):
+		t.Fatal("empty async refresh did not run")
+	}
+	// Wait for refreshBoundsAsync to release boundsRefreshing.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		inj.mu.Lock()
+		refreshing := inj.boundsRefreshing
+		inj.mu.Unlock()
+		if !refreshing {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	// Rapid mouse moves right after empty refresh must reuse cached bounds
+	// without spawning another goroutine during the 5s retry backoff window.
+	for i := 0; i < 20; i++ {
+		if got, err = inj.virtualBounds(); err != nil || got != initial {
+			t.Fatalf("backed-off virtualBounds #%d = (%v, %v), want %v", i, got, err, initial)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("fetchBounds calls during 5s backoff = %d, want 2 (no polling storm)", calls.Load())
 	}
 }

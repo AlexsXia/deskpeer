@@ -131,30 +131,42 @@ func pumpDXGIFrames(ctx context.Context, stream *capture.DXGIDisplayStream, fps 
 
 	pendingSlot := -1
 	for ctx.Err() == nil {
-		slot := pendingSlot
-		var buf []byte
-		if slot >= 0 {
-			buf = writer.slots[slot]
+		if pendingSlot >= 0 {
+			// Already hold a fresh frame waiting for minReady: sleep cleanly
+			// instead of tight-looping AcquireNextFrame (125-1000 Hz mouse moves
+			// previously triggered 2-10x discarded 8-66 MB copies per frame).
+			if wait := pacer.waitUntilReady(time.Now()); wait > 0 {
+				if !sleepContext(ctx, wait) {
+					return nil
+				}
+			}
+			// At most one non-blocking 0ms peek right at minReady so the emitted
+			// frame carries the freshest pixels if another present arrived.
+			if _, err := stream.ReadFrame(writer.slots[pendingSlot], 0); err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return err
+			}
 		} else {
-			var werr error
-			slot, buf, werr = writer.captureBuffer()
+			slot, buf, werr := writer.captureBuffer()
 			if werr != nil {
 				if ctx.Err() != nil {
 					return nil
 				}
 				return werr
 			}
-		}
-		timeoutMs := uint32(pacer.readTimeoutMs(time.Now(), maxTimeoutMs))
-		got, err := stream.ReadFrame(buf, timeoutMs)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
+			timeoutMs := uint32(pacer.readTimeoutMs(time.Now(), maxTimeoutMs))
+			got, err := stream.ReadFrame(buf, timeoutMs)
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return err
 			}
-			return err
-		}
-		if got {
-			pendingSlot = slot
+			if got {
+				pendingSlot = slot
+			}
 		}
 		emitNow := time.Now()
 		if !pacer.shouldEmit(emitNow, pendingSlot >= 0) {
@@ -185,7 +197,7 @@ func pumpDXGIFrames(ctx context.Context, stream *capture.DXGIDisplayStream, fps 
 			if observer != nil {
 				observer(lastBuf, stream.Width, stream.Height, stream.ProtectedContentMaskedOut())
 			}
-			pacer.markEmitted(emitNow)
+			pacer.markEmittedRepeat(emitNow)
 		}
 	}
 	return nil

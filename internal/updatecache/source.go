@@ -84,6 +84,7 @@ type Options struct {
 	ManifestURL       string
 	CacheDir          string
 	Client            *http.Client
+	Proxy             ProxyConfig
 	StallTimeout      time.Duration
 	MaxAutoRetries    int
 	DisableAutoRetry  bool
@@ -101,7 +102,8 @@ type Options struct {
 type ResumableSource struct {
 	manifestURL       string
 	cacheDir          string
-	client            *http.Client
+	client            atomic.Pointer[http.Client]
+	checkRedirect     func(*http.Request, []*http.Request) error
 	stallTimeout      time.Duration
 	maxAutoRetries    int
 	maxTotalRecover   int
@@ -140,13 +142,17 @@ func NewResumableSource(opts Options) *ResumableSource {
 	}
 	var client *http.Client
 	if opts.Client == nil {
-		client = &http.Client{Transport: newBulkDownloadTransport()}
+		tr, err := newBulkDownloadTransportWithProxy(opts.Proxy)
+		if err != nil {
+			tr = newBulkDownloadTransport()
+		}
+		client = &http.Client{Transport: tr}
 	} else {
 		cloned := *opts.Client
 		client = &cloned
 	}
 	origCheckRedirect := client.CheckRedirect
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+	checkRedirect := func(req *http.Request, via []*http.Request) error {
 		if len(via) >= maxRedirects {
 			return fmt.Errorf("%w: stopped after %d redirects", errInsecureURL, maxRedirects)
 		}
@@ -161,6 +167,7 @@ func NewResumableSource(opts Options) *ResumableSource {
 		}
 		return nil
 	}
+	client.CheckRedirect = checkRedirect
 
 	stallTimeout := opts.StallTimeout
 	if stallTimeout <= 0 {
@@ -204,10 +211,10 @@ func NewResumableSource(opts Options) *ResumableSource {
 	} else if chunkSize < minChunkSize {
 		chunkSize = minChunkSize
 	}
-	return &ResumableSource{
+	src := &ResumableSource{
 		manifestURL:       manifestURL,
 		cacheDir:          cacheDir,
-		client:            client,
+		checkRedirect:     checkRedirect,
 		stallTimeout:      stallTimeout,
 		maxAutoRetries:    maxRetries,
 		maxTotalRecover:   maxTotalRecover,
@@ -218,6 +225,42 @@ func NewResumableSource(opts Options) *ResumableSource {
 		chunkSize:         chunkSize,
 		onProgress:        opts.OnProgress,
 	}
+	src.client.Store(client)
+	return src
+}
+
+func (s *ResumableSource) currentClient() *http.Client {
+	if c := s.client.Load(); c != nil {
+		return c
+	}
+	return &http.Client{Transport: newBulkDownloadTransport(), CheckRedirect: s.checkRedirect}
+}
+
+// SetProxy validates cfg and atomically swaps the underlying update download
+// HTTP transport so subsequent update checks and downloads use the new proxy.
+func (s *ResumableSource) SetProxy(cfg ProxyConfig) error {
+	if s == nil {
+		return nil
+	}
+	norm := cfg.Normalize()
+	if err := norm.Validate(); err != nil {
+		return err
+	}
+	tr, err := newBulkDownloadTransportWithProxy(norm)
+	if err != nil {
+		return err
+	}
+	next := &http.Client{
+		Transport:     tr,
+		CheckRedirect: s.checkRedirect,
+	}
+	prev := s.client.Swap(next)
+	if prev != nil {
+		if oldTr, ok := prev.Transport.(*http.Transport); ok {
+			oldTr.CloseIdleConnections()
+		}
+	}
+	return nil
 }
 
 // newBulkDownloadTransport builds an HTTP/1.1-dedicated Transport so parallel
@@ -687,7 +730,7 @@ func (s *ResumableSource) doRequest(ctx context.Context, rawURL string, headers 
 	}
 	req.Header.Set("User-Agent", defaultUserAgent)
 
-	resp, err := s.client.Do(req)
+	resp, err := s.currentClient().Do(req)
 	if err != nil {
 		cancel()
 		return nil, nil, err

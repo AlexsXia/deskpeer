@@ -50,6 +50,17 @@ func TestLockedDisplayStreamReadFrameDoesNotBlockOnSlowCapture(t *testing.T) {
 	if elapsed > 120*time.Millisecond {
 		t.Fatalf("ReadFrame blocked on slow capture for %s (want ~30ms)", elapsed)
 	}
+
+	// Non-blocking peek (timeoutMs <= 0) must return immediately without creating a timer.
+	peekStart := time.Now()
+	got, err = stream.ReadFrame(buf, 0)
+	peekElapsed := time.Since(peekStart)
+	if err != nil || got {
+		t.Fatalf("ReadFrame(0) during slow capture = (got=%v, err=%v), want (false, nil)", got, err)
+	}
+	if peekElapsed > 5*time.Millisecond {
+		t.Fatalf("ReadFrame(0) slept for %s, want immediate non-blocking return", peekElapsed)
+	}
 }
 
 func TestLockedDisplayStreamToleratesTransientMissesAndFailsWhenPersistent(t *testing.T) {

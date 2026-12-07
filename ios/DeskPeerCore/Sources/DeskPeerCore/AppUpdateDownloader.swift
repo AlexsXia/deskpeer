@@ -4,11 +4,17 @@ import Foundation
 /// so downloads process kernel-sized `Data` chunks instead of awaiting one byte at a time.
 private final class ChunkedURLStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let lock = NSLock()
+    private let proxyCredential: URLCredential?
     private var responseContinuation: CheckedContinuation<URLResponse, Error>?
     private var streamContinuation: AsyncThrowingStream<Data, Error>.Continuation?
     private var finished = false
     private var bufferedChunks: [Data] = []
     private var terminalError: Error?
+
+    init(proxyCredential: URLCredential? = nil) {
+        self.proxyCredential = proxyCredential
+        super.init()
+    }
 
     func makeStream() -> AsyncThrowingStream<Data, Error> {
         AsyncThrowingStream { continuation in
@@ -50,6 +56,31 @@ private final class ChunkedURLStreamDelegate: NSObject, URLSessionDataDelegate, 
         } onCancel: {
             task.cancel()
         }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        if let cred = proxyCredential, challenge.protectionSpace.isProxy(), challenge.previousFailureCount == 0 {
+            completionHandler(.useCredential, cred)
+            return
+        }
+        completionHandler(.performDefaultHandling, nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        if let cred = proxyCredential, challenge.protectionSpace.isProxy(), challenge.previousFailureCount == 0 {
+            completionHandler(.useCredential, cred)
+            return
+        }
+        completionHandler(.performDefaultHandling, nil)
     }
 
     func urlSession(
@@ -589,7 +620,7 @@ extension AppUpdateChecker {
         let cfg = (urlSession.configuration.copy() as? URLSessionConfiguration) ?? .ephemeral
         cfg.timeoutIntervalForRequest = max(Self.requestTimeoutSeconds, request.timeoutInterval)
         cfg.httpMaximumConnectionsPerHost = max(cfg.httpMaximumConnectionsPerHost, 6)
-        let delegate = ChunkedURLStreamDelegate()
+        let delegate = ChunkedURLStreamDelegate(proxyCredential: proxyCredential)
         let streamSession = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
         let stream = delegate.makeStream()
         let task = streamSession.dataTask(with: request)
@@ -1119,13 +1150,13 @@ extension AppUpdateChecker {
             } catch {
                 (existingBytes, meta) = inspectExistingBytes()
                 if meta?.segmented == true {
-                    throw AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败：%@", error.localizedDescription))
+                    throw AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败：%@", UpdateErrorGuide.formatRawError(error)))
                 }
                 if existingBytes - bytesBeforeCall >= Self.retryProgressResetBytes {
                     consecutiveFailures = 0
                 }
                 if consecutiveFailures >= retriesAllowed || totalRecoveries >= totalRecoveryCap {
-                    throw AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败：%@", error.localizedDescription))
+                    throw AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败：%@", UpdateErrorGuide.formatRawError(error)))
                 }
                 let delayMs: UInt64 = retryBackoffMs.isEmpty ? 1500 : retryBackoffMs[min(consecutiveFailures, retryBackoffMs.count - 1)]
                 consecutiveFailures += 1
@@ -1259,7 +1290,7 @@ extension AppUpdateChecker {
                 throw CancellationError()
             } catch {
                 if consecutive >= retriesAllowed {
-                    throw AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败：%@", error.localizedDescription))
+                    throw AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败：%@", UpdateErrorGuide.formatRawError(error)))
                 }
                 let delayMs: UInt64 = retryBackoffMs.isEmpty ? 1500 : retryBackoffMs[min(consecutive, retryBackoffMs.count - 1)]
                 consecutive += 1
@@ -1519,7 +1550,7 @@ extension AppUpdateChecker {
                             consecutive = 0
                         }
                         guard consecutive < retriesAllowed, state.consumeTotalRecovery() else {
-                            let wrapped = AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败：%@", error.localizedDescription))
+                            let wrapped = AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败：%@", UpdateErrorGuide.formatRawError(error)))
                             state.recordError(wrapped)
                             throw wrapped
                         }
@@ -1598,7 +1629,7 @@ extension AppUpdateChecker {
                             if pos <= cur.e {
                                 state.persistMeta(synchronize: true)
                                 guard state.requeueFront(ByteRange(s: pos, e: cur.e)) else {
-                                    let wrapped = AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败：%@", error.localizedDescription))
+                                    let wrapped = AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败：%@", UpdateErrorGuide.formatRawError(error)))
                                     state.recordError(wrapped)
                                     throw wrapped
                                 }

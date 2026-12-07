@@ -319,7 +319,7 @@ struct TerminalSessionView: View {
                     if let clip = UIPasteboard.general.string, !clip.isEmpty {
                         ctrlLatched = false
                         autoFollowBottom = true
-                        engine.sendTerminalText(clip)
+                        engine.sendTerminalText(TerminalInputHelper.formatPasteInput(clip))
                     }
                 } label: {
                     Text(L10n.t("粘贴"))
@@ -349,7 +349,8 @@ struct TerminalSessionView: View {
                 .font(.system(size: 14, weight: .bold, design: .monospaced))
                 .foregroundStyle(p.stageAccent)
 
-            TextField(ctrlLatched ? L10n.t("Ctrl 已锁，输入单字母发送控制键…") : L10n.t("输入命令后回车发送…"), text: $commandText)
+            TextField(ctrlLatched ? L10n.t("Ctrl 已锁，输入单字母发送控制键…") : L10n.t("输入命令后回车发送…"), text: $commandText, axis: .vertical)
+                .lineLimit(1...5)
                 .font(.system(size: 14, design: .monospaced))
                 .foregroundStyle(p.stageText)
                 .autocorrectionDisabled(true)
@@ -496,7 +497,7 @@ struct TerminalSessionView: View {
             return
         }
         ctrlLatched = false
-        engine.sendTerminalText(payload + "\r")
+        engine.sendTerminalText(TerminalInputHelper.formatCommandInput(payload))
     }
 
     private func copyOutput() {

@@ -108,3 +108,45 @@ func TestRTPReordererNextDeadlineTracksLowestPendingSequence(t *testing.T) {
 		t.Fatalf("nextDeadline = (%v, %v), want (%v, true)", deadline, ok, want)
 	}
 }
+
+func TestRTPReordererHoldsHighBitrateWindowUntilNACKArrives(t *testing.T) {
+	if rtpReorderWindow != 4096 {
+		t.Fatalf("rtpReorderWindow = %d, want 4096", rtpReorderWindow)
+	}
+	reorderer := newRTPReorderer()
+	if ready, gap := reorderer.push(packet(100)); len(ready) != 1 || gap {
+		t.Fatalf("initial push ready=%d gap=%v", len(ready), gap)
+	}
+
+	// Simulate >50 Mbps stream where 2048 packets arrive while waiting for NACK of seq 101.
+	const buffered = 2048
+	for i := 0; i < buffered; i++ {
+		seq := uint16(102 + i)
+		if ready, gap := reorderer.push(packet(seq)); len(ready) != 0 || gap {
+			t.Fatalf("push(%d) prematurely flushed ready=%d gap=%v", seq, len(ready), gap)
+		}
+	}
+	if !reorderer.hasPending() {
+		t.Fatal("expected pending packets while awaiting NACK")
+	}
+
+	ready, gap := reorderer.push(packet(101))
+	if gap || len(ready) != buffered+1 {
+		t.Fatalf("push(101) ready=%d gap=%v, want %d gap=false", len(ready), gap, buffered+1)
+	}
+	if ready[0].SequenceNumber != 101 || ready[len(ready)-1].SequenceNumber != uint16(101+buffered) {
+		t.Fatalf("drained range = [%d..%d], want [101..%d]", ready[0].SequenceNumber, ready[len(ready)-1].SequenceNumber, 101+buffered)
+	}
+	if reorderer.hasPending() {
+		t.Fatal("expected reorderer to drain completely after NACK recovery")
+	}
+
+	// Boundary check: delta == rtpReorderWindow stays buffered; delta == rtpReorderWindow+1 flushes with gap.
+	base := uint16(102 + buffered)
+	if ready, gap := reorderer.push(packet(base + rtpReorderWindow)); len(ready) != 0 || gap {
+		t.Fatalf("push(base+window) ready=%d gap=%v, want buffered", len(ready), gap)
+	}
+	if ready, gap := reorderer.push(packet(base + rtpReorderWindow + 1)); len(ready) != 1 || !gap {
+		t.Fatalf("push(base+window+1) ready=%d gap=%v, want flush with gap", len(ready), gap)
+	}
+}
