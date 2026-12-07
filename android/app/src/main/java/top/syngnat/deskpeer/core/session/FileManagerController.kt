@@ -35,6 +35,7 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 enum class TransferDirection { UPLOAD, DOWNLOAD }
 enum class TransferStatus { QUEUED, ACTIVE, COMPLETED, CANCELED, FAILED }
@@ -167,6 +168,9 @@ class FileManagerController(
     private var activeUploadTransferId: String? = null
     @Volatile
     private var activeUploadJob: Job? = null
+    @Volatile
+    private var localNavJob: Job? = null
+    private val localNavSeq = AtomicLong(0L)
     private var helloFallbackJob: Job? = null
 
     private val receiver = FileTransferReceiver(
@@ -420,14 +424,18 @@ class FileManagerController(
     // --- Local Pane Operations ---
 
     fun loadLocalInitial() {
-        scope.launch {
+        val seq = localNavSeq.incrementAndGet()
+        localNavJob?.cancel()
+        localNavJob = scope.launch {
             val roots = localFs.listRoots()
             val shared = localFs.hasSharedStorageAccess()
             val preferred = roots.firstOrNull { it.id == "downloads" }?.path
                 ?: roots.firstOrNull { it.id == "deskpeer_downloads" }?.path
                 ?: localFs.defaultDownloadDir().absolutePath
             val listed = localFs.listDir(preferred)
+            if (localNavSeq.get() != seq) return@launch
             stateFlow.update { st ->
+                if (localNavSeq.get() != seq) return@update st
                 st.copy(
                     localPane = st.localPane.copy(
                         roots = roots,
@@ -446,12 +454,16 @@ class FileManagerController(
     }
 
     fun navigateLocal(path: String) {
+        val seq = localNavSeq.incrementAndGet()
+        localNavJob?.cancel()
         stateFlow.update { it.copy(localPane = it.localPane.copy(loading = true, error = null)) }
-        scope.launch {
+        localNavJob = scope.launch {
             val roots = localFs.listRoots()
             val shared = localFs.hasSharedStorageAccess()
             val listed = localFs.listDir(path)
+            if (localNavSeq.get() != seq) return@launch
             stateFlow.update { st ->
+                if (localNavSeq.get() != seq) return@update st
                 st.copy(
                     localPane = st.localPane.copy(
                         roots = roots,

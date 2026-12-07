@@ -628,6 +628,7 @@
     <string name="agent_picker_open_desc">Switch Agent, workspace, or history</string>
     <string name="agent_session_waiting_title">Waiting for Agent CLI approval</string>
     <string name="agent_session_waiting_body">Confirm the Agent CLI request on the PC. The workspace will open automatically.</string>
+    <string name="agent_session_negotiating_title">Building Agent CLI channel</string>
     <string name="agent_session_negotiating_body">Exchanging ICE candidates and opening encrypted Agent channel.</string>
     <string name="session_status_waiting_remote_agent">Waiting for Agent CLI approval on the remote PC</string>
     <string name="agent_error_generic">Agent CLI error.</string>
@@ -689,6 +690,7 @@
     <string name="connect_remote_shell_unattended">Open Remote Shell with PIN</string>
     <string name="shell_session_waiting_title">Waiting for shell approval</string>
     <string name="shell_session_waiting_body">Confirm the Remote Shell request on the PC. The terminal will open automatically.</string>
+    <string name="shell_session_negotiating_title">Building Remote Shell channel</string>
     <string name="shell_session_negotiating_body">Exchanging ICE candidates and opening encrypted shell channel.</string>
     <string name="session_status_waiting_remote_shell">Waiting for Remote Shell approval on the remote PC</string>
     <string name="shell_error_host_upgrade_required">This remote host does not support Remote Shell mode yet. Update DeskPeer on the remote computer and try again.</string>
@@ -715,6 +717,7 @@
     <string name="connect_file_transfer_unattended">Open File Transfer with PIN</string>
     <string name="files_session_waiting_title">Waiting for file transfer approval</string>
     <string name="files_session_waiting_body">Confirm the File Transfer request on the PC. The file manager will open automatically.</string>
+    <string name="files_session_negotiating_title">Building file transfer channel</string>
     <string name="files_session_negotiating_body">Exchanging ICE candidates and opening encrypted file channels.</string>
     <string name="session_status_waiting_remote_files">Waiting for File Transfer approval on the remote PC</string>
     <string name="files_error_host_upgrade_required">This remote host does not support standalone File Transfer yet. Update DeskPeer on the remote computer and try again.</string>
@@ -842,4 +845,14 @@
     <string name="update_proxy_reset_notice">Reset to follow system proxy.</string>
     <string name="update_proxy_test_ok">Update server reachable · %1$d ms</string>
     <string name="update_proxy_test_failed">Proxy test failed: %1$s</string>
+    <string name="action_wake">Wake</string>
+    <string name="action_wake_pc">Wake PC Remotely</string>
+    <string name="wol_gateway_label">WoL Gateway</string>
+    <string name="wol_gateway_notice">Wake-on-LAN relay node for waking LAN PCs remotely</string>
+    <string name="notice_wake_sent_relay">Wake-on-LAN sent via relay (%1$s)</string>
+    <string name="notice_wake_no_relay">No online Wake-on-LAN relay node under this account</string>
+    <string name="error_wake_relay_failed">Wake-on-LAN relay failed: %1$s</string>
+    <string name="wol_offline_wake_hint">This PC is currently offline. Wake it remotely through your linked Wake-on-LAN gateway.</string>
+    <string name="error_missing_mac_address">No MAC address is configured for this device yet.</string>
+    <string name="error_wake_unsupported_server">Your signaling server does not support cross-network Wake-on-LAN yet. Please update deskpeer-server.</string>
 </resources>

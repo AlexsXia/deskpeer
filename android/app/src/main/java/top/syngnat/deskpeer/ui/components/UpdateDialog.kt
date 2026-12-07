@@ -147,11 +147,46 @@ fun UpdateDialog(
                             .verticalScroll(rememberScrollState())
                             .padding(14.dp),
                     ) {
-                        Text(
-                            text = available.releaseNotes.ifBlank { stringResource(R.string.update_release_notes_empty) },
-                            color = if (available.releaseNotes.isBlank()) p.textMuted else p.textPrimary,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                        if (available.releaseNotes.isBlank()) {
+                            Text(
+                                text = stringResource(R.string.update_release_notes_empty),
+                                color = p.textMuted,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                available.releaseNotes.lines()
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() }
+                                    .forEach { line ->
+                                        if (line.startsWith("• ")) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.Top,
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .padding(top = 7.dp)
+                                                        .size(5.dp)
+                                                        .clip(RoundedCornerShape(999.dp))
+                                                        .background(p.accent),
+                                                )
+                                                Text(
+                                                    text = line.removePrefix("• ").trim(),
+                                                    color = p.textPrimary,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                )
+                                            }
+                                        } else {
+                                            Text(
+                                                text = line,
+                                                color = p.textPrimary,
+                                                style = MaterialTheme.typography.labelLarge,
+                                            )
+                                        }
+                                    }
+                            }
+                        }
                     }
 
                     if (state.downloading) {

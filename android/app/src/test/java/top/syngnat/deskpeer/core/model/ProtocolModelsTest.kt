@@ -570,4 +570,47 @@ class ProtocolModelsTest {
         assertEquals("Pixel 9 Pro", built.controllerName)
         assertEquals("android", built.controllerOs)
     }
+
+    @Test fun wolRelayRoleAndWakeResponseDecodeOmitEmptyFields() {
+        val router = Device(id = "r1", name = "iStoreOS", platform = "linux", role = "wol_relay", online = true)
+        assertTrue(router.isWoLRelay)
+        assertFalse(router.isRemoteControllable)
+
+        val full = Wire.json.decodeFromString<WakeDeviceResponse>(
+            """{"target_device_id":"pc1","mac_address":"AA:BB:CC:DD:EE:FF","relays_tried":1,"relays_succeeded":1,"results":[{"relay_device_id":"r1","relay_device_name":"iStoreOS","ok":true,"method":"l2+udp"}]}""",
+        )
+        assertEquals("pc1", full.targetDeviceId)
+        assertEquals("AA:BB:CC:DD:EE:FF", full.macAddress)
+        assertEquals(1, full.relaysSucceeded)
+        assertEquals("iStoreOS", full.results.single().relayDeviceName)
+        assertTrue(full.results.single().ok)
+
+        val omitted = Wire.json.decodeFromString<WakeDeviceResponse>(
+            """{"target_device_id":"pc1","mac_address":"AA:BB:CC:DD:EE:FF"}""",
+        )
+        assertEquals(0, omitted.relaysTried)
+        assertTrue(omitted.results.isEmpty())
+    }
+
+    @Test fun mobileControllersRemainVisibleWhenOnlineOrOffline() {
+        val selfPhone = Device(id = "self-1", name = "This Phone", platform = "android", role = "controller", online = true)
+        val deskCtrl = Device(id = "desk-ctrl", name = "Mac (controller)", platform = "darwin", role = "controller", online = true)
+        val androidOld = Device(id = "and-old", name = "OPPO PME110 (controller)", platform = "android", role = "controller", online = false, lastSeenAt = "2026-11-30T17:11:00Z")
+        val androidNew = Device(id = "and-new", name = "OPPO PME110 (controller)", platform = "android", role = "controller", online = false, lastSeenAt = "2026-12-07T15:18:00Z")
+        val iosOffline = Device(id = "ios-off", name = "iPhone 16", platform = "ios", role = "controller", online = false)
+        val winOffline = Device(id = "win-off", name = "Desktop", platform = "windows", role = "target", online = false)
+
+        assertFalse(selfPhone.isVisibleInDeviceList("self-1"))
+        assertFalse(deskCtrl.isVisibleInDeviceList("self-1"))
+        assertTrue(androidNew.isVisibleInDeviceList("self-1"))
+        assertTrue(iosOffline.isVisibleInDeviceList("self-1"))
+        assertTrue(winOffline.isVisibleInDeviceList("self-1"))
+
+        val deduped = Device.filterVisibleDevices(
+            listOf(selfPhone, deskCtrl, androidOld, androidNew, iosOffline, winOffline),
+            "self-1",
+        )
+        assertEquals(listOf("and-new", "ios-off", "win-off"), deduped.map { it.id })
+        assertEquals("OPPO PME110", deduped.first { it.id == "and-new" }.name)
+    }
 }
