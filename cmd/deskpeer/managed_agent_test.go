@@ -495,6 +495,83 @@ func TestReconcileWindowsServiceAgentRepairsStaleShareOnlyConfigWithoutUserAgent
 	}
 }
 
+func TestStartManagedAgentSchedulesFastReconcileRetryOnServiceSyncFailure(t *testing.T) {
+	prevRunning := isWindowsServiceRunningFn
+	prevSync := syncWindowsServiceConfigFn
+	prevNeeds := windowsServiceConfigNeedsAccountSyncFn
+	prevDelay := windowsServiceReconcileRetryDelay
+
+	windowsServiceReconcileRetryDelay = 25 * time.Millisecond
+	isWindowsServiceRunningFn = func(_ *app) bool { return true }
+	windowsServiceConfigNeedsAccountSyncFn = func(_ string) bool { return true }
+
+	var syncCalls atomic.Int32
+	reconciledCh := make(chan struct{}, 1)
+	syncWindowsServiceConfigFn = func(_ *app, _ string, shareOnly bool) error {
+		if shareOnly {
+			t.Errorf("expected account-mode sync (shareOnly=false)")
+		}
+		if syncCalls.Add(1) == 1 {
+			return errors.New("Access is denied")
+		}
+		select {
+		case reconciledCh <- struct{}{}:
+		default:
+		}
+		return nil
+	}
+	t.Cleanup(func() {
+		isWindowsServiceRunningFn = prevRunning
+		syncWindowsServiceConfigFn = prevSync
+		windowsServiceConfigNeedsAccountSyncFn = prevNeeds
+		windowsServiceReconcileRetryDelay = prevDelay
+	})
+
+	a := &app{
+		client: client.New("https://deskpeer.test"),
+		user:   client.User{ID: "u-1", Email: "owner@example.com"},
+	}
+	sleepCmd := exec.Command(os.Args[0], "-test.run=^TestHelperSleepManagedAgentProcess$")
+	sleepCmd.Env = append(os.Environ(), "DESKPEER_TEST_SLEEP_AGENT=1")
+	if err := sleepCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = sleepCmd.Wait()
+		close(done)
+	}()
+	t.Cleanup(func() {
+		if sleepCmd.Process != nil {
+			_ = sleepCmd.Process.Kill()
+		}
+		<-done
+	})
+
+	a.managed.mu.Lock()
+	a.managed.cmd = sleepCmd
+	a.managed.done = done
+	a.managed.wanted = true
+	a.managed.shareOnly = false
+	a.managed.mu.Unlock()
+
+	a.startManagedAgentWithReplaceMode("stale")
+
+	select {
+	case <-reconciledCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("fast Windows service reconcile retry did not fire after initial Access is denied sync failure (calls=%d)", syncCalls.Load())
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("user-mode fallback managed agent was not stopped after fast reconcile retry succeeded")
+	}
+	if a.hasRunningUserManagedAgent() {
+		t.Fatal("expected user-mode managed agent cleared after fast reconcile handoff")
+	}
+}
+
 func envContains(env []string, want string) bool {
 	for _, value := range env {
 		if value == want {

@@ -4,11 +4,9 @@ package main
 
 import (
 	"log/slog"
-	"os"
-	"path/filepath"
-	"strings"
 
 	"golang.org/x/sys/windows"
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 func applySDDLToPath(path, sddl string) error {
@@ -31,60 +29,8 @@ func applySDDLToPath(path, sddl string) error {
 	)
 }
 
-func validateWindowsSIDs(rawSIDs ...string) []string {
-	candidates := filterValidUserSIDs(rawSIDs...)
-	valid := make([]string, 0, len(candidates))
-	for _, trimmed := range candidates {
-		if sid, err := windows.StringToSid(trimmed); err == nil && sid != nil {
-			valid = append(valid, sid.String())
-		}
-	}
-	return valid
-}
-
 func healSharedServiceDataDir(logger *slog.Logger, extraSIDs ...string) {
-	programData := strings.TrimSpace(os.Getenv("ProgramData"))
-	if programData == "" {
-		return
-	}
-	dir := filepath.Join(programData, "DeskPeer")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		if logger != nil {
-			logger.Warn("create shared service data dir failed", "dir", dir, "err", err)
-		}
-		return
-	}
-	if isReparsePoint(dir) {
-		if logger != nil {
-			logger.Warn("refusing to modify reparse point service data dir", "dir", dir)
-		}
-		return
-	}
-	sids := validateWindowsSIDs(extraSIDs...)
-	if len(sids) == 0 {
-		// Never overwrite an existing shared directory/files with a SY+BA-only
-		// protected DACL when no valid owner/console user SID is available yet.
-		return
-	}
-	dirSDDL := buildSharedServiceDirSDDL(sids...)
-	if err := applySDDLToPath(dir, dirSDDL); err != nil && logger != nil {
-		logger.Warn("apply shared service dir DACL failed", "dir", dir, "err", err)
-	}
-
-	fileSDDL := buildSharedServiceFileSDDL(sids...)
-	for _, name := range []string{"service-agent.json", "service-session.json"} {
-		filePath := filepath.Join(dir, name)
-		info, err := os.Lstat(filePath)
-		if err != nil {
-			continue
-		}
-		if info.IsDir() || info.Mode()&os.ModeSymlink != 0 || isReparsePoint(filePath) {
-			continue
-		}
-		if err := applySDDLToPath(filePath, fileSDDL); err != nil && logger != nil {
-			logger.Warn("apply shared service file DACL failed", "path", filePath, "err", err)
-		}
-	}
+	winlock.HealSharedServiceDataDir(logger, extraSIDs...)
 }
 
 func activeConsoleUserSID(sessionID uint32) string {

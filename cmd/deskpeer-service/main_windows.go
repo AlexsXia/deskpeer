@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 	"syngnat.top/deskpeer/internal/agentcfg"
+	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
@@ -170,6 +172,7 @@ func installService(args []string) error {
 		return fmt.Errorf("create service: %w", err)
 	}
 	defer service.Close()
+	_ = ensureServiceRecoveryActions(service)
 	if err := service.Start(); err != nil {
 		return fmt.Errorf("start service: %w", err)
 	}
@@ -256,11 +259,110 @@ type serviceHandler struct {
 	log    *slog.Logger
 }
 
+func ensureServiceRecoveryActions(service *mgr.Service) error {
+	actions := []mgr.RecoveryAction{
+		{Type: mgr.ServiceRestart, Delay: 1 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 2 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 5 * time.Second},
+	}
+	if err := service.SetRecoveryActions(actions, 60); err != nil {
+		return err
+	}
+	if err := service.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
+		return err
+	}
+	return nil
+}
+
+func configureAndVerifyServiceRecovery(logger *slog.Logger) bool {
+	manager, err := mgr.Connect()
+	if err != nil {
+		if logger != nil {
+			logger.Warn("connect SCM for recovery actions failed", "err", err)
+		}
+		return false
+	}
+	defer manager.Disconnect()
+	service, err := manager.OpenService(serviceName)
+	if err != nil {
+		if logger != nil {
+			logger.Warn("open service for recovery actions failed", "err", err)
+		}
+		return false
+	}
+	defer service.Close()
+	if err := ensureServiceRecoveryActions(service); err != nil {
+		if logger != nil {
+			logger.Warn("configure service recovery actions failed", "err", err)
+		}
+		return false
+	}
+	nonCrash, err := service.RecoveryActionsOnNonCrashFailures()
+	if err != nil || !nonCrash {
+		return false
+	}
+	actions, err := service.RecoveryActions()
+	if err != nil {
+		return false
+	}
+	for _, a := range actions {
+		if a.Type == mgr.ServiceRestart {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveInstalledServiceExePath() string {
+	if cfg, err := winlock.QueryServiceBinaryConfig(); err == nil && strings.TrimSpace(cfg.ServiceExe) != "" {
+		return strings.TrimSpace(cfg.ServiceExe)
+	}
+	if exe, err := os.Executable(); err == nil {
+		return strings.TrimSpace(exe)
+	}
+	return ""
+}
+
+func isServiceHostSessionActive(configPath string) bool {
+	if strings.TrimSpace(configPath) == "" {
+		return false
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return false
+	}
+	var cfg agentcfg.Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return false
+	}
+	safe := agentcfg.SanitizeSystemConfig(cfg)
+	statePath := strings.TrimSpace(safe.Env["DESKPEER_HOST_SESSION_PATH"])
+	if statePath == "" {
+		return false
+	}
+	active := false
+	_ = winlock.WithActiveConsoleUserFS(func() error {
+		if err := winlock.RejectReparsePointPath(statePath); err != nil {
+			return err
+		}
+		state, loadErr := hostsession.LoadState(statePath)
+		if loadErr != nil {
+			return loadErr
+		}
+		active = state.Live(time.Now())
+		return nil
+	})
+	return active
+}
+
 func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {
 	changes <- svc.Status{State: svc.StartPending}
 	ctx, cancel := context.WithCancel(context.Background())
 	finished := make(chan struct{})
 	pipeFinished := make(chan struct{})
+	selfRestartCh := make(chan struct{}, 1)
+	recoveryReady := configureAndVerifyServiceRecovery(h.log)
+	serviceExePath := resolveInstalledServiceExePath()
 	go func() {
 		defer close(pipeFinished)
 		runServiceControlPipeServer(ctx, h.config, h.log)
@@ -269,11 +371,24 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 		var healedSessionID uint32
 		var healedUserSID string
 		runner := &sessionRunner{
-			source:     windowsSessionSource{},
-			launcher:   windowsLauncher{config: h.config},
-			log:        h.log,
-			configPath: h.config.ConfigPath,
-			agentPath:  h.config.AgentPath,
+			source:      windowsSessionSource{},
+			launcher:    windowsLauncher{config: h.config},
+			log:         h.log,
+			configPath:  h.config.ConfigPath,
+			agentPath:   h.config.AgentPath,
+			servicePath: serviceExePath,
+			canSelfRestart: func() bool {
+				return recoveryReady
+			},
+			isHostSessionActive: func() bool {
+				return isServiceHostSessionActive(h.config.ConfigPath)
+			},
+			onSelfBinaryChanged: func() {
+				select {
+				case selfRestartCh <- struct{}{}:
+				default:
+				}
+			},
 			onActiveSession: func(sid uint32) {
 				targetSID := strings.TrimSpace(h.config.OwnerSID)
 				if targetSID == "" {
@@ -303,29 +418,43 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 		close(finished)
 	}()
 	changes <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
-	for request := range requests {
-		switch request.Cmd {
-		case svc.Interrogate:
-			changes <- request.CurrentStatus
-		case svc.Stop, svc.Shutdown:
-			changes <- svc.Status{State: svc.StopPending}
-			cancel()
-			select {
-			case <-finished:
-			case <-time.After(5 * time.Second):
-				if h.log != nil {
-					h.log.Warn("session runner did not stop before service deadline")
-				}
+	stopAndWait := func() {
+		changes <- svc.Status{State: svc.StopPending}
+		cancel()
+		select {
+		case <-finished:
+		case <-time.After(5 * time.Second):
+			if h.log != nil {
+				h.log.Warn("session runner did not stop before service deadline")
 			}
-			select {
-			case <-pipeFinished:
-			case <-time.After(1 * time.Second):
-			}
-			return false, 0
+		}
+		select {
+		case <-pipeFinished:
+		case <-time.After(1 * time.Second):
 		}
 	}
-	cancel()
-	return false, 0
+	for {
+		select {
+		case <-selfRestartCh:
+			stopAndWait()
+			// Returning a non-zero service-specific exit code with
+			// RecoveryActionsOnNonCrashFailures=true makes Windows SCM
+			// automatically restart DeskPeerService using the updated binary.
+			return true, 1
+		case request, ok := <-requests:
+			if !ok {
+				cancel()
+				return false, 0
+			}
+			switch request.Cmd {
+			case svc.Interrogate:
+				changes <- request.CurrentStatus
+			case svc.Stop, svc.Shutdown:
+				stopAndWait()
+				return false, 0
+			}
+		}
+	}
 }
 
 func applyServiceDACL(path string) error {

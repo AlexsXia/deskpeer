@@ -36,16 +36,20 @@ type processLauncher interface {
 }
 
 type sessionRunner struct {
-	source          sessionSource
-	launcher        processLauncher
-	log             *slog.Logger
-	pollInterval    time.Duration
-	restartDelay    time.Duration
-	yieldBackoff    time.Duration
-	configPath       string
-	agentPath        string
-	onActiveSession  func(uint32)
-	onSessionChanged func()
+	source              sessionSource
+	launcher            processLauncher
+	log                 *slog.Logger
+	pollInterval        time.Duration
+	restartDelay        time.Duration
+	yieldBackoff        time.Duration
+	configPath          string
+	agentPath           string
+	servicePath         string
+	onActiveSession     func(uint32)
+	onSessionChanged    func()
+	canSelfRestart      func() bool
+	isHostSessionActive func() bool
+	onSelfBinaryChanged func()
 }
 
 func fileFingerprint(path string) string {
@@ -89,6 +93,8 @@ func (r *sessionRunner) Run(ctx context.Context) {
 	lastConfigFP := ""
 	lastAgentFP := ""
 	lastSessionFP := ""
+	lastServiceFP := ""
+	selfRestartUnavailableLogged := false
 	stopChild := func() {
 		if child == nil {
 			return
@@ -108,7 +114,31 @@ func (r *sessionRunner) Run(ctx context.Context) {
 		maxBackoff = 60 * time.Second
 	}
 
-	tick := func(now time.Time) {
+	tick := func(now time.Time) (shouldExit bool) {
+		if r.servicePath != "" {
+			svcFP := fileFingerprint(r.servicePath)
+			if svcFP != "" {
+				if lastServiceFP == "" {
+					lastServiceFP = svcFP
+				} else if svcFP != lastServiceFP {
+					if r.canSelfRestart != nil && !r.canSelfRestart() {
+						if !selfRestartUnavailableLogged {
+							logger.Warn("service binary changed on disk but SCM recovery auto-restart is unavailable; skipping self-restart", "path", r.servicePath)
+							selfRestartUnavailableLogged = true
+						}
+						lastServiceFP = svcFP
+					} else if r.isHostSessionActive == nil || !r.isHostSessionActive() {
+						logger.Info("service binary changed on disk; stopping agent for SCM auto-restart", "path", r.servicePath)
+						stopChild()
+						if r.onSelfBinaryChanged != nil {
+							r.onSelfBinaryChanged()
+						}
+						return true
+					}
+				}
+			}
+		}
+
 		if child != nil {
 			select {
 			case <-child.Done():
@@ -155,6 +185,9 @@ func (r *sessionRunner) Run(ctx context.Context) {
 		if r.agentPath != "" {
 			agentFP := fileFingerprint(r.agentPath)
 			if agentFP != "" && agentFP != lastAgentFP {
+				if r.onSessionChanged != nil {
+					r.onSessionChanged()
+				}
 				if lastAgentFP != "" {
 					logger.Info("service agent binary changed; restarting agent")
 					stopChild()
@@ -191,13 +224,13 @@ func (r *sessionRunner) Run(ctx context.Context) {
 			if child == nil {
 				retryAt = now.Add(r.restartDelay)
 			}
-			return
+			return false
 		}
 		if !ok {
 			stopChild()
 			rapidFailures = 0
 			retryAt = time.Time{}
-			return
+			return false
 		}
 		if r.onActiveSession != nil {
 			r.onActiveSession(sid)
@@ -209,27 +242,30 @@ func (r *sessionRunner) Run(ctx context.Context) {
 			retryAt = time.Time{}
 		}
 		if child != nil {
-			return
+			return false
 		}
 		if now.Before(retryAt) {
-			return
+			return false
 		}
 		next, err := r.launcher.Launch(sid)
 		if err != nil {
 			logger.Warn("launch agent", "session", sid, "err", err)
 			retryAt = now.Add(r.restartDelay)
-			return
+			return false
 		}
 		child = next
 		launchedAt = now
 		sessionID = sid
 		logger.Info("agent launched", "session", sid)
+		return false
 	}
 
 	if ctx.Err() != nil {
 		return
 	}
-	tick(time.Now())
+	if tick(time.Now()) {
+		return
+	}
 
 	ticker := time.NewTicker(r.pollInterval)
 	defer ticker.Stop()
@@ -238,7 +274,9 @@ func (r *sessionRunner) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			tick(now)
+			if tick(now) {
+				return
+			}
 		}
 	}
 }

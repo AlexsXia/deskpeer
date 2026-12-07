@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -43,6 +44,7 @@ var (
 	procCreateDXGIFactory1 = modDXGI.NewProc("CreateDXGIFactory1")
 
 	dxgiUser32DLL            = windows.NewLazySystemDLL("user32.dll")
+	procDXGIGetThreadDesktop = dxgiUser32DLL.NewProc("GetThreadDesktop")
 	procDXGIOpenInputDesktop = dxgiUser32DLL.NewProc("OpenInputDesktop")
 	procDXGISetThreadDesktop = dxgiUser32DLL.NewProc("SetThreadDesktop")
 	procDXGICloseDesktop     = dxgiUser32DLL.NewProc("CloseDesktop")
@@ -230,6 +232,15 @@ func attachDXGIInputDesktop() (uintptr, string, error) {
 	return hDesk, name, nil
 }
 
+func closeDeferredDXGIDesktop(hDesk uintptr) {
+	for attempt := 0; attempt < 10; attempt++ {
+		if ok, _, _ := procDXGICloseDesktop.Call(hDesk); ok != 0 {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
 func (s *DXGIDisplayStream) runWorker(monitor Monitor, initDone chan<- error) {
 	runtime.LockOSThread()
 	desktopAttached := false
@@ -243,6 +254,7 @@ func (s *DXGIDisplayStream) runWorker(monitor Monitor, initDone chan<- error) {
 		close(s.workerDone)
 	}()
 
+	origDesk, _, _ := procDXGIGetThreadDesktop.Call(uintptr(windows.GetCurrentThreadId()))
 	hDesk, deskName, attachErr := attachDXGIInputDesktop()
 	if attachErr != nil {
 		initDone <- attachErr
@@ -250,7 +262,14 @@ func (s *DXGIDisplayStream) runWorker(monitor Monitor, initDone chan<- error) {
 	}
 	if hDesk != 0 {
 		desktopAttached = true
-		defer func() { _, _, _ = procDXGICloseDesktop.Call(hDesk) }()
+		defer func() {
+			if origDesk != 0 && origDesk != hDesk {
+				_, _, _ = procDXGISetThreadDesktop.Call(origDesk)
+			}
+			if ok, _, _ := procDXGICloseDesktop.Call(hDesk); ok == 0 {
+				go closeDeferredDXGIDesktop(hDesk)
+			}
+		}()
 		s.Desktop = deskName
 	}
 
