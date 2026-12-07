@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.0.66
+
+### 中文
+
+- 紧急修复 `v0.0.65` 实机场景下的硬件解码回退、拖拽粘滞/掉帧与清晰度问题：
+  - **精简 FFmpeg 补齐硬件解码与 `rawvideo` 直通管线**：macOS / Windows / Linux 随包精简 FFmpeg 构建脚本与发布流水线统一启用 `rawvideo` 编码器/复用器与 `hwdownload` 滤镜，macOS 新增 `VideoToolbox`（`vp9_videotoolbox` / `av1_videotoolbox`）硬件解码支持，控制端探针同步改为实测运行时 `-f rawvideo -pix_fmt nv12` 管线（旧包缺失时平滑回退 `yuv4mpegpipe`）；
+  - **4:4:4 清晰文字解码卸载与 12T 顶栏轻量化**：控制端 4:4:4 软解由 FFmpeg 通过 `scale=<w>:<h>:flags=bilinear:in_color_matrix=bt709,format=rgba` 直接输出原始 RGBA，将 Go 进程 CPU 占用降低约 `81%` 且消除 `fast_bilinear` 白底偏绿；Classic 12T 会话顶栏改用原子状态镜像与快捷键提示缓存，消除逐帧锁竞争与重复内存分配；
+  - **拖拽输入保序防回弹**：鼠标按住拖拽期间的 `mouse/move` 改为走有序可靠 `DataChannelInput`（支持队列内就地合并，并在 `mouse/up` 前自动 flush 末尾拖拽坐标），消除跨无序/有序通道乱序导致的拖选延迟与回弹；
+  - **窄带 TURN 零堆积低延迟与软编/4:4:4 务实码率上限**：窄带 TURN（`≤ 4M`/`≤ 6M`）采用 `72%` 自动 / `80%` 显式目标、`-undershoot-pct 15 -overshoot-pct 5`、`qmax=63`、紧 VBV（VP9 `buf/8`、VP8 `buf/4`）、`128%`/`94%` pacer 与 `rtpSendQueue(5)`，拖拽排队延迟由 `387–1187 ms` 降至 `64–83 ms` 且保持 `coturn` 零丢包；软件编码器（`0.15 bpp`）与 CPU `yuv444p`（1080p60 `≤ 16M` / 1440p60 `≤ 24M`）在编码器、pacer 与 RTCP 拥塞检测全链路统一上限，1440p60 4:4:4 拖拽编码提速 `+40%`；
+  - **跨分辨率清晰度恢复**：所有采集路径统一在跨分辨率缩放（如 `1440p→1080p`）时启用 `bicubic`（ClearType 文字清晰度较 `fast_bilinear` 提升 `+10 dB`），1:1 同分辨率继续保持零损耗高速路径，并收紧 P2P VP9 `qmax`（`32/34/38`）。
+
+### English
+
+- Hotfix `v0.0.65` live-session hardware decoding fallback, drag latency/FPS drops, and cross-resolution sharpness:
+  - **Bundled minimal FFmpeg HW decode & `rawvideo` pipeline**: Enable both `rawvideo` encoder/muxer and `hwdownload` across macOS/Windows/Linux minimal FFmpeg builds and `release.yml` smoke checks, enable macOS `VideoToolbox` (`vp9_videotoolbox` / `av1_videotoolbox`) HW decode, and align desktop HW capability probes with the exact `-f rawvideo -pix_fmt nv12` runtime pipeline (falling back cleanly to `yuv4mpegpipe` if unavailable);
+  - **FFmpeg SIMD 4:4:4 RGBA offload & lightweight 12T toolbar**: Offload 4:4:4 `yuv444p → rgba` conversion into FFmpeg using `scale=<w>:<h>:flags=bilinear:in_color_matrix=bt709,format=rgba` (`-81%` Go controller CPU while preserving exact white/gray color fidelity); add atomic state mirrors and cached shortcut tooltips/meta to Classic 12T session views to eliminate per-frame lock contention and map allocations;
+  - **Ordered drag input without snapback**: Route `mouse/move` events while buttons are held over ordered reliable `DataChannelInput` with in-queue coalescing and pre-`mouse/up` endpoint flushing, eliminating cross-channel reordering during drag-to-select;
+  - **Low-latency narrow TURN & realistic SW/4:4:4 ceilings**: Tighten narrow TURN (`≤ 4M`/`≤ 6M`) to `72%` auto / `80%` explicit targets, `-undershoot-pct 15 -overshoot-pct 5`, `qmax=63`, tight VBV (`buf/8` VP9, `buf/4` VP8), `128%`/`94%` pacing, and `rtpSendQueue(5)` (cutting drag queue latency from `387–1187 ms` down to `64–83 ms` at `0.00%` `coturn` loss); unify software (`0.15 bpp`) and CPU `yuv444p` (`≤ 16M` 1080p60 / `≤ 24M` 1440p60) ceilings across encoder, pacer, and RTCP (`+40%` 1440p60 4:4:4 drag encode speed);
+  - **Sharper cross-resolution scaling**: Use `bicubic` across all capture paths whenever downscaling/upscaling (`+10 dB` sharper ClearType text vs `fast_bilinear` on `1440p→1080p`) while keeping fast 1:1 `fast_bilinear` (4:2:0) / `bilinear` (4:4:4) and tighter P2P VP9 `qmax` (`32/34/38`).
+
 ## 0.0.65
 
 ### 中文
