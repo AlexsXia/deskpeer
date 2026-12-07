@@ -774,6 +774,10 @@ func (a *app) visibleDevicesFrom(devices []client.Device) []client.Device {
 	return visibleDevicesFor(devices, a.currentIdentityDeviceID(), a.localDeviceID())
 }
 
+func isAndroidPlatform(platform string) bool {
+	return strings.EqualFold(strings.TrimSpace(platform), "android")
+}
+
 func isMobilePlatform(platform string) bool {
 	switch strings.ToLower(strings.TrimSpace(platform)) {
 	case "android", "ios":
@@ -784,7 +788,13 @@ func isMobilePlatform(platform string) bool {
 }
 
 func isRemoteControllableDevice(d client.Device) bool {
-	return !strings.EqualFold(strings.TrimSpace(d.Role), "controller") && !isMobilePlatform(d.Platform)
+	if strings.EqualFold(strings.TrimSpace(d.Role), "controller") {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(d.Platform), "ios") {
+		return false
+	}
+	return true
 }
 
 func visibleDevicesFor(devices []client.Device, controllerID, localAgentID string) []client.Device {

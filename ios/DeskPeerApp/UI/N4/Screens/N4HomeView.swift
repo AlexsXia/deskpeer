@@ -160,6 +160,14 @@ struct N4HomeView: View {
                             .font(.system(size: N4TokensGen.textBase, weight: .semibold))
                             .foregroundStyle(n4.textPrimary)
                             .lineLimit(1)
+                        if device.isAndroidPlatform && device.isRemoteControllable && (device.isPrivilegedHost || device.isRootlessHost) {
+                            Text(device.isPrivilegedHost ? L10n.t("特权模式") : L10n.t("免 Root"))
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(device.isPrivilegedHost ? n4.success : n4.textSecondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(device.isPrivilegedHost ? n4.successSoft : n4.grooveStart, in: Capsule())
+                        }
                     }
                     let formatted = RemoteCodeFormatter.format(device.deviceCode)
                     let codeLabel = formatted.isEmpty ? L10n.t("已绑定") : formatted
@@ -178,16 +186,24 @@ struct N4HomeView: View {
                 }
                 .buttonStyle(.plain)
 
+                let pillText = !device.isRemoteControllable
+                    ? L10n.t("不可用")
+                    : (device.online ? L10n.t("连接") : L10n.t("离线"))
+                let canConnect = device.isRemoteControllable && device.online
                 N4StatusPill(
-                    text: device.online ? L10n.t("连接") : L10n.t("离线"),
-                    fg: device.online ? n4.textOnPrimary : n4.textMuted,
-                    bg: device.online ? n4.primaryStart : n4.grooveStart
+                    text: pillText,
+                    fg: canConnect ? n4.textOnPrimary : n4.textMuted,
+                    bg: canConnect ? n4.primaryStart : n4.grooveStart
                 )
             }
             .contentShape(Rectangle())
             .onTapGesture {
                 if !device.isRemoteControllable {
-                    vm.showToast(L10n.t("暂不支持远程控制手机/平板端"))
+                    vm.showToast(
+                        device.isIOSPlatform
+                            ? L10n.t("iOS 设备暂不支持被远程控制")
+                            : L10n.t("该设备仅作为控制端，不支持被远程控制")
+                    )
                 } else {
                     selectedDevice = device
                 }
@@ -211,9 +227,18 @@ private struct N4ConnectionPrepSheet: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
-                Text(L10n.f("连接 “%@”", device.name))
-                    .font(.system(size: N4TokensGen.textLg, weight: .bold))
-                    .foregroundStyle(n4.textPrimary)
+                HStack(spacing: N4TokensGen.spaceS2) {
+                    Text(L10n.f("连接 “%@”", device.name))
+                        .font(.system(size: N4TokensGen.textLg, weight: .bold))
+                        .foregroundStyle(n4.textPrimary)
+                    if device.isAndroidPlatform && (device.isPrivilegedHost || device.isRootlessHost) {
+                        N4StatusPill(
+                            text: device.isPrivilegedHost ? L10n.t("特权模式") : L10n.t("免 Root"),
+                            fg: device.isPrivilegedHost ? n4.success : n4.textSecondary,
+                            bg: device.isPrivilegedHost ? n4.successSoft : n4.grooveStart
+                        )
+                    }
+                }
                 if !device.deviceCode.isEmpty {
                     Text(L10n.f("固定设备码：%@", RemoteCodeFormatter.format(device.deviceCode)))
                         .font(.system(size: N4TokensGen.textSm, design: .monospaced))
@@ -221,7 +246,7 @@ private struct N4ConnectionPrepSheet: View {
                 }
 
                 N4SectionLabel(text: L10n.t("会话模式"))
-                N4SessionKindPicker(selection: $sessionKind)
+                N4SessionKindPicker(selection: $sessionKind, availableKinds: device.supportedSessionKinds)
 
                 if sessionKind == .files {
                     Text(L10n.t("零画面纯加密文件通道，支持双向浏览、文件夹上传下载与实时传输队列。"))
@@ -252,7 +277,7 @@ private struct N4ConnectionPrepSheet: View {
                         .foregroundStyle(n4.danger)
                 }
 
-                if sessionKind == .desktop {
+                if sessionKind == .desktop && !device.isAndroidPlatform {
                     N4SectionLabel(text: L10n.t("默认指针模式"))
                     N4SegmentedRow(
                         items: [L10n.t("虚拟鼠标指针"), L10n.t("屏幕直接触控")],
@@ -302,6 +327,11 @@ private struct N4ConnectionPrepSheet: View {
             .padding(N4TokensGen.spaceS5)
         }
         .background(n4.canvasBg.ignoresSafeArea())
-        .onAppear { forceTurn = vm.defaultTurn }
+        .onAppear {
+            forceTurn = vm.defaultTurn
+            if !device.supportedSessionKinds.contains(sessionKind) {
+                sessionKind = .desktop
+            }
+        }
     }
 }

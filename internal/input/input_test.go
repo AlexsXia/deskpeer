@@ -1,7 +1,9 @@
 package input
 
 import (
+	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -73,5 +75,82 @@ func TestPointInRectAndVirtualPointHelpers(t *testing.T) {
 	}
 	if pointInRect(5, 100, 10, 20, 500, 400) {
 		t.Fatal("pointInRect outside point returned true")
+	}
+}
+
+func TestInputTouchEventValidation(t *testing.T) {
+	valid := []Event{
+		{
+			Type:   "touch",
+			Action: "down",
+			Pointers: []TouchPoint{
+				{ID: 0, X: 0.25, Y: 0.75, Pressure: 0.8},
+			},
+		},
+		{
+			Type:   "touch",
+			Action: "move",
+			Pointers: []TouchPoint{
+				{ID: 0, X: 0.2, Y: 0.3, Pressure: 0.5},
+				{ID: 31, X: 0.8, Y: 0.7, Pressure: 0},
+			},
+		},
+		{
+			Type:   "touch",
+			Action: "up",
+			Pointers: []TouchPoint{
+				{ID: 1, X: 0, Y: 1, Pressure: 1},
+			},
+		},
+		{
+			Type:   "touch",
+			Action: "cancel",
+			Pointers: []TouchPoint{
+				{ID: 2, X: 0.5, Y: 0.5},
+			},
+		},
+	}
+	for _, ev := range valid {
+		if err := Validate(ev); err != nil {
+			t.Fatalf("valid touch event rejected: %#v: %v", ev, err)
+		}
+	}
+
+	// JSON round-trip preserves Pointers.
+	raw, err := json.Marshal(valid[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded Event
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Type != "touch" || decoded.Action != "move" || len(decoded.Pointers) != 2 || decoded.Pointers[1].ID != 31 {
+		t.Fatalf("round-trip touch event = %#v", decoded)
+	}
+
+	tooMany := make([]TouchPoint, MaxTouchPointers+1)
+	for i := range tooMany {
+		tooMany[i] = TouchPoint{ID: i, X: 0.5, Y: 0.5}
+	}
+	invalid := []Event{
+		{Type: "touch", Action: "tap", Pointers: []TouchPoint{{ID: 0, X: 0.5, Y: 0.5}}},
+		{Type: "touch", Action: "down"},
+		{Type: "touch", Action: "move", Pointers: tooMany},
+		{Type: "touch", Action: "down", Pointers: []TouchPoint{{ID: -1, X: 0.5, Y: 0.5}}},
+		{Type: "touch", Action: "down", Pointers: []TouchPoint{{ID: 32, X: 0.5, Y: 0.5}}},
+		{Type: "touch", Action: "move", Pointers: []TouchPoint{{ID: 3, X: 0.1, Y: 0.1}, {ID: 3, X: 0.2, Y: 0.2}}},
+		{Type: "touch", Action: "move", Pointers: []TouchPoint{{ID: 0, X: -0.01, Y: 0.5}}},
+		{Type: "touch", Action: "move", Pointers: []TouchPoint{{ID: 0, X: 0.5, Y: 1.01}}},
+		{Type: "touch", Action: "move", Pointers: []TouchPoint{{ID: 0, X: math.NaN(), Y: 0.5}}},
+		{Type: "touch", Action: "move", Pointers: []TouchPoint{{ID: 0, X: 0.5, Y: math.Inf(1)}}},
+		{Type: "touch", Action: "move", Pointers: []TouchPoint{{ID: 0, X: 0.5, Y: 0.5, Pressure: -0.1}}},
+		{Type: "touch", Action: "move", Pointers: []TouchPoint{{ID: 0, X: 0.5, Y: 0.5, Pressure: 1.1}}},
+		{Type: "touch", Action: "move", Pointers: []TouchPoint{{ID: 0, X: 0.5, Y: 0.5, Pressure: math.NaN()}}},
+	}
+	for _, ev := range invalid {
+		if err := Validate(ev); err == nil {
+			t.Fatalf("invalid touch event accepted: %#v", ev)
+		}
 	}
 }

@@ -66,6 +66,7 @@ import top.syngnat.deskpeer.core.model.SessionRequestPayload
 import top.syngnat.deskpeer.core.model.ShellProfile
 import top.syngnat.deskpeer.core.model.SignalPayload
 import top.syngnat.deskpeer.core.model.TerminalMessage
+import top.syngnat.deskpeer.core.model.TouchPoint
 import top.syngnat.deskpeer.core.model.TurnNodeInfo
 import top.syngnat.deskpeer.core.model.VideoSettings
 import top.syngnat.deskpeer.core.model.Wire
@@ -99,6 +100,41 @@ data class SessionQuality(
 
 fun normalizeSessionBitrateCapMbps(mbps: Int): Int =
     if (mbps <= 0) 0 else mbps.coerceIn(4, 100)
+
+fun roundEvenVideoDim(value: Double): Int {
+    val rounded = value.roundToInt() and 1.inv()
+    return max(2, rounded)
+}
+
+/**
+ * Scales a video resolution preset (`P720`, `P1080`, `NATIVE`) against the display's **short side**
+ * `min(width, height)` with even dimensions and preserved aspect ratio, matching Go `protocol.ResolutionPresets`
+ * so portrait Android displays (e.g. `1080x2400` @ `P720` -> `720x1600`) are never crushed.
+ */
+fun computeResolutionForPreset(
+    nativeWidth: Int,
+    nativeHeight: Int,
+    preset: ResolutionPreset,
+): Pair<Int, Int> {
+    val safeW = nativeWidth.takeIf { it > 0 } ?: 1920
+    val safeH = nativeHeight.takeIf { it > 0 } ?: 1080
+    val tier = when (preset) {
+        ResolutionPreset.P720 -> 720
+        ResolutionPreset.P1080 -> 1080
+        ResolutionPreset.NATIVE -> return safeW to safeH
+    }
+    val shortSide = min(safeW, safeH)
+    if (tier >= shortSide) return safeW to safeH
+    return if (safeH > safeW) {
+        val targetW = roundEvenVideoDim(tier.toDouble())
+        val targetH = min(roundEvenVideoDim(safeH.toDouble() * targetW / safeW), safeH)
+        targetW to targetH
+    } else {
+        val targetH = roundEvenVideoDim(tier.toDouble())
+        val targetW = min(roundEvenVideoDim(safeW.toDouble() * targetH / safeH), safeW)
+        targetW to targetH
+    }
+}
 
 data class SessionUiState(
     val targetName: String = "",
@@ -134,6 +170,10 @@ data class SessionUiState(
     val controlReady: Boolean = false,
     val inputReady: Boolean = false,
     val supportedSystemActions: Set<String> = emptySet(),
+    val remoteCapabilities: Set<String> = emptySet(),
+    val remoteHostMode: String = "",
+    val screenOffSupported: Boolean = false,
+    val screenOffActive: Boolean = false,
     val headlessMode: Boolean = false,
     val agentMode: Boolean = false,
     val shellMode: Boolean = false,
@@ -169,6 +209,10 @@ data class SessionChromeState(
     val frameHeight: Int?,
     val videoFrameSeen: Boolean,
     val quality: SessionQuality,
+    val remoteCapabilities: Set<String> = emptySet(),
+    val remoteHostMode: String = "",
+    val screenOffSupported: Boolean = false,
+    val screenOffActive: Boolean = false,
     val headlessMode: Boolean = false,
     val agentMode: Boolean = false,
     val shellMode: Boolean = false,
@@ -191,6 +235,10 @@ fun SessionUiState.toChromeState() = SessionChromeState(
     frameHeight = frameHeight,
     videoFrameSeen = videoFrameSeen,
     quality = quality,
+    remoteCapabilities = remoteCapabilities,
+    remoteHostMode = remoteHostMode,
+    screenOffSupported = screenOffSupported,
+    screenOffActive = screenOffActive,
     headlessMode = headlessMode,
     agentMode = agentMode,
     shellMode = shellMode,
@@ -240,6 +288,9 @@ class SessionEngine(
         SessionUiState(
             targetName = target.name,
             targetPlatform = target.platform,
+            remoteCapabilities = target.capabilities.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet(),
+            remoteHostMode = target.hostMode.trim().lowercase(),
+            screenOffSupported = Wire.CAPABILITY_SCREEN_OFF in target.capabilities.map { it.trim().lowercase() },
             statusDetail = initialStatusDetail.orEmpty(),
             permissions = when {
                 isAgentRequested -> Permissions.agentOnly()
@@ -879,9 +930,16 @@ class SessionEngine(
     }
 
     fun triggerSystemAction(action: String) {
-        if (!canKeyboard()) return
         val normalized = action.trim().lowercase()
         val snapshot = stateFlow.value
+        if (normalized == InputMappings.ANDROID_ACTION_SCREEN_OFF) {
+            setRemoteScreenOff(!snapshot.screenOffActive)
+            return
+        }
+        val allowMobileAction = InputMappings.isAndroidPlatform(target.platform) &&
+            (canMouse() || canKeyboard()) &&
+            normalized in snapshot.supportedSystemActions
+        if (!canKeyboard() && !allowMobileAction) return
         if (
             InputMappings.resolveSystemActionDispatch(
                 supportedActions = snapshot.supportedSystemActions,
@@ -895,6 +953,30 @@ class SessionEngine(
         InputMappings.systemActionFallbackShortcut(target.platform, normalized)?.let { shortcut ->
             sendShortcut(shortcut.modifiers, shortcut.key)
         }
+    }
+
+    fun setRemoteScreenOff(enabled: Boolean): Boolean {
+        val snapshot = stateFlow.value
+        if (!snapshot.controlReady || !snapshot.screenOffSupported) return false
+        return sendControl(ControlMessage(type = Wire.CONTROL_SCREEN_OFF, enabled = enabled))
+    }
+
+    fun sendTouch(action: String, pointers: List<TouchPoint>): Boolean {
+        val snapshot = stateFlow.value
+        if (!canMouse()) return false
+        if (Wire.CAPABILITY_MULTI_TOUCH !in snapshot.remoteCapabilities) return false
+        val normalizedAction = action.trim().lowercase()
+        if (normalizedAction !in setOf("down", "move", "up", "cancel")) return false
+        if (pointers.isEmpty() || pointers.size > 10) return false
+        val sanitized = pointers.map { pt ->
+            TouchPoint(
+                id = pt.id.coerceIn(0, 31),
+                x = pt.x.coerceIn(0.0, 1.0),
+                y = pt.y.coerceIn(0.0, 1.0),
+                pressure = pt.pressure?.coerceIn(0.0, 1.0),
+            )
+        }
+        return sendInput(InputEvent(type = "touch", action = normalizedAction, pointers = sanitized))
     }
 
     fun sendTerminalText(text: String): Boolean =
@@ -1648,6 +1730,18 @@ class SessionEngine(
                 failMessage(appContext.getString(R.string.files_error_host_upgrade_required))
                 return@postWebRtc
             }
+            val acceptedCaps = payload.capabilities.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+            val acceptedHostMode = payload.hostMode?.trim()?.lowercase().orEmpty()
+            if (acceptedCaps.isNotEmpty() || acceptedHostMode.isNotEmpty()) {
+                stateFlow.update { current ->
+                    val mergedCaps = current.remoteCapabilities + acceptedCaps
+                    current.copy(
+                        remoteCapabilities = mergedCaps,
+                        remoteHostMode = acceptedHostMode.ifEmpty { current.remoteHostMode },
+                        screenOffSupported = current.screenOffSupported || Wire.CAPABILITY_SCREEN_OFF in mergedCaps,
+                    )
+                }
+            }
             if (isAgentRequested || SessionKind.normalize(payload.sessionKind) == SessionKind.AGENT) {
                 enableAgentMode()
                 Log.i("DeskPeerSession", "agent CLI target accepted; skipping video recv transceivers")
@@ -1921,8 +2015,26 @@ class SessionEngine(
         when (message.type) {
             "permissions" -> message.permissions?.let { permissions ->
                 val actions = message.systemActions.orEmpty().map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
-                stateFlow.update { it.copy(permissions = permissions, supportedSystemActions = actions) }
+                stateFlow.update {
+                    it.copy(
+                        permissions = permissions,
+                        supportedSystemActions = actions,
+                        screenOffSupported = message.screenOffSupported ?: it.screenOffSupported,
+                        screenOffActive = message.screenOffActive ?: it.screenOffActive,
+                    )
+                }
                 fileManagerController.onPermissionsChanged(permissions.files)
+            }
+            Wire.CONTROL_SCREEN_OFF -> {
+                val active = message.screenOffActive ?: message.enabled
+                if (active != null || message.screenOffSupported != null) {
+                    stateFlow.update {
+                        it.copy(
+                            screenOffSupported = message.screenOffSupported ?: it.screenOffSupported,
+                            screenOffActive = active ?: it.screenOffActive,
+                        )
+                    }
+                }
             }
             "monitors" -> {
                 val monitors = message.monitors.orEmpty()
@@ -2257,15 +2369,13 @@ class SessionEngine(
         if (headlessMode || agentMode || shellMode || filesMode) return
         val state = stateFlow.value
         val monitor = state.monitors.firstOrNull { it.id == state.selectedMonitor }
-        val selectedHeight = when (state.quality.resolution) {
-            ResolutionPreset.P720 -> 720
-            ResolutionPreset.P1080 -> 1080
-            ResolutionPreset.NATIVE -> monitor?.height ?: 1080
-        }
         val nativeHeight = monitor?.height?.takeIf { it > 0 } ?: 1080
         val nativeWidth = monitor?.width?.takeIf { it > 0 } ?: 1920
-        val height = min(selectedHeight, nativeHeight)
-        val width = max(1, (nativeWidth.toDouble() * height / nativeHeight).roundToInt())
+        val (width, height) = computeResolutionForPreset(
+            nativeWidth = nativeWidth,
+            nativeHeight = nativeHeight,
+            preset = state.quality.resolution,
+        )
         val codec = codecOverride ?: when {
             state.videoCodec.isRtp -> state.videoCodec
             state.quality.codec != VideoCodec.AUTO -> state.quality.codec
@@ -3370,21 +3480,22 @@ class SessionEngine(
         const val POINTER_MOVE_INTERVAL_MS = 8L
         const val POINTER_BACKPRESSURE_BYTES = 16L * 1024L
     }
-    private object WebRtcRuntime {
-        @Volatile
-        private var initialized = false
+}
 
-        fun initialize(context: Context) {
+internal object WebRtcRuntime {
+    @Volatile
+    private var initialized = false
+
+    fun initialize(context: Context) {
+        if (initialized) return
+        synchronized(this) {
             if (initialized) return
-            synchronized(this) {
-                if (initialized) return
-                PeerConnectionFactory.initialize(
-                    PeerConnectionFactory.InitializationOptions.builder(context)
-                        .setEnableInternalTracer(false)
-                        .createInitializationOptions(),
-                )
-                initialized = true
-            }
+            PeerConnectionFactory.initialize(
+                PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+                    .setEnableInternalTracer(false)
+                    .createInitializationOptions(),
+            )
+            initialized = true
         }
     }
 }

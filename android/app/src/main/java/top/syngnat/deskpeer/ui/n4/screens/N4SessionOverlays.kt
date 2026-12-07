@@ -62,10 +62,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
-import top.syngnat.deskpeer.core.session.InputMappings
 import top.syngnat.deskpeer.core.session.PointerControlMode
 import top.syngnat.deskpeer.core.session.SessionChromeState
-import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionOrientation
 import top.syngnat.deskpeer.core.session.SessionPhase
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
@@ -158,43 +156,19 @@ fun N4SessionWarningBanner(
 }
 
 @Composable
-fun N4ShortcutStrip(engine: SessionEngine) {
-    val n4 = LocalN4Palette.current
-    val pill = RoundedCornerShape(N4TokensGen.RadiusSm)
-    Row(
-        modifier = Modifier
-            .padding(horizontal = 14.dp, vertical = 2.dp)
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        InputMappings.quickStrip(engine.targetPlatform).forEach { shortcut ->
-            Text(
-                text = shortcut.label,
-                color = n4.stageText,
-                fontSize = N4TokensGen.TextXs,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .clip(pill)
-                    .background(n4.stageSurface.copy(alpha = 0.94f), pill)
-                    .border(1.dp, n4.stageBorder, pill)
-                    .clickable { engine.sendShortcut(shortcut.modifiers, shortcut.key) }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-            )
-        }
-    }
-}
-
-@Composable
 fun N4SessionToolRail(
     state: SessionChromeState,
     pointerMode: PointerControlMode,
     orientation: SessionOrientation,
     portraitSplitDeck: Boolean,
+    isAndroidTarget: Boolean = false,
     onTogglePointerMode: () -> Unit,
     onToggleSplitDeck: () -> Unit,
     onToggleOrientation: () -> Unit,
     onShowAllWindows: () -> Unit,
     onShowDesktop: () -> Unit,
+    onAndroidAction: (String) -> Unit = {},
+    onToggleScreenOff: () -> Unit = {},
     onKeyboard: () -> Unit,
     onFiles: () -> Unit,
     onMonitor: () -> Unit,
@@ -226,7 +200,12 @@ fun N4SessionToolRail(
         if (!orientation.isLandscape && state.permissions.mouse) {
             N4RailButton(stringResource(R.string.portrait_deck_toggle), Icons.Outlined.Splitscreen, portraitSplitDeck, onToggleSplitDeck)
         }
-        if (state.permissions.keyboard) {
+        if (isAndroidTarget) {
+            N4AndroidRailButtons(state = state, onAction = onAndroidAction, onToggleScreenOff = onToggleScreenOff)
+            if (state.permissions.keyboard) {
+                N4RailButton(stringResource(R.string.session_tool_keyboard), Icons.Outlined.Keyboard, false, onKeyboard)
+            }
+        } else if (state.permissions.keyboard) {
             N4RailButton(stringResource(R.string.session_tool_all_windows), Icons.Outlined.GridView, false, onShowAllWindows)
             N4RailButton(stringResource(R.string.session_tool_show_desktop), Icons.Outlined.DesktopWindows, false, onShowDesktop)
             N4RailButton(stringResource(R.string.session_tool_keyboard), Icons.Outlined.Keyboard, false, onKeyboard)

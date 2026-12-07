@@ -41,8 +41,14 @@ type n4SessionCacheKey struct {
 	status         string
 	toastText      string
 	toastTone      badgeTone
-	stageTitle     string
-	bitrateDirty   bool
+	stageTitle         string
+	bitrateDirty       bool
+	androidActive      bool
+	screenOffSupported bool
+	screenOffActive    bool
+	rightClickBack     bool
+	rotateAvail        bool
+	powerToggleAvail   bool
 }
 
 type n4SessionViewCache struct {
@@ -139,8 +145,14 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		status:         cs.status,
 		toastText:      cs.sessionToastText,
 		toastTone:      cs.sessionToastTone,
-		stageTitle:     stage.Title,
-		bitrateDirty:   a.bitrateSliderDirty,
+		stageTitle:         stage.Title,
+		bitrateDirty:       a.bitrateSliderDirty,
+		androidActive:      cs.isAndroidSession(),
+		screenOffSupported: cs.androidControl.screenOffSupported.Load(),
+		screenOffActive:    cs.androidControl.screenOffActive.Load(),
+		rightClickBack:     cs.androidControl.rightClickBack.Load(),
+		rotateAvail:        cs.supportsRemoteSystemAction(protocol.SystemActionRotateScreen),
+		powerToggleAvail:   cs.supportsRemoteSystemAction(protocol.SystemActionPowerToggle),
 	}
 	now := time.Now()
 	if cs.n4Cache.valid && cs.n4Cache.key == key && now.Sub(cs.n4Cache.builtAt) < time.Second {
@@ -285,6 +297,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.Terminal = cs.terminalSnapshot()
 	st.Agent = cs.agentSnapshot()
 	st.Files = cs.fileManagerSnapshot()
+	st.Android = cs.androidSessionSnapshot()
 	st.ViewOnly = !st.Terminal.Active && !st.Agent.Active && !st.Files.Standalone && !access.Mouse && !access.Keyboard
 	st.FilesDisabled = !cs.filesAvailable() || !access.Files || st.Agent.Active || st.Terminal.IsShellSession
 	st.KeyboardAllowed = access.Keyboard || st.Terminal.Active || st.Agent.Active
@@ -305,7 +318,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.MicEnabled = cs.audioMicOn.Load()
 	st.MicSupported = access.AudioMic
 	st.ClipboardSync = access.Clipboard && cs.clipboardSyncEnabled.Load()
-	st.SwapCmdCtrlVisible = runtime.GOOS == "darwin" || strings.EqualFold(cs.targetPlatform, "darwin") || cs.swapCmdCtrl
+	st.SwapCmdCtrlVisible = !st.Android.Active && (runtime.GOOS == "darwin" || strings.EqualFold(cs.targetPlatform, "darwin") || cs.swapCmdCtrl)
 	st.SwapCmdCtrl = cs.swapCmdCtrl
 
 	if st.OpenPopover == "display" {
@@ -637,6 +650,23 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 		},
 		ReconnectTURN: a.reconnectSessionViaTURN,
 		Disconnect:    a.closeSession,
+		Android: uibridge.AndroidSessionActions{
+			SendAction: func(action string) {
+				if cs != nil {
+					cs.triggerAndroidSystemAction(action)
+				}
+			},
+			ToggleScreenOff: func(enabled bool) {
+				if cs != nil {
+					cs.toggleAndroidScreenOff(enabled)
+				}
+			},
+			ToggleRightClickBack: func(enabled bool) {
+				if cs != nil {
+					cs.setAndroidRightClickBack(enabled)
+				}
+			},
+		},
 		Files: uibridge.FileManagerActions{
 			ToggleOpen: func() {
 				if cs != nil {

@@ -109,3 +109,113 @@ func TestControlSystemActionAndPermissionsRoundTrip(t *testing.T) {
 		t.Fatalf("decoded legacy permissions = %#v", legacyPerm)
 	}
 }
+
+func TestMobileSystemActionsAndControlScreenOff(t *testing.T) {
+	// Desktop SupportedSystemActions must remain unchanged (2 desktop actions).
+	desktop := SupportedSystemActions()
+	if len(desktop) != 2 || desktop[0] != SystemActionShowAllWindows || desktop[1] != SystemActionShowDesktop {
+		t.Fatalf("SupportedSystemActions() = %#v", desktop)
+	}
+
+	rootless := SupportedMobileSystemActions(false)
+	wantRootless := []string{
+		SystemActionNavBack,
+		SystemActionNavHome,
+		SystemActionNavRecents,
+		SystemActionNavNotifications,
+		SystemActionNavQuickSettings,
+		SystemActionScreenLock,
+		SystemActionVolumeUp,
+		SystemActionVolumeDown,
+	}
+	if len(rootless) != len(wantRootless) {
+		t.Fatalf("rootless actions = %#v, want %#v", rootless, wantRootless)
+	}
+	for i, want := range wantRootless {
+		if rootless[i] != want {
+			t.Fatalf("rootless[%d] = %q, want %q", i, rootless[i], want)
+		}
+		if !IsValidSystemAction(want) {
+			t.Fatalf("expected %q to be valid system action", want)
+		}
+	}
+
+	privileged := SupportedMobileSystemActions(true)
+	if len(privileged) != len(wantRootless)+3 {
+		t.Fatalf("privileged actions len = %d, want %d (%#v)", len(privileged), len(wantRootless)+3, privileged)
+	}
+	for _, privAction := range []string{SystemActionPowerToggle, SystemActionScreenWake, SystemActionRotateScreen} {
+		if !IsValidSystemAction(privAction) {
+			t.Fatalf("expected privileged action %q to be valid", privAction)
+		}
+	}
+
+	// ControlScreenOff + ErrorCodeScreenOffUnsupported + ScreenOffSupported/Active + MonitorInfo.Rotation round-trip.
+	enabled := true
+	rawOff, err := json.Marshal(ControlMessage{
+		Type:    ControlScreenOff,
+		Enabled: &enabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotOff ControlMessage
+	if err := json.Unmarshal(rawOff, &gotOff); err != nil {
+		t.Fatal(err)
+	}
+	if gotOff.Type != ControlScreenOff || gotOff.Enabled == nil || !*gotOff.Enabled {
+		t.Fatalf("decoded screen.off = %#v", gotOff)
+	}
+
+	rawErr, err := json.Marshal(ControlMessage{
+		Type:    ControlError,
+		Code:    ErrorCodeScreenOffUnsupported,
+		Message: "requires privileged host",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotErr ControlMessage
+	if err := json.Unmarshal(rawErr, &gotErr); err != nil {
+		t.Fatal(err)
+	}
+	if gotErr.Code != ErrorCodeScreenOffUnsupported {
+		t.Fatalf("decoded error code = %q, want %q", gotErr.Code, ErrorCodeScreenOffUnsupported)
+	}
+
+	perms := DefaultAttendedPermissions()
+	rawPerm, err := json.Marshal(ControlMessage{
+		Type:               ControlPermissions,
+		Permissions:        &perms,
+		SystemActions:      privileged,
+		ScreenOffSupported: true,
+		ScreenOffActive:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotPerm ControlMessage
+	if err := json.Unmarshal(rawPerm, &gotPerm); err != nil {
+		t.Fatal(err)
+	}
+	if !gotPerm.ScreenOffSupported || !gotPerm.ScreenOffActive || len(gotPerm.SystemActions) != len(privileged) {
+		t.Fatalf("decoded mobile permissions = %#v", gotPerm)
+	}
+
+	rawMon, err := json.Marshal(ControlMessage{
+		Type: ControlMonitors,
+		Monitors: []MonitorInfo{
+			{ID: 0, Name: "Android Display", Width: 1080, Height: 2400, RefreshRate: 120, Primary: true, Rotation: 90},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotMon ControlMessage
+	if err := json.Unmarshal(rawMon, &gotMon); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotMon.Monitors) != 1 || gotMon.Monitors[0].Rotation != 90 {
+		t.Fatalf("decoded monitor = %#v", gotMon.Monitors)
+	}
+}

@@ -207,21 +207,35 @@ func FPSIndex(fps int) int {
 	return -1
 }
 
+func roundEvenDim(v float64) int {
+	n := int(math.Round(v))
+	n &^= 1
+	if n < 2 {
+		n = 2
+	}
+	return n
+}
+
 func ResolutionPresets(width, height int) []ResolutionPreset {
 	if width <= 0 || height <= 0 {
 		return nil
 	}
 	out := []ResolutionPreset{{Name: fmt.Sprintf("Native %dx%d", width, height), Width: width, Height: height}}
-	for _, targetHeight := range []int{2160, 1440, 1080, 720} {
-		if targetHeight >= height {
+	shortSide := min(width, height)
+	portrait := height > width
+	for _, tier := range []int{2160, 1440, 1080, 720} {
+		if tier >= shortSide {
 			continue
 		}
-		targetWidth := int(math.Round(float64(width) * float64(targetHeight) / float64(height)))
-		targetWidth &^= 1
-		if targetWidth < 2 {
-			targetWidth = 2
+		var targetWidth, targetHeight int
+		if portrait {
+			targetWidth = roundEvenDim(float64(tier))
+			targetHeight = roundEvenDim(float64(height) * float64(targetWidth) / float64(width))
+		} else {
+			targetHeight = roundEvenDim(float64(tier))
+			targetWidth = roundEvenDim(float64(width) * float64(targetHeight) / float64(height))
 		}
-		out = append(out, ResolutionPreset{Name: fmt.Sprintf("%dp", targetHeight), Width: targetWidth, Height: targetHeight})
+		out = append(out, ResolutionPreset{Name: fmt.Sprintf("%dp", tier), Width: targetWidth, Height: targetHeight})
 	}
 	return out
 }
@@ -242,11 +256,38 @@ func NormalizeVideoSettings(settings *VideoSettings, nativeWidth, nativeHeight, 
 	if FPSIndex(settings.FPS) >= 0 {
 		out.FPS = settings.FPS
 	}
-	if settings.Width > 0 {
-		out.Width = min(settings.Width, nativeWidth)
-	}
-	if settings.Height > 0 {
-		out.Height = min(settings.Height, nativeHeight)
+	if settings.Width > 0 && settings.Height > 0 && nativeWidth > 0 && nativeHeight > 0 {
+		reqPortrait := settings.Height > settings.Width
+		reqLandscape := settings.Width > settings.Height
+		nativePortrait := nativeHeight > nativeWidth
+		nativeLandscape := nativeWidth > nativeHeight
+		if (reqPortrait && nativeLandscape) || (reqLandscape && nativePortrait) {
+			reqShort := min(settings.Width, settings.Height)
+			nativeShort := min(nativeWidth, nativeHeight)
+			if reqShort >= nativeShort {
+				out.Width = nativeWidth
+				out.Height = nativeHeight
+			} else {
+				targetShort := min(roundEvenDim(float64(reqShort)), nativeShort)
+				if nativePortrait {
+					out.Width = targetShort
+					out.Height = min(roundEvenDim(float64(nativeHeight)*float64(targetShort)/float64(nativeWidth)), nativeHeight)
+				} else {
+					out.Height = targetShort
+					out.Width = min(roundEvenDim(float64(nativeWidth)*float64(targetShort)/float64(nativeHeight)), nativeWidth)
+				}
+			}
+		} else {
+			out.Width = min(settings.Width, nativeWidth)
+			out.Height = min(settings.Height, nativeHeight)
+		}
+	} else {
+		if settings.Width > 0 {
+			out.Width = min(settings.Width, nativeWidth)
+		}
+		if settings.Height > 0 {
+			out.Height = min(settings.Height, nativeHeight)
+		}
 	}
 	if out.Width <= 0 {
 		out.Width = nativeWidth

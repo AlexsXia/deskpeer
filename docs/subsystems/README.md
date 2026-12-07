@@ -17,6 +17,7 @@
 | 音视频采集、精简 FFmpeg 与编解码协商 | `internal/capture/`、`internal/audio/`、`internal/videostream/`、`internal/mediaexec/`、`tools/build-ffmpeg-minimal*` | [architecture.md](../architecture.md) |
 | 跨平台输入注入与隐私黑屏 | `internal/input/`、`internal/privacycurtain/`、`internal/clipboard/`、`internal/filetransfer/` | [platforms.md](../platforms.md) |
 | Android 控制端 | `android/app/src/main/java/top/syngnat/deskpeer/` | [android.md](../android.md) |
+| Android 全功能被控端（双引擎） | `android/app/src/main/java/top/syngnat/deskpeer/host/`、`android/app/src/main/aidl/top/syngnat/deskpeer/host/privileged/`、`internal/protocol/{messages,datachannel,video}.go`、`internal/input/input.go` | [android-host.md](./android-host.md)、[android.md](../android.md) |
 | iOS 控制端与 DeskPeerCore | `ios/DeskPeerCore/`、`ios/DeskPeerApp/`、`ios/project.yml` | 待补（遵循 [TEMPLATE.md](./TEMPLATE.md)） |
 | 发布、更新与仓库门禁 | `.github/workflows/`、`mygo.json`、`internal/repoguard/`、`tools/apply-branch-protection.sh` | [release.md](../release.md) |
 
