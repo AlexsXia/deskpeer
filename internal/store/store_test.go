@@ -321,7 +321,7 @@ func TestUserPreferencesAndDeviceMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if defPrefs.ThemePreset != "12t" || defPrefs.ColorMode != "dark" || defPrefs.Language != "system" || defPrefs.BitrateCapMbps != 0 || defPrefs.DefaultTurn {
+	if defPrefs.ThemePreset != "12t" || defPrefs.ColorMode != "system" || defPrefs.Language != "system" || defPrefs.BitrateCapMbps != 0 || defPrefs.DefaultTurn {
 		t.Fatalf("unexpected default prefs: %+v", defPrefs)
 	}
 

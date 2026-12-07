@@ -17,7 +17,7 @@ func RenderDrawer(c *ui.Context, tok styles.Tokens, st uibridge.UpdateState, act
 	if !st.Open {
 		return
 	}
-	kit.SideDrawerOverlay(c, tok, act.Translate("Software updates"), 400, act.Update.Close, func() {
+	kit.SideDrawerOverlay(c, tok, act.Translate("Software updates"), 440, act.Update.Close, func() {
 		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(10).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Text(c, act.Translate("Software updates")).FontSize(styles.TextLG).FontWeight(700).TextColor(tok.ColorTextPrimary)
@@ -30,7 +30,7 @@ func RenderDrawer(c *ui.Context, tok styles.Tokens, st uibridge.UpdateState, act
 
 		ui.Scroll(c).Grow(1).WidthPercent(100).MinHeight(0).Children(func() {
 			ui.Column(c).WidthPercent(100).Gap(14).Children(func() {
-				renderPhaseBody(c, tok, st, act)
+				renderPhaseBody(c, tok, st, act, reduceMotion)
 			})
 		})
 
@@ -38,7 +38,7 @@ func RenderDrawer(c *ui.Context, tok styles.Tokens, st uibridge.UpdateState, act
 	})
 }
 
-func renderPhaseBody(c *ui.Context, tok styles.Tokens, st uibridge.UpdateState, act uibridge.Actions) {
+func renderPhaseBody(c *ui.Context, tok styles.Tokens, st uibridge.UpdateState, act uibridge.Actions, reduceMotion bool) {
 	switch st.Phase {
 	case uibridge.UpdatePhaseChecking:
 		kit.StatusPill(c, tok, act.Translate("Checking…"), styles.ToneAccent, true)
@@ -68,8 +68,7 @@ func renderPhaseBody(c *ui.Context, tok styles.Tokens, st uibridge.UpdateState, 
 		renderNotesBox(c, tok, st.ReleaseNotes, act.Translate("Signature verified. Restart DeskPeer to apply the new release."))
 
 	case uibridge.UpdatePhaseError:
-		kit.StatusPill(c, tok, act.Translate("Update error"), styles.ToneDanger, true)
-		kit.Banner(c, tok, icons.Alert, act.Translate("Unable to check or download update"), st.ErrorText, styles.ToneDanger, nil)
+		renderErrorPhaseBody(c, tok, st, act, reduceMotion)
 
 	case uibridge.UpdatePhaseDisabled:
 		kit.StatusPill(c, tok, act.Translate("Managed externally"), styles.ToneWarning, true)
@@ -84,6 +83,52 @@ func renderPhaseBody(c *ui.Context, tok styles.Tokens, st uibridge.UpdateState, 
 			ui.Text(c, act.Translate("You are on the latest version")).FontSize(styles.TextBase).FontWeight(700).TextColor(tok.ColorTextPrimary)
 			ui.Text(c, act.Translate("All releases are verified with DeskPeer's Ed25519 release key before installation.")).
 				FontSize(styles.TextSM).TextColor(tok.ColorTextSecondary).LineHeight(1.45)
+		})
+	}
+}
+
+func renderErrorPhaseBody(c *ui.Context, tok styles.Tokens, st uibridge.UpdateState, act uibridge.Actions, reduceMotion bool) {
+	title := strings.TrimSpace(st.ErrorTitle)
+	if title == "" {
+		title = act.Translate("Unable to check or download update")
+	}
+	summary := strings.TrimSpace(st.ErrorSummary)
+	if summary == "" {
+		summary = strings.TrimSpace(st.ErrorText)
+	}
+	ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+		kit.StatusPill(c, tok, act.Translate("Update failed"), styles.ToneDanger, true)
+		if st.ErrorCanResume {
+			kit.StatusPill(c, tok, act.Translate("Resumable"), styles.ToneAccent, false)
+		}
+	})
+	kit.Banner(c, tok, icons.Alert, title, summary, styles.ToneDanger, nil)
+
+	if len(st.ErrorSteps) > 0 {
+		kit.Groove(c, tok, 12, 14, 8, styles.RadiusMD, func() {
+			ui.Text(c, act.Translate("How to fix")).FontSize(styles.TextSM).FontWeight(700).TextColor(tok.ColorTextPrimary)
+			for idx, step := range st.ErrorSteps {
+				num := fmt.Sprintf("%d", idx+1)
+				stepText := step
+				ui.Row(c).WidthPercent(100).AlignItems(ui.Start).Gap(8).Children(func() {
+					kit.StatusPill(c, tok, num, styles.ToneAccent, false)
+					ui.Text(c, stepText).FontSize(styles.TextSM).TextColor(tok.ColorTextSecondary).LineHeight(1.45).Grow(1)
+				})
+			}
+		})
+	}
+
+	if detail := strings.TrimSpace(st.ErrorDetail); detail != "" {
+		kit.Groove(c, tok, 10, 12, 6, styles.RadiusMD, func() {
+			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c, act.Translate("Technical details (copy for bug reports)")).
+					FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextMuted).Grow(1)
+				kit.KeycapButton(c, tok, act.Translate("Copy"), kit.ButtonOpts{
+					Height:       24,
+					ReduceMotion: reduceMotion,
+				}, act.Update.CopyErrorDetail)
+			})
+			ui.Text(c, detail).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).LineHeight(1.4).Selectable()
 		})
 	}
 }

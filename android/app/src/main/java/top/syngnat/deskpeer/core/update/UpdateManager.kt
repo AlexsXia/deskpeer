@@ -71,28 +71,103 @@ data class UpdateUiState(
     val installing: Boolean = false,
     val needsInstallPermission: Boolean = false,
     val error: UpdateError? = null,
+    val errorDetail: String? = null,
 )
 
-class UpdateManager(context: Context) {
+class UpdateManager(
+    context: Context,
+    initialProxy: UpdateProxyConfig = UpdateProxyConfig(),
+) {
     private val appContext = context.applicationContext
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
+    @Volatile
+    private var proxyConfig: UpdateProxyConfig = initialProxy.normalized()
+    @Volatile
+    private var client: OkHttpClient = buildMetadataClient(proxyConfig)
 
     // Dedicated HTTP/1.1 multi-connection client for parallel APK Range workers so
     // each segment uses an independent TCP flow instead of sharing one HTTP/2 window,
     // with a 20s read/stall timeout instead of hanging for 120s on dead sockets.
-    private val downloadClient = OkHttpClient.Builder()
-        .protocols(listOf(Protocol.HTTP_1_1))
-        .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
+    @Volatile
+    private var downloadClient: OkHttpClient = buildDownloadClient(proxyConfig)
+
+    private fun buildMetadataClient(config: UpdateProxyConfig): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+        return runCatching { config.applyTo(builder).build() }.getOrElse { builder.build() }
+    }
+
+    private fun buildDownloadClient(config: UpdateProxyConfig): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+        return runCatching { config.applyTo(builder).build() }.getOrElse { builder.build() }
+    }
+
+    fun applyUpdateProxy(config: UpdateProxyConfig) {
+        val norm = config.normalized()
+        proxyConfig = norm
+        val oldMeta = client
+        val oldDl = downloadClient
+        client = buildMetadataClient(norm)
+        downloadClient = buildDownloadClient(norm)
+        runCatching { oldMeta.connectionPool.evictAll() }
+        runCatching { oldDl.connectionPool.evictAll() }
+    }
+
+    suspend fun testProxy(config: UpdateProxyConfig, testUrl: String? = null): Result<Long> = withContext(Dispatchers.IO) {
+        val norm = config.normalized()
+        val validationErr = norm.validate()
+        if (validationErr != null) {
+            return@withContext Result.failure(IllegalArgumentException(validationErr))
+        }
+        val probeClient = try {
+            norm.applyTo(
+                OkHttpClient.Builder()
+                    .connectTimeout(8, TimeUnit.SECONDS)
+                    .readTimeout(8, TimeUnit.SECONDS)
+                    .writeTimeout(8, TimeUnit.SECONDS)
+                    .retryOnConnectionFailure(false),
+            ).build()
+        } catch (err: Throwable) {
+            return@withContext Result.failure(IllegalArgumentException(norm.redactMessage(err.message ?: "Invalid proxy")))
+        }
+        try {
+            val url = testUrl?.takeIf { it.isNotBlank() }
+                ?: "https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases?per_page=1"
+            val req = Request.Builder()
+                .url(url)
+                .head()
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}")
+                .build()
+            val started = System.nanoTime()
+            val code = probeClient.newCall(req).execute().use { resp ->
+                if (resp.code == 405) {
+                    val getReq = req.newBuilder().get().header("Range", "bytes=0-0").build()
+                    probeClient.newCall(getReq).execute().use { it.code }
+                } else {
+                    resp.code
+                }
+            }
+            val rttMs = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+            if (code in 200..399) {
+                Result.success(rttMs)
+            } else {
+                Result.failure(IOException("HTTP $code"))
+            }
+        } catch (err: Throwable) {
+            Result.failure(IOException(norm.redactMessage(err.message ?: err.javaClass.simpleName)))
+        } finally {
+            runCatching { probeClient.connectionPool.evictAll() }
+        }
+    }
     private val json = Json { ignoreUnknownKeys = true }
     private val currentVersion = BuildConfig.ANDROID_VERSION_NAME.substringBefore('-')
     private val stateFlow = MutableStateFlow(UpdateUiState(currentVersion = currentVersion))
@@ -121,12 +196,13 @@ class UpdateManager(context: Context) {
                 installing = false,
                 needsInstallPermission = false,
                 error = null,
+                errorDetail = null,
             )
         }
         downloadedFile = null
         if (BuildConfig.IS_DEV) {
             stateFlow.update {
-                it.copy(checking = false, checked = true, error = UpdateError.DEV_BUILD)
+                it.copy(checking = false, checked = true, error = UpdateError.DEV_BUILD, errorDetail = null)
             }
             return@withLock
         }
@@ -173,11 +249,32 @@ class UpdateManager(context: Context) {
             stateFlow.update { it.copy(checking = false) }
             throw error
         } catch (error: UpdateException) {
-            stateFlow.update { it.copy(checking = false, checked = true, error = error.kind) }
-        } catch (_: IOException) {
-            stateFlow.update { it.copy(checking = false, checked = true, error = UpdateError.NETWORK) }
-        } catch (_: Throwable) {
-            stateFlow.update { it.copy(checking = false, checked = true, error = UpdateError.UNKNOWN) }
+            stateFlow.update {
+                it.copy(
+                    checking = false,
+                    checked = true,
+                    error = error.kind,
+                    errorDetail = formatUpdateErrorDetail(error),
+                )
+            }
+        } catch (error: IOException) {
+            stateFlow.update {
+                it.copy(
+                    checking = false,
+                    checked = true,
+                    error = UpdateError.NETWORK,
+                    errorDetail = formatUpdateErrorDetail(error),
+                )
+            }
+        } catch (error: Throwable) {
+            stateFlow.update {
+                it.copy(
+                    checking = false,
+                    checked = true,
+                    error = UpdateError.UNKNOWN,
+                    errorDetail = formatUpdateErrorDetail(error),
+                )
+            }
         }
     }
 
@@ -227,6 +324,7 @@ class UpdateManager(context: Context) {
                 downloaded = false,
                 installing = false,
                 error = null,
+                errorDetail = null,
             )
         }
     }
@@ -282,7 +380,9 @@ class UpdateManager(context: Context) {
         val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
         val partFile = ResumableFileDownloader.resolveSafeUpdateFile(updatesDir, "${update.apkName}.part")
             ?: run {
-                stateFlow.update { it.copy(error = UpdateError.INSTALL) }
+                stateFlow.update {
+                    it.copy(error = UpdateError.INSTALL, errorDetail = "Unsafe APK part filename")
+                }
                 return false
             }
         val initialProgress = ResumableFileDownloader.readResumableProgress(
@@ -302,6 +402,7 @@ class UpdateManager(context: Context) {
                 installing = false,
                 needsInstallPermission = false,
                 error = null,
+                errorDetail = null,
             )
         }
         return try {
@@ -323,25 +424,45 @@ class UpdateManager(context: Context) {
             downloadedFile = null
             UpdateDownloadService.stopProgress(appContext)
             stateFlow.update {
-                it.copy(downloading = false, downloadProgress = null, downloaded = false, error = error.kind)
+                it.copy(
+                    downloading = false,
+                    downloadProgress = null,
+                    downloaded = false,
+                    error = error.kind,
+                    errorDetail = formatUpdateErrorDetail(error),
+                )
             }
             false
-        } catch (_: IOException) {
+        } catch (error: IOException) {
             downloadedFile = null
             UpdateDownloadService.stopProgress(appContext)
             val wasCancelled = cancelFlag.get() || !currentCoroutineContext().isActive
             val err = if (wasCancelled) null else UpdateError.NETWORK
+            val detail = if (wasCancelled) null else formatUpdateErrorDetail(error)
             stateFlow.update {
-                it.copy(downloading = false, downloadProgress = null, downloaded = false, error = err)
+                it.copy(
+                    downloading = false,
+                    downloadProgress = null,
+                    downloaded = false,
+                    error = err,
+                    errorDetail = detail,
+                )
             }
             false
-        } catch (_: Throwable) {
+        } catch (error: Throwable) {
             downloadedFile = null
             UpdateDownloadService.stopProgress(appContext)
             val wasCancelled = cancelFlag.get() || !currentCoroutineContext().isActive
             val err = if (wasCancelled) null else UpdateError.UNKNOWN
+            val detail = if (wasCancelled) null else formatUpdateErrorDetail(error)
             stateFlow.update {
-                it.copy(downloading = false, downloadProgress = null, downloaded = false, error = err)
+                it.copy(
+                    downloading = false,
+                    downloadProgress = null,
+                    downloaded = false,
+                    error = err,
+                    errorDetail = detail,
+                )
             }
             false
         }
@@ -353,7 +474,12 @@ class UpdateManager(context: Context) {
         if (file == null) {
             downloadedFile = null
             stateFlow.update {
-                it.copy(downloaded = false, installing = false, error = UpdateError.INSTALL)
+                it.copy(
+                    downloaded = false,
+                    installing = false,
+                    error = UpdateError.INSTALL,
+                    errorDetail = "Downloaded APK file is missing",
+                )
             }
             return false
         }
@@ -372,10 +498,18 @@ class UpdateManager(context: Context) {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             appContext.startActivity(intent)
-            stateFlow.update { it.copy(installing = false, error = null, needsInstallPermission = false) }
+            stateFlow.update {
+                it.copy(installing = false, error = null, errorDetail = null, needsInstallPermission = false)
+            }
             true
-        } catch (_: Throwable) {
-            stateFlow.update { it.copy(installing = false, error = UpdateError.INSTALL) }
+        } catch (error: Throwable) {
+            stateFlow.update {
+                it.copy(
+                    installing = false,
+                    error = UpdateError.INSTALL,
+                    errorDetail = formatUpdateErrorDetail(error),
+                )
+            }
             false
         }
     }
@@ -389,8 +523,20 @@ class UpdateManager(context: Context) {
                     Uri.parse("package:${appContext.packageName}"),
                 ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
-        } catch (_: Throwable) {
-            stateFlow.update { it.copy(error = UpdateError.INSTALL) }
+        } catch (error: Throwable) {
+            stateFlow.update {
+                it.copy(error = UpdateError.INSTALL, errorDetail = formatUpdateErrorDetail(error))
+            }
+        }
+    }
+
+    fun openReleasesPage() {
+        val url = buildUpdateReleasesUrl(stateFlow.value.available?.releaseUrl)
+        runCatching {
+            appContext.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
         }
     }
 

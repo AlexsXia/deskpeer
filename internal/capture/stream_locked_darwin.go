@@ -428,9 +428,6 @@ func (s *LockedDisplayStream) ReadFrame(buf []byte, timeoutMs int) (bool, error)
 	if len(buf) < s.frameSize {
 		return false, errors.New("locked-screen frame buffer too small")
 	}
-	if timeoutMs <= 0 {
-		timeoutMs = 1
-	}
 
 	tryRead := func() (bool, error) {
 		s.mu.Lock()
@@ -451,6 +448,9 @@ func (s *LockedDisplayStream) ReadFrame(buf []byte, timeoutMs int) (bool, error)
 
 	if got, err := tryRead(); got || err != nil {
 		return got, err
+	}
+	if timeoutMs <= 0 {
+		return false, nil
 	}
 
 	timer := time.NewTimer(time.Duration(timeoutMs) * time.Millisecond)

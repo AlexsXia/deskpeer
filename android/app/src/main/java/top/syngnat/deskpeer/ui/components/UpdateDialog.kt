@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Icon
@@ -41,6 +42,7 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.update.AvailableUpdate
 import top.syngnat.deskpeer.core.update.UpdateError
 import top.syngnat.deskpeer.core.update.UpdateUiState
+import top.syngnat.deskpeer.core.update.classifyUpdateError
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import kotlin.math.roundToInt
 
@@ -53,6 +55,7 @@ fun UpdateDialog(
     onCancelDownload: () -> Unit = {},
     onInstall: () -> Unit,
     onOpenInstallSettings: () -> Unit,
+    onOpenReleases: () -> Unit = {},
 ) {
     val p = LocalDeskPeerPalette.current
     val shape = RoundedCornerShape(22.dp)
@@ -65,6 +68,9 @@ fun UpdateDialog(
         stringResource(R.string.update_version_transition_size, state.currentVersion, available.version, sizeLabel)
     } else {
         stringResource(R.string.update_version_transition, state.currentVersion, available.version)
+    }
+    val errorGuide = state.error?.let {
+        classifyUpdateError(it, state.errorDetail, hasAvailableRelease = true)
     }
 
     Dialog(
@@ -80,6 +86,7 @@ fun UpdateDialog(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .widthIn(max = 420.dp)
+                .heightIn(max = 640.dp)
                 .border(1.dp, p.accentBorder, shape),
             shape = shape,
             color = p.surface,
@@ -117,94 +124,101 @@ fun UpdateDialog(
                     }
                 }
 
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    text = stringResource(R.string.update_release_notes_title),
-                    color = p.textSecondary,
-                    style = MaterialTheme.typography.labelLarge,
-                )
-                Spacer(Modifier.height(8.dp))
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 72.dp, max = 240.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(p.surfaceAlt)
-                        .border(1.dp, p.border, RoundedCornerShape(14.dp))
-                        .verticalScroll(rememberScrollState())
-                        .padding(14.dp),
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
                 ) {
+                    Spacer(Modifier.height(16.dp))
                     Text(
-                        text = available.releaseNotes.ifBlank { stringResource(R.string.update_release_notes_empty) },
-                        color = if (available.releaseNotes.isBlank()) p.textMuted else p.textPrimary,
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = stringResource(R.string.update_release_notes_title),
+                        color = p.textSecondary,
+                        style = MaterialTheme.typography.labelLarge,
                     )
-                }
-
-                if (state.downloading) {
-                    Spacer(Modifier.height(14.dp))
-                    val progress = state.downloadProgress ?: 0f
-                    val progressLabel = stringResource(R.string.update_progress_accessibility)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 64.dp, max = 180.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(p.surfaceAlt)
+                            .border(1.dp, p.border, RoundedCornerShape(14.dp))
+                            .verticalScroll(rememberScrollState())
+                            .padding(14.dp),
                     ) {
                         Text(
-                            text = stringResource(R.string.update_downloading),
-                            color = p.textSecondary,
-                            style = MaterialTheme.typography.bodySmall,
+                            text = available.releaseNotes.ifBlank { stringResource(R.string.update_release_notes_empty) },
+                            color = if (available.releaseNotes.isBlank()) p.textMuted else p.textPrimary,
+                            style = MaterialTheme.typography.bodyMedium,
                         )
-                        Text(
-                            text = stringResource(R.string.update_progress_format, (progress * 100).roundToInt()),
+                    }
+
+                    if (state.downloading) {
+                        Spacer(Modifier.height(14.dp))
+                        val progress = state.downloadProgress ?: 0f
+                        val progressLabel = stringResource(R.string.update_progress_accessibility)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.update_downloading),
+                                color = p.textSecondary,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(
+                                text = stringResource(R.string.update_progress_format, (progress * 100).roundToInt()),
+                                color = p.accent,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .semantics { contentDescription = progressLabel },
                             color = p.accent,
-                            style = MaterialTheme.typography.labelMedium,
+                            trackColor = p.surfaceAlt,
                         )
                     }
-                    Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .semantics { contentDescription = progressLabel },
-                        color = p.accent,
-                        trackColor = p.surfaceAlt,
-                    )
-                }
 
-                if (state.needsInstallPermission) {
-                    Spacer(Modifier.height(12.dp))
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(p.dangerSoft)
-                            .border(1.dp, p.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                            .padding(12.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.update_permission),
-                            color = p.danger,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        SecondaryActionButton(
-                            text = stringResource(R.string.update_open_settings),
-                            onClick = onOpenInstallSettings,
-                            icon = Icons.Outlined.Settings,
+                    if (state.needsInstallPermission) {
+                        Spacer(Modifier.height(12.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(p.dangerSoft)
+                                .border(1.dp, p.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.update_permission),
+                                color = p.danger,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            SecondaryActionButton(
+                                text = stringResource(R.string.update_open_settings),
+                                onClick = onOpenInstallSettings,
+                                icon = Icons.Outlined.Settings,
+                            )
+                        }
+                    }
+
+                    if (errorGuide != null) {
+                        Spacer(Modifier.height(12.dp))
+                        UpdateErrorGuideCard(
+                            guide = errorGuide,
+                            showGitHubButton = true,
+                            onOpenReleases = onOpenReleases,
                         )
                     }
-                }
-
-                if (state.error != null) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = updateErrorText(state.error),
-                        color = p.danger,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
                 }
 
                 Spacer(Modifier.height(18.dp))
@@ -237,7 +251,14 @@ fun UpdateDialog(
                                 modifier = Modifier.weight(1.35f),
                                 icon = Icons.Outlined.Download,
                             )
-                        } else {
+                        } else if (errorGuide != null && errorGuide.showRetry) {
+                            PrimaryActionButton(
+                                text = stringResource(R.string.update_retry),
+                                onClick = onDownloadAndInstall,
+                                modifier = Modifier.weight(1.35f),
+                                icon = Icons.Outlined.Refresh,
+                            )
+                        } else if (errorGuide == null) {
                             PrimaryActionButton(
                                 text = stringResource(R.string.update_download_and_install),
                                 onClick = onDownloadAndInstall,
@@ -253,12 +274,5 @@ fun UpdateDialog(
 }
 
 @Composable
-internal fun updateErrorText(error: UpdateError): String = when (error) {
-    UpdateError.DEV_BUILD -> stringResource(R.string.update_error_dev)
-    UpdateError.NETWORK -> stringResource(R.string.update_error_network)
-    UpdateError.NO_RELEASE -> stringResource(R.string.update_error_no_release)
-    UpdateError.CHECKSUM -> stringResource(R.string.update_error_checksum)
-    UpdateError.SIGNATURE -> stringResource(R.string.update_error_signature)
-    UpdateError.INSTALL -> stringResource(R.string.update_error_install)
-    UpdateError.UNKNOWN -> stringResource(R.string.update_error_unknown)
-}
+internal fun updateErrorText(error: UpdateError, detail: String? = null): String =
+    stringResource(classifyUpdateError(error, detail).titleRes)

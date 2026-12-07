@@ -380,4 +380,12 @@ class TerminalScreenTest {
         assertArrayEquals("\u001bOD".toByteArray(Charsets.US_ASCII), appKeys["←"])
         assertArrayEquals("\u001bOC".toByteArray(Charsets.US_ASCII), appKeys["→"])
     }
+
+    @Test fun formatCommandAndPasteInputPreservesMultiLineAsCarriageReturns() {
+        val threeLines = "cmd1\ncmd2\r\ncmd3\r\n"
+        assertEquals("cmd1\rcmd2\rcmd3\r", TerminalKeys.formatCommandInput(threeLines))
+        assertEquals("cmd1\rcmd2\rcmd3\r", TerminalKeys.formatCommandInput("cmd1\ncmd2\ncmd3"))
+        assertEquals("\r", TerminalKeys.formatCommandInput(""))
+        assertEquals("cmd1\rcmd2\rcmd3", TerminalKeys.formatPasteInput("cmd1\r\ncmd2\ncmd3"))
+    }
 }

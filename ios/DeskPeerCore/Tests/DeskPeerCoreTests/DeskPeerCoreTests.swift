@@ -1954,18 +1954,25 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(TurnNodeSelector.nodeMaxKbps(in: noUrlCreds, host: "unknown.example"), 0)
         XCTAssertEqual(TurnNodeSelector.nodeMaxKbps(in: noUrlCreds, host: ""), 2400)
 
+        XCTAssertEqual(SessionMediaPolicy.turnVideoPayloadCapKbps(2400), 2040)
+        XCTAssertEqual(SessionMediaPolicy.turnVideoPayloadCapKbps(3200), 2720)
+        XCTAssertEqual(SessionMediaPolicy.turnVideoPayloadCapKbps(4000), 3400)
+        XCTAssertEqual(SessionMediaPolicy.turnVideoPayloadCapKbps(6000), 5100)
+        XCTAssertEqual(SessionMediaPolicy.turnVideoPayloadCapKbps(6001), 6001)
+        XCTAssertEqual(SessionMediaPolicy.turnVideoPayloadCapKbps(0), 0)
+
         let r3m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 2400)
         XCTAssertEqual(r3m, SessionBitrateRange(minMbps: 1, maxMbps: 2, autoMbps: 2, presets: [1, 2], capLabel: "TURN ≤ 2.4 Mbps", relayCapKbps: 2400, isLowBandwidthRelay: true))
 
         let r4m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 3200)
-        XCTAssertEqual(r4m, SessionBitrateRange(minMbps: 1, maxMbps: 3, autoMbps: 3, presets: [1, 2, 3], capLabel: "TURN ≤ 3.2 Mbps", relayCapKbps: 3200, isLowBandwidthRelay: true))
+        XCTAssertEqual(r4m, SessionBitrateRange(minMbps: 1, maxMbps: 2, autoMbps: 2, presets: [1, 2], capLabel: "TURN ≤ 3.2 Mbps", relayCapKbps: 3200, isLowBandwidthRelay: true))
         XCTAssertEqual(SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 0), r4m)
 
         let r5m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 4000)
-        XCTAssertEqual(r5m, SessionBitrateRange(minMbps: 1, maxMbps: 4, autoMbps: 4, presets: [1, 2, 3, 4], capLabel: "TURN ≤ 4 Mbps", relayCapKbps: 4000, isLowBandwidthRelay: true))
+        XCTAssertEqual(r5m, SessionBitrateRange(minMbps: 1, maxMbps: 3, autoMbps: 3, presets: [1, 2, 3], capLabel: "TURN ≤ 4 Mbps", relayCapKbps: 4000, isLowBandwidthRelay: true))
 
         let r75m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 6000)
-        XCTAssertEqual(r75m, SessionBitrateRange(minMbps: 4, maxMbps: 6, autoMbps: 5, presets: [4, 6], capLabel: "TURN ≤ 6 Mbps", relayCapKbps: 6000, isLowBandwidthRelay: false))
+        XCTAssertEqual(r75m, SessionBitrateRange(minMbps: 4, maxMbps: 5, autoMbps: 5, presets: [4, 5], capLabel: "TURN ≤ 6 Mbps", relayCapKbps: 6000, isLowBandwidthRelay: false))
 
         let r20m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 16000)
         XCTAssertEqual(r20m, SessionBitrateRange(minMbps: 4, maxMbps: 16, autoMbps: 14, presets: [4, 8, 16], capLabel: "TURN ≤ 16 Mbps", relayCapKbps: 16000, isLowBandwidthRelay: false))
@@ -1981,6 +1988,8 @@ final class DeskPeerCoreTests: XCTestCase {
 
         XCTAssertEqual(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 0, range: r3m), 0)
         XCTAssertEqual(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 1, range: r3m), 1000)
+        XCTAssertEqual(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 3, range: r4m), 2000)
+        XCTAssertEqual(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 0, range: r75m), 5100)
         XCTAssertEqual(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 0, range: r20m), 16000)
         XCTAssertEqual(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 0, range: r200m), 50000)
         XCTAssertEqual(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 100, relayBitrateCapMbps: 0, range: r1g), 100000)
@@ -3746,6 +3755,171 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertTrue(RemoteSessionPolicy.localizedRemoteError(code: Wire.errorCodeFileTransfer, message: "File transfer is disabled on this device.").contains("文件传输"))
         XCTAssertTrue(RemoteSessionPolicy.localizedRemoteError(code: Wire.errorCodeFileTransfer, message: "permission_denied").contains("文件传输"))
         XCTAssertTrue(RemoteSessionPolicy.localizedRemoteError(code: Wire.errorCodeFileTransfer, message: "").contains("文件"))
+    }
+
+    func testUpdateErrorGuideCoversAllCategoriesAndLocalization() {
+        let customReleaseURL = URL(string: "https://github.com/Syngnat/deskpeer/releases/tag/v0.0.64")!
+
+        // 1. Timeout (direct URLError, localized wrapped tag, raw deadline)
+        let gTimeoutDirect = UpdateErrorGuide.classify(error: URLError(.timedOut), hasRelease: false)
+        XCTAssertEqual(gTimeoutDirect.category, .timeout)
+        XCTAssertFalse(gTimeoutDirect.canResume)
+        XCTAssertEqual(gTimeoutDirect.steps.count, 2)
+        XCTAssertTrue(gTimeoutDirect.technicalDetail.contains("[NSURLErrorDomain:-1001]"))
+        XCTAssertEqual(gTimeoutDirect.manualDownloadURL, AppUpdateChecker.defaultReleasesURL)
+
+        let gTimeoutWrapped = UpdateErrorGuide.classify(
+            error: AppUpdateError.network("无法连接更新服务器：请求超时。 [NSURLErrorDomain:-1001]"),
+            hasRelease: true,
+            releaseURL: customReleaseURL
+        )
+        XCTAssertEqual(gTimeoutWrapped.category, .timeout)
+        XCTAssertTrue(gTimeoutWrapped.canResume)
+        XCTAssertEqual(gTimeoutWrapped.manualDownloadURL, customReleaseURL)
+        XCTAssertTrue(gTimeoutWrapped.steps[0].contains("断点续传"))
+        XCTAssertEqual(UpdateErrorGuide.classify(rawMessage: "context deadline exceeded").category, .timeout)
+
+        // 2. Offline
+        XCTAssertEqual(UpdateErrorGuide.classify(error: URLError(.notConnectedToInternet)).category, .offline)
+        XCTAssertEqual(UpdateErrorGuide.classify(error: URLError(.dataNotAllowed)).category, .offline)
+        XCTAssertEqual(UpdateErrorGuide.classify(rawMessage: "The Internet connection appears to be offline.").category, .offline)
+
+        // 3. DNS
+        XCTAssertEqual(UpdateErrorGuide.classify(error: URLError(.cannotFindHost)).category, .dns)
+        XCTAssertEqual(UpdateErrorGuide.classify(error: URLError(.dnsLookupFailed)).category, .dns)
+        XCTAssertEqual(UpdateErrorGuide.classify(rawMessage: "lookup api.github.com: no such host").category, .dns)
+
+        // 4. TLS / Certificate
+        XCTAssertEqual(UpdateErrorGuide.classify(error: URLError(.serverCertificateUntrusted)).category, .tlsCertificate)
+        XCTAssertEqual(UpdateErrorGuide.classify(error: URLError(.secureConnectionFailed)).category, .tlsCertificate)
+        XCTAssertEqual(UpdateErrorGuide.classify(rawMessage: "x509: certificate has expired").category, .tlsCertificate)
+
+        // 5. Connection reset / interrupted
+        let gReset = UpdateErrorGuide.classify(error: URLError(.networkConnectionLost), hasRelease: true)
+        XCTAssertEqual(gReset.category, .connectionReset)
+        XCTAssertTrue(gReset.canResume)
+        let gInterrupted = UpdateErrorGuide.classify(rawMessage: CoreL10n.t("下载已中断，点击可断点续传。"), hasRelease: true)
+        XCTAssertEqual(gInterrupted.category, .connectionReset)
+        XCTAssertTrue(gInterrupted.canResume)
+        let gCheckReset = UpdateErrorGuide.classify(rawMessage: "connection reset by peer", hasRelease: false)
+        XCTAssertEqual(gCheckReset.category, .connectionReset)
+        XCTAssertFalse(gCheckReset.canResume)
+
+        // 6. HTTP 403 / 429 / 5xx & badServerResponse
+        for msg in ["检查更新失败（HTTP 403）。", "检查更新失败（HTTP 429）。", "下载安装包失败（HTTP 502）。", "HTTP 503 Service Unavailable"] {
+            XCTAssertEqual(UpdateErrorGuide.classify(rawMessage: msg).category, .httpRateLimitOrServer)
+        }
+        XCTAssertEqual(UpdateErrorGuide.classify(error: URLError(.badServerResponse)).category, .httpRateLimitOrServer)
+
+        // 7. Integrity / checksum
+        XCTAssertEqual(UpdateErrorGuide.classify(error: AppUpdateError.checksumMismatch).category, .integrity)
+        XCTAssertEqual(UpdateErrorGuide.classify(error: AppUpdateError.noRelease).category, .integrity)
+        XCTAssertEqual(UpdateErrorGuide.classify(rawMessage: CoreL10n.t("下载安装包失败（HTTP 206 Range 校验失败）。")).category, .integrity)
+        XCTAssertEqual(UpdateErrorGuide.classify(rawMessage: "SHA-256 checksum mismatch").category, .integrity)
+
+        // 8. Disk space / permission
+        XCTAssertEqual(UpdateErrorGuide.classify(error: NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError)).category, .diskSpaceOrPermission)
+        XCTAssertEqual(UpdateErrorGuide.classify(error: NSError(domain: NSPOSIXErrorDomain, code: 28)).category, .diskSpaceOrPermission)
+        XCTAssertEqual(UpdateErrorGuide.classify(rawMessage: "准备下载目录失败：No space left on device [NSPOSIXErrorDomain:28]").category, .diskSpaceOrPermission)
+
+        // 9. Fallback / unknown + localization hook
+        let gUnknownCheck = UpdateErrorGuide.classify(rawMessage: "unexpected glitch", hasRelease: false)
+        let gUnknownDl = UpdateErrorGuide.classify(rawMessage: "unexpected glitch", hasRelease: true)
+        XCTAssertEqual(gUnknownCheck.category, .unknown)
+        XCTAssertEqual(gUnknownCheck.title, "检查更新失败")
+        XCTAssertEqual(gUnknownDl.title, "下载更新安装包失败")
+        XCTAssertEqual(gUnknownCheck.technicalDetail, "unexpected glitch")
+        XCTAssertEqual(gUnknownCheck.steps.count, 2)
+
+        defer { CoreL10n.reset() }
+        CoreL10n.install { key in
+            key == "连接 GitHub 超时" ? "Connection to GitHub timed out" : key
+        }
+        XCTAssertEqual(UpdateErrorGuide.classify(error: URLError(.timedOut)).title, "Connection to GitHub timed out")
+    }
+
+    func testUpdateProxyConfigNormalizationAndStorage() {
+        let def = UpdateProxyConfig.default
+        XCTAssertEqual(def.normalized().mode, UpdateProxyConfig.modeSystem)
+        XCTAssertNil(def.connectionProxyDictionary())
+        XCTAssertNil(def.validationError())
+
+        let direct = UpdateProxyConfig(mode: UpdateProxyConfig.modeDirect)
+        XCTAssertEqual(direct.connectionProxyDictionary()?.isEmpty, true)
+        XCTAssertNil(direct.validationError())
+
+        let pasted = UpdateProxyConfig(
+            mode: "MANUAL",
+            scheme: "http",
+            address: "socks5h://alice:s3cr3t@127.0.0.1:1080/",
+            username: "",
+            password: ""
+        ).normalized()
+        XCTAssertEqual(pasted.mode, UpdateProxyConfig.modeManual)
+        XCTAssertEqual(pasted.scheme, UpdateProxyConfig.schemeSOCKS5)
+        XCTAssertEqual(pasted.address, "127.0.0.1:1080")
+        XCTAssertEqual(pasted.username, "alice")
+        XCTAssertEqual(pasted.password, "s3cr3t")
+        XCTAssertNil(pasted.validationError())
+        XCTAssertEqual(pasted.displaySummary(), "socks5://127.0.0.1:1080")
+        XCTAssertFalse(pasted.displaySummary().contains("s3cr3t"))
+        XCTAssertEqual(pasted.redactMessage("auth failed: s3cr3t"), "auth failed: ***")
+
+        let socksDict = pasted.connectionProxyDictionary()
+        XCTAssertEqual(socksDict?["SOCKSEnable"] as? Int, 1)
+        XCTAssertEqual(socksDict?["SOCKSProxy"] as? String, "127.0.0.1")
+        XCTAssertEqual(socksDict?["SOCKSPort"] as? Int, 1080)
+        XCTAssertEqual(socksDict?["SOCKSUser"] as? String, "alice")
+        XCTAssertEqual(socksDict?["SOCKSPassword"] as? String, "s3cr3t")
+
+        let ipv6 = UpdateProxyConfig(mode: UpdateProxyConfig.modeManual, scheme: UpdateProxyConfig.schemeHTTP, address: "[::1]:7890")
+        XCTAssertEqual(ipv6.parseHostPort()?.host, "::1")
+        XCTAssertEqual(ipv6.parseHostPort()?.port, 7890)
+        XCTAssertNil(ipv6.validationError())
+        let httpDict = ipv6.connectionProxyDictionary()
+        XCTAssertEqual(httpDict?["HTTPEnable"] as? Int, 1)
+        XCTAssertEqual(httpDict?["HTTPSEnable"] as? Int, 1)
+        XCTAssertEqual(httpDict?["HTTPSProxy"] as? String, "::1")
+        XCTAssertEqual(httpDict?["HTTPSPort"] as? Int, 7890)
+
+        XCTAssertNotNil(UpdateProxyConfig(mode: UpdateProxyConfig.modeManual, address: "").validationError())
+        XCTAssertNotNil(UpdateProxyConfig(mode: UpdateProxyConfig.modeManual, address: "127.0.0.1").validationError())
+        XCTAssertNotNil(UpdateProxyConfig(mode: UpdateProxyConfig.modeManual, address: "127.0.0.1:70000").validationError())
+
+        let store = InMemorySecureStore()
+        XCTAssertEqual(store.loadUpdateProxy(), .default)
+        store.saveUpdateProxy(pasted)
+        XCTAssertEqual(store.loadUpdateProxy(), pasted)
+    }
+
+    func testTurnNodeMaxKbpsUncappedCustomNodeParity() {
+        let uncappedCustom = TurnNodeInfo(host: "203.0.113.10", label: "Custom Unlimited", urls: ["turn:203.0.113.10:3478?transport=udp"], maxKbps: 0, custom: true)
+        let cappedCustom = TurnNodeInfo(host: "203.0.113.11", label: "Custom 20M", urls: ["turn:203.0.113.11:3478?transport=udp"], maxKbps: 20_000, custom: true)
+        let official3M = TurnNodeInfo(host: "43.139.148.5", label: "Official 4M", urls: ["turn:43.139.148.5:3478?transport=udp"], maxKbps: 3_200, custom: false)
+        let officialLegacy = TurnNodeInfo(host: "43.139.148.6", label: "Official Legacy", urls: ["turn:43.139.148.6:3478?transport=udp"], maxKbps: 0, custom: false)
+
+        let mixedCreds = IceCredentials(urls: [], turnNodes: [uncappedCustom, cappedCustom, official3M, officialLegacy])
+        XCTAssertEqual(TurnNodeSelector.defaultUncappedCustomTURNMaxKbps, 100_000)
+        XCTAssertEqual(TurnNodeSelector.nodeMaxKbps(in: mixedCreds, host: "203.0.113.10"), 100_000)
+        XCTAssertEqual(TurnNodeSelector.nodeMaxKbps(in: mixedCreds, host: "203.0.113.11"), 20_000)
+        XCTAssertEqual(TurnNodeSelector.nodeMaxKbps(in: mixedCreds, host: "43.139.148.5"), 3_200)
+        XCTAssertEqual(TurnNodeSelector.nodeMaxKbps(in: mixedCreds, host: "43.139.148.6"), 0)
+
+        let customOnlyCreds = IceCredentials(urls: [], turnNodes: [uncappedCustom])
+        XCTAssertEqual(TurnNodeSelector.nodeMaxKbps(in: customOnlyCreds, host: ""), 100_000)
+
+        let mergedCreds = IceCredentials(urls: [], turnNodes: [uncappedCustom, official3M])
+        XCTAssertEqual(TurnNodeSelector.nodeMaxKbps(in: mergedCreds, host: ""), 3_200)
+        XCTAssertEqual(TurnNodeSelector.nodeMaxKbps(in: mixedCreds, host: ""), 0)
+    }
+
+    func testTerminalInputHelperFormatsMultiLineCommandAndPaste() {
+        XCTAssertEqual(TerminalInputHelper.formatCommandInput("cmd1\ncmd2\r\ncmd3\r\n"), "cmd1\rcmd2\rcmd3\r")
+        XCTAssertEqual(TerminalInputHelper.formatCommandInput("cmd1\ncmd2\ncmd3"), "cmd1\rcmd2\rcmd3\r")
+        XCTAssertEqual(TerminalInputHelper.formatCommandInput("cmd1\r\ncmd2"), "cmd1\rcmd2\r")
+        XCTAssertEqual(TerminalInputHelper.formatCommandInput(""), "\r")
+        XCTAssertEqual(TerminalInputHelper.formatPasteInput("a\r\nb\nc"), "a\rb\rc")
+        XCTAssertEqual(TerminalInputHelper.formatPasteInput("a\r\nb"), "a\rb")
     }
 
 }

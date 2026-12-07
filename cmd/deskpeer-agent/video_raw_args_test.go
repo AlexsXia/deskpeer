@@ -33,15 +33,15 @@ func TestVideoRawStdinArgsBuildPipeCommand(t *testing.T) {
 		"-fps_mode passthrough",
 		"-c:v libvpx-vp9",
 		"-qmin 8",
-		"-qmax 56",
-		"-overshoot-pct 5",
-		"-max-intra-rate 160",
+		"-qmax 38",
+		"-overshoot-pct 15",
+		"-max-intra-rate 300",
 		"-static-thresh 1",
 		"-b:v 12000000",
 		"-minrate 12000000",
 		"-maxrate 12000000",
-		"-bufsize 3000000",
-		"-g 120",
+		"-bufsize 6000000",
+		"-g 300",
 		"pipe:1",
 	} {
 		if !strings.Contains(joined, want) {
@@ -56,7 +56,7 @@ func TestVideoRawStdinArgsBuildPipeCommand(t *testing.T) {
 	}
 
 	scaled := strings.Join(videoRawStdinArgs("bgra", 2560, 1440, protocol.VideoCodecVP8, "libvpx", 1280, 720, 60, false, false, 100, 0), " ")
-	if !strings.Contains(scaled, "scale=1280:720:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=yuv420p") {
+	if !strings.Contains(scaled, "scale=1280:720:flags=fast_bilinear:out_color_matrix=bt709,format=yuv420p") {
 		t.Fatalf("scaled raw args missing expected scale filter: %s", scaled)
 	}
 	if !strings.Contains(scaled, "-slices 4") {
@@ -64,7 +64,7 @@ func TestVideoRawStdinArgsBuildPipeCommand(t *testing.T) {
 	}
 
 	raw444 := strings.Join(videoRawStdinArgsWithChroma("bgra", 2560, 1440, protocol.VideoCodecVP9, "libvpx-vp9", 1920, 1080, 60, false, false, 100, 50_000, true), " ")
-	for _, want := range []string{"scale=1920:1080:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=yuv444p", "-profile:v 1", "-pix_fmt yuv444p", "-qmin 6", "-qmax 50", "-minrate 37324800"} {
+	for _, want := range []string{"scale=1920:1080:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=yuv444p", "-profile:v 1", "-pix_fmt yuv444p", "-qmin 6", "-qmax 34", "-minrate 37324800"} {
 		if !strings.Contains(raw444, want) {
 			t.Fatalf("raw 444 stdin args missing %q: %s", want, raw444)
 		}

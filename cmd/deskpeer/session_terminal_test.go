@@ -55,9 +55,9 @@ func TestHeadlessSessionTerminalSkipsVideoCodecFailureAndRendersBothUIs(t *testi
 		t.Fatalf("terminal snapshot missing output:\n%s", joined)
 	}
 
-	// Render Legacy terminal view cleanly
+	// Render 12T terminal view cleanly
 	a.session = cs
-	a.accountPrefs.ThemePreset = "classic"
+	a.accountPrefs.ThemePreset = PresetID12T
 	ttLegacy := ui.NewTester(a.sessionView, 1200, 760)
 	if !ttLegacy.HasText("CLI Terminal · bash") {
 		t.Fatal("expected Legacy session view to render CLI Terminal badge")

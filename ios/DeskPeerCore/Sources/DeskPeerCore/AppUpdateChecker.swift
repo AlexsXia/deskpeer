@@ -54,15 +54,71 @@ public enum AppUpdateError: Error, LocalizedError, Equatable, Sendable {
 
 public struct AppUpdateChecker: Sendable {
     public static let defaultRepo = "Syngnat/deskpeer"
+    public static let defaultReleasesURL = URL(string: "https://github.com/Syngnat/deskpeer/releases/latest")!
     public static let defaultMaxUpdateBytes: Int64 = 1 << 30 // 1 GiB hard cap
     static let maxSubRangeChunks = 4096
 
     let repo: String
     let urlSession: URLSession
+    let proxyCredential: URLCredential?
 
-    public init(repo: String = AppUpdateChecker.defaultRepo, urlSession: URLSession = .shared) {
+    public init(
+        repo: String = AppUpdateChecker.defaultRepo,
+        urlSession: URLSession = .shared,
+        proxyCredential: URLCredential? = nil
+    ) {
         self.repo = repo
         self.urlSession = urlSession
+        self.proxyCredential = proxyCredential
+    }
+
+    public static func testProxy(
+        _ config: UpdateProxyConfig,
+        repo: String = AppUpdateChecker.defaultRepo,
+        testURL: URL? = nil
+    ) async throws -> Int {
+        let norm = config.normalized()
+        if let errMsg = norm.validationError() {
+            throw AppUpdateError.network(errMsg)
+        }
+        let target: URL
+        if let testURL {
+            target = testURL
+        } else if let defaultURL = URL(string: "https://api.github.com/repos/\(repo)/releases?per_page=1") {
+            target = defaultURL
+        } else {
+            throw AppUpdateError.network(CoreL10n.t("无效的更新检测地址"))
+        }
+
+        let session = norm.makeURLSession(timeoutForRequest: 8, timeoutForResource: 10)
+        defer { session.finishTasksAndInvalidate() }
+
+        var req = URLRequest(url: target)
+        req.httpMethod = "HEAD"
+        req.timeoutInterval = 8
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("DeskPeer-iOS", forHTTPHeaderField: "User-Agent")
+
+        let start = Date()
+        do {
+            let (_, resp) = try await session.data(for: req)
+            var status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 405 {
+                req.httpMethod = "GET"
+                req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+                let (_, getResp) = try await session.data(for: req)
+                status = (getResp as? HTTPURLResponse)?.statusCode ?? 0
+            }
+            let rttMs = max(1, Int(Date().timeIntervalSince(start) * 1000))
+            guard (200...399).contains(status) else {
+                throw AppUpdateError.network("HTTP \(status)")
+            }
+            return rttMs
+        } catch let updateErr as AppUpdateError {
+            throw updateErr
+        } catch {
+            throw AppUpdateError.network(norm.redactMessage(error.localizedDescription))
+        }
     }
 
     public static func compareVersions(_ left: String, _ right: String) -> Int {
@@ -406,7 +462,7 @@ public struct AppUpdateChecker: Sendable {
         do {
             (data, response) = try await dataWithRetry(for: req)
         } catch {
-            throw AppUpdateError.network(CoreL10n.f("无法连接更新服务器：%@", error.localizedDescription))
+            throw AppUpdateError.network(CoreL10n.f("无法连接更新服务器：%@", UpdateErrorGuide.formatRawError(error)))
         }
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw AppUpdateError.network(CoreL10n.f("检查更新失败（HTTP %ld）。", http.statusCode))
@@ -458,7 +514,7 @@ public struct AppUpdateChecker: Sendable {
         do {
             (data, response) = try await dataWithRetry(for: req)
         } catch {
-            throw AppUpdateError.network(CoreL10n.f("获取更新校验和失败：%@", error.localizedDescription))
+            throw AppUpdateError.network(CoreL10n.f("获取更新校验和失败：%@", UpdateErrorGuide.formatRawError(error)))
         }
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw AppUpdateError.network(CoreL10n.f("获取更新校验和失败（HTTP %ld）。", http.statusCode))

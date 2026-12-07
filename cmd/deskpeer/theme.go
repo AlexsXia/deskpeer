@@ -362,7 +362,7 @@ func themeSourceForAppearance(mode int) mygo.ThemeSource {
 }
 
 func (a *app) loadAppearancePreference() {
-	a.appearance = appearanceDark
+	a.appearance = appearanceSystem
 	if a.localPrefs.AccountPrefs.ColorMode != "" {
 		a.appearance = appearanceStringToMode(a.localPrefs.AccountPrefs.ColorMode)
 	}

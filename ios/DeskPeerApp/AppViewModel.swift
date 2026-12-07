@@ -17,6 +17,7 @@ struct UpdateUiState: Equatable {
     var downloadProgress: Double = 0
     var downloadedFileURL: URL? = nil
     var errorMessage: String? = nil
+    var errorGuide: UpdateErrorGuide? = nil
 }
 
 struct DownloadedIpaShareItem: Identifiable {
@@ -311,6 +312,10 @@ final class AppViewModel: ObservableObject {
     @Published var customIceSaving: Bool = false
     @Published var customIceError: String? = nil
     @Published var customIceNotice: String? = nil
+    @Published var updateProxy: UpdateProxyConfig
+    @Published var updateProxyTesting: Bool = false
+    @Published var updateProxyError: String? = nil
+    @Published var updateProxyNotice: String? = nil
     @Published var trackpadSensitivity: Double
     @Published var hapticFeedback: Bool
     @Published var defaultPointerMode: String
@@ -368,6 +373,8 @@ final class AppViewModel: ObservableObject {
     private var registeredControllerId: String?
     private var lastAccountPrefs = AccountPreferences()
     private var pendingInstallFileURL: URL?
+    private var updateProxyTestTask: Task<Void, Never>?
+    private var directUpdateDownloadTask: Task<Void, Never>?
     private var lastSignalPingUptime: TimeInterval = 0
 
     init(store: SecureStoreProtocol = KeychainSecureStore()) {
@@ -376,12 +383,13 @@ final class AppViewModel: ObservableObject {
         self.identity = store.loadOrCreateIdentity()
         self.serverURL = store.serverUrl(defaultURL: ApiClient.defaultServerURL)
         self.recentCodes = store.loadRecentCodes()
-        self.themePreset = store.themePreset(defaultPreset: "12t")
-        self.colorMode = store.colorMode(defaultMode: "dark")
+        self.themePreset = Self.normalizeThemePreset(store.themePreset(defaultPreset: "12t"))
+        self.colorMode = store.colorMode(defaultMode: "system")
         self.preferredCodec = store.preferredCodec(defaultCodec: "auto")
         self.encoderSpeed = EncoderSpeed.fromWire(store.encoderSpeed())
         self.defaultTurn = store.defaultTurn()
         self.preferredTurnNode = store.preferredTurnNode()
+        self.updateProxy = store.loadUpdateProxy()
         self.trackpadSensitivity = store.trackpadSensitivity()
         self.hapticFeedback = store.hapticFeedback()
         self.defaultPointerMode = store.defaultPointerMode()
@@ -430,10 +438,20 @@ final class AppViewModel: ObservableObject {
         updateState.downloadedFileURL = nil
         updateState.downloadProgress = 0
         updateState.errorMessage = nil
+        updateState.errorGuide = nil
         showUpdatePrompt = false
 
         do {
-            let release = try await updateChecker.checkForUpdate(currentVersion: currentAppVersion)
+            let release: AppReleaseInfo?
+            let proxy = updateProxy.normalized()
+            if proxy.mode == UpdateProxyConfig.modeSystem {
+                release = try await updateChecker.checkForUpdate(currentVersion: currentAppVersion)
+            } else {
+                let session = proxy.makeURLSession(timeoutForRequest: 20, timeoutForResource: 45)
+                defer { session.finishTasksAndInvalidate() }
+                let proxiedChecker = AppUpdateChecker(urlSession: session, proxyCredential: proxy.proxyCredential)
+                release = try await proxiedChecker.checkForUpdate(currentVersion: currentAppVersion)
+            }
             updateState.checking = false
             updateState.checked = true
             updateState.available = release
@@ -443,10 +461,19 @@ final class AppViewModel: ObservableObject {
                 showToast(L10n.t("当前已是最新版本"))
             }
         } catch {
+            let guide = UpdateErrorGuide.classify(error: error, hasRelease: false, releaseURL: nil)
             updateState.checking = false
             updateState.checked = true
-            updateState.errorMessage = friendlyError(error)
+            updateState.errorGuide = guide
+            updateState.errorMessage = guide.title
         }
+    }
+
+    func copyUpdateErrorDetail(_ detail: String) {
+        let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        UIPasteboard.general.string = trimmed
+        showToast(L10n.t("已复制"))
     }
 
     func openUpdatePrompt() {
@@ -472,12 +499,104 @@ final class AppViewModel: ObservableObject {
         updateState.downloading = true
         updateState.downloadProgress = 0
         updateState.errorMessage = nil
-        BackgroundIpaDownloader.shared.startDownload(release: release)
+        updateState.errorGuide = nil
+        let proxy = updateProxy.normalized()
+        if proxy.mode == UpdateProxyConfig.modeSystem {
+            BackgroundIpaDownloader.shared.startDownload(release: release)
+            return
+        }
+        directUpdateDownloadTask?.cancel()
+        directUpdateDownloadTask = Task { [weak self] in
+            let session = proxy.makeURLSession(timeoutForRequest: 25, timeoutForResource: 600)
+            defer { session.finishTasksAndInvalidate() }
+            let checker = AppUpdateChecker(urlSession: session, proxyCredential: proxy.proxyCredential)
+            do {
+                let fileURL = try await checker.downloadIpa(release) { [weak self] progress in
+                    Task { @MainActor [weak self] in
+                        self?.handleBackgroundDownloadEvent(.progress(progress))
+                    }
+                }
+                await MainActor.run { [weak self] in
+                    self?.directUpdateDownloadTask = nil
+                    self?.handleBackgroundDownloadEvent(.completed(fileURL: fileURL, version: release.version))
+                }
+            } catch is CancellationError {
+                await MainActor.run { [weak self] in
+                    self?.directUpdateDownloadTask = nil
+                    self?.handleBackgroundDownloadEvent(.cancelled)
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.directUpdateDownloadTask = nil
+                    self?.handleBackgroundDownloadEvent(.failed(proxy.redactMessage(error.localizedDescription)))
+                }
+            }
+        }
     }
 
     func cancelUpdateDownload() {
         pendingInstallFileURL = nil
+        directUpdateDownloadTask?.cancel()
+        directUpdateDownloadTask = nil
         BackgroundIpaDownloader.shared.cancelDownload()
+    }
+
+    func saveUpdateProxy(_ config: UpdateProxyConfig) {
+        let norm = config.normalized()
+        if let err = norm.validationError() {
+            updateProxyError = err
+            updateProxyNotice = nil
+            return
+        }
+        store.saveUpdateProxy(norm)
+        updateProxy = norm
+        updateProxyError = nil
+        updateProxyNotice = L10n.t("更新下载代理已保存。")
+        showToast(L10n.t("更新下载代理已保存。"))
+    }
+
+    func resetUpdateProxy() {
+        updateProxyTestTask?.cancel()
+        updateProxyTestTask = nil
+        let def = UpdateProxyConfig.default
+        store.saveUpdateProxy(def)
+        updateProxy = def
+        updateProxyTesting = false
+        updateProxyError = nil
+        updateProxyNotice = L10n.t("已恢复为跟随系统代理。")
+        showToast(L10n.t("已恢复为跟随系统代理。"))
+    }
+
+    func testUpdateProxy(_ config: UpdateProxyConfig) {
+        let norm = config.normalized()
+        if let err = norm.validationError() {
+            updateProxyError = err
+            updateProxyNotice = nil
+            return
+        }
+        updateProxyTestTask?.cancel()
+        updateProxyTesting = true
+        updateProxyError = nil
+        updateProxyNotice = nil
+        updateProxyTestTask = Task { [weak self] in
+            do {
+                let rttMs = try await AppUpdateChecker.testProxy(norm)
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    self?.updateProxyTesting = false
+                    self?.updateProxyError = nil
+                    self?.updateProxyNotice = L10n.f("更新服务器连通正常 · %d ms", rttMs)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.updateProxyTesting = false
+                    self?.updateProxyError = L10n.f("代理测试失败：%@", norm.redactMessage(error.localizedDescription))
+                    self?.updateProxyNotice = nil
+                }
+            }
+        }
     }
 
     func presentPendingInstallIfNeeded() {
@@ -499,6 +618,7 @@ final class AppViewModel: ObservableObject {
             updateState.downloadProgress = 1.0
             updateState.downloadedFileURL = fileURL
             updateState.errorMessage = nil
+            updateState.errorGuide = nil
             if UIApplication.shared.applicationState == .active {
                 presentInstallShareSheet(for: fileURL)
             } else {
@@ -510,10 +630,17 @@ final class AppViewModel: ObservableObject {
             updateState.downloadProgress = 0
             updateState.downloadedFileURL = nil
             updateState.errorMessage = nil
+            updateState.errorGuide = nil
         case .failed(let message):
+            let guide = UpdateErrorGuide.classify(
+                rawMessage: message,
+                hasRelease: updateState.available != nil,
+                releaseURL: updateState.available?.releaseUrl
+            )
             updateState.downloading = false
             updateState.downloadProgress = 0
-            updateState.errorMessage = message
+            updateState.errorGuide = guide
+            updateState.errorMessage = guide.title
         }
     }
 
@@ -706,8 +833,6 @@ final class AppViewModel: ObservableObject {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "n4":
             return "n4"
-        case "classic":
-            return "classic"
         default:
             return "12t"
         }
@@ -715,6 +840,11 @@ final class AppViewModel: ObservableObject {
 
     func setThemePreset(_ preset: String) async {
         let normalized = Self.normalizeThemePreset(preset)
+        if normalized != themePreset {
+            let defaultMode = (normalized == "n4") ? "light" : "system"
+            colorMode = defaultMode
+            store.setColorMode(defaultMode)
+        }
         themePreset = normalized
         store.setThemePreset(normalized)
         await syncPreferences()
@@ -729,7 +859,7 @@ final class AppViewModel: ObservableObject {
 
     func setColorMode(_ mode: String) async {
         let lower = mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let normalized = (lower == "light" || lower == "dark" || lower == "system") ? lower : "dark"
+        let normalized = (lower == "light" || lower == "dark" || lower == "system") ? lower : "system"
         colorMode = normalized
         store.setColorMode(normalized)
         await syncPreferences()

@@ -15,20 +15,23 @@ import (
 
 func TestThemePresetResolution(t *testing.T) {
 	presets := RegisteredThemePresets()
-	if len(presets) == 0 {
-		t.Fatal("expected at least one registered preset")
+	if len(presets) != 2 {
+		t.Fatalf("len(presets) = %d, want 2 (12t and n4 only)", len(presets))
 	}
-	if presets[0].ID != PresetID12T {
-		t.Fatalf("first preset ID = %q, want %q", presets[0].ID, PresetID12T)
+	if presets[0].ID != PresetID12T || presets[1].ID != PresetIDN4 {
+		t.Fatalf("preset IDs = [%q, %q], want [%q, %q]", presets[0].ID, presets[1].ID, PresetID12T, PresetIDN4)
 	}
-	for _, input := range []string{"", "12t", "12T", "unknown-future-preset"} {
+	for _, input := range []string{"", "12t", "12T", "classic", "CLASSIC", "unknown-future-preset"} {
 		got := ResolveThemePreset(input)
 		if got.ID != PresetID12T {
 			t.Fatalf("ResolveThemePreset(%q).ID = %q, want %q", input, got.ID, PresetID12T)
 		}
 	}
-	if got := ResolveThemePreset("classic"); got.ID != PresetIDClassic {
-		t.Fatalf("ResolveThemePreset(classic).ID = %q, want %q", got.ID, PresetIDClassic)
+	if got := ResolveThemePreset(PresetID12T); got.DefaultAppearance != "system" {
+		t.Fatalf("ResolveThemePreset(12t).DefaultAppearance = %q, want system", got.DefaultAppearance)
+	}
+	if got := ResolveThemePreset("n4"); got.ID != PresetIDN4 || got.DefaultAppearance != "light" {
+		t.Fatalf("ResolveThemePreset(n4) = %+v, want id=%q DefaultAppearance=light", got, PresetIDN4)
 	}
 	if name := ResolveThemePreset(PresetID12T).DisplayName("zh-Hans"); name == "" {
 		t.Fatal("expected non-empty zh-Hans display name")

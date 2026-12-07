@@ -45,6 +45,8 @@ public protocol SecureStoreProtocol: Sendable {
     func setHapticFeedback(_ enabled: Bool)
     func defaultPointerMode() -> String
     func setDefaultPointerMode(_ mode: String)
+    func loadUpdateProxy() -> UpdateProxyConfig
+    func saveUpdateProxy(_ config: UpdateProxyConfig)
 }
 
 public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable {
@@ -64,6 +66,7 @@ public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable
     private var sensitivityValue: Double = 1.0
     private var hapticValue: Bool = true
     private var defaultPointerModeValue: String = "direct_touch"
+    private var updateProxyValue: UpdateProxyConfig = .default
 
     public init(identity: GeneratedIdentity? = nil) {
         self.identityValue = identity
@@ -230,6 +233,16 @@ public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable
         lock.lock(); defer { lock.unlock() }
         defaultPointerModeValue = mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "virtual_mouse"
             ? "virtual_mouse" : "direct_touch"
+    }
+
+    public func loadUpdateProxy() -> UpdateProxyConfig {
+        lock.lock(); defer { lock.unlock() }
+        return updateProxyValue.normalized()
+    }
+
+    public func saveUpdateProxy(_ config: UpdateProxyConfig) {
+        lock.lock(); defer { lock.unlock() }
+        updateProxyValue = config.normalized()
     }
 }
 
@@ -416,6 +429,23 @@ public final class KeychainSecureStore: SecureStoreProtocol, @unchecked Sendable
         let normalized = mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "virtual_mouse"
             ? "virtual_mouse" : "direct_touch"
         defaults.set(normalized, forKey: Keys.defaultPointerMode)
+    }
+
+    public func loadUpdateProxy() -> UpdateProxyConfig {
+        lock.lock(); defer { lock.unlock() }
+        guard let data = readKeychain(account: "update_proxy_v1"),
+              let decoded = try? JSONDecoder().decode(UpdateProxyConfig.self, from: data) else {
+            return .default
+        }
+        return decoded.normalized()
+    }
+
+    public func saveUpdateProxy(_ config: UpdateProxyConfig) {
+        lock.lock(); defer { lock.unlock() }
+        let norm = config.normalized()
+        if let data = try? JSONEncoder().encode(norm) {
+            writeKeychain(account: "update_proxy_v1", data: data)
+        }
     }
 
     private func readKeychain(account: String) -> Data? {

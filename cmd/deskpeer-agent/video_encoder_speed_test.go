@@ -119,6 +119,53 @@ func TestEncoderThroughputTrackerStepsDownOnlyOnSustainedSlowEncoding(t *testing
 	}
 }
 
+func TestEncoderThroughputTrackerDecaysOnIntermittentMotion(t *testing.T) {
+	tr := newEncoderThroughputTracker(60)
+	t0 := time.Unix(1_700_000_000, 0)
+
+	// Warmup + baseline window.
+	tr.observe(t0, 1)
+	tr.observe(t0.Add(3*time.Second), 60)
+
+	// Intermittent mouse-move pattern: slow (+2 -> 2), brief idle (-1 -> 1),
+	// slow (+2 -> 3), brief idle (-1 -> 2), slow (+2 -> 4 -> triggers step-down!).
+	frames := uint64(60)
+	steps := []struct {
+		deltaFrames uint64
+		wantTrigger bool
+	}{
+		{90, false},  // 30 fps (slow): 0 -> 2
+		{180, false}, // 60 fps (idle): 2 -> 1
+		{90, false},  // 30 fps (slow): 1 -> 3
+		{180, false}, // 60 fps (idle): 3 -> 2
+		{90, true},   // 30 fps (slow): 2 -> 4 -> trigger!
+	}
+	now := t0.Add(3 * time.Second)
+	for i, st := range steps {
+		now = now.Add(3 * time.Second)
+		frames += st.deltaFrames
+		if got := tr.observe(now, frames); got != st.wantTrigger {
+			t.Fatalf("step %d (delta=%d): observe = %v, want %v (strikes=%d)", i+1, st.deltaFrames, got, st.wantTrigger, tr.slowStrikes)
+		}
+	}
+
+	// Single isolated dip followed by two healthy windows decays cleanly back to 0.
+	now = now.Add(3 * time.Second)
+	frames += 90 // slow: 0 -> 2
+	if tr.observe(now, frames) {
+		t.Fatal("single isolated slow dip must not trigger")
+	}
+	now = now.Add(3 * time.Second)
+	frames += 180 // healthy: 2 -> 1
+	tr.observe(now, frames)
+	now = now.Add(3 * time.Second)
+	frames += 180 // healthy: 1 -> 0
+	tr.observe(now, frames)
+	if tr.slowStrikes != 0 {
+		t.Fatalf("slowStrikes after 2 healthy windows = %d, want 0", tr.slowStrikes)
+	}
+}
+
 func TestCanAutoStepDownEncoderSpeedGuards(t *testing.T) {
 	if !canAutoStepDownEncoderSpeed("", "libsvtav1", protocol.EncoderSpeedQuality) {
 		t.Fatal("auto libsvtav1 quality should allow runtime step-down")

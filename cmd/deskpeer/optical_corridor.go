@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"math"
 	"time"
 
@@ -47,53 +46,7 @@ func (a *app) opticalCorridor(c *ui.Context, p palette, width float32) {
 	reduceMotion := c.Preferences().ReduceMotion
 	turnOn := a.transportMode == 1
 	remote := a.filteredWorkbenchDevices()
-	selectedDev, hasSelected := selectedRemoteDevice(remote, a.selected)
-	live := a.session != nil && hasSelected && a.session.targetID == selectedDev.ID
-	sessionRTTMs := 0
-	if live {
-		if tel, _, _ := a.session.telemetrySnapshot(); tel.RTTMs > 0 {
-			sessionRTTMs = int(math.Round(tel.RTTMs))
-		}
-	}
-
-	toggleTURN := func() {
-		if a.transportMode == 0 {
-			a.transportMode = 1
-			a.showToast(tr("TURN relay enabled manually for next session"), badgeAccent)
-		} else {
-			a.transportMode = 0
-			a.showToast(tr("Switched back to P2P-first direct mode"), badgeSuccess)
-		}
-	}
-
-	turnPill := func(label string) {
-		bg := p.NeutralBadgeBG
-		fg := p.TextMuted
-		border := p.NeutralBadgeBorder
-		dot := p.TextMuted
-		if turnOn {
-			bg = p.WarningSoft
-			fg = p.Warning
-			border = p.WarningBorder
-			dot = p.Warning
-		}
-		btn := ui.ButtonBase(c).
-			Label(tr("TURN Relay")).
-			Height(23).
-			Padding(0, 9).
-			Radius(999).
-			Gap(5).
-			AlignItems(ui.Center).
-			Background(bg).
-			Border(1, border)
-		btn.Children(func() {
-			ui.Box(c).Width(5).Height(5).Radius(3).Background(dot).Shrink(0)
-			ui.Text(c, label).FontSize(9.5).FontWeight(600).TextColor(fg).SingleLine()
-		})
-		if btn.Clicked() {
-			toggleTURN()
-		}
-	}
+	_, hasSelected := selectedRemoteDevice(remote, a.selected)
 
 	ui.Column(c).Width(width).HeightPercent(100).Shrink(0).Padding(10, 0).AlignItems(ui.Center).Children(func() {
 		ui.Box(c).Padding(0, 8).Children(func() {
@@ -241,56 +194,6 @@ func (a *app) opticalCorridor(c *ui.Context, p palette, width float32) {
 			// Flush precision socket terminals at both ends
 			drawFlushSocket(painter, leftX, sy, startColor, p.CardBG)
 			drawFlushSocket(painter, rightX, rightY, endColor, p.CardBG)
-		})
-
-		// Compact Mid/Lower Route Telemetry Pill & TURN Switch
-		ui.Column(c).WidthPercent(100).Padding(0, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-			statusPillLabel := tr("TURN · Off")
-			if turnOn {
-				statusPillLabel = tr("TURN · On")
-			}
-			var routeLabel string
-			var routeBG, routeFG, routeBorder ui.Color
-			switch {
-			case !hasSelected || !selectedDev.Online:
-				routeLabel = tr("Device offline")
-				routeBG = p.NeutralBadgeBG
-				routeFG = p.TextMuted
-				routeBorder = p.NeutralBadgeBorder
-			case live && turnOn:
-				if sessionRTTMs > 0 {
-					routeLabel = fmt.Sprintf("TURN · %d ms", sessionRTTMs)
-				} else {
-					routeLabel = tr("TURN Active")
-				}
-				routeBG = p.WarningSoft
-				routeFG = p.Warning
-				routeBorder = p.WarningBorder
-			case live:
-				if sessionRTTMs > 0 {
-					routeLabel = fmt.Sprintf("P2P · %d ms", sessionRTTMs)
-				} else {
-					routeLabel = tr("P2P Active")
-				}
-				routeBG = p.SuccessSoft
-				routeFG = p.Success
-				routeBorder = p.SuccessBorder
-			case turnOn:
-				routeLabel = tr("TURN Ready")
-				routeBG = p.WarningSoft
-				routeFG = p.Warning
-				routeBorder = p.WarningBorder
-			default:
-				routeLabel = tr("P2P Ready")
-				routeBG = p.SuccessSoft
-				routeFG = p.Success
-				routeBorder = p.SuccessBorder
-			}
-			ui.Row(c).Background(routeBG).Border(1, routeBorder).Radius(999).Padding(3, 9).Gap(5).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Width(5.5).Height(5.5).Radius(3).Background(routeFG)
-				ui.Text(c, routeLabel).FontSize(9.5).FontWeight(700).TextColor(routeFG).SingleLine()
-			})
-			turnPill(statusPillLabel)
 		})
 	})
 }

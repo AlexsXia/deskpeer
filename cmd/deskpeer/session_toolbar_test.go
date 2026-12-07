@@ -76,6 +76,7 @@ func TestSessionToolbarPopoversAndCompactLayout(t *testing.T) {
 	}
 
 	a := newSettingsTestApp(appearanceDark)
+	a.user.ID = ""
 	a.localPrefs = defaultLocalUIPrefs()
 	cs := &controllerSession{
 		app:             a,
@@ -227,6 +228,7 @@ func TestSessionToolbarClampsOutOfBoundsCodecIndexWhenChoicesShrink(t *testing.T
 	})
 
 	a := newSettingsTestApp(appearanceDark)
+	a.user.ID = ""
 	a.localPrefs = defaultLocalUIPrefs()
 	cs := &controllerSession{
 		app:             a,
@@ -343,6 +345,7 @@ func TestRenderSessionToolbarShowcase(t *testing.T) {
 	}
 
 	a := newSettingsTestApp(appearanceDark)
+	a.user.ID = ""
 	a.localPrefs = defaultLocalUIPrefs()
 	cs := &controllerSession{
 		app:             a,

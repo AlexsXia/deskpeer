@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
+	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/updatecache"
 )
 
@@ -517,4 +520,155 @@ func TestUpdateProgressCardUsesRingWithoutHorizontalBar(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUpdateErrorDrawerGuidedUXClassicAndN4(t *testing.T) {
+	setupSettingsTestLocale(t, "zh-Hans")
+	isolateThemeHooksForTest(t)
+
+	rawErr := `mygo: checking for updates: Get "https://github.com/Syngnat/deskpeer-updates/releases/latest/download/update-windows-amd64.json": context deadline exceeded`
+
+	// 1. Classic 12T: localized header subtitle (NO duplicate raw English dump!), guided steps, technical details, Download on GitHub button.
+	aClassic := newSettingsTestApp(appearanceDark)
+	aClassic.accountPrefs.ThemePreset = "12t"
+	aClassic.updates.open = true
+	aClassic.updates.phase = updateError
+	aClassic.updates.errorText = rawErr
+
+	_, hdrTitle, hdrDetail := aClassic.updateDrawerCopy()
+	if hdrTitle != "更新失败" || hdrDetail != "连接 GitHub 超时" {
+		t.Fatalf("Classic header copy = (%q, %q), want (更新失败, 连接 GitHub 超时)", hdrTitle, hdrDetail)
+	}
+	if strings.Contains(hdrDetail, "context deadline exceeded") {
+		t.Fatalf("Classic header subtitle must not dump raw English error: %q", hdrDetail)
+	}
+
+	pDark := darkPalette(false, false)
+	ttClassic := ui.NewTester(func(c *ui.Context) {
+		ui.Themed(c, pDark.uiTheme(c.Preferences())).Fill().Children(func() {
+			aClassic.updateDrawerPanel(c, pDark)
+		})
+	}, 560, 760)
+
+	for _, want := range []string{
+		"更新失败",
+		"连接 GitHub 超时",
+		"建议解决步骤",
+		"技术详情（反馈问题时可复制）",
+		"context deadline exceeded",
+		"前往 GitHub 下载",
+		"重试",
+		"关闭",
+	} {
+		if !ttClassic.HasText(want) {
+			t.Fatalf("Classic error drawer missing %q; texts=%v", want, ttClassic.Texts())
+		}
+	}
+	rawCount := 0
+	for _, txt := range ttClassic.Texts() {
+		if strings.Contains(txt, "context deadline exceeded") {
+			rawCount++
+		}
+	}
+	if rawCount != 1 {
+		t.Fatalf("expected raw technical error to appear exactly once in Classic error drawer, got %d", rawCount)
+	}
+
+	// 2. N4: structured UpdateState + guided drawer with numbered steps, technical details, Copy, and Download on GitHub.
+	aN4 := newSettingsTestApp(appearanceLight)
+	aN4.accountPrefs.ThemePreset = PresetIDN4
+	aN4.user = client.User{ID: "u-upd", Email: "dev@syngnat.top"}
+	aN4.updates.open = true
+	aN4.updates.phase = updateError
+	aN4.updates.errorText = rawErr
+
+	st := aN4.buildN4UpdateState()
+	if st.Phase != uibridge.UpdatePhaseError || st.ErrorTitle != "连接 GitHub 超时" || len(st.ErrorSteps) < 2 || st.ErrorDetail != rawErr {
+		t.Fatalf("unexpected N4 UpdateState: %+v", st)
+	}
+	acts := aN4.buildN4UpdateActions()
+	if acts.CopyErrorDetail == nil || acts.OpenURL == nil || acts.Retry == nil {
+		t.Fatalf("expected CopyErrorDetail, OpenURL, Retry wired on N4 UpdateActions")
+	}
+
+	ttN4 := ui.NewTester(func(c *ui.Context) {
+		aN4.renderN4View(c)
+	}, 1280, 800)
+	for _, want := range []string{
+		"更新失败",
+		"连接 GitHub 超时",
+		"建议解决步骤",
+		"技术详情（反馈问题时可复制）",
+		"context deadline exceeded",
+		"前往 GitHub 下载",
+		"重试",
+		"关闭",
+	} {
+		if !ttN4.HasText(want) {
+			t.Fatalf("N4 error drawer missing %q; texts=%v", want, ttN4.Texts())
+		}
+	}
+}
+
+func TestDumpUpdateErrorScreenshots(t *testing.T) {
+	dumpDir := strings.TrimSpace(os.Getenv("DESKPEER_DUMP_UPDATE_ERR_PNG_DIR"))
+	if dumpDir == "" {
+		t.Skip("set DESKPEER_DUMP_UPDATE_ERR_PNG_DIR to export update error preview PNGs")
+	}
+	setupSettingsTestLocale(t, "zh-Hans")
+	isolateThemeHooksForTest(t)
+	origVersion := appVersion
+	appVersion = func() string { return "0.0.60" }
+	t.Cleanup(func() { appVersion = origVersion })
+
+	rawErr := `mygo: checking for updates: Get "https://github.com/Syngnat/deskpeer-updates/releases/latest/download/update-windows-amd64.json": context deadline exceeded`
+
+	savePNG := func(name string, view func(*ui.Context), w, h int) {
+		img := ui.Render(view, w, h, 2)
+		if img == nil || img.Bounds().Dx() == 0 || img.Bounds().Dy() == 0 {
+			t.Fatalf("empty render for %s", name)
+		}
+		_ = os.MkdirAll(dumpDir, 0o755)
+		outPath := filepath.Join(dumpDir, name+".png")
+		f, err := os.Create(outPath)
+		if err != nil {
+			t.Fatalf("create %s: %v", outPath, err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, img); err != nil {
+			t.Fatalf("encode %s: %v", outPath, err)
+		}
+	}
+
+	makeApp := func(preset string, appearance int) *app {
+		a := newSettingsTestApp(appearance)
+		a.accountPrefs.ThemePreset = preset
+		a.user = client.User{ID: "u-upd-preview", Email: "dev@syngnat.top"}
+		a.signalOnline = true
+		a.signalRTTMs = 18
+		a.activeNav = navSettings
+		a.settingsCategory = settingsCatNetwork
+		a.updates.open = true
+		a.updates.phase = updateError
+		a.updates.errorText = rawErr
+		return a
+	}
+
+	// 1. Classic 12T dark theme with update error drawer open
+	classicDark := makeApp("12t", appearanceDark)
+	savePNG("classic_update_error_dark", func(c *ui.Context) {
+		classicDark.view(c)
+	}, 1280, 800)
+
+	// 2. N4 light theme with update error drawer open
+	n4Light := makeApp(PresetIDN4, appearanceLight)
+	savePNG("n4_update_error_light", func(c *ui.Context) {
+		n4Light.renderN4View(c)
+	}, 1280, 800)
+
+	// 3. N4 dark theme with update error drawer open
+	n4Dark := makeApp(PresetIDN4, appearanceDark)
+	savePNG("n4_update_error_dark", func(c *ui.Context) {
+		n4Dark.renderN4View(c)
+	}, 1280, 800)
 }

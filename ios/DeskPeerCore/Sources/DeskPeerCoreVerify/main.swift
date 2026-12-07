@@ -395,12 +395,42 @@ struct DeskPeerCoreVerify {
         expect(memStore.themePreset(defaultPreset: "12t") == "12t" && memStore.trackpadSensitivity() == 1.0 && memStore.hapticFeedback(), "default 12T store values")
         expect(DecoderMode.fromPref("HARDWARE") == .hardware && DecoderMode.fromPref("bogus") == .auto, "decoder mode parsing")
         expect(memStore.decoderMode(defaultMode: .auto) == .auto, "default decoder mode")
-        memStore.setThemePreset("classic")
+        memStore.setThemePreset("n4")
         memStore.setTrackpadSensitivity(5.0)
         memStore.setHapticFeedback(false)
         memStore.setDecoderMode(.software)
-        expect(memStore.themePreset(defaultPreset: "12t") == "classic" && memStore.trackpadSensitivity() == 2.5 && !memStore.hapticFeedback(), "store clamps sensitivity & persists preset/haptic")
+        expect(memStore.themePreset(defaultPreset: "12t") == "n4" && memStore.trackpadSensitivity() == 2.5 && !memStore.hapticFeedback(), "store clamps sensitivity & persists preset/haptic")
         expect(memStore.decoderMode(defaultMode: .auto) == .software, "store persists decoder mode")
+
+        // 9b. UpdateProxyConfig normalization, proxy dictionary, redaction & persistence
+        let defaultProxy = UpdateProxyConfig.default
+        expect(defaultProxy.normalized().mode == UpdateProxyConfig.modeSystem && defaultProxy.connectionProxyDictionary() == nil, "default update proxy follows system")
+        let directProxy = UpdateProxyConfig(mode: UpdateProxyConfig.modeDirect)
+        expect(directProxy.connectionProxyDictionary()?.isEmpty == true && directProxy.validationError() == nil, "direct update proxy sets empty proxy dictionary")
+        let pastedProxy = UpdateProxyConfig(
+            mode: "MANUAL",
+            scheme: "http",
+            address: "socks5h://alice:s3cr3t@127.0.0.1:1080/",
+            username: "",
+            password: ""
+        ).normalized()
+        expect(pastedProxy.mode == UpdateProxyConfig.modeManual && pastedProxy.scheme == UpdateProxyConfig.schemeSOCKS5, "pasted URL updates scheme to socks5")
+        expect(pastedProxy.address == "127.0.0.1:1080" && pastedProxy.username == "alice" && pastedProxy.password == "s3cr3t", "pasted URL extracts host:port and credentials")
+        expect(pastedProxy.validationError() == nil, "normalized socks5 proxy validates")
+        expect(pastedProxy.displaySummary() == "socks5://127.0.0.1:1080" && !pastedProxy.displaySummary().contains("s3cr3t"), "displaySummary omits password")
+        expect(pastedProxy.redactMessage("auth failed for s3cr3t") == "auth failed for ***", "redactMessage strips password")
+        let socksDict = pastedProxy.connectionProxyDictionary()
+        expect((socksDict?["SOCKSEnable"] as? Int) == 1 && (socksDict?["SOCKSProxy"] as? String) == "127.0.0.1" && (socksDict?["SOCKSPort"] as? Int) == 1080, "socks5 proxy dictionary populated")
+        expect((socksDict?["SOCKSUser"] as? String) == "alice" && (socksDict?["SOCKSPassword"] as? String) == "s3cr3t", "socks5 proxy dictionary includes credentials")
+        let ipv6Proxy = UpdateProxyConfig(mode: UpdateProxyConfig.modeManual, scheme: UpdateProxyConfig.schemeHTTP, address: "[::1]:7890")
+        let ipv6Parsed = ipv6Proxy.parseHostPort()
+        expect(ipv6Parsed?.host == "::1" && ipv6Parsed?.port == 7890 && ipv6Proxy.validationError() == nil, "IPv6 bracketed proxy parses cleanly")
+        let httpDict = ipv6Proxy.connectionProxyDictionary()
+        expect((httpDict?["HTTPEnable"] as? Int) == 1 && (httpDict?["HTTPSEnable"] as? Int) == 1 && (httpDict?["HTTPSPort"] as? Int) == 7890, "HTTP manual proxy sets both HTTP and HTTPS CFNetwork keys")
+        expect(UpdateProxyConfig(mode: UpdateProxyConfig.modeManual, address: "bad-host").validationError() != nil, "missing port fails validation")
+        expect(UpdateProxyConfig(mode: UpdateProxyConfig.modeManual, address: "127.0.0.1:99999").validationError() != nil, "out-of-range port fails validation")
+        memStore.saveUpdateProxy(pastedProxy)
+        expect(memStore.loadUpdateProxy() == pastedProxy, "InMemorySecureStore persists update proxy config")
 
         // 10. NatProbe STUN packet/parser & SessionRequestPayload NAT hints
         let txId: [UInt8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
@@ -2233,21 +2263,31 @@ struct DeskPeerCoreVerify {
             )
             expect(TurnNodeSelector.nodeMaxKbps(in: outOfRangeCreds, host: "too-low.example") == 0 && TurnNodeSelector.nodeMaxKbps(in: outOfRangeCreds, host: "too-high.example") == 0, "nodeMaxKbps rejects caps outside 1_000...1_000_000")
 
-            // SessionMediaPolicy.bitrateRange across all bandwidth tiers
+            // SessionMediaPolicy.turnVideoPayloadCapKbps & bitrateRange across all bandwidth tiers
+            expect(
+                SessionMediaPolicy.turnVideoPayloadCapKbps(2400) == 2040 &&
+                SessionMediaPolicy.turnVideoPayloadCapKbps(3200) == 2720 &&
+                SessionMediaPolicy.turnVideoPayloadCapKbps(4000) == 3400 &&
+                SessionMediaPolicy.turnVideoPayloadCapKbps(6000) == 5100 &&
+                SessionMediaPolicy.turnVideoPayloadCapKbps(6001) == 6001 &&
+                SessionMediaPolicy.turnVideoPayloadCapKbps(0) == 0,
+                "turnVideoPayloadCapKbps applies 85% video payload ceiling on tight <= 6 Mbps TURN relays"
+            )
+
             let r3m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 2400)
             expect(r3m.minMbps == 1 && r3m.maxMbps == 2 && r3m.autoMbps == 2 && r3m.presets == [1, 2] && r3m.capLabel == "TURN ≤ 2.4 Mbps" && r3m.relayCapKbps == 2400 && r3m.isLowBandwidthRelay, "3M TURN bitrateRange")
 
             let r4m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 3200)
-            expect(r4m.minMbps == 1 && r4m.maxMbps == 3 && r4m.autoMbps == 3 && r4m.presets == [1, 2, 3] && r4m.capLabel == "TURN ≤ 3.2 Mbps" && r4m.relayCapKbps == 3200 && r4m.isLowBandwidthRelay, "4M TURN bitrateRange")
+            expect(r4m.minMbps == 1 && r4m.maxMbps == 2 && r4m.autoMbps == 2 && r4m.presets == [1, 2] && r4m.capLabel == "TURN ≤ 3.2 Mbps" && r4m.relayCapKbps == 3200 && r4m.isLowBandwidthRelay, "4M TURN bitrateRange")
 
             let rFallback = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 0)
             expect(rFallback == r4m, "unset TURN max_kbps falls back to 3200 kbps (4M)")
 
             let r5m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 4000)
-            expect(r5m.minMbps == 1 && r5m.maxMbps == 4 && r5m.autoMbps == 4 && r5m.presets == [1, 2, 3, 4] && r5m.capLabel == "TURN ≤ 4 Mbps" && r5m.isLowBandwidthRelay, "5M TURN bitrateRange")
+            expect(r5m.minMbps == 1 && r5m.maxMbps == 3 && r5m.autoMbps == 3 && r5m.presets == [1, 2, 3] && r5m.capLabel == "TURN ≤ 4 Mbps" && r5m.isLowBandwidthRelay, "5M TURN bitrateRange")
 
             let r75m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 6000)
-            expect(r75m.minMbps == 4 && r75m.maxMbps == 6 && r75m.autoMbps == 5 && r75m.presets == [4, 6] && r75m.capLabel == "TURN ≤ 6 Mbps" && !r75m.isLowBandwidthRelay, "7.5M TURN bitrateRange")
+            expect(r75m.minMbps == 4 && r75m.maxMbps == 5 && r75m.autoMbps == 5 && r75m.presets == [4, 5] && r75m.capLabel == "TURN ≤ 6 Mbps" && !r75m.isLowBandwidthRelay, "7.5M TURN bitrateRange")
 
             let r20m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 16000)
             expect(r20m.minMbps == 4 && r20m.maxMbps == 16 && r20m.autoMbps == 14 && r20m.presets == [4, 8, 16] && r20m.capLabel == "TURN ≤ 16 Mbps" && !r20m.isLowBandwidthRelay, "20M TURN bitrateRange")
@@ -2265,6 +2305,8 @@ struct DeskPeerCoreVerify {
             expect(SessionMediaPolicy.normalizeBitrateCapMbps(0, range: r3m) == 0 && SessionMediaPolicy.normalizeBitrateCapMbps(1, range: r3m) == 1 && SessionMediaPolicy.normalizeBitrateCapMbps(10, range: r3m) == 2, "normalizeBitrateCapMbps clamps to 3M TURN range")
             expect(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 0, range: r3m) == 0, "low-BW TURN Auto ignores saved 50M P2P cap")
             expect(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 1, range: r3m) == 1000, "low-BW TURN manual 1M uses relayBitrateCapMbps")
+            expect(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 3, range: r4m) == 2000, "4M TURN clamps 3M request to 2000 kbps video payload cap")
+            expect(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 0, range: r75m) == 5100, "6M TURN clamps saved 50M P2P cap to 5100 kbps (85%)")
             expect(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 0, range: r20m) == 16000, "20M TURN clamps saved 50M P2P cap to 16000 kbps")
             expect(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 8, relayBitrateCapMbps: 0, range: r20m) == 8000, "20M TURN honors lower saved 8M P2P cap")
             expect(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 0, range: r200m) == 50000, "200M TURN preserves saved 50M cap")
@@ -3578,6 +3620,131 @@ struct DeskPeerCoreVerify {
             expect(RemoteSessionPolicy.localizedRemoteError(code: Wire.errorCodeFileTransfer, message: "File transfer is disabled on this device.").contains("文件传输"), "RemoteSessionPolicy localizes file_transfer_failed disabled")
             expect(RemoteSessionPolicy.localizedRemoteError(code: Wire.errorCodeFileTransfer, message: "permission_denied").contains("文件传输"), "RemoteSessionPolicy localizes file_transfer_failed permission_denied")
             expect(RemoteSessionPolicy.localizedRemoteError(code: Wire.errorCodeFileTransfer, message: "").contains("文件"), "RemoteSessionPolicy localizes empty file_transfer_failed")
+        }
+
+        // 16. Guided update error classifier (all 9 categories, OS-locale tag preservation, resume hint, and CoreL10n)
+        do {
+            let customReleaseURL = URL(string: "https://github.com/Syngnat/deskpeer/releases/tag/v0.0.64")!
+
+            // 1. Timeout (direct URLError, localized wrapped tag, and raw deadline)
+            let gTimeoutDirect = UpdateErrorGuide.classify(error: URLError(.timedOut), hasRelease: false)
+            expect(
+                gTimeoutDirect.category == .timeout &&
+                !gTimeoutDirect.canResume &&
+                gTimeoutDirect.steps.count == 2 &&
+                gTimeoutDirect.technicalDetail.contains("[NSURLErrorDomain:-1001]") &&
+                gTimeoutDirect.manualDownloadURL == AppUpdateChecker.defaultReleasesURL,
+                "UpdateErrorGuide classifies URLError.timedOut with domain:code tag and default releases URL"
+            )
+            let gTimeoutWrappedZh = UpdateErrorGuide.classify(
+                error: AppUpdateError.network("无法连接更新服务器：请求超时。 [NSURLErrorDomain:-1001]"),
+                hasRelease: true,
+                releaseURL: customReleaseURL
+            )
+            expect(
+                gTimeoutWrappedZh.category == .timeout &&
+                gTimeoutWrappedZh.canResume &&
+                gTimeoutWrappedZh.manualDownloadURL == customReleaseURL &&
+                gTimeoutWrappedZh.steps[0].contains("断点续传"),
+                "UpdateErrorGuide classifies wrapped localized timeout tag and preserves releaseURL + resume step"
+            )
+            expect(
+                UpdateErrorGuide.classify(rawMessage: "Get https://github.com: context deadline exceeded").category == .timeout,
+                "UpdateErrorGuide classifies context deadline exceeded as timeout"
+            )
+
+            // 2. Offline
+            expect(UpdateErrorGuide.classify(error: URLError(.notConnectedToInternet)).category == .offline, "UpdateErrorGuide classifies notConnectedToInternet as offline")
+            expect(UpdateErrorGuide.classify(error: URLError(.dataNotAllowed)).category == .offline, "UpdateErrorGuide classifies dataNotAllowed as offline")
+            expect(UpdateErrorGuide.classify(rawMessage: "The Internet connection appears to be offline.").category == .offline, "UpdateErrorGuide classifies offline string")
+
+            // 3. DNS
+            expect(UpdateErrorGuide.classify(error: URLError(.cannotFindHost)).category == .dns, "UpdateErrorGuide classifies cannotFindHost as dns")
+            expect(UpdateErrorGuide.classify(error: URLError(.dnsLookupFailed)).category == .dns, "UpdateErrorGuide classifies dnsLookupFailed as dns")
+            expect(UpdateErrorGuide.classify(rawMessage: "lookup api.github.com: no such host").category == .dns, "UpdateErrorGuide classifies no such host as dns")
+
+            // 4. TLS / Certificate
+            expect(UpdateErrorGuide.classify(error: URLError(.serverCertificateUntrusted)).category == .tlsCertificate, "UpdateErrorGuide classifies serverCertificateUntrusted as tlsCertificate")
+            expect(UpdateErrorGuide.classify(error: URLError(.secureConnectionFailed)).category == .tlsCertificate, "UpdateErrorGuide classifies secureConnectionFailed as tlsCertificate")
+            expect(UpdateErrorGuide.classify(rawMessage: "x509: certificate signed by unknown authority").category == .tlsCertificate, "UpdateErrorGuide classifies x509 certificate error")
+
+            // 5. Connection reset / interrupted
+            let gReset = UpdateErrorGuide.classify(error: URLError(.networkConnectionLost), hasRelease: true)
+            expect(gReset.category == .connectionReset && gReset.canResume, "UpdateErrorGuide classifies networkConnectionLost with hasRelease as resumable connectionReset")
+            let gInterrupted = UpdateErrorGuide.classify(rawMessage: CoreL10n.t("下载已中断，点击可断点续传。"), hasRelease: true)
+            expect(gInterrupted.category == .connectionReset && gInterrupted.canResume, "UpdateErrorGuide classifies interrupted download notice as resumable connectionReset")
+            let gCheckReset = UpdateErrorGuide.classify(rawMessage: "connection reset by peer", hasRelease: false)
+            expect(gCheckReset.category == .connectionReset && !gCheckReset.canResume, "UpdateErrorGuide classifies check connection reset without resume")
+
+            // 6. HTTP 403 / 429 / 5xx & badServerResponse
+            for msg in ["检查更新失败（HTTP 403）。", "检查更新失败（HTTP 429）。", "下载安装包失败（HTTP 502）。", "HTTP 503 Service Unavailable"] {
+                expect(UpdateErrorGuide.classify(rawMessage: msg).category == .httpRateLimitOrServer, "UpdateErrorGuide classifies \(msg) as httpRateLimitOrServer")
+            }
+            expect(UpdateErrorGuide.classify(error: URLError(.badServerResponse)).category == .httpRateLimitOrServer, "UpdateErrorGuide classifies badServerResponse as httpRateLimitOrServer")
+
+            // 7. Integrity / checksum (takes precedence over HTTP 206 Range)
+            expect(UpdateErrorGuide.classify(error: AppUpdateError.checksumMismatch).category == .integrity, "UpdateErrorGuide classifies checksumMismatch as integrity")
+            expect(UpdateErrorGuide.classify(error: AppUpdateError.noRelease).category == .integrity, "UpdateErrorGuide classifies noRelease as integrity")
+            expect(UpdateErrorGuide.classify(rawMessage: CoreL10n.t("下载安装包失败（HTTP 206 Range 校验失败）。")).category == .integrity, "UpdateErrorGuide classifies HTTP 206 Range failure as integrity")
+            expect(UpdateErrorGuide.classify(rawMessage: "SHA-256 checksum mismatch").category == .integrity, "UpdateErrorGuide classifies SHA-256 mismatch as integrity")
+
+            // 8. Disk space / permission
+            let outOfSpace = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError, userInfo: nil)
+            expect(UpdateErrorGuide.classify(error: outOfSpace).category == .diskSpaceOrPermission, "UpdateErrorGuide classifies NSFileWriteOutOfSpaceError as diskSpaceOrPermission")
+            let posixNoSpace = NSError(domain: NSPOSIXErrorDomain, code: 28, userInfo: nil)
+            expect(UpdateErrorGuide.classify(error: posixNoSpace).category == .diskSpaceOrPermission, "UpdateErrorGuide classifies POSIX ENOSPC as diskSpaceOrPermission")
+            expect(UpdateErrorGuide.classify(rawMessage: "准备下载目录失败：No space left on device [NSPOSIXErrorDomain:28]").category == .diskSpaceOrPermission, "UpdateErrorGuide classifies wrapped ENOSPC tag as diskSpaceOrPermission")
+
+            // 9. Fallback / unknown + localization hook
+            let gUnknownCheck = UpdateErrorGuide.classify(rawMessage: "unexpected glitch", hasRelease: false)
+            let gUnknownDl = UpdateErrorGuide.classify(rawMessage: "unexpected glitch", hasRelease: true)
+            expect(
+                gUnknownCheck.category == .unknown &&
+                gUnknownCheck.title == "检查更新失败" &&
+                gUnknownDl.title == "下载更新安装包失败" &&
+                gUnknownCheck.technicalDetail == "unexpected glitch" &&
+                gUnknownCheck.steps.count == 2,
+                "UpdateErrorGuide classifies fallback unknown errors with phase-appropriate title and raw detail"
+            )
+
+            CoreL10n.install { key in
+                key == "连接 GitHub 超时" ? "Connection to GitHub timed out" : key
+            }
+            let translatedGuide = UpdateErrorGuide.classify(error: URLError(.timedOut))
+            CoreL10n.reset()
+            expect(translatedGuide.title == "Connection to GitHub timed out", "UpdateErrorGuide routes titles through CoreL10n")
+        }
+
+        // 17. Uncapped custom TURN node maxKbps parity with Go client.DefaultUncappedCustomTURNMaxKbps
+        do {
+            let uncappedCustom = TurnNodeInfo(host: "203.0.113.10", label: "Custom Unlimited", urls: ["turn:203.0.113.10:3478?transport=udp"], maxKbps: 0, custom: true)
+            let cappedCustom = TurnNodeInfo(host: "203.0.113.11", label: "Custom 20M", urls: ["turn:203.0.113.11:3478?transport=udp"], maxKbps: 20_000, custom: true)
+            let official3M = TurnNodeInfo(host: "43.139.148.5", label: "Official 4M", urls: ["turn:43.139.148.5:3478?transport=udp"], maxKbps: 3_200, custom: false)
+            let officialLegacy = TurnNodeInfo(host: "43.139.148.6", label: "Official Legacy", urls: ["turn:43.139.148.6:3478?transport=udp"], maxKbps: 0, custom: false)
+
+            let mixedCreds = IceCredentials(urls: [], turnNodes: [uncappedCustom, cappedCustom, official3M, officialLegacy])
+            expect(TurnNodeSelector.defaultUncappedCustomTURNMaxKbps == 100_000, "defaultUncappedCustomTURNMaxKbps is 100_000")
+            expect(TurnNodeSelector.nodeMaxKbps(in: mixedCreds, host: "203.0.113.10") == 100_000, "Uncapped custom TURN resolves to 100_000 kbps")
+            expect(TurnNodeSelector.nodeMaxKbps(in: mixedCreds, host: "203.0.113.11") == 20_000, "Explicitly capped custom TURN preserves 20_000 kbps")
+            expect(TurnNodeSelector.nodeMaxKbps(in: mixedCreds, host: "43.139.148.5") == 3_200, "Official TURN preserves 3_200 kbps")
+            expect(TurnNodeSelector.nodeMaxKbps(in: mixedCreds, host: "43.139.148.6") == 0, "Legacy official TURN with maxKbps=0 returns 0")
+
+            let customOnlyCreds = IceCredentials(urls: [], turnNodes: [uncappedCustom])
+            expect(TurnNodeSelector.nodeMaxKbps(in: customOnlyCreds, host: "") == 100_000, "Empty host with uncapped custom node resolves to 100_000 kbps")
+            let mergedCreds = IceCredentials(urls: [], turnNodes: [uncappedCustom, official3M])
+            expect(TurnNodeSelector.nodeMaxKbps(in: mergedCreds, host: "") == 3_200, "Empty host across uncapped custom + 3.2M official uses conservative minimum 3_200")
+            expect(TurnNodeSelector.nodeMaxKbps(in: mixedCreds, host: "") == 0, "Empty host returns 0 when any non-custom node lacks a cap")
+        }
+
+        // 18. Multi-line terminal command & paste CR normalization
+        do {
+            let threeLines = "cmd1\ncmd2\r\ncmd3\r\n"
+            expect(TerminalInputHelper.formatCommandInput(threeLines) == "cmd1\rcmd2\rcmd3\r", "formatCommandInput normalizes CRLF/LF and strips duplicate trailing CR")
+            expect(TerminalInputHelper.formatCommandInput("cmd1\ncmd2\ncmd3") == "cmd1\rcmd2\rcmd3\r", "formatCommandInput preserves 3 lines as CR-separated commands")
+            expect(TerminalInputHelper.formatCommandInput("cmd1\r\ncmd2") == "cmd1\rcmd2\r", "formatCommandInput normalizes pure CRLF without bare LF/CR")
+            expect(TerminalInputHelper.formatCommandInput("") == "\r", "formatCommandInput on empty string returns CR")
+            expect(TerminalInputHelper.formatPasteInput("a\r\nb\nc") == "a\rb\rc", "formatPasteInput normalizes CRLF and LF to CR")
+            expect(TerminalInputHelper.formatPasteInput("a\r\nb") == "a\rb", "formatPasteInput normalizes pure CRLF to CR")
         }
     }
 }

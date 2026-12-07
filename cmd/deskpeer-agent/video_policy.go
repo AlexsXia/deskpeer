@@ -30,10 +30,7 @@ func effectiveVideoFPSWithRelayCap(codec protocol.VideoCodec, requested, width, 
 	}
 	if relay {
 		capBps := effectiveRelayCapBps(relayNodeMaxKbps)
-		switch {
-		case capBps < 8_000_000:
-			maxFPS = min(maxFPS, 30)
-		case capBps < 16_000_000:
+		if capBps < 16_000_000 {
 			maxFPS = min(maxFPS, 60)
 		}
 	}
@@ -171,7 +168,15 @@ func effectiveVideoBitrateForFPSWithRelayCap(width, height, fps int, relay, file
 			}
 			targetBps = min(p2pAutoBps, nodeAutoBps)
 		} else {
-			targetBps = min(maxBitrateKbps*1000, relayCapBps)
+			explicitCapBps := relayCapBps
+			if relayCapBps <= 6_000_000 {
+				// Reserve 15% of tight TURN session bandwidth for RTP/SRTP/TURN/UDP
+				// framing, audio, control, and RTCP so explicit user presets (e.g.
+				// 3 Mbps on a 3.2 Mbps coturn node) stay safely inside the 94% wire
+				// pacing ceiling without triggering policer drops.
+				explicitCapBps = max(minVideoBitrateBps, relayCapBps*85/100)
+			}
+			targetBps = min(maxBitrateKbps*1000, explicitCapBps)
 			if width > 0 && height > 0 {
 				targetBps = min(targetBps, videoQualityCeilingBps(width, height, fps))
 			}
@@ -223,44 +228,77 @@ func effectiveChroma444WithRelayCap(settings protocol.VideoSettings, codec proto
 		encoder == "libvpx-vp9"
 }
 
-func vpxQualityParams(_ string, bitrate int) (qmin, qmax int) {
+func vpxQualityParams(encoder string, bitrate int) (qmin, qmax int) {
+	if encoder == "libvpx" {
+		switch {
+		case bitrate >= 24_000_000:
+			return 6, 38
+		case bitrate >= 12_000_000:
+			return 8, 42
+		case bitrate <= 4_000_000:
+			return 10, 60
+		default:
+			return 8, 46
+		}
+	}
 	switch {
 	case bitrate >= 24_000_000:
-		return 6, 50
+		return 6, 34
 	case bitrate >= 12_000_000:
-		return 8, 56
+		return 8, 38
 	case bitrate <= 4_000_000:
-		return 10, 60
+		return 10, 56
 	default:
-		return 8, 58
+		return 8, 42
 	}
 }
 
 func vpxMaxIntraRatePct(bitrate int) int {
 	if bitrate <= 4_000_000 {
-		return 120
+		return 150
 	}
-	return 160
+	return 300
 }
 
 func vpxBufsize(bitrate int) int {
-	return max(bitrate/4, 250_000)
+	return max(bitrate/2, 500_000)
+}
+
+func svtAV1Params(bitrate, fps int) string {
+	maxQP := 46
+	maxIntraPct := 800
+	if bitrate <= 4_000_000 {
+		maxQP = 50
+		maxIntraPct = 400
+	}
+	return fmt.Sprintf(
+		"rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=1000:buf-initial-sz=500:buf-optimal-sz=650:undershoot-pct=95:overshoot-pct=15:max-qp=%d:max-intra-bitrate-pct=%d:fps-num=%d:fps-denom=1",
+		maxQP, maxIntraPct, max(fps, 1),
+	)
 }
 
 func videoScaleFilter(srcWidth, srcHeight, width, height int, inputPixelFormat, targetPixFmt string) string {
+	// Keep high-precision chroma/lanczos only for SharpText 4:4:4; realtime
+	// BGRA/NV12 -> YUV420P paths use fast_bilinear (+34% faster at 1440p).
+	sameSizeFlags := "fast_bilinear"
+	scaleFlags := "fast_bilinear"
+	if targetPixFmt == "yuv444p" {
+		sameSizeFlags = "accurate_rnd+full_chroma_int"
+		scaleFlags = "lanczos+accurate_rnd+full_chroma_int"
+	}
 	if srcWidth == width && srcHeight == height {
 		if inputPixelFormat == targetPixFmt {
 			return "format=" + targetPixFmt
 		}
 		if inputPixelFormat == "nv12" {
-			return fmt.Sprintf("scale=flags=accurate_rnd+full_chroma_int:in_color_matrix=bt709:out_color_matrix=bt709,format=%s", targetPixFmt)
+			return fmt.Sprintf("scale=flags=%s:in_color_matrix=bt709:out_color_matrix=bt709,format=%s", sameSizeFlags, targetPixFmt)
 		}
-		return fmt.Sprintf("scale=flags=accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=%s", targetPixFmt)
+		return fmt.Sprintf("scale=flags=%s:out_color_matrix=bt709,format=%s", sameSizeFlags, targetPixFmt)
 	}
 	if inputPixelFormat == "nv12" {
-		return fmt.Sprintf("scale=%d:%d:flags=lanczos+accurate_rnd+full_chroma_int:in_color_matrix=bt709:out_color_matrix=bt709,format=%s", width, height, targetPixFmt)
+		return fmt.Sprintf("scale=%d:%d:flags=%s:in_color_matrix=bt709:out_color_matrix=bt709,format=%s", width, height, scaleFlags, targetPixFmt)
 	}
-	return fmt.Sprintf("scale=%d:%d:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=%s", width, height, targetPixFmt)
+	return fmt.Sprintf("scale=%d:%d:flags=%s:out_color_matrix=bt709,format=%s", width, height, scaleFlags, targetPixFmt)
 }
 
 func videoBitrate(width, height int, relay, fileActive bool) int {
@@ -332,13 +370,17 @@ func videoEncoderArgs(codec protocol.VideoCodec, encoder string, bitrate, fps in
 }
 
 func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, fps int, chroma444 bool) []string {
-	keyframe := min(max(fps*2, 40), 180)
+	// 5-second periodic GOP (capped at 600 frames so 120 fps keeps a full 5s GOP)
+	// avoids visible 2-second keyframe QP blur pulses while 8192-packet NACK + PLI
+	// handle packet loss.
+	keyframe := min(max(fps*5, 150), 600)
 	threads := strconv.Itoa(encoderThreads())
 	args := []string{"-c:v", encoder}
-	vpxCBR := false
+	strictCBR := false
+	cappedCBR := false
 	switch encoder {
 	case "libvpx-vp9":
-		vpxCBR = true
+		strictCBR = true
 		qmin, qmax := vpxQualityParams(encoder, bitrate)
 		profile := "0"
 		pixFmt := "yuv420p"
@@ -354,7 +396,7 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 			"-qmin", strconv.Itoa(qmin),
 			"-qmax", strconv.Itoa(qmax),
 			"-undershoot-pct", "95",
-			"-overshoot-pct", "5",
+			"-overshoot-pct", "15",
 			"-max-intra-rate", strconv.Itoa(vpxMaxIntraRatePct(bitrate)),
 			"-static-thresh", "1",
 			"-tile-columns", "2",
@@ -364,8 +406,14 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 			"-tune-content", "screen",
 			"-error-resilient", "1",
 		)
+		if bitrate <= 4_000_000 {
+			// Cyclic Refresh AQ eliminates libvpx-vp9's static-scene Golden-Frame
+			// bursts and keeps 1080p60 narrow-TURN CBR within 1.01x-1.03x of
+			// target without saturating rtpStreamPacer.
+			args = append(args, "-aq-mode", "3")
+		}
 	case "libvpx":
-		vpxCBR = true
+		strictCBR = true
 		qmin, qmax := vpxQualityParams(encoder, bitrate)
 		args = append(args,
 			"-pix_fmt", "yuv420p",
@@ -375,7 +423,7 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 			"-qmin", strconv.Itoa(qmin),
 			"-qmax", strconv.Itoa(qmax),
 			"-undershoot-pct", "95",
-			"-overshoot-pct", "5",
+			"-overshoot-pct", "15",
 			"-max-intra-rate", strconv.Itoa(vpxMaxIntraRatePct(bitrate)),
 			"-screen-content-mode", "1",
 			"-threads", threads,
@@ -384,26 +432,38 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 			"-static-thresh", "1",
 			"-error-resilient", "1",
 		)
+		if bitrate <= 4_000_000 {
+			// Enforce strict CBR on narrow-TURN 60 fps scrolling so VP8 never
+			// overshoots 2x-3x into rtpStreamPacer.
+			args = append(args, "-drop-threshold", "20")
+		}
 	case "libsvtav1":
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-preset", "9",
-			"-svtav1-params", fmt.Sprintf("rtc=1:rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=500:buf-initial-sz=250:buf-optimal-sz=350:undershoot-pct=95:overshoot-pct=5:fps-num=%d:fps-denom=1", max(fps, 1)),
+			"-svtav1-params", svtAV1Params(bitrate, fps),
 		)
 	case "libaom-av1":
+		// In FFmpeg libaomenc.c, setting -minrate == -maxrate == -b:v selects
+		// AOM_CBR automatically (libaom-av1 has no -end-usage AVOption).
+		strictCBR = true
 		args = append(args,
 			"-pix_fmt", "yuv420p",
+			"-usage", "realtime",
 			"-cpu-used", "8",
 			"-row-mt", "1",
 			"-lag-in-frames", "0",
 		)
 	case "av1_mf":
+		cappedCBR = true
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-scenario", "display_remoting",
+			"-rate_control", "cbr",
 			"-quality", "90",
 		)
 	case "av1_nvenc":
+		strictCBR = true
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-preset", "p1",
@@ -412,10 +472,14 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 			"-zerolatency", "1",
 		)
 	case "av1_qsv":
+		// In FFmpeg qsvenc.c, setting -maxrate == -b:v selects MFX_RATECONTROL_CBR;
+		// qsvenc_av1.c exposes -async_depth (not -look_ahead).
+		strictCBR = true
 		args = append(args,
 			"-pix_fmt", "nv12",
 			"-preset", "veryfast",
 			"-low_power", "1",
+			"-async_depth", "1",
 		)
 	default:
 		args = append(args, "-pix_fmt", "yuv420p")
@@ -433,14 +497,21 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 		)
 	}
 	rateStr := strconv.Itoa(bitrate)
-	if vpxCBR {
+	switch {
+	case strictCBR:
 		args = append(args,
 			"-b:v", rateStr,
 			"-minrate", rateStr,
 			"-maxrate", rateStr,
 			"-bufsize", strconv.Itoa(vpxBufsize(bitrate)),
 		)
-	} else {
+	case cappedCBR:
+		args = append(args,
+			"-b:v", rateStr,
+			"-maxrate", rateStr,
+			"-bufsize", strconv.Itoa(vpxBufsize(bitrate)),
+		)
+	default:
 		maxRate := bitrate * 6 / 5
 		args = append(args,
 			"-b:v", rateStr,

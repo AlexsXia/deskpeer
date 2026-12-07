@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"io"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -91,8 +92,11 @@ func TestVideoDecoderArgsUsePassthroughMode(t *testing.T) {
 	}
 
 	av1Dav1d := strings.Join(videoDecoderArgsForCodec(protocol.VideoCodecAV1, true), " ")
-	if !strings.Contains(av1Dav1d, "-c:v libdav1d -f ivf") {
-		t.Fatalf("videoDecoderArgsForCodec(AV1, true) = %s, want -c:v libdav1d before -f ivf", av1Dav1d)
+	if !strings.Contains(av1Dav1d, "-c:v libdav1d -max_frame_delay 1 -f ivf") {
+		t.Fatalf("videoDecoderArgsForCodec(AV1, true) = %s, want -c:v libdav1d -max_frame_delay 1 before -f ivf", av1Dav1d)
+	}
+	if !strings.Contains(av1Dav1d, "-flush_packets 1") {
+		t.Fatalf("SW decoder args missing -flush_packets 1: %s", av1Dav1d)
 	}
 	vp9 := strings.Join(videoDecoderArgsForCodec(protocol.VideoCodecVP9, true), " ")
 	if strings.Contains(vp9, "libdav1d") {
@@ -105,22 +109,24 @@ func TestVideoDecoderArgsUsePassthroughMode(t *testing.T) {
 	if !strings.Contains(vp8, "-thread_type slice") {
 		t.Fatalf("VP8 software decoder args missing -thread_type slice: %s", vp8)
 	}
-	hw := strings.Join(videoDecoderArgsForCodecWithHardware(protocol.VideoCodecAV1, true, "d3d11va"), " ")
-	for _, want := range []string{"-threads 1", "-hwaccel d3d11va", "-hwaccel_output_format d3d11", "-c:v av1", "hwdownload,format=nv12,format=yuv420p"} {
+	hw := strings.Join(videoDecoderArgsForCodecWithHardware(protocol.VideoCodecAV1, true, "d3d11va", 1920, 1080), " ")
+	for _, want := range []string{"-threads 1", "-hwaccel d3d11va", "-hwaccel_output_format d3d11", "-c:v av1", "-vf hwdownload,format=nv12,scale=1920:1080:flags=fast_bilinear", "-flush_packets 1", "-f rawvideo -pix_fmt nv12"} {
 		if !strings.Contains(hw, want) {
 			t.Fatalf("hardware AV1 args missing %q: %s", want, hw)
 		}
 	}
-	if strings.Contains(hw, "libdav1d") {
-		t.Fatalf("hardware AV1 args unexpectedly use libdav1d: %s", hw)
+	for _, unwanted := range []string{"format=yuv420p", "yuv4mpegpipe", "-fflags", "nobuffer", "libdav1d"} {
+		if strings.Contains(hw, unwanted) {
+			t.Fatalf("hardware AV1 args unexpectedly contain %q: %s", unwanted, hw)
+		}
 	}
-	vt := strings.Join(videoDecoderArgsForCodecWithHardware(protocol.VideoCodecAV1, true, "videotoolbox"), " ")
-	if !strings.Contains(vt, "-hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld") {
-		t.Fatalf("VideoToolbox AV1 args must use videotoolbox_vld output format: %s", vt)
+	vt := strings.Join(videoDecoderArgsForCodecWithHardware(protocol.VideoCodecAV1, true, "videotoolbox", 1280, 720), " ")
+	if !strings.Contains(vt, "-hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld") || !strings.Contains(vt, "hwdownload,format=nv12,scale=1280:720:flags=fast_bilinear") {
+		t.Fatalf("VideoToolbox AV1 args mismatch: %s", vt)
 	}
-	dxva := strings.Join(videoDecoderArgsForCodecWithHardware(protocol.VideoCodecVP9, true, "dxva2"), " ")
-	if !strings.Contains(dxva, "-hwaccel dxva2 -hwaccel_output_format dxva2_vld") {
-		t.Fatalf("DXVA2 VP9 args must use dxva2_vld output format: %s", dxva)
+	dxva := strings.Join(videoDecoderArgsForCodecWithHardware(protocol.VideoCodecVP9, true, "dxva2", 0, 0), " ")
+	if !strings.Contains(dxva, "-hwaccel dxva2 -hwaccel_output_format dxva2_vld") || !strings.Contains(dxva, "-vf hwdownload,format=nv12 ") {
+		t.Fatalf("DXVA2 VP9 args mismatch: %s", dxva)
 	}
 }
 
@@ -289,5 +295,127 @@ func TestConvertYUV444ToRGBAParallelMatchesScalar(t *testing.T) {
 		if !bytes.Equal(got, want) {
 			t.Fatalf("parallel convertYUV444ToRGBA (fullRange=%v) differed from scalar output", fullRange)
 		}
+	}
+}
+
+func TestHardwareRawNV12ScaleGuardSurvivesOldResolutionKeyframe(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("videotoolbox hardware decode test runs on macOS")
+	}
+	ffmpeg, err := mediaexec.FindFFmpeg()
+	if err != nil {
+		t.Skipf("ffmpeg not available: %v", err)
+	}
+	hwDev, ok := desktopHardwareDecodeDevice(protocol.VideoCodecVP9)
+	if !ok || hwDev != "videotoolbox" {
+		t.Skipf("videotoolbox VP9 hardware decode unavailable on this host (%q, %v)", hwDev, ok)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	encodeVP9Frames := func(size string, count int) [][]byte {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, ffmpeg,
+			"-hide_banner", "-loglevel", "error",
+			"-f", "lavfi", "-i", "testsrc2=size="+size+":rate=30",
+			"-frames:v", "1", "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
+			"-g", "1", "-f", "ivf", "pipe:1",
+		)
+		if count > 1 {
+			cmd = exec.CommandContext(ctx, ffmpeg,
+				"-hide_banner", "-loglevel", "error",
+				"-f", "lavfi", "-i", "testsrc2=size="+size+":rate=30",
+				"-frames:v", "2", "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
+				"-g", "1", "-f", "ivf", "pipe:1",
+			)
+		}
+		raw, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("encode %s VP9 IVF: %v", size, err)
+		}
+		var frames [][]byte
+		for off := 32; off+12 <= len(raw); {
+			sz := int(binary.LittleEndian.Uint32(raw[off : off+4]))
+			off += 12
+			if off+sz > len(raw) {
+				t.Fatalf("truncated IVF frame for %s", size)
+			}
+			frames = append(frames, raw[off:off+sz])
+			off += sz
+		}
+		if len(frames) != count {
+			t.Fatalf("encoded %s frames = %d, want %d", size, len(frames), count)
+		}
+		return frames
+	}
+
+	// Build a single 1280x720 IVF stream whose first frame is a stale 1920x1080
+	// keyframe followed by two 1280x720 keyframes (reproducing mid-switch RTP race).
+	stale1080p := encodeVP9Frames("1920x1080", 1)
+	target720p := encodeVP9Frames("1280x720", 2)
+	allFrames := append(stale1080p, target720p...)
+
+	var ivfBuf bytes.Buffer
+	hdr := make([]byte, 32)
+	copy(hdr[0:4], "DKIF")
+	binary.LittleEndian.PutUint16(hdr[6:8], 32)
+	copy(hdr[8:12], "VP90")
+	binary.LittleEndian.PutUint16(hdr[12:14], 1280)
+	binary.LittleEndian.PutUint16(hdr[14:16], 720)
+	binary.LittleEndian.PutUint32(hdr[16:20], 90000)
+	binary.LittleEndian.PutUint32(hdr[20:24], 1)
+	binary.LittleEndian.PutUint32(hdr[24:28], uint32(len(allFrames)))
+	ivfBuf.Write(hdr)
+	var fhdr [12]byte
+	for i, f := range allFrames {
+		binary.LittleEndian.PutUint32(fhdr[0:4], uint32(len(f)))
+		binary.LittleEndian.PutUint64(fhdr[4:12], uint64(i*3000))
+		ivfBuf.Write(fhdr[:])
+		ivfBuf.Write(f)
+	}
+
+	args := videoDecoderArgsForCodecWithHardware(protocol.VideoCodecVP9, true, "videotoolbox", 1280, 720)
+	decCmd := exec.CommandContext(ctx, ffmpeg, args...)
+	decCmd.Stdin = bytes.NewReader(ivfBuf.Bytes())
+	stdout, err := decCmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("StdoutPipe: %v", err)
+	}
+	var stderr bytes.Buffer
+	decCmd.Stderr = &stderr
+	if err := decCmd.Start(); err != nil {
+		t.Fatalf("start ffmpeg HW decoder: %v", err)
+	}
+
+	cs := &controllerSession{
+		videoFrames: make(chan *decodedVideoFrame, 4),
+		videoFree:   make(chan []byte, 4),
+	}
+	readErr := cs.readRawNV12Frames(ctx, stdout, 1280, 720)
+	waitErr := decCmd.Wait()
+	if readErr != nil {
+		t.Fatalf("readRawNV12Frames failed on mixed-resolution HW stream: %v (stderr=%s)", readErr, strings.TrimSpace(stderr.String()))
+	}
+	if waitErr != nil {
+		t.Fatalf("ffmpeg HW decoder Wait failed: %v (stderr=%s)", waitErr, strings.TrimSpace(stderr.String()))
+	}
+
+	const wantFrameBytes = 1280 * 720 * 3 / 2
+	gotFrames := 0
+	for {
+		select {
+		case f := <-cs.videoFrames:
+			gotFrames++
+			if f.image == nil || f.image.Width != 1280 || f.image.Height != 720 || len(f.buffer) != wantFrameBytes {
+				t.Fatalf("decoded frame %d mismatch: img=%+v len=%d want %d", gotFrames, f.image, len(f.buffer), wantFrameBytes)
+			}
+		default:
+			goto done
+		}
+	}
+done:
+	if gotFrames != 3 {
+		t.Fatalf("decoded HW NV12 frames = %d, want 3 (exact alignment across 1080p->720p switch)", gotFrames)
 	}
 }

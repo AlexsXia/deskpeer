@@ -578,19 +578,25 @@ func TestCurtainBlackFrameGuardHonorsTopologySwitchGraceWindow(t *testing.T) {
 	}
 }
 
-func TestShouldDeferPrivacyCurtainForAutoUnlockOnLockedVDDHost(t *testing.T) {
+func TestShouldDeferPrivacyCurtainForAutoUnlockOnLockedWindowsHost(t *testing.T) {
 	policy := hostsession.Policy{PrivacyCurtain: true, AutoUnlock: true}
 	if !shouldDeferPrivacyCurtainForAutoUnlock(policy, true, "dev-phone-1", true, true) {
 		t.Fatal("locked VDD host with eligible auto-unlock must defer privacy curtain until unlock completes")
 	}
+	if !shouldDeferPrivacyCurtainForAutoUnlock(policy, true, "dev-phone-1", true, false) {
+		t.Fatal("locked WDA_EXCLUDEFROMCAPTURE host with eligible auto-unlock must also defer privacy curtain until unlock completes")
+	}
 	if shouldDeferPrivacyCurtainForAutoUnlock(policy, true, "dev-phone-1", false, true) {
 		t.Fatal("unlocked VDD host must apply privacy curtain immediately")
 	}
-	if shouldDeferPrivacyCurtainForAutoUnlock(policy, true, "dev-phone-1", true, false) {
-		t.Fatal("non-VDD host does not need SetDisplayConfig deferral")
+	if shouldDeferPrivacyCurtainForAutoUnlock(policy, true, "dev-phone-1", false, false) {
+		t.Fatal("unlocked WDA_EXCLUDEFROMCAPTURE host must apply privacy curtain immediately")
 	}
 	if shouldDeferPrivacyCurtainForAutoUnlock(policy, false, "guest-1", true, true) {
 		t.Fatal("untrusted/guest session without auto-unlock eligibility must not defer")
+	}
+	if shouldDeferPrivacyCurtainForAutoUnlock(policy, false, "guest-1", true, false) {
+		t.Fatal("untrusted/guest non-VDD session without auto-unlock eligibility must not defer")
 	}
 }
 

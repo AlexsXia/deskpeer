@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"time"
 )
@@ -51,9 +52,10 @@ func keepaliveDue(lastWrite time.Time, interval time.Duration, now time.Time) bo
 // damage-driven native capture streams (macOS ScreenCaptureKit and Windows
 // DXGI) without cumulative timer drift or ReadFrame/sleep double-waits.
 type rawFramePacer struct {
-	interval time.Duration
-	nextTick time.Time
-	hasFrame bool
+	interval      time.Duration
+	nextTick      time.Time
+	hasFrame      bool
+	lastWasRepeat bool
 }
 
 func newRawFramePacer(interval time.Duration) *rawFramePacer {
@@ -61,6 +63,38 @@ func newRawFramePacer(interval time.Duration) *rawFramePacer {
 		interval = time.Second / 60
 	}
 	return &rawFramePacer{interval: interval}
+}
+
+func (p *rawFramePacer) minReadyAt() time.Time {
+	return p.nextTick.Add(-p.interval * 3 / 10)
+}
+
+// waitUntilReady returns how long a pump holding an already-captured fresh
+// frame should sleep before emitting it at minReady (0 when ready now or when
+// the previous emission was a repeatLatest duplicate).
+func (p *rawFramePacer) waitUntilReady(now time.Time) time.Duration {
+	if !p.hasFrame || p.lastWasRepeat {
+		return 0
+	}
+	rem := p.minReadyAt().Sub(now)
+	if rem <= 0 {
+		return 0
+	}
+	return rem
+}
+
+func sleepContext(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 // readTimeoutMs returns how long the capture backend should wait for a new
@@ -87,32 +121,51 @@ func (p *rawFramePacer) readTimeoutMs(now time.Time, maxTimeoutMs int) int {
 }
 
 // shouldEmit reports whether a frame should be written to the encoder now.
-// Fresh damaged frames emit immediately with zero added latency once at least
-// 70% of a frame interval has elapsed (preventing 120/144 Hz displays from
-// over-feeding a 60 fps encoder), while static frames emit on the exact
-// monotonic nextTick deadline.
+// Fresh damaged frames emit immediately with zero added latency whenever the
+// previous frame was a keepalive repeat (eliminating 59.94 Hz / jitter holds)
+// or once at least 70% of a frame interval has elapsed (preventing 120/144 Hz
+// displays from over-feeding a 60 fps encoder), while static frames emit on
+// the exact monotonic nextTick deadline.
 func (p *rawFramePacer) shouldEmit(now time.Time, gotNewFrame bool) bool {
 	if !p.hasFrame {
 		return gotNewFrame
+	}
+	if gotNewFrame && p.lastWasRepeat {
+		return true
 	}
 	slack := min(2*time.Millisecond, p.interval/8)
 	if !now.Before(p.nextTick.Add(-slack)) {
 		return true
 	}
 	if gotNewFrame {
-		minReady := p.nextTick.Add(-p.interval * 3 / 10)
-		return !now.Before(minReady)
+		return !now.Before(p.minReadyAt())
 	}
 	return false
 }
 
-// markEmitted advances the monotonic deadline without accumulating drift.
-// If capture or encoding paused for more than a full extra interval, the
-// schedule re-anchors to now so we never burst stale catch-up frames.
+// markEmitted advances the monotonic deadline after emitting a fresh frame.
 func (p *rawFramePacer) markEmitted(now time.Time) {
+	p.markEmittedFrame(now, false)
+}
+
+// markEmittedRepeat advances the monotonic deadline after repeating the last
+// frame so the very next fresh frame can emit immediately without waiting.
+func (p *rawFramePacer) markEmittedRepeat(now time.Time) {
+	p.markEmittedFrame(now, true)
+}
+
+func (p *rawFramePacer) markEmittedFrame(now time.Time, isRepeat bool) {
 	if !p.hasFrame {
 		p.hasFrame = true
 		p.nextTick = now.Add(p.interval)
+		p.lastWasRepeat = isRepeat
+		return
+	}
+	if !isRepeat && p.lastWasRepeat {
+		// Fresh frame emitted immediately after a duplicate keepalive:
+		// re-anchor the schedule to now + interval to prevent bursting.
+		p.nextTick = now.Add(p.interval)
+		p.lastWasRepeat = false
 		return
 	}
 	next := p.nextTick.Add(p.interval)
@@ -120,4 +173,5 @@ func (p *rawFramePacer) markEmitted(now time.Time) {
 		next = now.Add(p.interval)
 	}
 	p.nextTick = next
+	p.lastWasRepeat = isRepeat
 }

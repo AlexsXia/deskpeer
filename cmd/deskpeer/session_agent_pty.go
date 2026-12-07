@@ -9,6 +9,7 @@ import (
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/terminal"
 )
 
 func (cs *controllerSession) switchAgentViewMode(nextMode int) {
@@ -149,6 +150,7 @@ func (cs *controllerSession) restartAgentPTY() {
 		return
 	}
 	cs.closeAgentPTY()
+	as.ptySelection.clear()
 	as.ptyScreen.Clear()
 	as.mu.Lock()
 	as.ptyExited = false
@@ -230,6 +232,10 @@ func (cs *controllerSession) handleAgentPtyInput(ev ui.InputEvent) bool {
 	if as == nil {
 		return false
 	}
+	_, lines, _, _, _ := windowedTerminalSnapshot(as.ptyScreen)
+	if as.ptySelection.handleSelectionInput(ev, as.ptyInput.effectiveGOOS(), lines, cs.copyAgentText) {
+		return true
+	}
 	as.mu.Lock()
 	active := as.ptyReady && !as.ptyExited
 	as.mu.Unlock()
@@ -241,10 +247,12 @@ func (cs *controllerSession) handleAgentPtyInput(ev ui.InputEvent) bool {
 		return false
 	}
 	if isPaste {
+		as.ptySelection.clear()
 		cs.pasteToAgentPty()
 		return true
 	}
 	if len(data) > 0 {
+		as.ptySelection.clear()
 		cs.sendAgentPtyBytes(data)
 	}
 	return true
@@ -304,16 +312,18 @@ func (cs *controllerSession) submitAgentPtyDraft() {
 	cmd := as.ptyDraft
 	as.ptyDraft = ""
 	as.mu.Unlock()
-	cs.sendAgentPtyBytes([]byte(cmd + "\r"))
+	cs.sendAgentPtyBytes(terminal.FormatCommandInput(cmd))
 	cs.updateSessionUI(func() {})
 }
 
 func (cs *controllerSession) pasteToAgentPty() {
-	kind, data, err := clipboard.New().Read()
+	kind, data, err := terminalClipboardRead()
 	if err != nil || kind != clipboard.KindText || len(data) == 0 {
 		return
 	}
-	cs.sendAgentPtyBytes(data)
+	as := cs.ensureAgentState()
+	bracketed := as != nil && as.ptyScreen != nil && as.ptyScreen.BracketedPaste()
+	cs.sendAgentPtyBytes(terminal.FormatPasteInput(data, bracketed))
 }
 
 func (cs *controllerSession) clearAgentPtyScreen() {
@@ -321,6 +331,7 @@ func (cs *controllerSession) clearAgentPtyScreen() {
 	if as == nil {
 		return
 	}
+	as.ptySelection.clear()
 	as.ptyScreen.Clear()
 	cs.updateSessionUI(func() {})
 }
@@ -330,8 +341,13 @@ func (cs *controllerSession) copyAgentPtyOutput() {
 	if as == nil || as.ptyScreen == nil {
 		return
 	}
-	lines, _, _, _, _, _ := as.ptyScreen.Snapshot()
-	txt := strings.TrimRight(strings.Join(lines, "\n"), "\n ")
+	_, lines, _, _, _ := windowedTerminalSnapshot(as.ptyScreen)
+	if selected := as.ptySelection.selectedText(lines); selected != "" {
+		cs.copyAgentText(selected)
+		return
+	}
+	allLines, _, _, _, _, _ := as.ptyScreen.Snapshot()
+	txt := strings.TrimRight(strings.Join(allLines, "\n"), "\n ")
 	if txt == "" {
 		return
 	}
@@ -343,15 +359,8 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 		return uibridge.AgentSessionState{}
 	}
 	as := cs.agent
-	ptyLines, curRow, curCol, _, _, ptyTitle := as.ptyScreen.Snapshot()
-	if len(ptyLines) > 400 {
-		drop := len(ptyLines) - 400
-		ptyLines = ptyLines[drop:]
-		curRow -= drop
-		if curRow < 0 {
-			curRow = 0
-		}
-	}
+	ptyStyledLines, ptyLines, curRow, curCol, ptyTitle := windowedTerminalSnapshot(as.ptyScreen)
+	ptySel := as.ptySelection.snapshot()
 
 	as.mu.Lock()
 	defer as.mu.Unlock()
@@ -490,6 +499,8 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 		PtyReady:             as.ptyReady,
 		PtyTitle:             ptyTitle,
 		PtyLines:             ptyLines,
+		PtyStyledLines:       ptyStyledLines,
+		PtySelection:         ptySel,
 		PtyCurRow:            curRow,
 		PtyCurCol:            curCol,
 		PtyDraft:             as.ptyDraft,
@@ -531,9 +542,11 @@ func (a *app) buildN4AgentSessionActions(cs *controllerSession) uibridge.AgentSe
 		SubmitPtyDraft:   func() { cs.submitAgentPtyDraft() },
 		SendPtyKey:       func(k string) { cs.sendAgentPtySpecialKey(k) },
 		HandlePtyInput:   func(ev ui.InputEvent) bool { return cs.handleAgentPtyInput(ev) },
+		HandlePtyPointer: func(ev ui.InputEvent, padX, padY, fontSize, lineHeight float32) bool { return cs.handleAgentPtyPointer(ev, padX, padY, fontSize, lineHeight) },
 		ResizePty:        func(cols, rows int) { cs.updateAgentPtyViewport(cols, rows) },
 		PastePty:         func() { cs.pasteToAgentPty() },
 		CopyPtyOutput:    func() { cs.copyAgentPtyOutput() },
+		SelectAllPty:     func() { cs.selectAllAgentPtyOutput() },
 		ClearPty:         func() { cs.clearAgentPtyScreen() },
 		RestartPty:       func() { cs.restartAgentPTY() },
 	}

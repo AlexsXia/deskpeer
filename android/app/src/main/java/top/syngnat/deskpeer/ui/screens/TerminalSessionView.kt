@@ -176,7 +176,7 @@ fun TerminalSessionView(
         if (!inputEnabled) return
         if (command.isEmpty()) {
             viewModel.sendTerminalBytes(TerminalKeys.ENTER)
-        } else if (viewModel.sendTerminalText("$command\r")) {
+        } else if (viewModel.sendTerminalText(TerminalKeys.formatCommandInput(command))) {
             command = ""
             followOutput = true
         }
@@ -401,7 +401,7 @@ fun TerminalSessionView(
             }
             TerminalKeyChip(label = stringResource(R.string.terminal_key_paste), enabled = inputEnabled) {
                 val text = clipboard.getText()?.text
-                if (!text.isNullOrEmpty()) viewModel.sendTerminalText(text)
+                if (!text.isNullOrEmpty()) viewModel.sendTerminalText(TerminalKeys.formatPasteInput(text))
             }
             TerminalKeyChip(label = stringResource(R.string.terminal_key_clear)) { viewModel.clearTerminal() }
         }
@@ -449,7 +449,8 @@ fun TerminalSessionView(
                         command = next
                     },
                     enabled = inputEnabled,
-                    singleLine = true,
+                    singleLine = false,
+                    maxLines = 5,
                     textStyle = TextStyle(
                         color = if (inputEnabled) p.stageText else p.stageMuted,
                         fontFamily = FontFamily.Monospace,

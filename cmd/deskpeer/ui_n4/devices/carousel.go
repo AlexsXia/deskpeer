@@ -52,17 +52,12 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 			Caption:     dev.LastIP,
 		})
 
-		// Recessed 4-column telemetry strip matching D01
-		pathTone := styles.ToneNeutral
-		if dev.Online {
-			pathTone = styles.ToneSuccess
-		}
+		// Recessed 3-column telemetry strip (P2P / TURN status lives once in the global TopBar)
 		codecLbl := strings.ToUpper(strings.TrimSpace(dev.PreferredCodec))
 		if codecLbl == "" {
 			codecLbl = "AUTO"
 		}
 		kit.TelemetryStrip(c, tok, []kit.KVItem{
-			{Label: act.Translate("Transport"), Value: st.Signal.TransportLabel, Tone: pathTone},
 			{Label: act.Translate("Platform"), Value: displayPlatform(dev.Platform)},
 			{Label: act.Translate("Codec"), Value: codecLbl},
 			{Label: act.Translate("Policy"), Value: displayAuthPolicy(dev.AuthPolicy, act)},
@@ -107,42 +102,18 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 			kit.SegmentedGroove(c, tok, sessionModeItems(act), st.Connect.SessionKind, true, false, reduceMotion, act.SetSessionKind)
 		}
 
-		// Optional inline Unattended PIN row
-		if st.Connect.UnattendedMode && !dev.IsLocal {
-			pinWrap := ui.Box(c).WidthPercent(100)
-			motion.ApplyCollapseTransition(pinWrap, "carousel-pin-field", reduceMotion).Children(func() {
-				showPIN := st.Connect.ShowPIN
-				kit.TextField(c, tok, st.Connect.UnattendedPIN, kit.TextFieldOpts{
-					Label:       act.Translate("6-digit PIN"),
-					Placeholder: act.Translate("Enter 6-digit unattended PIN"),
-					Icon:        icons.Key,
-					Height:      34,
-					Password:    true,
-					ShowSecret:  &showPIN,
-					MaxLength:   6,
-					HasError:    st.Connect.AuthError != "",
-					OnChange:    act.SetUnattendedPIN,
-					OnSubmit: func() {
-						act.ConnectDevice(dev.ID)
-					},
-				})
-				if showPIN != st.Connect.ShowPIN {
-					act.SetShowUnattendedPIN(showPIN)
-				}
-			})
-		}
-
-		// Bottom Action Row: Mode groove + Primary Obsidian CTA
+		// Bottom Action Row: Transport (P2P / TURN) + Primary Obsidian CTA.
+		// Same-account devices connect directly via SessionModeTrusted without an unattended PIN.
 		ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Children(func() {
-			modeIdx := 0
-			if st.Connect.UnattendedMode {
-				modeIdx = 1
+			turnIdx := 0
+			if st.Signal.ForceTURN {
+				turnIdx = 1
 			}
 			kit.SegmentedGroove(c, tok, []kit.SegmentItem{
-				{Label: act.Translate("Manual")},
-				{Label: act.Translate("PIN"), Icon: icons.Key},
-			}, modeIdx, false, false, reduceMotion, func(idx int) {
-				act.SetUnattendedMode(idx == 1)
+				{Label: "P2P"},
+				{Label: "TURN"},
+			}, turnIdx, false, false, reduceMotion, func(idx int) {
+				act.SetForceTURN(idx == 1)
 			})
 
 			canConnect := dev.Online && dev.Controllable && !dev.IsLocal && !st.Busy

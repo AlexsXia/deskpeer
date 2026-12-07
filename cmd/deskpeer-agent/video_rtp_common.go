@@ -89,6 +89,16 @@ func videoFirstFrameTimeoutForBackend(codec protocol.VideoCodec, captureBackend 
 	return 10 * time.Second
 }
 
+func rtpSendQueueCapacity(relay bool, relayNodeMaxKbps int) int {
+	if relay {
+		relayCapBps := effectiveRelayCapBps(relayNodeMaxKbps)
+		if relayCapBps > 0 && relayCapBps <= 6_000_000 {
+			return 16
+		}
+	}
+	return 3
+}
+
 func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCodec) error {
 	track := s.videoTracks[codec]
 	encoder, hasAltEncoder := s.selectVideoEncoder(codec)
@@ -122,7 +132,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		relay := s.relayTransport.Load()
 		relayCapKbps := int(s.relayMaxBitrateKbps.Load())
 		fileActive := s.fileTransferActive()
-		width, height := videoFrameSizeForCodec(settings, relay, codec)
+		width, height := videoFrameSizeForCodecWithRelayCap(settings, relay, codec, relayCapKbps)
 		fps := effectiveVideoFPSWithRelayCap(codec, settings.FPS, width, height, relay, monitor.RefreshRate, relayCapKbps)
 		if fileActive {
 			fps = min(fps, 15)
@@ -186,7 +196,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		})
 
 		done := make(chan error, 2)
-		rtpSendQueue := make(chan []*rtp.Packet, 4)
+		rtpSendQueue := make(chan []*rtp.Packet, rtpSendQueueCapacity(relay, relayCapKbps))
 		streamPacer := newRTPStreamPacer(pacingBps, relayCapKbps, fps, relay)
 		pacerDone := make(chan struct{})
 		go func() {
@@ -205,7 +215,6 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 					s.videoFrameAt.CompareAndSwap(0, time.Now().UnixNano())
 				}
 				s.videoFrameSent.Store(true)
-				runFrames.Add(1)
 				s.videoFramesSent.Add(1)
 			}
 		}()
@@ -230,6 +239,10 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 					return
 				}
 				now := time.Now()
+				// Count encoder output pre-pacer so tight-relay RTP pacing
+				// backpressure never masquerades as CPU starvation and triggers
+				// permanent SVT-AV1 preset downgrades (p8 -> p9).
+				runFrames.Add(1)
 				lastFrameAt.Store(now.UnixNano())
 				if firstFrameSeen.CompareAndSwap(false, true) {
 					firstFrameTimer.Stop()

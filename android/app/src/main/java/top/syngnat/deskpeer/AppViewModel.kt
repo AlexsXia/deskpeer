@@ -60,6 +60,7 @@ import top.syngnat.deskpeer.core.session.normalizeTurnHost
 import top.syngnat.deskpeer.core.session.probeTurnNodes
 import top.syngnat.deskpeer.core.session.resolveActiveTurnMaxKbps
 import top.syngnat.deskpeer.core.session.toChromeState
+import top.syngnat.deskpeer.core.update.UpdateProxyConfig
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.service.SessionForegroundService
 import top.syngnat.deskpeer.service.SessionServiceBus
@@ -100,6 +101,10 @@ data class AppUiState(
     val customIceSaving: Boolean = false,
     val customIceError: String? = null,
     val customIceNotice: String? = null,
+    val updateProxy: UpdateProxyConfig = UpdateProxyConfig(),
+    val updateProxyTesting: Boolean = false,
+    val updateProxyError: String? = null,
+    val updateProxyNotice: String? = null,
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -137,6 +142,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             biometricLock = secureStore.biometricLock,
             defaultPointerMode = secureStore.defaultPointerMode,
             preferredTurnNode = secureStore.preferredTurnNode,
+            updateProxy = secureStore.loadUpdateProxy(),
         ),
     )
     val uiState: StateFlow<AppUiState> = _uiState
@@ -334,6 +340,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openUpdateInstallSettings() {
         container.update.openInstallSettings()
+    }
+
+    fun openUpdateReleasesPage() {
+        container.update.openReleasesPage()
     }
     fun refreshDevices() {
         val state = _uiState.value
@@ -732,6 +742,78 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var updateProxyTestJob: Job? = null
+
+    fun saveUpdateProxy(config: UpdateProxyConfig) {
+        val norm = config.normalized()
+        val validationErr = norm.validate()
+        if (validationErr != null) {
+            updateUi { it.copy(updateProxyError = validationErr, updateProxyNotice = null) }
+            return
+        }
+        secureStore.saveUpdateProxy(norm)
+        container.update.applyUpdateProxy(norm)
+        updateUi {
+            it.copy(
+                updateProxy = norm,
+                updateProxyError = null,
+                updateProxyNotice = app.getString(R.string.update_proxy_saved_notice),
+            )
+        }
+    }
+
+    fun resetUpdateProxy() {
+        updateProxyTestJob?.cancel()
+        val def = UpdateProxyConfig()
+        secureStore.saveUpdateProxy(def)
+        container.update.applyUpdateProxy(def)
+        updateUi {
+            it.copy(
+                updateProxy = def,
+                updateProxyTesting = false,
+                updateProxyError = null,
+                updateProxyNotice = app.getString(R.string.update_proxy_reset_notice),
+            )
+        }
+    }
+
+    fun testUpdateProxy(config: UpdateProxyConfig) {
+        val norm = config.normalized()
+        val validationErr = norm.validate()
+        if (validationErr != null) {
+            updateUi { it.copy(updateProxyError = validationErr, updateProxyNotice = null) }
+            return
+        }
+        updateProxyTestJob?.cancel()
+        updateProxyTestJob = viewModelScope.launch {
+            updateUi { it.copy(updateProxyTesting = true, updateProxyError = null, updateProxyNotice = null) }
+            val result = container.update.testProxy(norm)
+            result.fold(
+                onSuccess = { rttMs ->
+                    updateUi {
+                        it.copy(
+                            updateProxyTesting = false,
+                            updateProxyError = null,
+                            updateProxyNotice = app.getString(R.string.update_proxy_test_ok, rttMs),
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    updateUi {
+                        it.copy(
+                            updateProxyTesting = false,
+                            updateProxyError = app.getString(
+                                R.string.update_proxy_test_failed,
+                                norm.redactMessage(err.message ?: err.javaClass.simpleName),
+                            ),
+                            updateProxyNotice = null,
+                        )
+                    }
+                },
+            )
+        }
+    }
+
     private fun formatCustomIceError(error: Throwable): String {
         if (error is ApiException) {
             if (error.status == 404) {
@@ -1006,16 +1088,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateAccountPreferences(prefs: AccountPreferences) {
+        val prev = _accountPreferences.value
+        val prevPreset = if (prev.themePreset.trim().equals("n4", ignoreCase = true)) "n4" else "12t"
         val rawPreset = prefs.themePreset.trim().lowercase()
         val normalizedPreset = when (rawPreset) {
             "n4" -> "n4"
-            "classic" -> "classic"
             else -> "12t"
+        }
+        val requestedColorMode = prefs.colorMode.trim().lowercase().let {
+            if (it == "light" || it == "dark" || it == "system") it else "system"
+        }
+        val resolvedColorMode = if (normalizedPreset != prevPreset && requestedColorMode == prev.colorMode.trim().lowercase()) {
+            if (normalizedPreset == "n4") "light" else "system"
+        } else {
+            requestedColorMode
         }
         val normalized = prefs.copy(
             themePreset = normalizedPreset,
             language = AppLanguage.normalize(prefs.language),
-            colorMode = prefs.colorMode.trim().lowercase().let { if (it == "light" || it == "dark" || it == "system") it else "dark" },
+            colorMode = resolvedColorMode,
             defaultCodec = prefs.defaultCodec.trim().lowercase().ifBlank { "auto" },
             bitrateCapMbps = if (prefs.bitrateCapMbps <= 0) 0 else prefs.bitrateCapMbps.coerceIn(4, 10_000),
         )
@@ -1092,14 +1183,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun applyAccountPreferences(prefs: AccountPreferences, fromServer: Boolean = false) {
-        secureStore.saveAccountPreferences(prefs)
-        _accountPreferences.value = prefs
+        val normalizedPreset = if (prefs.themePreset.trim().equals("n4", ignoreCase = true)) "n4" else "12t"
+        val clean = if (prefs.themePreset == normalizedPreset) prefs else prefs.copy(themePreset = normalizedPreset)
+        secureStore.saveAccountPreferences(clean)
+        _accountPreferences.value = clean
         if (fromServer) {
-            lastSyncedAccountPrefs = prefs
-            preferences.edit().putBoolean("force_turn", prefs.defaultTurn).apply()
-            updateUi { it.copy(accountPreferences = prefs, forceTurn = prefs.defaultTurn) }
+            lastSyncedAccountPrefs = clean
+            preferences.edit().putBoolean("force_turn", clean.defaultTurn).apply()
+            updateUi { it.copy(accountPreferences = clean, forceTurn = clean.defaultTurn) }
         } else {
-            updateUi { it.copy(accountPreferences = prefs) }
+            updateUi { it.copy(accountPreferences = clean) }
         }
     }
 

@@ -1,6 +1,10 @@
 package uibridge
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/ui"
+
+	"syngnat.top/deskpeer/internal/terminal"
+)
 
 // ShellOption describes one host-installed shell selectable in Settings or a Remote Shell session.
 type ShellOption struct {
@@ -21,6 +25,8 @@ type TerminalSessionState struct {
 	CanManageShells bool
 	Title           string
 	Lines           []string
+	StyledLines     []terminal.StyledLine
+	Selection       TerminalSelection
 	CurRow          int
 	CurCol          int
 	Draft           string
@@ -39,9 +45,11 @@ type TerminalActions struct {
 	SubmitDraft    func()
 	SendKey        func(string)
 	SendInputEvent func(ui.InputEvent) bool
+	HandlePointer  func(ev ui.InputEvent, padX, padY, fontSize, lineHeight float32) bool
 	Resize         func(cols, rows int)
 	Paste          func()
 	CopyOutput     func()
+	SelectAll      func()
 	Clear          func()
 	Restart        func()
 	SwitchShell    func(id string)
@@ -62,6 +70,9 @@ func (a TerminalActions) Safe() TerminalActions {
 	if out.SendInputEvent == nil {
 		out.SendInputEvent = func(ui.InputEvent) bool { return false }
 	}
+	if out.HandlePointer == nil {
+		out.HandlePointer = func(ui.InputEvent, float32, float32, float32, float32) bool { return false }
+	}
 	if out.Resize == nil {
 		out.Resize = func(int, int) {}
 	}
@@ -70,6 +81,9 @@ func (a TerminalActions) Safe() TerminalActions {
 	}
 	if out.CopyOutput == nil {
 		out.CopyOutput = func() {}
+	}
+	if out.SelectAll == nil {
+		out.SelectAll = func() {}
 	}
 	if out.Clear == nil {
 		out.Clear = func() {}

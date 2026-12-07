@@ -222,7 +222,7 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
                 try self.savePendingMetaOnQueue(meta)
             } catch {
                 if self.isCurrentGeneration(gen) {
-                    self.emit(.failed(CoreL10n.f("准备下载目录失败：%@", error.localizedDescription)))
+                    self.emit(.failed(CoreL10n.f("准备下载目录失败：%@", UpdateErrorGuide.formatRawError(error))))
                 }
                 return
             }
@@ -609,7 +609,7 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
                 self.clearPendingMetaOnQueue()
                 self.clearResumeDataOnQueue()
                 self.clearActiveTaskIfMatching(taskID: taskID)
-                self.emit(.failed(CoreL10n.f("保存或校验安装包失败：%@", error.localizedDescription)))
+                self.emit(.failed(CoreL10n.f("保存或校验安装包失败：%@", UpdateErrorGuide.formatRawError(error))))
             }
         }
     }
@@ -679,7 +679,7 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
             } else if usedResumeData && !receivedBytes {
                 self.clearResumeDataOnQueue()
             }
-            self.emit(.failed(CoreL10n.f("下载安装包失败：%@", error.localizedDescription)))
+            self.emit(.failed(CoreL10n.f("下载安装包失败：%@", UpdateErrorGuide.formatRawError(error))))
         }
     }
 

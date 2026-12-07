@@ -13,4 +13,12 @@ services:
     network_mode: host
     volumes:
       - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+      - ./entrypoint-coturn.sh:/etc/coturn/entrypoint-coturn.sh:ro
+    entrypoint: ["/bin/sh", "/etc/coturn/entrypoint-coturn.sh"]
     command: ["-c", "/etc/coturn/turnserver.conf"]
+    healthcheck:
+      test: ["CMD-SHELL", "port=$$(awk -F= '/^[[:space:]]*listening-port[[:space:]]*=/{gsub(/[^0-9]/,\"\",$$2);print $$2;exit}' /etc/coturn/turnserver.conf 2>/dev/null); netstat -lnt | grep -Eq \":$${port:-3478}[[:space:]]\""]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3

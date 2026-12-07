@@ -239,6 +239,58 @@ func TestRawFramePacerSustains60FPSWithoutDriftOrOverfeed(t *testing.T) {
 	}
 }
 
+func TestRawFramePacerZeroHoldAfterRepeatAndWaitUntilReady(t *testing.T) {
+	interval := time.Second / 60 // ~16.666ms; minReady is 70% (~11.666ms)
+	t0 := time.Unix(1_700_000_000, 0)
+
+	// 1) After a fresh frame, an early fresh frame arriving at +2ms must NOT emit
+	// yet and waitUntilReady must report the remaining time until minReady (~9.67ms),
+	// NOT the full time until nextTick (~14.67ms).
+	p := newRawFramePacer(interval)
+	p.markEmitted(t0)
+	early := t0.Add(2 * time.Millisecond)
+	if p.shouldEmit(early, true) {
+		t.Fatal("early fresh frame at +2ms after fresh frame should wait until minReady")
+	}
+	wait := p.waitUntilReady(early)
+	wantWait := p.minReadyAt().Sub(early)
+	if wait != wantWait || wait <= 0 || wait >= 11*time.Millisecond {
+		t.Fatalf("waitUntilReady(+2ms) = %v, want %v (strictly < nextTick-now)", wait, wantWait)
+	}
+	readyAt := early.Add(wait)
+	if !p.shouldEmit(readyAt, true) {
+		t.Fatal("fresh frame at minReady must emit immediately")
+	}
+	if got := p.waitUntilReady(readyAt); got != 0 {
+		t.Fatalf("waitUntilReady(at minReady) = %v, want 0", got)
+	}
+
+	// 2) After a keepalive repeatLatest() duplicate frame (e.g. 59.94 Hz display
+	// jitter where real frame lands 1ms after repeat), the next fresh frame MUST
+	// emit immediately with 0ms hold and re-anchor nextTick = now + interval.
+	pRep := newRawFramePacer(interval)
+	pRep.markEmitted(t0)
+	repTime := t0.Add(interval)
+	pRep.markEmittedRepeat(repTime)
+
+	freshAfterRepeat := repTime.Add(1 * time.Millisecond)
+	if got := pRep.waitUntilReady(freshAfterRepeat); got != 0 {
+		t.Fatalf("waitUntilReady after repeat = %v, want 0", got)
+	}
+	if !pRep.shouldEmit(freshAfterRepeat, true) {
+		t.Fatal("fresh frame 1ms after repeatLatest must emit immediately (0ms hold)")
+	}
+	pRep.markEmitted(freshAfterRepeat)
+
+	// Re-anchored schedule prevents bursting another frame 2ms later.
+	if pRep.shouldEmit(freshAfterRepeat.Add(2*time.Millisecond), true) {
+		t.Fatal("pacer must re-anchor nextTick after immediate post-repeat fresh emit")
+	}
+	if !pRep.shouldEmit(freshAfterRepeat.Add(interval*7/10+time.Millisecond), true) {
+		t.Fatal("subsequent fresh frame after re-anchor minReady must emit")
+	}
+}
+
 type slowCheckWriter struct {
 	delay  time.Duration
 	writes int

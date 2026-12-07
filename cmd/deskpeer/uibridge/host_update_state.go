@@ -131,20 +131,26 @@ type UpdateState struct {
 	Progress         float64
 	ProgressDetail   string
 	ErrorText        string
+	ErrorTitle       string
+	ErrorSummary     string
+	ErrorSteps       []string
+	ErrorDetail      string
+	ErrorCanResume   bool
 	DisabledReason   string
 	Channel          string
 }
 
 type UpdateActions struct {
-	Open       func()
-	Close      func()
-	CheckNow   func()
-	Download   func()
-	Retry      func()
-	Cancel     func()
-	Install    func()
-	OpenURL    func()
-	SetChannel func(string)
+	Open            func()
+	Close           func()
+	CheckNow        func()
+	Download        func()
+	Retry           func()
+	Cancel          func()
+	Install         func()
+	OpenURL         func()
+	CopyErrorDetail func()
+	SetChannel      func(string)
 }
 
 func (a UpdateActions) safe() UpdateActions {
@@ -172,6 +178,9 @@ func (a UpdateActions) safe() UpdateActions {
 	}
 	if out.OpenURL == nil {
 		out.OpenURL = func() {}
+	}
+	if out.CopyErrorDetail == nil {
+		out.CopyErrorDetail = func() {}
 	}
 	if out.SetChannel == nil {
 		out.SetChannel = func(string) {}

@@ -47,6 +47,27 @@ public enum TerminalInputHelper {
         }
         return encodeCtrlCharacter(first)
     }
+
+    public static func normalizeLineEndingsCR(_ raw: String) -> String {
+        guard raw.unicodeScalars.contains("\n") || raw.unicodeScalars.contains("\r") else { return raw }
+        return raw.replacingOccurrences(of: "\r\n", with: "\r")
+            .replacingOccurrences(of: "\n", with: "\r")
+    }
+
+    public static func formatCommandInput(_ raw: String) -> String {
+        if raw.isEmpty { return "\r" }
+        let norm = normalizeLineEndingsCR(raw)
+        var end = norm.endIndex
+        while end > norm.startIndex && norm[norm.index(before: end)] == "\r" {
+            end = norm.index(before: end)
+        }
+        let trimmed = String(norm[..<end])
+        return trimmed.isEmpty ? norm : trimmed + "\r"
+    }
+
+    public static func formatPasteInput(_ raw: String) -> String {
+        normalizeLineEndingsCR(raw)
+    }
 }
 
 public enum TerminalFramePolicy {

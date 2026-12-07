@@ -90,11 +90,6 @@ func (a *app) filteredWorkbenchDevices() []client.Device {
 
 // workbenchView implements D01: 12T 3-Column Optical Jumper Workbench.
 func (a *app) workbenchView(c *ui.Context, p palette) {
-	a.connectMode = 0
-	if a.unattendedConnect {
-		a.connectMode = 1
-	}
-
 	allRemote, _ := splitRemoteAndLocal(a.visibleDevices(), a.isLocalDevice)
 	remote := a.filteredWorkbenchDevices()
 	selectedDev, hasSelected := selectedRemoteDevice(remote, a.selected)
@@ -174,7 +169,11 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 						}
 						for _, d := range remote {
 							isSel := d.ID == selectedDev.ID
-							row := workbenchDeviceCard(c, p, d, isSel, a.signalRTTMs)
+							useTURN := a.transportMode == 1
+							if a.session != nil && a.session.targetID == d.ID {
+								useTURN = a.session.forceRelay
+							}
+							row := workbenchDeviceCard(c, p, d, isSel, useTURN, a.signalRTTMs)
 							if row.Hovered() {
 								hoveredNow = d.ID
 							}
@@ -292,7 +291,7 @@ func (a *app) workbenchLocalOriginCard(c *ui.Context, p palette) {
 	})
 }
 
-func workbenchDeviceCard(c *ui.Context, p palette, device client.Device, selected bool, rttMs int) ui.Element {
+func workbenchDeviceCard(c *ui.Context, p palette, device client.Device, selected, useTURN bool, rttMs int) ui.Element {
 	bg := p.SidebarBG
 	barColor := ui.Transparent
 	hovered := false
@@ -340,14 +339,15 @@ func workbenchDeviceCard(c *ui.Context, p palette, device client.Device, selecte
 						}
 						ui.Box(c).Grow(1)
 						if selected {
+							ringColor := p.Accent
 							if !device.Online {
 								ui.Text(c, tr("Offline")).FontSize(9).FontWeight(600).TextColor(p.TextMuted)
 							} else if !isRemoteControllableDevice(device) {
 								ui.Text(c, tr("Online")).FontSize(9).FontWeight(650).TextColor(p.Success)
-							} else {
-								ui.Text(c, tr("P2P Direct")).FontSize(9).FontWeight(650).TextColor(p.Accent)
+							} else if useTURN {
+								ringColor = p.Warning
 							}
-							ui.Box(c).Width(7).Height(7).Radius(4).Border(1.5, p.Accent).Background(p.CardBG)
+							ui.Box(c).Width(7).Height(7).Radius(4).Border(1.5, ringColor).Background(p.CardBG)
 						} else {
 							if !device.Online {
 								tText(c, "Offline").FontSize(9).TextColor(p.TextMuted)
@@ -522,63 +522,11 @@ func (a *app) workbenchTargetStage(c *ui.Context, p palette, device client.Devic
 				})
 			})
 
-			// Optional Unattended 6-digit PIN Bar when Unattended is active
-			if a.unattendedConnect || a.pinPopoverOpen {
-				ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-				ui.Column(c).WidthPercent(100).Padding(8, 12).Background(p.SurfaceSubtle).Children(func() {
-					unattendedConnectCard(c, a, p)
-				})
-			}
-
 			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 
-			// 3. Two-Row Bottom Action Dock (prevents segmented/checkbox collisions at 1060-1280px)
-			// Row 1: Pre-connect channels + route readiness
-			ui.Row(c).WidthPercent(100).Height(34).Padding(0, 12).Gap(10).AlignItems(ui.Center).Background(p.SurfaceSubtle).Shrink(0).Children(func() {
-				a.renderLegacyWorkbenchChannelsRow(c, p)
-				ui.Box(c).Grow(1)
-				statusDot := p.TextMuted
-				statusLabel := "Device offline"
-				statusColor := p.TextMuted
-				if device.Online {
-					statusDot = p.Success
-					statusLabel = "P2P Direct"
-					statusColor = p.Success
-				}
-				ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
-					ui.Box(c).Width(6).Height(6).Radius(3).Background(statusDot).Shrink(0)
-					tText(c, statusLabel).FontSize(10.5).FontWeight(600).TextColor(statusColor).SingleLine()
-				})
-			})
-			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-
-			// Row 2: Mode, transport & primary actions
-			ui.Row(c).WidthPercent(100).Height(48).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(p.CardBG).Shrink(0).Children(func() {
-				if craftedSegmented(c, p, &a.connectMode, tr("Connection mode"), "Direct", "Unattended") {
-					a.unattendedConnect = a.connectMode == 1
-					a.pinPopoverOpen = a.unattendedConnect
-					if !a.unattendedConnect {
-						a.unattendedPassword = ""
-						a.sessionAuthErr = ""
-					}
-				}
-				if craftedSegmented(c, p, &a.transportMode, tr("Transport"), "P2P", "TURN") {
-					if a.transportMode == 1 {
-						a.showToast(tr("TURN relay enabled manually for next session"), badgeAccent)
-					} else {
-						a.showToast(tr("Switched back to P2P-first direct mode"), badgeSuccess)
-					}
-				}
-
-				ui.Box(c).Grow(1)
-
-				secondaryButton(c, p, "Device details", serverSVG, false, func() {
-					a.selected = device.ID
-					a.selectNav(navFleet)
-				}).Height(34).PaddingX(11)
-
-				a.renderLegacyWorkbenchConnectControls(c, p, device)
-			})
+			// 3. Bottom Action Dock (3 balanced rows so all 4 session modes and the
+			// primary Connect CTA remain unclipped even at 1060px width)
+			a.renderLegacyWorkbenchActionDock(c, p, device)
 		})
 }
 

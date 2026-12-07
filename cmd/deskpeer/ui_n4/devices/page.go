@@ -64,7 +64,7 @@ func renderBottomUtilityDock(c *ui.Context, tok styles.Tokens, st uibridge.AppSt
 
 		ui.Box(c).Grow(1)
 
-		telText := fmt.Sprintf("%s · %d/%d %s", st.Signal.TransportLabel, st.OnlineDeviceCount, st.TotalDeviceCount, act.Translate("online"))
+		telText := fmt.Sprintf("%d/%d %s", st.OnlineDeviceCount, st.TotalDeviceCount, act.Translate("online"))
 		tone := styles.ToneNeutral
 		if st.Signal.Online {
 			tone = styles.ToneSuccess

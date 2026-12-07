@@ -106,7 +106,7 @@ internal fun N4AgentPtyPane(
         if (!inputEnabled) return
         if (command.isEmpty()) {
             onSendBytes(TerminalKeys.ENTER)
-        } else if (onSendText("$command\r")) {
+        } else if (onSendText(TerminalKeys.formatCommandInput(command))) {
             command = ""
             followOutput = true
         }
@@ -304,7 +304,7 @@ internal fun N4AgentPtyPane(
             onSendBytes = { bytes -> onSendBytes(bytes) },
             onPaste = {
                 val text = clipboard.getText()?.text
-                if (!text.isNullOrEmpty()) onSendText(text)
+                if (!text.isNullOrEmpty()) onSendText(TerminalKeys.formatPasteInput(text))
             },
             onClear = onClear,
             appCursorKeys = agentState.ptyAppCursorKeys,

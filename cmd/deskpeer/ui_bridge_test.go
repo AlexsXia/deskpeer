@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"image"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -56,7 +57,7 @@ func TestBidirectionalLiveSwitchBetweenLegacyAndN4(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"preferences": body,
 				"available_presets": []map[string]any{
-					{"id": "12t"}, {"id": "classic"}, {"id": "n4"},
+					{"id": "12t"}, {"id": "n4"},
 				},
 			})
 			return
@@ -164,8 +165,11 @@ func TestBidirectionalLiveSwitchBetweenLegacyAndN4(t *testing.T) {
 	if a.isN4Active() {
 		t.Fatal("expected N4 preset to deactivate after switching back to 12T")
 	}
-	if a.appearance != appearanceDark {
-		t.Fatalf("appearance = %d, want appearanceDark (%d) after switching back to 12T", a.appearance, appearanceDark)
+	if a.appearance != appearanceSystem {
+		t.Fatalf("appearance = %d, want appearanceSystem (%d) after switching back to 12T", a.appearance, appearanceSystem)
+	}
+	if a.accountPrefs.ColorMode != "system" {
+		t.Fatalf("ColorMode = %q, want system after switching back to 12T", a.accountPrefs.ColorMode)
 	}
 	if !tt.HasText("Android auto-follows account preset changes.") {
 		t.Fatal("expected legacy settings UI restored intact")
@@ -223,7 +227,7 @@ func TestLegacyServerN4PresetFallbackAndPreservation(t *testing.T) {
 		t.Fatalf("legacy server overwrote local N4 preset: got %q", preserved.ThemePreset)
 	}
 
-	upgradedAvail := []client.ThemePresetDescriptor{{ID: "12t"}, {ID: "classic"}, {ID: "n4"}}
+	upgradedAvail := []client.ThemePresetDescriptor{{ID: "12t"}, {ID: "n4"}}
 	remoteChanged := preserveLegacyPreferences(client.AccountPreferences{ThemePreset: "12t"}, local, upgradedAvail)
 	if remoteChanged.ThemePreset != "12t" {
 		t.Fatalf("upgraded server remote switch to 12t should be honored, got %q", remoteChanged.ThemePreset)
@@ -459,5 +463,134 @@ func TestN4SettingsOmitsCodecAndBitrateAndSessionDisplayHasBoth(t *testing.T) {
 	}
 	if a.accountPrefs.DefaultCodec != "vp9" {
 		t.Fatalf("N4 session codec commit = %q, want vp9", a.accountPrefs.DefaultCodec)
+	}
+}
+
+func TestN4SessionStateCacheSkipsRebuildOnVideoOnlyFramesAndReportsMeasuredFPS(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	isolateThemeHooksForTest(t)
+
+	a := newSettingsTestApp(appearanceDark)
+	a.user.ID = ""
+	a.accountPrefs.ThemePreset = PresetIDN4
+
+	cs := &controllerSession{
+		app:             a,
+		targetName:      "Studio-Mac",
+		bitmap:          ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1280, 720))),
+		monitors:        []protocol.MonitorInfo{{ID: 0, Width: 2560, Height: 1440, RefreshRate: 60, Primary: true}},
+		selectedMonitor: 0,
+		resolutionPresets: []protocol.ResolutionPreset{
+			{Name: "Native", Width: 2560, Height: 1440},
+		},
+		videoFPSIndex:          1, // 60 fps target
+		videoResolutionIndex:   0,
+		videoCodecChoices:      []protocol.VideoCodec{protocol.VideoCodecAuto, protocol.VideoCodecVP9},
+		videoFree:              make(chan []byte, 4),
+		permissions:            protocol.AllPermissions(),
+		heldKeys:               make(map[heldKey]bool),
+		suppressedShortcutKeys: make(map[uint32]bool),
+		startedAt:              time.Now(),
+	}
+	cs.firstFrameReady.Store(true)
+	a.session = cs
+
+	sessTT := ui.NewTester(a.renderN4SessionView, 1280, 800)
+	initialBuilds := cs.n4Cache.builds
+	if initialBuilds == 0 {
+		t.Fatal("expected initial buildN4SessionState call")
+	}
+
+	// Present 5 video-only frames: bitmap updates & renderedFrameCount rises,
+	// while buildN4SessionState is reused from cache (0 extra full rebuilds).
+	for i := 0; i < 5; i++ {
+		buf := make([]byte, 4+2)
+		buf[0] = byte(i + 10)
+		cs.stageVideoFrame(&decodedVideoFrame{
+			image: &ui.YUVImage{
+				Format:  ui.NV12,
+				Width:   2,
+				Height:  2,
+				Planes:  [3][]byte{buf[:4], buf[4:], nil},
+				Strides: [3]int{2, 2, 0},
+				Matrix:  ui.BT709,
+			},
+			buffer: buf,
+		}, "", nil)
+		sessTT.Frame()
+	}
+	if cs.renderedFrameCount.Load() != 5 {
+		t.Fatalf("renderedFrameCount = %d, want 5", cs.renderedFrameCount.Load())
+	}
+	if cs.n4Cache.builds != initialBuilds {
+		t.Fatalf("buildN4SessionState ran %d times across 5 video-only frames (initial=%d), want cached reuse", cs.n4Cache.builds, initialBuilds)
+	}
+
+	// P2-3: Diagnostics drawer must report measured renderedFPS (47) instead of target setting (60).
+	cs.diagnosticsOpen.Store(true)
+	cs.hasMeasuredFPS.Store(true)
+	cs.renderedFPS.Store(47)
+	cs.markUIStateDirty()
+	sessTT.Frame()
+	if !sessTT.HasText("47 fps") {
+		t.Fatal("expected N4 Diagnostics drawer to show measured 47 fps rather than target 60 fps")
+	}
+}
+
+func TestN4SessionStateCacheInvalidatesOnFullscreenAndLocaleChange(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	isolateThemeHooksForTest(t)
+
+	a := newSettingsTestApp(appearanceDark)
+	a.user.ID = ""
+	a.accountPrefs.ThemePreset = PresetIDN4
+
+	fullscreen := false
+	cs := &controllerSession{
+		app:                    a,
+		targetName:             "Studio-Mac",
+		bitmap:                 ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1280, 720))),
+		monitors:               []protocol.MonitorInfo{{ID: 0, Width: 1920, Height: 1080, RefreshRate: 60, Primary: true}},
+		selectedMonitor:        0,
+		resolutionPresets:      []protocol.ResolutionPreset{{Name: "Native", Width: 1920, Height: 1080}},
+		videoFPSIndex:          1,
+		videoResolutionIndex:   0,
+		videoCodecChoices:      []protocol.VideoCodec{protocol.VideoCodecAuto, protocol.VideoCodecVP9},
+		videoFree:              make(chan []byte, 4),
+		permissions:            protocol.AllPermissions(),
+		heldKeys:               make(map[heldKey]bool),
+		suppressedShortcutKeys: make(map[uint32]bool),
+		startedAt:              time.Now(),
+	}
+	cs.firstFrameReady.Store(true)
+	cs.n4Cache.fullscreenFn = func() bool { return fullscreen }
+	a.session = cs
+
+	sessTT := ui.NewTester(a.renderN4SessionView, 1280, 800)
+	if !sessTT.HasText("Display") {
+		t.Fatal("expected English toolbar copy initially")
+	}
+	builds := cs.n4Cache.builds
+	sessTT.Frame()
+	if cs.n4Cache.builds != builds {
+		t.Fatalf("expected cache hit on unchanged frame: builds=%d want %d", cs.n4Cache.builds, builds)
+	}
+
+	// Native/OS fullscreen toggle WITHOUT markUIStateDirty must still invalidate cache immediately.
+	fullscreen = true
+	sessTT.Frame()
+	if cs.n4Cache.builds != builds+1 || !cs.n4Cache.state.Fullscreen {
+		t.Fatalf("fullscreen toggle did not invalidate cache: builds=%d (want %d) Fullscreen=%v", cs.n4Cache.builds, builds+1, cs.n4Cache.state.Fullscreen)
+	}
+
+	// Locale switch WITHOUT markUIStateDirty must immediately invalidate cache and update copy.
+	builds = cs.n4Cache.builds
+	appLocale = func() string { return "zh-CN" }
+	sessTT.Frame()
+	if cs.n4Cache.builds != builds+1 {
+		t.Fatalf("locale switch did not invalidate cache: builds=%d (want %d)", cs.n4Cache.builds, builds+1)
+	}
+	if !sessTT.HasText("显示") {
+		t.Fatal("expected Chinese toolbar copy after locale switch without markUIStateDirty")
 	}
 }

@@ -34,38 +34,45 @@ const (
 
 type savedScreenBuffer struct {
 	grid         [][]rune
+	styleGrid    [][]CellStyle
 	curRow       int
 	curCol       int
 	savedRow     int
 	savedCol     int
+	savedStyle   CellStyle
 	scrollTop    int
 	scrollBottom int
 }
 
 // Screen is a thread-safe lightweight VT100/xterm terminal grid with scrollback
 // and full-screen TUI support (alternate screen buffers, DECSTBM scroll
-// regions, line/character insert & delete, reverse index, and OSC titles).
+// regions, line/character insert & delete, reverse index, SGR colors, and OSC titles).
 type Screen struct {
-	mu            sync.Mutex
-	cols          int
-	rows          int
-	maxScrollback int
-	grid          [][]rune
-	scrollback    []string
-	curRow        int
-	curCol        int
-	savedRow      int
-	savedCol      int
-	scrollTop     int
-	scrollBottom  int
-	altScreen     bool
-	appCursorKeys bool
-	mainBuf       *savedScreenBuffer
-	title         string
-	state         vtState
-	csiBuf        strings.Builder
-	oscBuf        strings.Builder
-	utf8Pending   []byte
+	mu               sync.Mutex
+	cols             int
+	rows             int
+	maxScrollback    int
+	grid             [][]rune
+	styleGrid        [][]CellStyle
+	scrollback       []string
+	scrollbackStyled []StyledLine
+	curRow           int
+	curCol           int
+	curStyle         CellStyle
+	savedRow         int
+	savedCol         int
+	savedStyle       CellStyle
+	scrollTop        int
+	scrollBottom     int
+	altScreen        bool
+	appCursorKeys    bool
+	bracketedPaste   bool
+	mainBuf          *savedScreenBuffer
+	title            string
+	state            vtState
+	csiBuf           strings.Builder
+	oscBuf           strings.Builder
+	utf8Pending      []byte
 }
 
 func NewScreen(cols, rows int) *Screen {
@@ -81,14 +88,18 @@ func NewScreen(cols, rows int) *Screen {
 
 func (s *Screen) resetGrid() {
 	s.grid = makeBlankGrid(s.cols, s.rows)
+	s.styleGrid = makeBlankStyleGrid(s.cols, s.rows)
 	s.curRow = 0
 	s.curCol = 0
+	s.curStyle = CellStyle{}
 	s.savedRow = 0
 	s.savedCol = 0
+	s.savedStyle = CellStyle{}
 	s.scrollTop = 0
 	s.scrollBottom = s.rows - 1
 	s.altScreen = false
 	s.appCursorKeys = false
+	s.bracketedPaste = false
 	s.mainBuf = nil
 }
 
@@ -130,8 +141,10 @@ func (s *Screen) Resize(cols, rows int) {
 		return
 	}
 	s.grid = resizeGrid(s.grid, cols, rows)
+	s.styleGrid = resizeStyleGrid(s.styleGrid, cols, rows)
 	if s.mainBuf != nil {
 		s.mainBuf.grid = resizeGrid(s.mainBuf.grid, cols, rows)
+		s.mainBuf.styleGrid = resizeStyleGrid(s.mainBuf.styleGrid, cols, rows)
 		s.mainBuf.curRow = clampPos(s.mainBuf.curRow, rows)
 		s.mainBuf.curCol = clampPos(s.mainBuf.curCol, cols)
 		s.mainBuf.savedRow = clampPos(s.mainBuf.savedRow, rows)
@@ -164,6 +177,14 @@ func (s *Screen) ApplicationCursorKeys() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.appCursorKeys
+}
+
+// BracketedPaste reports whether DEC private mode 2004 (\x1b[?2004h / \x1b[?2004l)
+// is currently enabled by the remote shell or TUI.
+func (s *Screen) BracketedPaste() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bracketedPaste
 }
 
 func (s *Screen) Write(raw []byte) {
@@ -269,17 +290,21 @@ func (s *Screen) handleNormal(r rune) {
 		if w == 2 && s.cols >= 2 {
 			if s.curCol >= s.cols-1 {
 				if s.curCol == s.cols-1 {
-					clearWideBoundary(s.grid[s.curRow], s.curCol)
+					clearWideBoundary(s.grid[s.curRow], s.styleGrid[s.curRow], s.curCol)
 					s.grid[s.curRow][s.curCol] = ' '
+					s.styleGrid[s.curRow][s.curCol] = CellStyle{}
 				}
 				s.curCol = 0
 				s.lineFeed()
 			}
 			row := s.grid[s.curRow]
-			clearWideBoundary(row, s.curCol)
-			clearWideBoundary(row, s.curCol+1)
+			srow := s.styleGrid[s.curRow]
+			clearWideBoundary(row, srow, s.curCol)
+			clearWideBoundary(row, srow, s.curCol+1)
 			row[s.curCol] = r
 			row[s.curCol+1] = wideContinuation
+			srow[s.curCol] = s.curStyle
+			srow[s.curCol+1] = s.curStyle
 			s.curCol += 2
 			return
 		}
@@ -288,8 +313,10 @@ func (s *Screen) handleNormal(r rune) {
 			s.lineFeed()
 		}
 		row := s.grid[s.curRow]
-		clearWideBoundary(row, s.curCol)
+		srow := s.styleGrid[s.curRow]
+		clearWideBoundary(row, srow, s.curCol)
 		row[s.curCol] = r
+		srow[s.curCol] = s.curStyle
 		s.curCol++
 	}
 }
@@ -306,10 +333,11 @@ func (s *Screen) handleEsc(r rune) {
 		// DCS, APC, PM, SOS strings terminated by ST (ESC \).
 		s.state = vtString
 	case '7':
-		s.savedRow, s.savedCol = s.curRow, s.curCol
+		s.savedRow, s.savedCol, s.savedStyle = s.curRow, s.curCol, s.curStyle
 		s.state = vtNormal
 	case '8':
 		s.curRow, s.curCol = clampPos(s.savedRow, s.rows), clampPos(s.savedCol, s.cols)
+		s.curStyle = s.savedStyle
 		s.state = vtNormal
 	case 'D':
 		// IND (Index): move down one line, scrolling within region if at bottom.
@@ -342,7 +370,7 @@ func (s *Screen) handleCSI(r rune) {
 		s.state = vtNormal
 		return
 	}
-	if s.csiBuf.Len() < 64 {
+	if s.csiBuf.Len() < 256 {
 		s.csiBuf.WriteRune(r)
 	}
 }
@@ -357,6 +385,10 @@ func (s *Screen) dispatchCSI(rawParams string, cmd rune) {
 	}
 	// Ignore CSI sequences carrying intermediate bytes (e.g. DECSCUSR "2 q").
 	if strings.ContainsAny(rawParams, " !\"#$%&'()*+,-./") {
+		return
+	}
+	if cmd == 'm' {
+		s.applySGR(rawParams)
 		return
 	}
 	params := parseCSIParams(rawParams)
@@ -424,8 +456,6 @@ func (s *Screen) dispatchCSI(rawParams string, cmd rune) {
 		s.savedRow, s.savedCol = s.curRow, s.curCol
 	case 'u':
 		s.curRow, s.curCol = clampPos(s.savedRow, s.rows), clampPos(s.savedCol, s.cols)
-	case 'm':
-		// SGR color/style attributes intentionally stripped for clean monochrome rendering.
 	}
 }
 
@@ -439,6 +469,8 @@ func (s *Screen) dispatchDECPrivateMode(rawParams string, cmd rune) {
 		switch mode {
 		case 1:
 			s.appCursorKeys = enable
+		case 2004:
+			s.bracketedPaste = enable
 		case 1049:
 			if enable {
 				s.enterAltScreen(true, true)
@@ -463,11 +495,12 @@ func (s *Screen) dispatchDECPrivateMode(rawParams string, cmd rune) {
 
 func (s *Screen) enterAltScreen(saveCursor, clearAlt bool) {
 	if saveCursor {
-		s.savedRow, s.savedCol = s.curRow, s.curCol
+		s.savedRow, s.savedCol, s.savedStyle = s.curRow, s.curCol, s.curStyle
 	}
 	if s.altScreen {
 		if clearAlt {
 			s.grid = makeBlankGrid(s.cols, s.rows)
+			s.styleGrid = makeBlankStyleGrid(s.cols, s.rows)
 			s.scrollTop = 0
 			s.scrollBottom = s.rows - 1
 			if saveCursor {
@@ -479,15 +512,18 @@ func (s *Screen) enterAltScreen(saveCursor, clearAlt bool) {
 	}
 	s.mainBuf = &savedScreenBuffer{
 		grid:         s.grid,
+		styleGrid:    s.styleGrid,
 		curRow:       s.curRow,
 		curCol:       s.curCol,
 		savedRow:     s.savedRow,
 		savedCol:     s.savedCol,
+		savedStyle:   s.savedStyle,
 		scrollTop:    s.scrollTop,
 		scrollBottom: s.scrollBottom,
 	}
 	s.altScreen = true
 	s.grid = makeBlankGrid(s.cols, s.rows)
+	s.styleGrid = makeBlankStyleGrid(s.cols, s.rows)
 	s.scrollTop = 0
 	s.scrollBottom = s.rows - 1
 	if saveCursor {
@@ -504,13 +540,16 @@ func (s *Screen) leaveAltScreen(restoreCursor bool) {
 	}
 	if s.mainBuf != nil {
 		s.grid = s.mainBuf.grid
+		s.styleGrid = s.mainBuf.styleGrid
 		s.scrollTop = s.mainBuf.scrollTop
 		s.scrollBottom = s.mainBuf.scrollBottom
 		s.savedRow = s.mainBuf.savedRow
 		s.savedCol = s.mainBuf.savedCol
+		s.savedStyle = s.mainBuf.savedStyle
 		if restoreCursor {
 			s.curRow = clampPos(s.mainBuf.savedRow, s.rows)
 			s.curCol = clampPos(s.mainBuf.savedCol, s.cols)
+			s.curStyle = s.mainBuf.savedStyle
 		} else {
 			s.curRow = clampPos(s.curRow, s.rows)
 			s.curCol = clampPos(s.curCol, s.cols)
@@ -548,41 +587,49 @@ func (s *Screen) eraseDisplay(mode int) {
 		s.eraseLine(0)
 		for r := s.curRow + 1; r < s.rows; r++ {
 			s.grid[r] = makeBlankRow(s.cols)
+			s.styleGrid[r] = make([]CellStyle, s.cols)
 		}
 	case 1:
 		for r := 0; r < s.curRow; r++ {
 			s.grid[r] = makeBlankRow(s.cols)
+			s.styleGrid[r] = make([]CellStyle, s.cols)
 		}
 		s.eraseLine(1)
 	case 2, 3:
 		for r := 0; r < s.rows; r++ {
 			s.grid[r] = makeBlankRow(s.cols)
+			s.styleGrid[r] = make([]CellStyle, s.cols)
 		}
 		if mode == 3 && !s.altScreen {
 			s.scrollback = nil
+			s.scrollbackStyled = nil
 		}
 	}
 }
 
 func (s *Screen) eraseLine(mode int) {
 	row := s.grid[s.curRow]
+	srow := s.styleGrid[s.curRow]
 	switch mode {
 	case 0:
 		if s.curCol < s.cols {
-			clearWideBoundary(row, s.curCol)
+			clearWideBoundary(row, srow, s.curCol)
 		}
 		for c := s.curCol; c < s.cols; c++ {
 			row[c] = ' '
+			srow[c] = CellStyle{}
 		}
 	case 1:
 		if s.curCol < s.cols {
-			clearWideBoundary(row, s.curCol)
+			clearWideBoundary(row, srow, s.curCol)
 		}
 		for c := 0; c <= s.curCol && c < s.cols; c++ {
 			row[c] = ' '
+			srow[c] = CellStyle{}
 		}
 	case 2:
 		s.grid[s.curRow] = makeBlankRow(s.cols)
+		s.styleGrid[s.curRow] = make([]CellStyle, s.cols)
 	}
 }
 
@@ -596,9 +643,11 @@ func (s *Screen) insertLines(n int) {
 	}
 	for r := s.scrollBottom; r >= s.curRow+n; r-- {
 		s.grid[r] = s.grid[r-n]
+		s.styleGrid[r] = s.styleGrid[r-n]
 	}
 	for r := s.curRow; r < s.curRow+n; r++ {
 		s.grid[r] = makeBlankRow(s.cols)
+		s.styleGrid[r] = make([]CellStyle, s.cols)
 	}
 }
 
@@ -612,9 +661,11 @@ func (s *Screen) deleteLines(n int) {
 	}
 	for r := s.curRow; r <= s.scrollBottom-n; r++ {
 		s.grid[r] = s.grid[r+n]
+		s.styleGrid[r] = s.styleGrid[r+n]
 	}
 	for r := s.scrollBottom - n + 1; r <= s.scrollBottom; r++ {
 		s.grid[r] = makeBlankRow(s.cols)
+		s.styleGrid[r] = make([]CellStyle, s.cols)
 	}
 }
 
@@ -624,19 +675,23 @@ func (s *Screen) insertChars(n int) {
 	}
 	col := clampPos(s.curCol, s.cols)
 	row := s.grid[s.curRow]
+	srow := s.styleGrid[s.curRow]
 	if n > s.cols-col {
 		n = s.cols - col
 	}
-	clearWideBoundary(row, col)
+	clearWideBoundary(row, srow, col)
 	if s.cols-n < s.cols {
-		clearWideBoundary(row, s.cols-n)
+		clearWideBoundary(row, srow, s.cols-n)
 	}
 	copy(row[col+n:], row[col:s.cols-n])
+	copy(srow[col+n:], srow[col:s.cols-n])
 	for c := col; c < col+n; c++ {
 		row[c] = ' '
+		srow[c] = CellStyle{}
 	}
 	if s.cols > 0 && runeDisplayWidth(row[s.cols-1]) == 2 {
 		row[s.cols-1] = ' '
+		srow[s.cols-1] = CellStyle{}
 	}
 }
 
@@ -646,16 +701,19 @@ func (s *Screen) deleteChars(n int) {
 	}
 	col := clampPos(s.curCol, s.cols)
 	row := s.grid[s.curRow]
+	srow := s.styleGrid[s.curRow]
 	if n > s.cols-col {
 		n = s.cols - col
 	}
-	clearWideBoundary(row, col)
+	clearWideBoundary(row, srow, col)
 	if col+n < s.cols {
-		clearWideBoundary(row, col+n)
+		clearWideBoundary(row, srow, col+n)
 	}
 	copy(row[col:], row[col+n:])
+	copy(srow[col:], srow[col+n:])
 	for c := s.cols - n; c < s.cols; c++ {
 		row[c] = ' '
+		srow[c] = CellStyle{}
 	}
 }
 
@@ -665,15 +723,17 @@ func (s *Screen) eraseChars(n int) {
 	}
 	col := clampPos(s.curCol, s.cols)
 	row := s.grid[s.curRow]
+	srow := s.styleGrid[s.curRow]
 	if n > s.cols-col {
 		n = s.cols - col
 	}
-	clearWideBoundary(row, col)
+	clearWideBoundary(row, srow, col)
 	if col+n-1 < s.cols {
-		clearWideBoundary(row, col+n-1)
+		clearWideBoundary(row, srow, col+n-1)
 	}
 	for c := col; c < col+n; c++ {
 		row[c] = ' '
+		srow[c] = CellStyle{}
 	}
 }
 
@@ -710,15 +770,24 @@ func (s *Screen) scrollRegionUp(n int) {
 		if recordScrollback {
 			top := trimRow(s.grid[0])
 			s.scrollback = append(s.scrollback, top)
+			s.scrollbackStyled = append(s.scrollbackStyled, buildStyledRow(s.grid[0], s.styleGrid[0]))
 		}
 		copy(s.grid[s.scrollTop:s.scrollBottom], s.grid[s.scrollTop+1:s.scrollBottom+1])
 		s.grid[s.scrollBottom] = makeBlankRow(s.cols)
+		copy(s.styleGrid[s.scrollTop:s.scrollBottom], s.styleGrid[s.scrollTop+1:s.scrollBottom+1])
+		s.styleGrid[s.scrollBottom] = make([]CellStyle, s.cols)
 	}
 	if recordScrollback && len(s.scrollback) > s.maxScrollback {
 		drop := len(s.scrollback) - s.maxScrollback
 		copy(s.scrollback, s.scrollback[drop:])
 		clear(s.scrollback[s.maxScrollback:])
 		s.scrollback = s.scrollback[:s.maxScrollback]
+		if len(s.scrollbackStyled) > s.maxScrollback {
+			sDrop := len(s.scrollbackStyled) - s.maxScrollback
+			copy(s.scrollbackStyled, s.scrollbackStyled[sDrop:])
+			clear(s.scrollbackStyled[s.maxScrollback:])
+			s.scrollbackStyled = s.scrollbackStyled[:s.maxScrollback]
+		}
 	}
 }
 
@@ -733,6 +802,8 @@ func (s *Screen) scrollRegionDown(n int) {
 	for i := 0; i < n; i++ {
 		copy(s.grid[s.scrollTop+1:s.scrollBottom+1], s.grid[s.scrollTop:s.scrollBottom])
 		s.grid[s.scrollTop] = makeBlankRow(s.cols)
+		copy(s.styleGrid[s.scrollTop+1:s.scrollBottom+1], s.styleGrid[s.scrollTop:s.scrollBottom])
+		s.styleGrid[s.scrollTop] = make([]CellStyle, s.cols)
 	}
 }
 
@@ -773,10 +844,54 @@ func (s *Screen) Snapshot() (lines []string, curRow, curCol, cols, rows int, tit
 	return out, len(s.scrollback) + s.curRow, s.curCol, s.cols, s.rows, s.title
 }
 
+// StyledSnapshot returns both SGR-styled spans and plain text lines along with
+// cursor and viewport dimensions.
+func (s *Screen) StyledSnapshot() (styled []StyledLine, plain []string, curRow, curCol, cols, rows int, title string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lastNonEmpty := s.curRow
+	for r := s.rows - 1; r > lastNonEmpty; r-- {
+		if trimRow(s.grid[r]) != "" || hasStyledContent(s.styleGrid[r]) {
+			lastNonEmpty = r
+			break
+		}
+	}
+	if s.altScreen {
+		styled = make([]StyledLine, 0, lastNonEmpty+1)
+		plain = make([]string, 0, lastNonEmpty+1)
+		for r := 0; r <= lastNonEmpty; r++ {
+			styled = append(styled, buildStyledRow(s.grid[r], s.styleGrid[r]))
+			plain = append(plain, trimRow(s.grid[r]))
+		}
+		return styled, plain, s.curRow, s.curCol, s.cols, s.rows, s.title
+	}
+	styled = make([]StyledLine, 0, len(s.scrollbackStyled)+lastNonEmpty+1)
+	for _, sl := range s.scrollbackStyled {
+		styled = append(styled, cloneStyledLine(sl))
+	}
+	plain = make([]string, 0, len(s.scrollback)+lastNonEmpty+1)
+	plain = append(plain, s.scrollback...)
+	for r := 0; r <= lastNonEmpty; r++ {
+		styled = append(styled, buildStyledRow(s.grid[r], s.styleGrid[r]))
+		plain = append(plain, trimRow(s.grid[r]))
+	}
+	return styled, plain, len(s.scrollback) + s.curRow, s.curCol, s.cols, s.rows, s.title
+}
+
+func hasStyledContent(styles []CellStyle) bool {
+	for _, st := range styles {
+		if st.BG.Kind != ColorDefault || st.Attr&AttrInverse != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Screen) Clear() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.scrollback = nil
+	s.scrollbackStyled = nil
 	s.resetGrid()
 }
 
@@ -807,21 +922,38 @@ func clampPos(v, limit int) int {
 	return v
 }
 
-func clearWideBoundary(row []rune, col int) {
+func clearWideBoundary(row []rune, srow []CellStyle, col int) {
 	if col < 0 || col >= len(row) {
 		return
 	}
 	if row[col] == wideContinuation {
 		row[col] = ' '
+		if col < len(srow) {
+			srow[col] = CellStyle{}
+		}
 		if col > 0 {
 			row[col-1] = ' '
+			if col-1 < len(srow) {
+				srow[col-1] = CellStyle{}
+			}
 		}
 		return
 	}
 	if col+1 < len(row) && row[col+1] == wideContinuation {
 		row[col] = ' '
 		row[col+1] = ' '
+		if col < len(srow) {
+			srow[col] = CellStyle{}
+		}
+		if col+1 < len(srow) {
+			srow[col+1] = CellStyle{}
+		}
 	}
+}
+
+// RuneDisplayWidth returns the monospace terminal cell width (0, 1, or 2) for r.
+func RuneDisplayWidth(r rune) int {
+	return runeDisplayWidth(r)
 }
 
 // runeDisplayWidth returns the monospace terminal cell width (0, 1, or 2) for r,

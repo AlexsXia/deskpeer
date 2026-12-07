@@ -320,11 +320,11 @@ func registerFormat(name string) uint32 {
 }
 
 func openClipboard() error {
-	for attempt := 0; attempt < 5; attempt++ {
+	for attempt := 0; attempt < 20; attempt++ {
 		if win.OpenClipboard(0) {
 			return nil
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(15 * time.Millisecond)
 	}
-	return errors.New("clipboard is busy")
+	return ErrBusy
 }

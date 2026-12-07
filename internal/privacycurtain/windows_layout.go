@@ -68,6 +68,44 @@ func supportsExcludeFromCapture(major, build uint32) bool {
 	return major == 10 && build >= minWindowsBuildForExcludeFromCapture
 }
 
+const (
+	winStylePopup    uint32 = 0x80000000
+	winStyleDisabled uint32 = 0x08000000
+
+	winExStyleTopMost     uint32 = 0x00000008
+	winExStyleTransparent uint32 = 0x00000020
+	winExStyleToolWindow  uint32 = 0x00000080
+	winExStyleLayered     uint32 = 0x00080000
+	winExStyleNoActivate  uint32 = 0x08000000
+)
+
+// curtainWindowStyle returns the Win32 window style for the blackout overlay.
+// Including WS_DISABLED guarantees Win32k/DWM never routes mouse or keyboard
+// input to or activates the curtain window, even across desktop transitions.
+func curtainWindowStyle() uint32 {
+	return winStylePopup | winStyleDisabled
+}
+
+// curtainWindowExStyle returns the required extended Win32 styles for a
+// topmost, non-activating, click-through layered blackout overlay.
+func curtainWindowExStyle() uint32 {
+	return winExStyleTopMost | winExStyleToolWindow | winExStyleNoActivate | winExStyleLayered | winExStyleTransparent
+}
+
+// ensureClickThroughExStyle adds any missing click-through / non-activating
+// extended style bits without clearing unrelated DWM bits.
+func ensureClickThroughExStyle(current uint32) (next uint32, changed bool) {
+	required := curtainWindowExStyle()
+	next = current | required
+	return next, next != current
+}
+
+// shouldReapplyDisplayAffinity reports whether SetWindowDisplayAffinity must
+// be called again instead of leaving the already-verified DWM affinity alone.
+func shouldReapplyDisplayAffinity(getOK bool, actualAffinity, wantAffinity uint32) bool {
+	return !getOK || actualAffinity != wantAffinity
+}
+
 func verifyDisplayAffinity(setOK, getOK bool, actualAffinity, wantAffinity uint32) bool {
 	return setOK && getOK && actualAffinity == wantAffinity
 }

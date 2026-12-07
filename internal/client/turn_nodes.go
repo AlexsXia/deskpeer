@@ -15,6 +15,13 @@ const (
 	stunMagicCookie     uint32 = 0x2112A442
 	stunBindingRequest  uint16 = 0x0001
 	defaultTURNProbeTTL        = 900 * time.Millisecond
+
+	// DefaultUncappedCustomTURNMaxKbps is the effective relay bitrate cap
+	// (100 Mbps) for user-configured custom TURN nodes with MaxKbps == 0
+	// ("leave blank for unlimited"), unlocking P2P-grade auto bitrate,
+	// 60/120 fps, and Sharp Text 4:4:4 instead of falling back to the 3.2 Mbps
+	// legacy official relay ceiling.
+	DefaultUncappedCustomTURNMaxKbps = 100_000
 )
 
 // TURNProbeResult captures the latency and reachability of a single TURN node.
@@ -386,8 +393,20 @@ func PrioritizeTURNCredentials(creds ICECredentials, preferredHost string) ICECr
 	return out
 }
 
-// TURNNodeMaxKbps returns the server-advertised relay video bitrate cap (in kbps)
-// for host, or 0 if unset. When host is empty and all nodes carry a cap, the
+func effectiveTURNNodeMaxKbps(n TURNNode) int {
+	if n.MaxKbps >= 1000 && n.MaxKbps <= 1_000_000 {
+		return n.MaxKbps
+	}
+	if n.Custom && n.MaxKbps == 0 {
+		return DefaultUncappedCustomTURNMaxKbps
+	}
+	return 0
+}
+
+// TURNNodeMaxKbps returns the effective relay video bitrate cap (in kbps)
+// for host, or 0 if unset on a non-custom node. Custom TURN nodes with
+// MaxKbps == 0 ("unlimited") resolve to DefaultUncappedCustomTURNMaxKbps
+// (100 Mbps). When host is empty and all nodes carry an effective cap, the
 // conservative minimum cap across nodes is returned.
 func TURNNodeMaxKbps(creds ICECredentials, host string) int {
 	if len(creds.TurnNodes) == 0 {
@@ -396,10 +415,7 @@ func TURNNodeMaxKbps(creds ICECredentials, host string) int {
 	if norm := normalizeTURNNodeHost(host); norm != "" {
 		for _, n := range creds.TurnNodes {
 			if normalizeTURNNodeHost(n.Host) == norm {
-				if n.MaxKbps >= 1000 && n.MaxKbps <= 1_000_000 {
-					return n.MaxKbps
-				}
-				return 0
+				return effectiveTURNNodeMaxKbps(n)
 			}
 		}
 	}
@@ -408,11 +424,12 @@ func TURNNodeMaxKbps(creds ICECredentials, host string) int {
 		if normalizeTURNNodeHost(n.Host) == "" {
 			continue
 		}
-		if n.MaxKbps < 1000 || n.MaxKbps > 1_000_000 {
+		capKbps := effectiveTURNNodeMaxKbps(n)
+		if capKbps == 0 {
 			return 0
 		}
-		if minCap == 0 || n.MaxKbps < minCap {
-			minCap = n.MaxKbps
+		if minCap == 0 || capKbps < minCap {
+			minCap = capKbps
 		}
 	}
 	return minCap

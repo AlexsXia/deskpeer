@@ -100,6 +100,7 @@ type sessionAgentState struct {
 
 	ptyScreen          *terminal.Screen
 	ptyInput           ptyInputEncoder
+	ptySelection       terminalSelectionController
 	ptyHandle          ui.Handle
 	ptyFocusPending    bool
 	ptyReady           bool

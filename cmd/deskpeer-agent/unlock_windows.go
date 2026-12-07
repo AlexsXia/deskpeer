@@ -31,6 +31,12 @@ func (s *liveSession) maybeAutoUnlockLockedScreen(policy hostsession.Policy) {
 				desk, _ := winlock.ActiveInputDesktopName()
 				s.agent.log.Info("auto-unlock skipped: Windows session is not locked", "session_id", s.id, "desktop", desk)
 			}
+			// If startHostPresence deferred privacy curtain because the host
+			// appeared locked right before this check, ensure it still activates
+			// now that the desktop is unlocked.
+			if policy.PrivacyCurtain && !s.privacyCurtain.Load() && s.agent != nil && s.agent.isLiveSessionActive(s) {
+				s.agent.applyPrivacyCurtain(s, true, true)
+			}
 			return
 		}
 		if !winlock.IsRunningAsSystem() {

@@ -49,10 +49,10 @@ struct N4SettingsView: View {
                 // 2. Theme & ColorMode Sync
                 N4RaisedCard(padding: N4TokensGen.spaceS4) {
                     N4SectionLabel(text: L10n.t("主题与外观模式（账号同步）"))
-                    let presets = ["n4", "12t", "classic"]
+                    let presets = ["n4", "12t"]
                     N4SegmentedRow(
-                        items: [L10n.t("N4 瓷感"), "12T", "Classic"],
-                        selectedIndex: presets.firstIndex(of: vm.themePreset.lowercased()) ?? 0
+                        items: [L10n.t("N4 瓷感"), "12T"],
+                        selectedIndex: vm.themePreset.lowercased() == "n4" ? 0 : 1
                     ) { idx in
                         Task { await vm.setThemePreset(presets[idx]) }
                     }
@@ -118,24 +118,6 @@ struct N4SettingsView: View {
                     .foregroundStyle(n4.textMuted)
 
                     Spacer().frame(height: N4TokensGen.spaceS3)
-                    N4ToggleRow(
-                        title: L10n.t("默认强制使用 TURN 中继"),
-                        isOn: Binding(get: { vm.defaultTurn }, set: { val in Task { await vm.setDefaultTurn(val) } })
-                    )
-                    Spacer().frame(height: N4TokensGen.spaceS2)
-                    N4TurnNodeSelector(
-                        preferredHost: vm.preferredTurnNode,
-                        nodes: vm.displayTurnNodes,
-                        probes: vm.turnProbes,
-                        probeBusy: vm.turnProbeBusy,
-                        activeHost: vm.activeTurnHost,
-                        isTurnActive: false,
-                        isSignedIn: vm.user != nil,
-                        inSession: false,
-                        onSelect: { host in vm.selectTurnNode(host, reconnectSession: false) },
-                        onRefresh: { Task { await vm.refreshTurnNodes(force: true) } }
-                    )
-                    Spacer().frame(height: N4TokensGen.spaceS3)
                     Text(L10n.t("解码方式"))
                         .font(.system(size: N4TokensGen.textSm, weight: .semibold))
                         .foregroundStyle(n4.textPrimary)
@@ -194,7 +176,10 @@ struct N4SettingsView: View {
                     }
                 }
 
-                // 5. Server & Updates
+                // 5. Update Download Proxy
+                N4UpdateProxyCard()
+
+                // 6. Server & Updates
                 N4RaisedCard(padding: N4TokensGen.spaceS4) {
                     N4SectionLabel(text: L10n.t("信令服务器与更新"))
                     N4FieldBox(label: L10n.t("服务器地址"), focused: focusedField == .server) {
@@ -213,16 +198,49 @@ struct N4SettingsView: View {
                         }
                     }
                     Spacer().frame(height: N4TokensGen.spaceS3)
-                    N4SecondaryButton(
-                        title: vm.updateState.available != nil ? L10n.t("查看新版本并安装") : (vm.updateState.checking ? L10n.t("检查更新中…") : L10n.t("检查更新")),
-                        icon: "arrow.down.circle",
-                        disabled: vm.updateState.checking
-                    ) {
-                        if vm.updateState.available != nil {
-                            vm.openUpdatePrompt()
-                        } else {
-                            Task { await vm.checkForUpdates() }
+                    if vm.updateState.downloading {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(L10n.t("正在下载安装包…"))
+                                    .font(.system(size: N4TokensGen.textXs))
+                                    .foregroundStyle(n4.textSecondary)
+                                Spacer()
+                                Text("\(Int((vm.updateState.downloadProgress * 100).rounded()))%")
+                                    .font(.system(size: N4TokensGen.textXs, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(n4.focusRing)
+                            }
+                            ProgressView(value: vm.updateState.downloadProgress, total: 1.0)
+                                .tint(n4.focusRing)
                         }
+                        Spacer().frame(height: N4TokensGen.spaceS2)
+                    }
+                    if vm.updateState.available != nil || vm.updateState.errorGuide == nil {
+                        N4SecondaryButton(
+                            title: vm.updateState.available != nil ? L10n.t("查看新版本并安装") : (vm.updateState.checking ? L10n.t("检查更新中…") : L10n.t("检查更新")),
+                            icon: "arrow.down.circle",
+                            disabled: vm.updateState.checking
+                        ) {
+                            if vm.updateState.available != nil {
+                                vm.openUpdatePrompt()
+                            } else {
+                                Task { await vm.checkForUpdates() }
+                            }
+                        }
+                    }
+                    if let guide = vm.updateState.errorGuide {
+                        Spacer().frame(height: N4TokensGen.spaceS2)
+                        N4UpdateErrorCard(
+                            guide: guide,
+                            retrying: vm.updateState.checking || vm.updateState.downloading,
+                            onRetry: {
+                                if vm.updateState.available != nil {
+                                    Task { await vm.downloadAndInstallUpdate() }
+                                } else {
+                                    Task { await vm.checkForUpdates() }
+                                }
+                            },
+                            onCopyDetail: { vm.copyUpdateErrorDetail($0) }
+                        )
                     }
                 }
 

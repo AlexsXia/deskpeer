@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/pion/transport/v5"
 	"github.com/pion/transport/v5/stdnet"
@@ -946,5 +947,34 @@ func TestPeerNACKRecoversUnderWANLatencyAndSeqWraparound(t *testing.T) {
 				t.Fatalf("NACK amplification under %s RTT too high: %.2fx (want <= %.2fx)", tc.rtt, amp, tc.maxAmp)
 			}
 		})
+	}
+}
+
+func TestVideoNACKGeneratorIntervalIsLowLatency(t *testing.T) {
+	if videoNACKGeneratorInterval != 6*time.Millisecond {
+		t.Fatalf("videoNACKGeneratorInterval = %s, want 6ms", videoNACKGeneratorInterval)
+	}
+	p := &nackPacerInterceptor{
+		cooldown: videoNACKRetryCooldown,
+		maxSent:  videoNACKMaxSentPerPacket,
+		sent:     make(map[uint32]map[uint16]nackSentRecord),
+	}
+	t0 := time.Unix(1_700_000_000, 0)
+	pkt := &rtcp.TransportLayerNack{
+		SenderSSRC: 1,
+		MediaSSRC:  42,
+		Nacks:      rtcp.NackPairsFromSequenceNumbers([]uint16{100, 101}),
+	}
+	// First NACK fires immediately (0ms delay on 6ms generator tick).
+	if got := p.filterPackets([]rtcp.Packet{pkt}, t0); len(got) != 1 {
+		t.Fatalf("first NACK = %d packets, want 1", len(got))
+	}
+	// Duplicate NACK 6ms later is suppressed until cooldown elapses.
+	if got := p.filterPackets([]rtcp.Packet{pkt}, t0.Add(6*time.Millisecond)); len(got) != 0 {
+		t.Fatalf("duplicate NACK at +6ms = %d packets, want 0", len(got))
+	}
+	// Retry after cooldown passes cleanly.
+	if got := p.filterPackets([]rtcp.Packet{pkt}, t0.Add(videoNACKRetryCooldown)); len(got) != 1 {
+		t.Fatalf("retry NACK at +cooldown = %d packets, want 1", len(got))
 	}
 }

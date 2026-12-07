@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -85,8 +84,21 @@ type controllerSession struct {
 	videoTracks            map[protocol.VideoCodec]*webrtc.TrackRemote
 	videoReceivers         map[protocol.VideoCodec]*webrtc.RTPReceiver
 	rtcpReceivers          map[*webrtc.RTPReceiver]bool
-	inputReady             bool
-	pointerReady           bool
+	inputReady                 bool
+	pointerReady               bool
+	inputReadyAtomic           atomic.Bool
+	pointerReadyAtomic         atomic.Bool
+	channelsBound              atomic.Bool
+	inputChAtomic              atomic.Pointer[webrtc.DataChannel]
+	pointerChAtomic            atomic.Pointer[webrtc.DataChannel]
+	targetVideoFPSAtomic       atomic.Int32
+	remoteVideoWidth           atomic.Int32
+	remoteVideoHeight          atomic.Int32
+	hasTransientDesktopWarning atomic.Bool
+	remoteInputBlockedWarning  atomic.Bool
+	videoPresent               videoPresentState
+	n4Cache                    n4SessionViewCache
+	uiStateVersion             atomic.Uint64
 	remoteSystemActions    map[string]bool
 	remoteVideoTrack       *webrtc.TrackRemote
 	videoReceiver          *webrtc.RTPReceiver
@@ -147,8 +159,11 @@ type controllerSession struct {
 	sharpText444       bool
 	encoderSpeed       string
 	decoderMode        string
-	remoteCursorHidden bool
-	remoteCursorShape  string
+	remoteCursorHidden       bool
+	remoteCursorShape        string
+	remoteCursorBound        atomic.Bool
+	remoteCursorHiddenAtomic atomic.Bool
+	remoteCursorUIAtomic     atomic.Int32
 	swapCmdCtrl        bool
 	sessionWinFocused  atomic.Bool
 	winKeyHook         *winKeyHook
@@ -203,7 +218,11 @@ type controllerSession struct {
 	pendingPointer    bool
 	pendingPointerX   float64
 	pendingPointerY   float64
+	hasSentPointer    bool
+	lastSentPointerX  float64
+	lastSentPointerY  float64
 	lastPointerSent   time.Time
+	inputQueue        orderedInputQueue
 	pendingScroll     bool
 	pendingScrollPosX float64
 	pendingScrollPosY float64
@@ -486,7 +505,7 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 			app: a, id: sessionID, localID: localID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, turnHost: chosenTURNHost, p2pRetryAttempt: attempt, unattendedPIN: pin, userID: userID, startedAt: started,
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…", agent: newSessionAgentStateForKind(sessionKind), term: newSessionTerminalStateForKind(sessionKind, initialShellID), fileMgr: newSessionFileManager(protocol.NormalizeSessionKind(sessionKind) == protocol.SessionKindFiles),
 			localNATType: localNAT.Type, localNATStep: localNAT.PortStep, localNATMultiIP: localNAT.IsMultiIP(),
-			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 4), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, sharpText444: a.localPrefs.SharpText444, encoderSpeed: protocol.NormalizeEncoderSpeed(a.localPrefs.EncoderSpeed), swapCmdCtrl: resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform), clipboardWakeCh: make(chan struct{}, 1), done: make(chan struct{}), systemPlayer: sysPlayer, micPlayer: micPlayer,
+			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 5), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, sharpText444: a.localPrefs.SharpText444, encoderSpeed: protocol.NormalizeEncoderSpeed(a.localPrefs.EncoderSpeed), swapCmdCtrl: resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform), clipboardWakeCh: make(chan struct{}, 1), done: make(chan struct{}), systemPlayer: sysPlayer, micPlayer: micPlayer,
 			previewOwner: previewOwner, decoderMode: normalizeDesktopDecoderMode(a.localPrefs.DecoderMode), hardwareDecodeBlocked: make(map[protocol.VideoCodec]bool),
 		}
 		cs.audioSystemOn.Store(requestedPerms.AudioSystem && !cs.isNonDesktopMode())
@@ -695,30 +714,23 @@ func (cs *controllerSession) bindChannels() {
 	cs.channels.AudioMic.OnMessage(func(msg webrtc.DataChannelMessage) {
 		cs.handleAudio(audio.SourceMicrophone, msg.Data)
 	})
+	cs.bindAtomicInputChannels()
 	cs.channels.Input.OnOpen(func() {
-		cs.mu.Lock()
-		cs.inputReady = true
-		cs.mu.Unlock()
+		cs.setInputReady(true)
 		log.Printf("session %s input channel open", cs.id)
 		cs.updateSessionUI(func() {})
 	})
 	cs.channels.Input.OnClose(func() {
-		cs.mu.Lock()
-		cs.inputReady = false
-		cs.mu.Unlock()
+		cs.setInputReady(false)
 		log.Printf("session %s input channel closed", cs.id)
 		cs.updateSessionUI(func() {})
 	})
 	if cs.channels.Pointer != nil {
 		cs.channels.Pointer.OnOpen(func() {
-			cs.mu.Lock()
-			cs.pointerReady = true
-			cs.mu.Unlock()
+			cs.setPointerReady(true)
 		})
 		cs.channels.Pointer.OnClose(func() {
-			cs.mu.Lock()
-			cs.pointerReady = false
-			cs.mu.Unlock()
+			cs.setPointerReady(false)
 		})
 	}
 	cs.channels.Clipboard.OnOpen(func() {
@@ -1048,13 +1060,25 @@ func (cs *controllerSession) handleControl(data []byte) {
 		}
 		if message.Video != nil {
 			cs.videoSettings = *message.Video
+			if message.Video.Width > 0 && message.Video.Height > 0 {
+				cs.remoteVideoWidth.Store(int32(message.Video.Width))
+				cs.remoteVideoHeight.Store(int32(message.Video.Height))
+			}
+			if message.Video.FPS > 0 {
+				cs.targetVideoFPSAtomic.Store(int32(message.Video.FPS))
+			}
 		}
 		prevRemoteCursorHidden := cs.remoteCursorHidden
 		nextRemoteCursorHidden := message.Video != nil && message.Video.HideRemoteCursor
 		cs.remoteCursorHidden = nextRemoteCursorHidden
 		if !nextRemoteCursorHidden {
 			cs.remoteCursorShape = ""
+			cs.remoteCursorUIAtomic.Store(int32(ui.CursorDefault))
+		} else {
+			cs.remoteCursorUIAtomic.Store(int32(mapRemoteCursorShape(cs.remoteCursorShape)))
 		}
+		cs.remoteCursorHiddenAtomic.Store(nextRemoteCursorHidden)
+		cs.remoteCursorBound.Store(true)
 		codecsChanged := false
 		if len(message.Codecs) > 0 {
 			negotiated := protocol.VideoCodecNegotiationOrder(desktopVideoCodecs(), message.Codecs)
@@ -1098,13 +1122,18 @@ func (cs *controllerSession) handleControl(data []byte) {
 		}
 	case protocol.ControlCursor:
 		cs.mu.Lock()
-		changed := cs.remoteCursorShape != message.Cursor
-		if changed {
+		prevShape := cs.remoteCursorShape
+		hidden := cs.remoteCursorHidden
+		if prevShape != message.Cursor {
 			cs.remoteCursorShape = message.Cursor
 		}
 		cs.mu.Unlock()
-		if changed {
-			cs.updateSessionUI(func() {})
+		nextUI := mapRemoteCursorShape(message.Cursor)
+		prevUI := mapRemoteCursorShape(prevShape)
+		cs.remoteCursorUIAtomic.Store(int32(nextUI))
+		cs.remoteCursorBound.Store(true)
+		if hidden && !cs.showLocalCursor && prevUI != nextUI {
+			cs.requestCursorRedraw()
 		}
 	case protocol.ControlError:
 		warnCode := message.Code
@@ -1281,6 +1310,9 @@ func (a *app) sessionView(c *ui.Context) {
 		return
 	}
 	cs := a.session
+	if cs != nil {
+		cs.commitPendingVideoFrame()
+	}
 	stageStatus := buildSessionStageStatus(cs, a.status, a.err)
 	// Remote desktop video stage intentionally uses a dedicated dark chrome surface
 	// independent of the main window's light/dark setting to avoid bright bezel glare.
@@ -1443,6 +1475,13 @@ func (cs *controllerSession) sendVideoSettings() {
 	if !ok {
 		return
 	}
+	if settings.FPS > 0 {
+		cs.targetVideoFPSAtomic.Store(int32(settings.FPS))
+	}
+	if settings.Width > 0 && settings.Height > 0 {
+		cs.remoteVideoWidth.Store(int32(settings.Width))
+		cs.remoteVideoHeight.Store(int32(settings.Height))
+	}
 	_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{Type: protocol.ControlVideo, Video: &settings})
 }
 
@@ -1501,12 +1540,21 @@ func (cs *controllerSession) cancelPendingScroll() {
 }
 
 func (cs *controllerSession) inputChannelOpen() bool {
+	if cs == nil || cs.closed.Load() {
+		return false
+	}
+	if cs.channelsBound.Load() {
+		ch := cs.inputChAtomic.Load()
+		if ch == nil {
+			return false
+		}
+		return cs.inputReadyAtomic.Load() || ch.ReadyState() == webrtc.DataChannelStateOpen
+	}
 	cs.mu.Lock()
-	closed := cs.closed.Load()
 	ready := cs.inputReady
 	ch := cs.channels.Input
 	cs.mu.Unlock()
-	if closed || ch == nil {
+	if ch == nil {
 		return false
 	}
 	return ready || ch.ReadyState() == webrtc.DataChannelStateOpen
@@ -1517,6 +1565,7 @@ func (cs *controllerSession) updateSessionUI(fn func()) {
 		fn()
 		return
 	}
+	cs.markUIStateDirty()
 	if cs.app != nil {
 		if win := cs.app.sessionWin.Load(); win != nil {
 			win.Update(fn)
@@ -1557,6 +1606,8 @@ func (cs *controllerSession) setRemoteWarning(code protocol.ErrorCode, message s
 	} else {
 		cs.remoteWarningUntil = time.Time{}
 	}
+	cs.hasTransientDesktopWarning.Store(code == protocol.ErrorCodeDesktopUnavailable)
+	cs.remoteInputBlockedWarning.Store(code == protocol.ErrorCodeInputPrivilege || code == protocol.ErrorCodeInputSecureDesktop || code == protocol.ErrorCodeAccessibilityPermission)
 	cs.mu.Unlock()
 }
 
@@ -1564,6 +1615,8 @@ func (cs *controllerSession) clearRemoteWarningLocked() {
 	cs.remoteWarningCode = ""
 	cs.remoteWarning = ""
 	cs.remoteWarningUntil = time.Time{}
+	cs.hasTransientDesktopWarning.Store(false)
+	cs.remoteInputBlockedWarning.Store(false)
 }
 
 func (cs *controllerSession) clearRemoteWarning() {
@@ -1897,45 +1950,14 @@ func (cs *controllerSession) tryHandleShortcutKeyEvent(ev ui.InputEvent) bool {
 		cs.suppressShortcutCode(code)
 		cs.releaseHeldKeys()
 		cs.executeSessionShortcut(actionID)
+		cs.markUIStateDirty()
 		return true
 	}
 	return false
 }
 
 func (a *app) registerSessionWindowShortcuts(c *ui.Context, cs *controllerSession) {
-	if a == nil || c == nil || (cs != nil && (cs.isNonDesktopMode() || cs.isHeadlessMode() || cs.isFileManagerOpen())) {
-		return
-	}
-	prefs := a.shortcutPrefs()
-	if !prefs.IsEnabled() {
-		return
-	}
-	for _, spec := range shortcutSpecs {
-		actionID := spec.ID
-		binding := prefs.Binding(actionID)
-		if binding == "" {
-			continue
-		}
-		mods, key, code, ok := parseShortcutForMyGo(binding)
-		if !ok {
-			continue
-		}
-		c.OnWindowShortcut(mods, key, func() {
-			if c.ShortcutRepeated() {
-				return
-			}
-			if cs != nil {
-				if cs.isIMEComposing() {
-					return
-				}
-				cs.suppressShortcutCode(uint32(code))
-				cs.releaseHeldKeys()
-				cs.executeSessionShortcut(actionID)
-				return
-			}
-			a.executePreSessionShortcut(actionID)
-		})
-	}
+	a.registerCachedSessionWindowShortcuts(c, cs)
 }
 
 func (a *app) executePreSessionShortcut(actionID string) {
@@ -2082,26 +2104,11 @@ func (cs *controllerSession) sendInput(event input.Event) {
 		cs.inputSender(event)
 		return
 	}
-	target := cs.channels.Input
-	if event.Type == "mouse" {
-		event.Seq = cs.pointerSeq.Add(1)
-		if event.Action == "move" {
-			if ch, usePointer := cs.pointerMoveChannel(); usePointer && ch != nil {
-				target = ch
-			}
-		}
-	}
-	data, err := json.Marshal(event)
-	if err != nil || target == nil {
+	if event.Type == "mouse" && event.Action == "move" {
+		cs.sendInputDirect(event)
 		return
 	}
-	if err := target.Send(data); err != nil {
-		now := time.Now().Unix()
-		prev := cs.lastInputSendErr.Load()
-		if now-prev >= 5 && cs.lastInputSendErr.CompareAndSwap(prev, now) {
-			log.Printf("session %s input send failed (%s/%s): %v", cs.id, event.Type, event.Action, err)
-		}
-	}
+	cs.enqueueOrderedInput(event)
 }
 
 func (cs *controllerSession) permissionSnapshot() protocol.Permissions {
@@ -2714,11 +2721,15 @@ func (cs *controllerSession) close() {
 	if cs.closed.Swap(true) {
 		return
 	}
+	cs.inputReadyAtomic.Store(false)
+	cs.pointerReadyAtomic.Store(false)
 	cs.mu.Lock()
 	cs.inputReady = false
+	cs.pointerReady = false
 	cs.unattendedPIN = ""
 	decoderCancel := cs.videoDecoderCancel
 	cs.mu.Unlock()
+	cs.clearVideoPresentFrames()
 	if decoderCancel != nil {
 		decoderCancel()
 	}

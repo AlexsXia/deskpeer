@@ -62,6 +62,7 @@ static CGDirectDisplayID deskpeer_sc_display_id(int displayIndex) {
 @interface DeskPeerSCStreamRunner : NSObject <SCStreamOutput, SCStreamDelegate> {
 @public
 	pthread_mutex_t _mu;
+	pthread_mutex_t _writeMu;
 	pthread_cond_t _cond;
 	BOOL _closed;
 	BOOL _startDone;
@@ -69,9 +70,16 @@ static CGDirectDisplayID deskpeer_sc_display_id(int displayIndex) {
 	uint64_t _seq;
 	int _width;
 	int _height;
-	unsigned char *_buf;
-	size_t _bufCap;
-	size_t _frameLen;
+	// Lock-free triple buffer: producer writes into _slots[_writeIdx] outside
+	// _mu (serialized with one-shot startup seed by _writeMu), then swaps
+	// _writeIdx <-> _readyIdx under _mu; consumer swaps _readIdx <-> _readyIdx
+	// under _mu and copies _slots[_readIdx] outside _mu.
+	unsigned char *_slots[3];
+	size_t _slotCap[3];
+	size_t _slotLen[3];
+	int _writeIdx;
+	int _readyIdx;
+	int _readIdx;
 	NSString *_startError;
 	NSString *_errorMessage;
 	SCStream *_stream;
@@ -86,17 +94,26 @@ static CGDirectDisplayID deskpeer_sc_display_id(int displayIndex) {
 	self = [super init];
 	if (self) {
 		pthread_mutex_init(&_mu, NULL);
+		pthread_mutex_init(&_writeMu, NULL);
 		pthread_cond_init(&_cond, NULL);
+		_writeIdx = 0;
+		_readyIdx = 1;
+		_readIdx = 2;
 	}
 	return self;
 }
 
 - (void)dealloc {
-	if (_buf != NULL) {
-		free(_buf);
-		_buf = NULL;
+	for (int i = 0; i < 3; i++) {
+		if (_slots[i] != NULL) {
+			free(_slots[i]);
+			_slots[i] = NULL;
+		}
+		_slotCap[i] = 0;
+		_slotLen[i] = 0;
 	}
 	pthread_cond_destroy(&_cond);
+	pthread_mutex_destroy(&_writeMu);
 	pthread_mutex_destroy(&_mu);
 }
 
@@ -151,25 +168,37 @@ static CGDirectDisplayID deskpeer_sc_display_id(int displayIndex) {
 		if (base != NULL &&
 			srcW >= (size_t)_width && srcH >= (size_t)_height &&
 			rowBytes >= targetRowBytes) {
+			pthread_mutex_lock(&_writeMu);
 			pthread_mutex_lock(&_mu);
-			if (!_closed && _errorMessage == nil && (!onlyIfEmpty || _seq == 0)) {
-				if (_bufCap < totalBytes) {
-					unsigned char *nextBuf = (unsigned char *)realloc(_buf, totalBytes);
+			BOOL canWrite = !_closed && _errorMessage == nil && (!onlyIfEmpty || _seq == 0);
+			int wIdx = _writeIdx;
+			pthread_mutex_unlock(&_mu);
+			if (canWrite) {
+				if (_slotCap[wIdx] < totalBytes) {
+					unsigned char *nextBuf = (unsigned char *)realloc(_slots[wIdx], totalBytes);
 					if (nextBuf != NULL) {
-						_buf = nextBuf;
-						_bufCap = totalBytes;
+						_slots[wIdx] = nextBuf;
+						_slotCap[wIdx] = totalBytes;
 					}
 				}
-				if (_buf != NULL && _bufCap >= totalBytes) {
+				unsigned char *dst = _slots[wIdx];
+				if (dst != NULL && _slotCap[wIdx] >= totalBytes) {
 					for (int row = 0; row < _height; row++) {
-						memcpy(_buf + (size_t)row * targetRowBytes, base + (size_t)row * rowBytes, targetRowBytes);
+						memcpy(dst + (size_t)row * targetRowBytes, base + (size_t)row * rowBytes, targetRowBytes);
 					}
-					_frameLen = totalBytes;
-					_seq++;
-					pthread_cond_signal(&_cond);
+					pthread_mutex_lock(&_mu);
+					if (!_closed && _errorMessage == nil && (!onlyIfEmpty || _seq == 0)) {
+						_slotLen[wIdx] = totalBytes;
+						int prevReady = _readyIdx;
+						_readyIdx = wIdx;
+						_writeIdx = prevReady;
+						_seq++;
+						pthread_cond_signal(&_cond);
+					}
+					pthread_mutex_unlock(&_mu);
 				}
 			}
-			pthread_mutex_unlock(&_mu);
+			pthread_mutex_unlock(&_writeMu);
 		}
 		CVPixelBufferUnlockBaseAddress(imageBuffer, kCVPixelBufferLock_ReadOnly);
 		return;
@@ -200,30 +229,42 @@ static CGDirectDisplayID deskpeer_sc_display_id(int displayIndex) {
 		yStride >= (size_t)_width &&
 		uvW >= (size_t)(_width / 2) && uvH >= (size_t)(_height / 2) &&
 		uvStride >= (size_t)_width) {
+		pthread_mutex_lock(&_writeMu);
 		pthread_mutex_lock(&_mu);
-		if (!_closed && _errorMessage == nil && (!onlyIfEmpty || _seq == 0)) {
-			if (_bufCap < totalBytes) {
-				unsigned char *nextBuf = (unsigned char *)realloc(_buf, totalBytes);
+		BOOL canWrite = !_closed && _errorMessage == nil && (!onlyIfEmpty || _seq == 0);
+		int wIdx = _writeIdx;
+		pthread_mutex_unlock(&_mu);
+		if (canWrite) {
+			if (_slotCap[wIdx] < totalBytes) {
+				unsigned char *nextBuf = (unsigned char *)realloc(_slots[wIdx], totalBytes);
 				if (nextBuf != NULL) {
-					_buf = nextBuf;
-					_bufCap = totalBytes;
+					_slots[wIdx] = nextBuf;
+					_slotCap[wIdx] = totalBytes;
 				}
 			}
-			if (_buf != NULL && _bufCap >= totalBytes) {
+			unsigned char *dst = _slots[wIdx];
+			if (dst != NULL && _slotCap[wIdx] >= totalBytes) {
 				for (int row = 0; row < _height; row++) {
-					memcpy(_buf + (size_t)row * (size_t)_width, ySrc + (size_t)row * yStride, (size_t)_width);
+					memcpy(dst + (size_t)row * (size_t)_width, ySrc + (size_t)row * yStride, (size_t)_width);
 				}
-				unsigned char *uvDst = _buf + targetYBytes;
+				unsigned char *uvDst = dst + targetYBytes;
 				int halfH = _height / 2;
 				for (int row = 0; row < halfH; row++) {
 					memcpy(uvDst + (size_t)row * (size_t)_width, uvSrc + (size_t)row * uvStride, (size_t)_width);
 				}
-				_frameLen = totalBytes;
-				_seq++;
-				pthread_cond_signal(&_cond);
+				pthread_mutex_lock(&_mu);
+				if (!_closed && _errorMessage == nil && (!onlyIfEmpty || _seq == 0)) {
+					_slotLen[wIdx] = totalBytes;
+					int prevReady = _readyIdx;
+					_readyIdx = wIdx;
+					_writeIdx = prevReady;
+					_seq++;
+					pthread_cond_signal(&_cond);
+				}
+				pthread_mutex_unlock(&_mu);
 			}
 		}
-		pthread_mutex_unlock(&_mu);
+		pthread_mutex_unlock(&_writeMu);
 	}
 	CVPixelBufferUnlockBaseAddress(imageBuffer, kCVPixelBufferLock_ReadOnly);
 }
@@ -365,23 +406,34 @@ static void deskpeer_sc_seed_from_cgimage(DeskPeerSCStreamRunner *runner, CGImag
 		srcBuf = nv12Buf;
 	}
 
+	pthread_mutex_lock(&runner->_writeMu);
 	pthread_mutex_lock(&runner->_mu);
-	if (!runner->_closed && runner->_errorMessage == nil && runner->_seq == 0) {
-		if (runner->_bufCap < totalBytes) {
-			unsigned char *nextBuf = (unsigned char *)realloc(runner->_buf, totalBytes);
+	BOOL canSeed = !runner->_closed && runner->_errorMessage == nil && runner->_seq == 0;
+	int wIdx = runner->_writeIdx;
+	pthread_mutex_unlock(&runner->_mu);
+	if (canSeed) {
+		if (runner->_slotCap[wIdx] < totalBytes) {
+			unsigned char *nextBuf = (unsigned char *)realloc(runner->_slots[wIdx], totalBytes);
 			if (nextBuf != NULL) {
-				runner->_buf = nextBuf;
-				runner->_bufCap = totalBytes;
+				runner->_slots[wIdx] = nextBuf;
+				runner->_slotCap[wIdx] = totalBytes;
 			}
 		}
-		if (runner->_buf != NULL && runner->_bufCap >= totalBytes) {
-			memcpy(runner->_buf, srcBuf, totalBytes);
-			runner->_frameLen = totalBytes;
-			runner->_seq = 1;
-			pthread_cond_signal(&runner->_cond);
+		if (runner->_slots[wIdx] != NULL && runner->_slotCap[wIdx] >= totalBytes) {
+			memcpy(runner->_slots[wIdx], srcBuf, totalBytes);
+			pthread_mutex_lock(&runner->_mu);
+			if (!runner->_closed && runner->_errorMessage == nil && runner->_seq == 0) {
+				runner->_slotLen[wIdx] = totalBytes;
+				int prevReady = runner->_readyIdx;
+				runner->_readyIdx = wIdx;
+				runner->_writeIdx = prevReady;
+				runner->_seq = 1;
+				pthread_cond_signal(&runner->_cond);
+			}
+			pthread_mutex_unlock(&runner->_mu);
 		}
 	}
-	pthread_mutex_unlock(&runner->_mu);
+	pthread_mutex_unlock(&runner->_writeMu);
 	free(srcBuf);
 }
 
@@ -442,7 +494,7 @@ static void *deskpeer_sc_begin_start(int displayIndex, int width, int height, in
 					}
 					config.minimumFrameInterval = CMTimeMake(1, fps > 0 ? fps : 60);
 					config.showsCursor = showCursor != 0;
-					config.queueDepth = 3;
+					config.queueDepth = 2;
 
 					SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:runner];
 					NSError *addErr = nil;
@@ -621,21 +673,23 @@ static int deskpeer_sc_wait_frame(void *handle, uint64_t *lastSeq, unsigned char
 	DeskPeerSCStreamRunner *runner = (__bridge DeskPeerSCStreamRunner *)handle;
 	pthread_mutex_lock(&runner->_mu);
 
-	struct timeval now;
-	gettimeofday(&now, NULL);
-	struct timespec ts;
-	ts.tv_sec = now.tv_sec + timeoutMs / 1000;
-	long remMs = timeoutMs % 1000;
-	ts.tv_nsec = (long)now.tv_usec * 1000L + remMs * 1000000L;
-	if (ts.tv_nsec >= 1000000000L) {
-		ts.tv_sec += 1;
-		ts.tv_nsec -= 1000000000L;
-	}
+	if (timeoutMs > 0) {
+		struct timeval now;
+		gettimeofday(&now, NULL);
+		struct timespec ts;
+		ts.tv_sec = now.tv_sec + timeoutMs / 1000;
+		long remMs = timeoutMs % 1000;
+		ts.tv_nsec = (long)now.tv_usec * 1000L + remMs * 1000000L;
+		if (ts.tv_nsec >= 1000000000L) {
+			ts.tv_sec += 1;
+			ts.tv_nsec -= 1000000000L;
+		}
 
-	while (!runner->_closed && runner->_errorMessage == nil && runner->_seq == *lastSeq) {
-		int rc = pthread_cond_timedwait(&runner->_cond, &runner->_mu, &ts);
-		if (rc != 0 && rc != EINTR) {
-			break;
+		while (!runner->_closed && runner->_errorMessage == nil && runner->_seq == *lastSeq) {
+			int rc = pthread_cond_timedwait(&runner->_cond, &runner->_mu, &ts);
+			if (rc != 0 && rc != EINTR) {
+				break;
+			}
 		}
 	}
 
@@ -653,22 +707,31 @@ static int deskpeer_sc_wait_frame(void *handle, uint64_t *lastSeq, unsigned char
 		pthread_mutex_unlock(&runner->_mu);
 		return -1;
 	}
-	if (runner->_seq == *lastSeq || runner->_frameLen == 0) {
+	int ready = runner->_readyIdx;
+	size_t n = runner->_slotLen[ready];
+	if (runner->_seq == *lastSeq || n == 0 || runner->_slots[ready] == NULL) {
 		pthread_mutex_unlock(&runner->_mu);
 		return 0;
 	}
-	size_t n = runner->_frameLen;
-	if (outBuf != NULL && outCap >= n) {
-		memcpy(outBuf, runner->_buf, n);
-		if (outLen != NULL) {
-			*outLen = n;
-		}
-		*lastSeq = runner->_seq;
+	if (outBuf == NULL || outCap < n) {
 		pthread_mutex_unlock(&runner->_mu);
-		return 1;
+		return -1;
 	}
+	// Swap _readyIdx <-> _readIdx so we copy _slots[_readIdx] completely
+	// outside _mu without blocking live SCStream callbacks.
+	int prevRead = runner->_readIdx;
+	runner->_readIdx = ready;
+	runner->_readyIdx = prevRead;
+	unsigned char *src = runner->_slots[ready];
+	uint64_t seq = runner->_seq;
 	pthread_mutex_unlock(&runner->_mu);
-	return -1;
+
+	memcpy(outBuf, src, n);
+	if (outLen != NULL) {
+		*outLen = n;
+	}
+	*lastSeq = seq;
+	return 1;
 }
 
 static void deskpeer_sc_wake_stream(void *handle) {
@@ -856,7 +919,7 @@ func (s *DisplayStream) ReadFrame(buf []byte, timeoutMs int) (bool, error) {
 		(*C.uchar)(unsafe.Pointer(&buf[0])),
 		C.size_t(len(buf)),
 		&outLen,
-		C.int(max(timeoutMs, 1)),
+		C.int(max(timeoutMs, 0)),
 		&errPtr,
 	)
 	if errPtr != nil {

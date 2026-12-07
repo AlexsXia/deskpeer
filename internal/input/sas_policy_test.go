@@ -112,4 +112,17 @@ func TestClassifySendInputAccessDeniedAndDesktopSwitchRetry(t *testing.T) {
 	if shouldRetryInputAfterDesktopSwitch(ErrSASRequiresService, true, true) {
 		t.Fatal("must not retry ErrSASRequiresService")
 	}
+
+	if !shouldRespawnInputWorkerOnDesktopSwitchFailure(winErrorBusy, "Default", "Winlogon") {
+		t.Fatal("ERROR_BUSY while switching Winlogon -> Default must respawn a fresh OS worker thread")
+	}
+	if !shouldRespawnInputWorkerOnDesktopSwitchFailure(winErrorBusy, "Winlogon", "") {
+		t.Fatal("ERROR_BUSY on initial desktop attach must respawn a fresh OS worker thread")
+	}
+	if shouldRespawnInputWorkerOnDesktopSwitchFailure(winErrorBusy, "Default", "Default") {
+		t.Fatal("ERROR_BUSY on already-attached same desktop must not respawn")
+	}
+	if shouldRespawnInputWorkerOnDesktopSwitchFailure(5, "Default", "Winlogon") {
+		t.Fatal("ERROR_ACCESS_DENIED must be classified as privilege error, not worker taint")
+	}
 }

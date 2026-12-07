@@ -22,8 +22,10 @@ private const val DEFAULT_TURN_PORT = 3478
 private const val DEFAULT_TURNS_PORT = 5349
 private const val TURN_MIN_MAX_KBPS = 1_000
 private const val TURN_MAX_MAX_KBPS = 1_000_000
+private const val TIGHT_TURN_RELAY_CAP_KBPS = 6_000
 
 const val DEFAULT_RELAY_BITRATE_CAP_KBPS = 3_200
+const val DEFAULT_UNCAPPED_CUSTOM_TURN_MAX_KBPS = 100_000
 const val SHARP_TEXT_MIN_RELAY_KBPS = 12_000
 const val P2P_DEFAULT_MIN_BITRATE_MBPS = 4
 const val P2P_DEFAULT_MAX_BITRATE_MBPS = 100
@@ -474,24 +476,37 @@ fun selectTurnCredentials(
     ) to targetHost
 }
 
+private fun effectiveTurnNodeMaxKbps(node: TurnNodeInfo): Int {
+    if (node.maxKbps in TURN_MIN_MAX_KBPS..TURN_MAX_MAX_KBPS) {
+        return node.maxKbps
+    }
+    if (node.custom && node.maxKbps == 0) {
+        return DEFAULT_UNCAPPED_CUSTOM_TURN_MAX_KBPS
+    }
+    return 0
+}
+
 /**
- * Returns the server-advertised relay video bitrate cap in kbps (`1_000..1_000_000`) for [host],
- * or `0` if unset/out of bounds. When [host] is empty and every non-empty-host node in
- * [IceCredentials.turnNodes] carries a valid cap, returns the conservative minimum across nodes.
+ * Returns the effective relay video bitrate cap in kbps (`1_000..1_000_000`) for [host],
+ * or `0` if unset/out of bounds on a non-custom node. Custom TURN nodes with `maxKbps == 0`
+ * ("leave blank for unlimited") resolve to [DEFAULT_UNCAPPED_CUSTOM_TURN_MAX_KBPS] (`100_000`).
+ * When [host] is empty and every non-empty-host node carries an effective cap, returns the
+ * conservative minimum across nodes.
  */
 fun turnNodeMaxKbps(creds: IceCredentials, host: String): Int {
     if (creds.turnNodes.isEmpty()) return 0
     val norm = normalizeTurnHost(host)
     if (norm.isNotEmpty()) {
         val match = creds.turnNodes.firstOrNull { normalizeTurnHost(it.host) == norm } ?: return 0
-        return if (match.maxKbps in TURN_MIN_MAX_KBPS..TURN_MAX_MAX_KBPS) match.maxKbps else 0
+        return effectiveTurnNodeMaxKbps(match)
     }
     var minCap = 0
     for (node in creds.turnNodes) {
         if (normalizeTurnHost(node.host).isEmpty()) continue
-        if (node.maxKbps !in TURN_MIN_MAX_KBPS..TURN_MAX_MAX_KBPS) return 0
-        if (minCap == 0 || node.maxKbps < minCap) {
-            minCap = node.maxKbps
+        val capKbps = effectiveTurnNodeMaxKbps(node)
+        if (capKbps == 0) return 0
+        if (minCap == 0 || capKbps < minCap) {
+            minCap = capKbps
         }
     }
     return minCap
@@ -522,6 +537,13 @@ fun effectiveRelayCapKbps(isTurn: Boolean, relayNodeMaxKbps: Int): Int {
         DEFAULT_RELAY_BITRATE_CAP_KBPS
     }
 }
+
+fun turnVideoPayloadCapKbps(relayCapKbps: Int): Int =
+    if (relayCapKbps in 1..TIGHT_TURN_RELAY_CAP_KBPS) {
+        relayCapKbps * 85 / 100
+    } else {
+        relayCapKbps
+    }
 
 fun isLowBandwidthRelay(
     isTurn: Boolean,
@@ -565,13 +587,17 @@ fun resolveSessionBitrateRange(
         )
     }
     val relayCapKbps = effectiveRelayCapKbps(isTurn = true, relayNodeMaxKbps = relayNodeMaxKbps)
-    val relayMaxMbps = maxOf(1, relayCapKbps / 1000)
+    val relayMaxMbps = maxOf(1, turnVideoPayloadCapKbps(relayCapKbps) / 1000)
     val maxMbps = minOf(safeP2pMax, relayMaxMbps).coerceAtLeast(1)
     val minMbps = if (maxMbps <= safeP2pMin) 1 else safeP2pMin
     val autoKbps = maxOf(1000, relayCapKbps * 7 / 8)
     val autoMbps = ((autoKbps + 500) / 1000).coerceIn(minMbps, maxMbps).coerceAtMost(safeP2pAuto)
     val presets = bitratePresetSteps(minMbps, maxMbps)
-    val effectiveKbps = if (relayCapKbps < maxMbps * 1000 + 1000) relayCapKbps else maxMbps * 1000
+    val effectiveKbps = if (relayCapKbps <= TIGHT_TURN_RELAY_CAP_KBPS || relayCapKbps < maxMbps * 1000 + 1000) {
+        relayCapKbps
+    } else {
+        maxMbps * 1000
+    }
     val capLabel = if (effectiveKbps % 1000 == 0) {
         "TURN ≤ ${effectiveKbps / 1000} Mbps"
     } else {
@@ -604,16 +630,17 @@ fun resolveEffectiveMaxBitrateKbps(
     p2pMinMbps: Int = P2P_DEFAULT_MIN_BITRATE_MBPS,
 ): Int {
     val relayCapKbps = effectiveRelayCapKbps(isTurn, relayNodeMaxKbps)
+    val videoCapKbps = turnVideoPayloadCapKbps(relayCapKbps)
     if (relayCapKbps in 1..(p2pMinMbps.coerceAtLeast(1) * 1000)) {
         return if (relayBitrateCapMbps > 0) {
-            minOf(relayBitrateCapMbps * 1000, relayCapKbps)
+            minOf(relayBitrateCapMbps * 1000, videoCapKbps)
         } else {
             0
         }
     }
     if (p2pBitrateCapMbps > 0) {
         val kbps = p2pBitrateCapMbps * 1000
-        return if (relayCapKbps > 0 && kbps > relayCapKbps) relayCapKbps else kbps
+        return if (videoCapKbps > 0 && kbps > videoCapKbps) videoCapKbps else kbps
     }
     return 0
 }

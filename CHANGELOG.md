@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.0.65
+
+### 中文
+
+- 端到端根治 P2P 模式下「一移动鼠标就掉帧、画面发糊与输入粘滞」并优化自建 TURN 清晰度稳态：
+  - **被控端零拷贝跳过与低延迟发送管线**：Windows DXGI 采集对纯鼠标移动未改像素帧免除 GPU→CPU 拷贝并收紧单次 staging copy；`rawFramePacer` 连续重复帧后首帧变化零等待立即出帧；P2P 发送队列收紧为 `cap = 3`（窄带 TURN 保持 `cap = 16`），配合 P2P 双倍速 pacer（常规动图 P 帧 `3×` 速快发、大关键帧 `> 120 KB` 按 `2×` 限速防爆冲），软件缩放松绑为 `fast_bilinear`；macOS `ScreenCaptureKit` 改用无锁 3 槽最新帧与异步 `virtualBounds()` 缓存消除互斥锁争用；硬件原生 NV12 管线锁定显式 `scale=<w>:<h>`，消除切分辨率后编码花屏；
+  - **控制端非阻塞上屏与键鼠保序**：桌面控制端视频展示循环改为非阻塞最新帧合并上屏，并缓存 N4 会话 UI 视图快照与独立深拷贝后台预览帧，防止高频鼠标/帧到达阻塞渲染线程；输入发送改用有界保序队列（高频 `mouse/move` 允许合并，绝不丢弃 `key/up` 或 `mouse/up`）；动态收紧 P2P RTP 重排超时并引入 `6ms` NACK 节拍器；
+  - **5 秒 GOP 与自建 TURN 不人为锁带宽**：固定 5 秒 GOP（配合 VBV 与 QP 下限收敛运动糊块），并移除对自建 TURN 节点的硬编码低码率/降帧封印，允许自定义中继按链路能力拉满画质。
+- 修复 Windows 11 隐私黑屏启用后「鼠标能动但点不动、打不了字」以及 Windows→macOS 剪贴板复制后无法粘贴的问题：
+  - **隐私黑屏自动解锁延后与 `WS_DISABLED` 穿透**：被控端处于锁屏/待自动解锁阶段时延后挂载隐私黑屏，待解锁回到 `Default` 桌面后再启用；隐私窗体补齐 `WS_DISABLED` 与 `SWP_FRAMECHANGED | SWP_NOOWNERZORDER`，并强制校验 `GetWindowDisplayAffinity` 防自身遮罩被录屏采集；虚拟显示黑屏窗体隔离子线程不再污染 Go 线程池；`input_windows.go` 在 `SetThreadDesktop` 遇 `ERROR_BUSY (170)` 时自动废弃并重建健康输入工作线程；
+  - **剪贴板忙锁重试与 macOS UTF-8 规范化**：Windows `OpenClipboard` 遇其他进程短暂占锁改为返回 `ErrBusy`，被控端轮询遇忙或通道发送失败时绝不提前推进 `lastChange` 序号并在 300ms 后快速重发，防止漏推最新剪贴板内容；macOS `pbcopy`/`pbpaste` 显式注入 `LC_CTYPE=UTF-8` 避免多字节文本乱码。
+- 全面升级远程 Shell 与 Agent PTY 交互体验（Desktop Classic 12T + N4 Ceramic、Android、iOS）：
+  - **终端区域选中、右键菜单与快捷键复制**：桌面端支持拖拽字符网格选中、双击选词、三击选行、右键菜单与 `Cmd+C` / `Ctrl+Shift+C`（Windows/Linux 有选区时 `Ctrl+C` 复制、无选区时发送 `^C` 中断），同时保持直接键入与系统输入法正常工作；
+  - **ANSI 16/256/24-bit TrueColor 与 Nerd Font 图标支持**：完整解析 `;` 与 `:` 分隔的 SGR 色彩/样式并由 `ui.RichText` 分段着色渲染，桌面终端字体栈内置常见 Nerd Font 级联回退，正常显示 Starship / Oh My Posh 等提示符图标与配色；
+  - **全端多行命令粘贴保留换行与安全分片**：桌面端、Android 与 iOS 命令输入栏均升级为多行自适应输入框（回车发送、`Shift+Enter` 换行），保留多行粘贴结构，识别远端 `?2004h` 括号粘贴模式、自动规范化 `\r` 换行并按 `42 KiB` 分片发送，彻底修复多行命令粘贴合并为一行导致报错的问题。
+- 新增全端「更新下载代理（Update Download Proxy）」与分类更新故障排查指南、自托管 TCP 中继与界面打磨：
+  - Desktop（12T + N4）、Android（Classic + N4）与 iOS（Classic + N4）统一支持配置与测试自定义更新代理/镜像地址，更新失败时按网络/代理/校验/权限等原因给出针对性修复建议；
+  - 新增自托管 TCP 中继组件（`internal/tcprelay/` 与 `deploy/docker/docker-compose.tcp-relay.yml`）及 Docker `coturn` 初始化脚本优化，同步优化桌面端 12T 工作台布局、Toast 与默认跟随系统外观，合并去重 TURN 设置项。
+
+### English
+
+- Eliminate P2P "moving mouse causes FPS drops, blurriness, and sluggish input" end-to-end and improve custom TURN quality stability:
+  - **Host zero-copy skip & low-latency send pipeline**: Skip GPU→CPU staging copies for cursor-only DXGI frames and keep a single staging copy; trigger zero-hold pacing on the first pixel change after repeated frames; tighten P2P `rtpSendQueue` to `cap = 3` (keeping `cap = 16` for narrow TURN) with dual-rate P2P pacing (`3×` for normal motion P-frames, `2×` for `> 120 KB` keyframes) and `fast_bilinear` software scaling; move macOS `ScreenCaptureKit` to a lockless 3-slot latest-frame buffer with async `virtualBounds()` caching; guard raw NV12 hardware encoding with explicit `scale=<w>:<h>` to prevent corruption across resolution switches;
+  - **Non-blocking controller present & ordered input delivery**: Coalesce frames non-blockingly in the desktop video display loop, cache N4 session view snapshots, and detach background preview RGBA clones; route pointer/keyboard input through a bounded ordered queue that coalesces high-rate `mouse/move` without ever dropping `key/up` or `mouse/up`; add dynamic P2P RTP reorder timeouts and a `6ms` NACK pacer interceptor;
+  - **5s GOP & uncapped custom TURN**: Use a 5-second GOP with VBV/QP bounds to curb motion blur and remove artificial low-bitrate/FPS caps on self-hosted custom TURN servers.
+- Fix Windows 11 privacy curtain blocking clicks/typing while cursor moves, and fix Windows→macOS clipboard copy-paste failures:
+  - **Deferred auto-unlock curtain & `WS_DISABLED` click-through**: Defer activating the Windows privacy curtain while on the lock screen until auto-unlock returns to `Default` desktop; add `WS_DISABLED` and `SWP_FRAMECHANGED | SWP_NOOWNERZORDER`, verify `GetWindowDisplayAffinity` so the black curtain is never captured into the stream, keep VDD curtain GUI threads off Go's thread pool, and self-heal `input_windows.go` workers when `SetThreadDesktop` hits `ERROR_BUSY (170)`;
+  - **Clipboard busy-lock retry & macOS UTF-8**: Return `ErrBusy` when Windows `OpenClipboard` is transiently held by another app, never advance `lastChange` on busy/send errors, retry quickly after 300ms, and pass `LC_CTYPE=UTF-8` to macOS `pbcopy`/`pbpaste`.
+- Upgrade Remote Shell and Agent PTY across Desktop (Classic 12T + N4 Ceramic), Android, and iOS:
+  - **Text selection, context menu & copy shortcuts**: Support drag selection, double-click word selection, triple-click line selection, right-click copy/paste/select-all menu, and `Cmd+C` / `Ctrl+Shift+C` (plus selection-aware `Ctrl+C` on Windows/Linux) on Desktop while preserving direct typing and native IME;
+  - **ANSI 16/256/24-bit TrueColor & Nerd Font cascade**: Parse both `;` and `:` SGR sequences and render styled spans via `ui.RichText` using a Nerd Font-aware monospace fallback stack so Starship and Oh My Posh prompts render faithfully;
+  - **Cross-platform multi-line command composer & bracketed paste**: Upgrade command composers on Desktop, Android, and iOS to auto-growing multi-line inputs (`Enter` sends, `Shift+Enter` inserts newline), preserve line breaks on paste, honor remote `?2004h` bracketed paste mode, normalize newlines to `\r`, and chunk large pastes at `42 KiB`.
+- Add cross-platform **Update Download Proxy** & categorized **Update Error Guide**, self-hosted TCP relay, and UI refinements:
+  - Configure and test custom update proxy/mirror URLs across Desktop, Android, and iOS (Classic + N4) with categorized remediation guidance on download/install failures;
+  - Add self-hosted TCP relay (`internal/tcprelay/`, `deploy/docker/docker-compose.tcp-relay.yml`) and Docker `coturn` init improvements; refine Desktop 12T workbench layout/toasts/system-default appearance and deduplicate TURN settings.
+
 ## 0.0.64
 
 ### 中文

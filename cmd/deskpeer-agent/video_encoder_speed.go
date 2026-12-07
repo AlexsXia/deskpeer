@@ -165,16 +165,19 @@ func canAutoStepDownEncoderSpeedForBackend(requested, encoder, activeSpeed, capt
 }
 
 const (
-	encoderThroughputWarmup   = 3 * time.Second
-	encoderThroughputWindow   = 3 * time.Second
-	encoderThroughputStrikes  = 2
-	encoderThroughputMinPct   = 75
-	maxEncoderSpeedDowngrades = 2
+	encoderThroughputWarmup     = 3 * time.Second
+	encoderThroughputWindow     = 3 * time.Second
+	encoderThroughputStrikeStep = 2
+	encoderThroughputStrikes    = 4
+	encoderThroughputMinPct     = 75
+	maxEncoderSpeedDowngrades   = 2
 )
 
 // encoderThroughputTracker watches the encoded frame count of a constant-rate
-// software encoder run and signals a step-down if sustained throughput stays
-// below 75% of targetFPS for two consecutive 3-second windows after warmup.
+// software encoder run and signals a step-down when sustained or recurring
+// slow windows accumulate enough strikes (+2 per slow window, -1 decay per
+// healthy window, threshold 4: 2 consecutive slow windows still trigger, while
+// a brief idle pause between mouse-move bursts decays instead of wiping).
 type encoderThroughputTracker struct {
 	targetFPS   int
 	firstAt     time.Time
@@ -213,13 +216,15 @@ func (t *encoderThroughputTracker) observe(now time.Time, totalFrames uint64) bo
 	t.windowStart = now
 	t.windowBase = totalFrames
 	if actualFPS < minFPS {
-		t.slowStrikes++
+		t.slowStrikes += encoderThroughputStrikeStep
 		if t.slowStrikes >= encoderThroughputStrikes {
 			t.slowStrikes = 0
 			return true
 		}
 		return false
 	}
-	t.slowStrikes = 0
+	if t.slowStrikes > 0 {
+		t.slowStrikes--
+	}
 	return false
 }

@@ -29,6 +29,7 @@ type Actions struct {
 	SelectDevice         func(deviceID string)
 	ConnectDevice        func(deviceID string)
 	SetSessionKind       func(int)
+	SetForceTURN         func(bool)
 	RefreshDevices       func()
 	SetDeviceQuery       func(string)
 	SetStatusFilter      func(int)
@@ -160,6 +161,9 @@ func (a *Actions) fillDeviceDefaults() {
 	}
 	if a.SetSessionKind == nil {
 		a.SetSessionKind = func(int) {}
+	}
+	if a.SetForceTURN == nil {
+		a.SetForceTURN = func(bool) {}
 	}
 	if a.RefreshDevices == nil {
 		a.RefreshDevices = func() {}

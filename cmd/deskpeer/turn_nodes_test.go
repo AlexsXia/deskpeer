@@ -142,27 +142,27 @@ func TestSessionBitrateRangeAndPresetsFollowTURNNodeBandwidth(t *testing.T) {
 			name:         "4M TURN node",
 			relayCapKbps: 3200,
 			wantMin:      1,
-			wantMax:      3,
-			wantAuto:     3,
-			wantPresets:  []int{1, 2, 3},
+			wantMax:      2,
+			wantAuto:     2,
+			wantPresets:  []int{1, 2},
 			wantLabel:    "TURN ≤ 3.2 Mbps",
 		},
 		{
 			name:         "5M TURN node (4 Mbps cap)",
 			relayCapKbps: 4000,
 			wantMin:      1,
-			wantMax:      4,
-			wantAuto:     4,
-			wantPresets:  []int{1, 2, 3, 4},
+			wantMax:      3,
+			wantAuto:     3,
+			wantPresets:  []int{1, 2, 3},
 			wantLabel:    "TURN ≤ 4 Mbps",
 		},
 		{
 			name:         "7.5M TURN node (6 Mbps cap)",
 			relayCapKbps: 6000,
 			wantMin:      4,
-			wantMax:      6,
+			wantMax:      5,
 			wantAuto:     5,
-			wantPresets:  []int{4, 6},
+			wantPresets:  []int{4, 5},
 			wantLabel:    "TURN ≤ 6 Mbps",
 		},
 		{
@@ -279,5 +279,51 @@ func TestControllerSessionTURNBitratePreservesP2PPrefAndUnlocksHighBW(t *testing
 	cs200M.applyBitrateCapMbps(100)
 	if got := cs200M.effectiveSessionMaxBitrateKbps(); got != 100000 {
 		t.Fatalf("200M manual 100M effective kbps = %d, want 100000", got)
+	}
+}
+
+func TestTURNUncappedCustomNodeUnlocksBitrateAndSharpText(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	isolateThemeHooksForTest(t)
+
+	a := newSettingsTestApp(appearanceDark)
+	a.quitting.Store(true)
+	a.accountPrefs.BitrateCapMbps = 60
+	a.turnNodes = []client.TURNNode{
+		{Host: "43.139.148.5", Label: "Official 4M", Custom: false, MaxKbps: 3200},
+		{Host: "203.0.113.10", Label: "My Uncapped TURN", Custom: true, MaxKbps: 0},
+	}
+
+	// Uncapped custom TURN node (Custom: true, MaxKbps: 0): unlocks 4..100 Mbps slider and SharpText444.
+	csCustom := &controllerSession{app: a, forceRelay: true, turnHost: "203.0.113.10"}
+	if capKbps := csCustom.activeTURNBitrateCapKbps(); capKbps != client.DefaultUncappedCustomTURNMaxKbps {
+		t.Fatalf("uncapped custom TURN capKbps = %d, want %d", capKbps, client.DefaultUncappedCustomTURNMaxKbps)
+	}
+	cur, minV, maxV, _, isAuto, label := csCustom.bitrateDisplaySnapshot()
+	if cur != 60 || minV != 4 || maxV != 100 || isAuto || label != "TURN ≤ 100 Mbps" {
+		t.Fatalf("uncapped custom TURN snapshot = (cur=%d min=%d max=%d auto=%v label=%q), want (60, 4, 100, false, TURN ≤ 100 Mbps)", cur, minV, maxV, isAuto, label)
+	}
+	if csCustom.sharpTextDisabledForRelay() {
+		t.Fatal("expected SharpText444 enabled on uncapped custom TURN node")
+	}
+	csCustom.applyBitrateCapMbps(100)
+	if got := csCustom.effectiveSessionMaxBitrateKbps(); got != 100000 {
+		t.Fatalf("uncapped custom TURN 100M effective kbps = %d, want 100000", got)
+	}
+
+	// 4M official node (Custom: false, MaxKbps: 3200): slider stays capped at 1..2 Mbps
+	// (85% video payload ceiling = 2.72 Mbps) so users cannot pick 3M video-only and exceed
+	// the 3.2M coturn policer; SharpText444 remains disabled.
+	csOfficial := &controllerSession{app: a, forceRelay: true, turnHost: "43.139.148.5"}
+	cur, minV, maxV, _, isAuto, label = csOfficial.bitrateDisplaySnapshot()
+	if cur != 2 || minV != 1 || maxV != 2 || !isAuto || label != "TURN ≤ 3.2 Mbps" {
+		t.Fatalf("4M official TURN snapshot = (cur=%d min=%d max=%d auto=%v label=%q), want (2, 1, 2, true, TURN ≤ 3.2 Mbps)", cur, minV, maxV, isAuto, label)
+	}
+	csOfficial.applyBitrateCapMbps(3)
+	if got := csOfficial.effectiveSessionMaxBitrateKbps(); got != 2000 {
+		t.Fatalf("4M official TURN clamped manual bitrate = %d kbps, want 2000", got)
+	}
+	if !csOfficial.sharpTextDisabledForRelay() {
+		t.Fatal("expected SharpText444 disabled on 4M official TURN node")
 	}
 }

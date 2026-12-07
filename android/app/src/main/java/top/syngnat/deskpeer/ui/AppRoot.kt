@@ -292,6 +292,9 @@ private fun AppNavigation(
                         onRefreshTurnNodes = { viewModel.refreshTurnNodes(force = true) },
                         onSaveCustomIce = viewModel::saveCustomIce,
                         onResetCustomIce = viewModel::resetCustomIce,
+                        onSaveUpdateProxy = viewModel::saveUpdateProxy,
+                        onTestUpdateProxy = viewModel::testUpdateProxy,
+                        onResetUpdateProxy = viewModel::resetUpdateProxy,
                         onUpdatePreferences = viewModel::updateAccountPreferences,
                         onUpdateTouchSettings = viewModel::updateTouchSettings,
                         onApproveQrLogin = viewModel::approveQrLogin,
@@ -306,6 +309,7 @@ private fun AppNavigation(
                         onDismissUpdateDialog = viewModel::dismissUpdateDialog,
                         onInstallUpdate = viewModel::installUpdate,
                         onOpenUpdateInstallSettings = viewModel::openUpdateInstallSettings,
+                        onOpenUpdateReleases = viewModel::openUpdateReleasesPage,
                         applyBottomInsets = false,
                     )
                 } else {
@@ -319,6 +323,9 @@ private fun AppNavigation(
                         onRefreshTurnNodes = { viewModel.refreshTurnNodes(force = true) },
                         onSaveCustomIce = viewModel::saveCustomIce,
                         onResetCustomIce = viewModel::resetCustomIce,
+                        onSaveUpdateProxy = viewModel::saveUpdateProxy,
+                        onTestUpdateProxy = viewModel::testUpdateProxy,
+                        onResetUpdateProxy = viewModel::resetUpdateProxy,
                         onUpdatePreferences = viewModel::updateAccountPreferences,
                         onUpdateTouchSettings = viewModel::updateTouchSettings,
                         onApproveQrLogin = viewModel::approveQrLogin,
@@ -334,6 +341,7 @@ private fun AppNavigation(
                         onDismissUpdateDialog = viewModel::dismissUpdateDialog,
                         onInstallUpdate = viewModel::installUpdate,
                         onOpenUpdateInstallSettings = viewModel::openUpdateInstallSettings,
+                        onOpenUpdateReleases = viewModel::openUpdateReleasesPage,
                         applyBottomInsets = false,
                     )
                 }

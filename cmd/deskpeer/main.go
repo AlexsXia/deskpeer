@@ -162,6 +162,7 @@ type app struct {
 	lastSignalPingAt       atomic.Int64
 	turnNodesMu            sync.RWMutex
 	customICE              *customICEState
+	updateProxy            *updateProxyUIState
 	agentCLI               *agentCLISettingsState
 	turnNodes              []client.TURNNode
 	turnProbes             map[string]client.TURNProbeResult

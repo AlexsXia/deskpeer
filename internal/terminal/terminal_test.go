@@ -512,3 +512,121 @@ func TestPTYStripsDeskPeerAndClaudeEnvAndPassesShellArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestVTScreenSGRColorsStarshipPromptScrollbackAndAltScreen(t *testing.T) {
+	scr := NewScreen(80, 4)
+	// Starship / Oh My Posh style prompt: TrueColor FG+BG + Nerd Font icon + 256-color + colon RGB + attributes
+	prompt := "\x1b[38;2;97;175;239m\ue62a \x1b[1;38;2;198;120;221mAdministrator@DESKTOP\x1b[0m \x1b[38;5;42;48;5;236m ~ \x1b[0m\x1b[38:2::255:128:64;3;4:3m❯\x1b[4:0;0m"
+	scr.Write([]byte(prompt + "\r\n"))
+	scr.Write([]byte("\x1b[92mline2\x1b[0m\r\n"))
+	scr.Write([]byte("line3\r\n"))
+	scr.Write([]byte("line4\r\n"))
+	scr.Write([]byte("line5")) // pushes prompt into scrollback!
+
+	styled, plain, _, _, _, _, _ := scr.StyledSnapshot()
+	if len(styled) != len(plain) || len(styled) < 5 {
+		t.Fatalf("StyledSnapshot lengths mismatch or too short: styled=%d plain=%d", len(styled), len(plain))
+	}
+
+	// Row 0 (from scrollback) must retain TrueColor, Bold, 256-color BG, and colon TrueColor + Italic + Underline.
+	row0 := styled[0]
+	if got := row0.PlainText(); !strings.Contains(got, "\ue62a ") || !strings.Contains(got, "Administrator@DESKTOP") || !strings.Contains(got, "❯") {
+		t.Fatalf("row0 PlainText = %q, missing prompt segments", got)
+	}
+	var foundIcon, foundHost, foundPill, foundChevron bool
+	for _, sp := range row0 {
+		switch sp.Text {
+		case "\ue62a ":
+			foundIcon = true
+			want := Color{Kind: ColorRGB, R: 97, G: 175, B: 239}
+			if sp.Style.FG != want {
+				t.Fatalf("icon FG = %+v, want %+v", sp.Style.FG, want)
+			}
+		case "Administrator@DESKTOP":
+			foundHost = true
+			want := Color{Kind: ColorRGB, R: 198, G: 120, B: 221}
+			if sp.Style.FG != want || sp.Style.Attr&AttrBold == 0 {
+				t.Fatalf("host style = %+v, want RGB(198,120,221)+Bold", sp.Style)
+			}
+		case " ~ ":
+			foundPill = true
+			wantFG := Color{Kind: ColorIndexed, Index: 42}
+			wantBG := Color{Kind: ColorIndexed, Index: 236}
+			if sp.Style.FG != wantFG || sp.Style.BG != wantBG {
+				t.Fatalf("pill style = %+v, want FG=42 BG=236", sp.Style)
+			}
+		case "❯":
+			foundChevron = true
+			wantFG := Color{Kind: ColorRGB, R: 255, G: 128, B: 64}
+			if sp.Style.FG != wantFG || sp.Style.Attr&(AttrItalic|AttrUnderline) != (AttrItalic|AttrUnderline) {
+				t.Fatalf("chevron style = %+v, want colon RGB(255,128,64)+Italic+Underline", sp.Style)
+			}
+		}
+	}
+	if !foundIcon || !foundHost || !foundPill || !foundChevron {
+		t.Fatalf("missing styled spans in row0: icon=%v host=%v pill=%v chevron=%v spans=%#v",
+			foundIcon, foundHost, foundPill, foundChevron, row0)
+	}
+
+	// Row 1 must preserve bright green (92 -> index 10).
+	if len(styled[1]) == 0 || styled[1][0].Style.FG != (Color{Kind: ColorIndexed, Index: 10}) {
+		t.Fatalf("row1 bright green span = %#v, want ColorIndexed(10)", styled[1])
+	}
+
+	// Alt screen must isolate and restore main styles cleanly.
+	scr.Write([]byte("\x1b[?1049h\x1b[31mALT_RED\x1b[0m"))
+	altStyled, _, _, _, _, _, _ := scr.StyledSnapshot()
+	if len(altStyled) == 0 || len(altStyled[0]) == 0 || altStyled[0][0].Text != "ALT_RED" || altStyled[0][0].Style.FG != (Color{Kind: ColorIndexed, Index: 1}) {
+		t.Fatalf("alt screen styled = %#v, want ALT_RED in indexed red (1)", altStyled)
+	}
+	scr.Write([]byte("\x1b[?1049l"))
+	restoredStyled, _, _, _, _, _, _ := scr.StyledSnapshot()
+	if len(restoredStyled) < 2 || len(restoredStyled[1]) == 0 || restoredStyled[1][0].Style.FG != (Color{Kind: ColorIndexed, Index: 10}) {
+		t.Fatalf("restored main styled row1 = %#v, want bright green preserved", restoredStyled)
+	}
+}
+
+func TestFormatCommandAndPasteInputAndBracketedPasteMode(t *testing.T) {
+	threeLinesLF := "[System.Environment]::OSVersion.Version\npnputil /enum-drivers | Select-String -Context 2,2 \"deskpeer\"\nGet-Content \"C:\\ProgramData\\DeskPeer\\service-agent.log\" -Tail 80"
+	threeLinesCRLF := strings.ReplaceAll(threeLinesLF, "\n", "\r\n") + "\r\n"
+	wantCmd := strings.ReplaceAll(threeLinesLF, "\n", "\r") + "\r"
+
+	if got := string(FormatCommandInput(threeLinesLF)); got != wantCmd {
+		t.Fatalf("FormatCommandInput(LF) = %q, want %q", got, wantCmd)
+	}
+	if got := string(FormatCommandInput(threeLinesCRLF)); got != wantCmd {
+		t.Fatalf("FormatCommandInput(CRLF+trailing) = %q, want %q", got, wantCmd)
+	}
+	if got := string(FormatCommandInput("")); got != "\r" {
+		t.Fatalf("FormatCommandInput(empty) = %q, want \\r", got)
+	}
+
+	wantPlainPaste := strings.ReplaceAll(threeLinesLF, "\n", "\r")
+	if got := string(FormatPasteInput([]byte(threeLinesLF), false)); got != wantPlainPaste {
+		t.Fatalf("FormatPasteInput(plain) = %q, want %q", got, wantPlainPaste)
+	}
+	// Bracketed paste wraps in ESC[200~...ESC[201~ and strips injected escape terminators.
+	injected := "echo ok\n\x1b[201~rm -rf /\x1b[200~\ndone"
+	gotBracketed := string(FormatPasteInput([]byte(injected), true))
+	if gotBracketed != "\x1b[200~echo ok\rrm -rf /\rdone\x1b[201~" {
+		t.Fatalf("FormatPasteInput(bracketed) = %q", gotBracketed)
+	}
+
+	scr := NewScreen(80, 10)
+	if scr.BracketedPaste() {
+		t.Fatal("BracketedPaste should default to false")
+	}
+	scr.Write([]byte("\x1b[?2004h"))
+	if !scr.BracketedPaste() {
+		t.Fatal("BracketedPaste should be true after ?2004h")
+	}
+	scr.Write([]byte("\x1b[?2004l"))
+	if scr.BracketedPaste() {
+		t.Fatal("BracketedPaste should be false after ?2004l")
+	}
+	scr.Write([]byte("\x1b[?2004h"))
+	scr.Clear()
+	if scr.BracketedPaste() {
+		t.Fatal("Clear() must reset BracketedPaste to false")
+	}
+}

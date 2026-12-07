@@ -6,7 +6,7 @@ import (
 	"github.com/pion/rtp"
 )
 
-const rtpReorderWindow = 1024
+const rtpReorderWindow = 4096
 
 type rtpPending struct {
 	packet  *rtp.Packet

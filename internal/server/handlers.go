@@ -296,12 +296,6 @@ var registeredThemePresets = []map[string]any{
 		"default": true,
 	},
 	{
-		"id":      "classic",
-		"name":    "Classic Slate Workbench",
-		"layout":  "workbench_classic",
-		"default": false,
-	},
-	{
 		"id":      "n4",
 		"name":    "N4 Ceramic Neumorphism",
 		"layout":  "workbench_n4",
@@ -310,7 +304,7 @@ var registeredThemePresets = []map[string]any{
 }
 
 func isValidThemePreset(id string) bool {
-	return id == "12t" || id == "classic" || id == "n4"
+	return id == "12t" || id == "n4"
 }
 
 func (s *Server) handleGetPreferences(w http.ResponseWriter, r *http.Request) {
@@ -360,7 +354,8 @@ func (s *Server) handleUpdatePreferences(w http.ResponseWriter, r *http.Request)
 	saved, err := s.store.PatchUserPreferences(r.Context(), user.ID, func(current *store.AccountPreferences) error {
 		if req.ThemePreset != nil {
 			preset := strings.ToLower(strings.TrimSpace(*req.ThemePreset))
-			if preset == "" {
+			// Retired "classic" preset normalizes cleanly to "12t" for older clients.
+			if preset == "" || preset == "classic" {
 				preset = "12t"
 			}
 			if !isValidThemePreset(preset) {

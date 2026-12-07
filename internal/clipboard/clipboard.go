@@ -25,7 +25,12 @@ const (
 	MaxPathLength    = 4096
 )
 
-var ErrUnsupported = errors.New("clipboard sync is unsupported on this platform")
+var (
+	ErrUnsupported = errors.New("clipboard sync is unsupported on this platform")
+	// ErrBusy reports a transient OS clipboard contention or desktop-switch
+	// failure; polling loops must retry the same ChangeCount on the next tick.
+	ErrBusy = errors.New("clipboard is busy")
+)
 
 type Backend interface {
 	Read() (Kind, []byte, error)

@@ -240,3 +240,248 @@ func TestSyncedNativeCursorShapeAndFallbackMode(t *testing.T) {
 		}
 	}
 }
+
+func TestPointerMoveCadenceAdaptiveAndFallback(t *testing.T) {
+	if got := pointerMoveCadence(true, 60); got != 8*time.Millisecond {
+		t.Fatalf("pointer 60fps cadence = %s, want 8ms", got)
+	}
+	if got := pointerMoveCadence(true, 90); got != 4*time.Millisecond {
+		t.Fatalf("pointer 90fps cadence = %s, want 4ms", got)
+	}
+	if got := pointerMoveCadence(true, 120); got != 4*time.Millisecond {
+		t.Fatalf("pointer 120fps cadence = %s, want 4ms", got)
+	}
+	if got := pointerMoveCadence(false, 60); got != 16*time.Millisecond {
+		t.Fatalf("reliable Input fallback 60fps cadence = %s, want 16ms", got)
+	}
+	if got := pointerMoveCadence(false, 120); got != 16*time.Millisecond {
+		t.Fatalf("reliable Input fallback 120fps cadence = %s, want 16ms", got)
+	}
+}
+
+func TestPointerMoveDeduplicatesSameRemotePixel(t *testing.T) {
+	if !sameRemotePointerPixel(0.5000, 0.5000, 0.5001, 0.5001, 1920, 1080) {
+		t.Fatal("expected sub-pixel jitter within same 1080p pixel to deduplicate")
+	}
+	if sameRemotePointerPixel(0.5000, 0.5000, 0.5020, 0.5000, 1920, 1080) {
+		t.Fatal("expected multi-pixel move not to deduplicate")
+	}
+
+	done := make(chan struct{})
+	defer close(done)
+	var mu sync.Mutex
+	var sent []input.Event
+	cs := &controllerSession{
+		permissions: protocol.AllPermissions(),
+		done:        done,
+		inputSender: func(ev input.Event) {
+			mu.Lock()
+			sent = append(sent, ev)
+			mu.Unlock()
+		},
+	}
+	cs.remoteVideoWidth.Store(1920)
+	cs.remoteVideoHeight.Store(1080)
+
+	cs.queuePointerMove(0.5000, 0.5000)
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(sent)
+		mu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Sub-pixel jitter on same remote pixel (960, 540) must NOT emit another move.
+	cs.queuePointerMove(0.50005, 0.50005)
+	time.Sleep(25 * time.Millisecond)
+	mu.Lock()
+	afterDup := len(sent)
+	mu.Unlock()
+	if afterDup != 1 {
+		t.Fatalf("sub-pixel duplicate sent %d events, want 1", afterDup)
+	}
+
+	// Genuine move to a distinct pixel must emit.
+	cs.queuePointerMove(0.5100, 0.5000)
+	deadline = time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(sent)
+		mu.Unlock()
+		if n >= 2 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("expected distinct pixel move to emit")
+}
+
+func TestPointerHotPathIsLockFreeOfSessionMutex(t *testing.T) {
+	dc, _, cleanup := newLoopbackPointerChannels(t)
+	defer cleanup()
+
+	done := make(chan struct{})
+	defer close(done)
+	cs := &controllerSession{
+		permissions: protocol.AllPermissions(),
+		channels:    session.Channels{Pointer: dc, Input: dc},
+		done:        done,
+	}
+	cs.bindAtomicInputChannels()
+	cs.setInputReady(true)
+	cs.setPointerReady(true)
+	cs.firstFrameReady.Store(true)
+	cs.remoteCursorHiddenAtomic.Store(true)
+	cs.remoteCursorUIAtomic.Store(int32(ui.CursorPointer))
+	cs.remoteCursorBound.Store(true)
+
+	// Hold cs.mu across all hot-path operations; any cs.mu.Lock() would deadlock.
+	cs.mu.Lock()
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		if !cs.inputChannelOpen() {
+			t.Error("inputChannelOpen() = false")
+		}
+		ch, usePtr := cs.pointerMoveChannel()
+		if ch != dc || !usePtr {
+			t.Errorf("pointerMoveChannel = (%v, %v), want (dc, true)", ch, usePtr)
+		}
+		cur, ok := cs.activePointerCursor()
+		if !ok || cur != ui.CursorPointer {
+			t.Errorf("activePointerCursor = (%v, %v), want (CursorPointer, true)", cur, ok)
+		}
+		cs.queuePointerMove(0.25, 0.75)
+	}()
+	select {
+	case <-finished:
+		cs.mu.Unlock()
+	case <-time.After(time.Second):
+		cs.mu.Unlock()
+		t.Fatal("pointer hot path deadlocked on cs.mu")
+	}
+}
+
+func TestOrderedAsyncInputPreservesFIFOOffUIThread(t *testing.T) {
+	dc, events, cleanup := newLoopbackPointerChannels(t)
+	defer cleanup()
+
+	done := make(chan struct{})
+	defer close(done)
+	cs := &controllerSession{
+		permissions: protocol.AllPermissions(),
+		channels:    session.Channels{Pointer: dc, Input: dc},
+		done:        done,
+	}
+	cs.bindAtomicInputChannels()
+	cs.setInputReady(true)
+
+	want := []input.Event{
+		{Type: "mouse", Action: "down", X: 0.4, Y: 0.5, Button: "left"},
+		{Type: "key", Action: "down", Key: "a"},
+		{Type: "key", Action: "up", Key: "a"},
+		{Type: "mouse", Action: "up", X: 0.4, Y: 0.5, Button: "left"},
+	}
+	for _, ev := range want {
+		cs.sendInput(ev)
+	}
+	for i, w := range want {
+		select {
+		case got := <-events:
+			if got.Type != w.Type || got.Action != w.Action || got.Key != w.Key || got.Button != w.Button {
+				t.Fatalf("event[%d] = %+v, want %+v", i, got, w)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for ordered input event %d", i)
+		}
+	}
+}
+
+func TestControlCursorSuppressesNoOpRedraws(t *testing.T) {
+	redraws := 0
+	cs := &controllerSession{
+		remoteCursorHidden: true,
+	}
+	cs.remoteCursorHiddenAtomic.Store(true)
+	cs.remoteCursorBound.Store(true)
+	cs.videoPresent.invalidateFn = func() {
+		redraws++
+		// Simulate UI consuming the invalidation so subsequent real changes can trigger again.
+		cs.videoPresent.redrawQueued.Store(false)
+	}
+
+	sendCursor := func(shape string) {
+		raw, _ := json.Marshal(protocol.ControlMessage{Type: protocol.ControlCursor, Cursor: shape})
+		cs.handleControl(raw)
+	}
+	// "" and "default" both map to ui.CursorDefault: must NOT trigger a redraw.
+	sendCursor("default")
+	if redraws != 0 {
+		t.Fatalf("no-op default cursor caused %d redraws, want 0", redraws)
+	}
+	// Changing to text triggers 1 redraw; duplicate text triggers 0 more.
+	sendCursor(input.CursorText)
+	sendCursor(input.CursorText)
+	if redraws != 1 {
+		t.Fatalf("text cursor redraws = %d, want 1", redraws)
+	}
+}
+
+func TestOrderedInputQueueNeverDropsReleaseEventsUnderSaturation(t *testing.T) {
+	// Case 1: 260 wheel events + down + release events -> wheels coalesce/evict,
+	// release events (key/up, mouse/up) are NEVER dropped and stay in FIFO order.
+	var q orderedInputQueue
+	for i := 0; i < 260; i++ {
+		q.push(input.Event{Type: "mouse", Action: "wheel", Delta: 10})
+	}
+	if !q.push(input.Event{Type: "key", Action: "down", Key: "shift"}) {
+		t.Fatal("expected key/down to evict stateless wheel when queue is full of wheels")
+	}
+	if !q.push(input.Event{Type: "key", Action: "up", Key: "shift"}) {
+		t.Fatal("expected key/up to be accepted under wheel saturation")
+	}
+	if !q.push(input.Event{Type: "mouse", Action: "up", Button: "left"}) {
+		t.Fatal("expected mouse/up to be accepted under wheel saturation")
+	}
+	var gotReleases []string
+	for {
+		ev, ok := q.pop()
+		if !ok {
+			break
+		}
+		if ev.Action == "up" {
+			gotReleases = append(gotReleases, ev.Type+"/"+ev.Key+ev.Button)
+		}
+	}
+	if len(gotReleases) != 2 || gotReleases[0] != "key/shift" || gotReleases[1] != "mouse/left" {
+		t.Fatalf("releases after wheel saturation = %v, want [key/shift mouse/left]", gotReleases)
+	}
+
+	// Case 2: Saturate beyond softCap (256) with non-wheel key/down events, then
+	// push key/up + mouse/up; both releases MUST be preserved above softCap up to hardCap.
+	for i := 0; i < orderedInputQueueSoftCap+40; i++ {
+		q.push(input.Event{Type: "key", Action: "down", Key: "a"})
+	}
+	if !q.push(input.Event{Type: "key", Action: "up", Key: "a"}) {
+		t.Fatal("key/up dropped when queue exceeded softCap")
+	}
+	if !q.push(input.Event{Type: "mouse", Action: "up", Button: "right"}) {
+		t.Fatal("mouse/up dropped when queue exceeded softCap")
+	}
+	gotReleases = nil
+	for {
+		ev, ok := q.pop()
+		if !ok {
+			break
+		}
+		if ev.Action == "up" {
+			gotReleases = append(gotReleases, ev.Type+"/"+ev.Key+ev.Button)
+		}
+	}
+	if len(gotReleases) != 2 || gotReleases[0] != "key/a" || gotReleases[1] != "mouse/right" {
+		t.Fatalf("releases after non-wheel saturation = %v, want [key/a mouse/right]", gotReleases)
+	}
+}

@@ -15,8 +15,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -35,7 +37,7 @@ const (
 	maxY4MHeight = 8192
 	maxY4MPixels = 16_777_216
 
-	videoPeriodicPLIInterval         = 1200 * time.Millisecond
+	videoPeriodicPLIInterval         = 2000 * time.Millisecond
 	videoRenderStallPLIThreshold     = 2500 * time.Millisecond
 	videoHardwareStartupStallTimeout = 3 * time.Second
 	videoSoftwareStartupStallTimeout = 6 * time.Second
@@ -261,7 +263,7 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 		cs.reportVideoDecoderFailure(generation, fmt.Sprintf(tr("%s decoding requires ffmpeg on this PC."), strings.ToUpper(string(codec))))
 		return
 	}
-	args := videoDecoderArgsForCodecWithHardware(codec, desktopSupportsLibdav1d(), hardwareDevice)
+	args := videoDecoderArgsForCodecWithHardware(codec, desktopSupportsLibdav1d(), hardwareDevice, width, height)
 	cmd := exec.CommandContext(ctx, ffmpeg, args...)
 	mediaexec.ConfigureProcess(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -297,6 +299,9 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 			return cs.feedVideoRTP(ctx, track, stdin, codec, width, height, hardwareDevice != "")
 		},
 		func() error {
+			if hardwareDevice != "" {
+				return cs.readRawNV12Frames(ctx, stdout, width, height)
+			}
 			return cs.readY4MFrames(ctx, stdout)
 		},
 	)
@@ -414,7 +419,7 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 		return err
 	}
 	defer func() { _ = writer.Close() }()
-	packets := make(chan *rtp.Packet, 1024)
+	packets := make(chan *rtp.Packet, 4096)
 	readerDone := make(chan error, 1)
 	readerCtx, readerCancel := context.WithCancel(ctx)
 	go func() {
@@ -617,7 +622,7 @@ func videoReorderTimeout(relay bool) time.Duration {
 	if relay {
 		return 180 * time.Millisecond
 	}
-	return 100 * time.Millisecond
+	return 50 * time.Millisecond
 }
 
 func videoReorderTimeoutForRTT(relay bool, rtt time.Duration) time.Duration {
@@ -629,8 +634,8 @@ func videoReorderTimeoutForRTT(relay bool, rtt time.Duration) time.Duration {
 		dynamic := 2*rtt + 50*time.Millisecond
 		return max(base, min(dynamic, 350*time.Millisecond))
 	}
-	dynamic := rtt + rtt/2 + 45*time.Millisecond
-	return max(base, min(dynamic, 260*time.Millisecond))
+	dynamic := 2*rtt + 25*time.Millisecond
+	return min(max(dynamic, 30*time.Millisecond), 120*time.Millisecond)
 }
 
 func newVideoIVFWriter(dst io.Writer, codec protocol.VideoCodec, width, height int) (*ivfwriter.IVFWriter, error) {
@@ -644,7 +649,7 @@ func newVideoIVFWriter(dst io.Writer, codec protocol.VideoCodec, width, height i
 }
 
 func decoderThreads() int {
-	return min(max(runtime.NumCPU()/2, 2), 4)
+	return min(max(runtime.NumCPU()/2, 2), 8)
 }
 
 func videoDecoderArgs() []string {
@@ -652,10 +657,10 @@ func videoDecoderArgs() []string {
 }
 
 func videoDecoderArgsForCodec(codec protocol.VideoCodec, useLibdav1d bool) []string {
-	return videoDecoderArgsForCodecWithHardware(codec, useLibdav1d, "")
+	return videoDecoderArgsForCodecWithHardware(codec, useLibdav1d, "", 0, 0)
 }
 
-func videoDecoderArgsForCodecWithHardware(codec protocol.VideoCodec, useLibdav1d bool, hardwareDevice string) []string {
+func videoDecoderArgsForCodecWithHardware(codec protocol.VideoCodec, useLibdav1d bool, hardwareDevice string, width, height int) []string {
 	threads := decoderThreads()
 	if hardwareDevice != "" {
 		// Multi-threaded frame submission on d3d11va/videotoolbox queues multiple
@@ -680,7 +685,7 @@ func videoDecoderArgsForCodecWithHardware(codec protocol.VideoCodec, useLibdav1d
 			args = append(args, "-thread_type", "slice")
 		}
 		if codec == protocol.VideoCodecAV1 && useLibdav1d {
-			args = append(args, "-c:v", "libdav1d")
+			args = append(args, "-c:v", "libdav1d", "-max_frame_delay", "1")
 		}
 	}
 	args = append(args,
@@ -690,9 +695,20 @@ func videoDecoderArgsForCodecWithHardware(codec protocol.VideoCodec, useLibdav1d
 		"-fps_mode", "passthrough",
 	)
 	if hardwareDevice != "" {
-		args = append(args, "-vf", "hwdownload,format=nv12,format=yuv420p")
+		vf := "hwdownload,format=nv12"
+		if width > 0 && height > 0 {
+			// Guard rawvideo byte-stream alignment against an in-flight old-resolution
+			// keyframe racing past ControlVideoStatus; 1:1 dimensions pass through
+			// without scaling.
+			vf = fmt.Sprintf("hwdownload,format=nv12,scale=%d:%d:flags=fast_bilinear", width, height)
+		}
+		return append(args,
+			"-vf", vf,
+			"-flush_packets", "1",
+			"-f", "rawvideo", "-pix_fmt", "nv12", "pipe:1",
+		)
 	}
-	return append(args, "-strict", "-1", "-f", "yuv4mpegpipe", "pipe:1")
+	return append(args, "-strict", "-1", "-flush_packets", "1", "-f", "yuv4mpegpipe", "pipe:1")
 }
 
 func hardwareOutputFormat(device string) string {
@@ -937,6 +953,65 @@ type decodedVideoFrame struct {
 	image  *ui.YUVImage
 	rgba   *image.RGBA
 	buffer []byte
+}
+
+type videoPresentState struct {
+	mu            sync.Mutex
+	pending       *decodedVideoFrame
+	presented     *decodedVideoFrame
+	pendingStatus string
+	redrawQueued  atomic.Bool
+	invalidateFn  func() // optional test hook overriding sessionWin.Invalidate
+}
+
+func (cs *controllerSession) readRawNV12Frames(ctx context.Context, src io.Reader, width, height int) error {
+	if width <= 0 || height <= 0 || width > maxY4MWidth || height > maxY4MHeight || int64(width)*int64(height) > maxY4MPixels {
+		return fmt.Errorf("raw NV12 frame size %dx%d exceeds the supported limit", width, height)
+	}
+	reader := bufio.NewReaderSize(src, 4<<20)
+	chromaWidth, chromaHeight := (width+1)/2, (height+1)/2
+	uvStride := 2 * chromaWidth
+	ySize := width * height
+	frameSize := ySize + uvStride*chromaHeight
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil
+		}
+		var frame []byte
+		select {
+		case frame = <-cs.videoFree:
+		default:
+		}
+		if cap(frame) < frameSize {
+			frame = make([]byte, frameSize)
+		} else {
+			frame = frame[:frameSize]
+		}
+		if _, err := io.ReadFull(reader, frame); err != nil {
+			cs.recycleVideoBuffer(&decodedVideoFrame{buffer: frame})
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+		// Hardware decode targets 8-bit 4:2:0 NV12 surfaces encoded in standard
+		// BT.709 TV (limited) range; full-range 4:4:4 SharpText always uses
+		// software Y4M decode via readY4MFrames.
+		img := &ui.YUVImage{
+			Format:    ui.NV12,
+			Width:     width,
+			Height:    height,
+			FullRange: false,
+			Planes: [3][]byte{
+				frame[:ySize],
+				frame[ySize:],
+				nil,
+			},
+			Strides: [3]int{width, uvStride, 0},
+			Matrix:  ui.BT709,
+		}
+		cs.queueVideoFrame(&decodedVideoFrame{image: img, buffer: frame})
+	}
 }
 
 func (cs *controllerSession) readY4MFrames(ctx context.Context, src io.Reader) error {
@@ -1209,8 +1284,135 @@ func (cs *controllerSession) recycleVideoBuffer(frame *decodedVideoFrame) {
 	}
 }
 
+func (cs *controllerSession) stageVideoFrame(frame *decodedVideoFrame, nextStatus string, sessionWin *mygo.Window) {
+	if cs == nil || frame == nil {
+		return
+	}
+	cs.videoPresent.mu.Lock()
+	dropped := cs.videoPresent.pending
+	cs.videoPresent.pending = frame
+	if nextStatus != "" {
+		cs.videoPresent.pendingStatus = nextStatus
+	}
+	cs.videoPresent.mu.Unlock()
+	if dropped != nil {
+		cs.recycleVideoBuffer(dropped)
+	}
+	if nextStatus != "" {
+		cs.markUIStateDirty()
+	}
+	cs.requestVideoRedraw(sessionWin)
+}
+
+func (cs *controllerSession) requestVideoRedraw(sessionWin *mygo.Window) {
+	if cs == nil {
+		return
+	}
+	if !cs.videoPresent.redrawQueued.CompareAndSwap(false, true) {
+		return
+	}
+	if fn := cs.videoPresent.invalidateFn; fn != nil {
+		fn()
+		return
+	}
+	if sessionWin != nil {
+		sessionWin.Invalidate()
+		return
+	}
+	cs.videoPresent.redrawQueued.Store(false)
+}
+
+func (cs *controllerSession) requestCursorRedraw() {
+	if cs == nil {
+		return
+	}
+	var sessionWin *mygo.Window
+	if cs.app != nil {
+		sessionWin = cs.app.sessionWin.Load()
+	}
+	cs.requestVideoRedraw(sessionWin)
+}
+
+func (cs *controllerSession) clearVideoPresentFrames() {
+	if cs == nil {
+		return
+	}
+	cs.videoPresent.mu.Lock()
+	cs.videoPresent.pending = nil
+	cs.videoPresent.presented = nil
+	cs.videoPresent.pendingStatus = ""
+	cs.videoPresent.mu.Unlock()
+	cs.videoPresent.redrawQueued.Store(false)
+}
+
+// commitPendingVideoFrame runs on the UI main thread right before drawing the
+// session view. It swaps the latest staged decoded frame into cs.bitmap without
+// blocking videoDisplayLoop on a per-frame <-done rendezvous, hands off the
+// replaced frame buffer to preview capture (zero-copy) or videoFree, and
+// updates frame presentation counters.
+func (cs *controllerSession) commitPendingVideoFrame() bool {
+	if cs == nil {
+		return false
+	}
+	// Reset redrawQueued BEFORE inspecting pending so any producer staging a
+	// newer frame concurrently is guaranteed to observe false and schedule a
+	// follow-up Invalidate().
+	cs.videoPresent.redrawQueued.Store(false)
+	cs.videoPresent.mu.Lock()
+	frame := cs.videoPresent.pending
+	cs.videoPresent.pending = nil
+	nextStatus := cs.videoPresent.pendingStatus
+	cs.videoPresent.pendingStatus = ""
+	var prev *decodedVideoFrame
+	if frame != nil {
+		prev = cs.videoPresent.presented
+		cs.videoPresent.presented = frame
+	}
+	cs.videoPresent.mu.Unlock()
+
+	if nextStatus != "" && cs.app != nil && cs.app.session == cs {
+		cs.status = nextStatus
+	}
+	if frame == nil {
+		return false
+	}
+	if cs.bitmap != nil {
+		if frame.rgba != nil {
+			cs.bitmap.Update(frame.rgba)
+			b := frame.rgba.Bounds()
+			if b.Dx() > 0 && b.Dy() > 0 {
+				cs.remoteVideoWidth.Store(int32(b.Dx()))
+				cs.remoteVideoHeight.Store(int32(b.Dy()))
+			}
+		} else if frame.image != nil {
+			cs.bitmap.UpdateYUV(frame.image)
+			if frame.image.Width > 0 && frame.image.Height > 0 {
+				cs.remoteVideoWidth.Store(int32(frame.image.Width))
+				cs.remoteVideoHeight.Store(int32(frame.image.Height))
+			}
+		}
+	}
+	// MyGo reads frame planes until the next Update / UpdateYUV; prev is now
+	// detached from the bitmap and safe to hand off to preview encoding or
+	// return straight to videoFree without any synchronous full-frame copy.
+	if prev != nil && !cs.captureOwnedFramePreview(prev) {
+		cs.recycleVideoBuffer(prev)
+	}
+	cs.renderedFrameCount.Add(1)
+	cs.lastRenderedFrameAt.Store(time.Now().UnixNano())
+	if cs.hasTransientDesktopWarning.Load() {
+		cs.clearTransientDesktopWarningIfActive()
+	}
+	cs.firstFrameOnce.Do(func() {
+		if !cs.firstFrameReady.Swap(true) {
+			cs.markUIStateDirty()
+		}
+		log.Printf("session %s first video frame after %s", cs.id, time.Since(cs.startedAt))
+	})
+	return true
+}
+
 func (cs *controllerSession) videoDisplayLoop() {
-	var previous *decodedVideoFrame
 	lastReport := time.Now()
 	decodedFrames := 0
 	lastStatus := ""
@@ -1223,7 +1425,7 @@ func (cs *controllerSession) videoDisplayLoop() {
 				continue
 			}
 			sessionWin := cs.app.sessionWin.Load()
-			if sessionWin == nil {
+			if sessionWin == nil && cs.videoPresent.invalidateFn == nil {
 				cs.recycleVideoBuffer(frame)
 				continue
 			}
@@ -1254,45 +1456,7 @@ func (cs *controllerSession) videoDisplayLoop() {
 			} else {
 				decodedFrames++
 			}
-			done := make(chan struct{})
-			sessionWin.Update(func() {
-				if cs.bitmap != nil {
-					if frame.rgba != nil {
-						cs.bitmap.Update(frame.rgba)
-					} else if frame.image != nil {
-						cs.bitmap.UpdateYUV(frame.image)
-					}
-				}
-				if nextStatus != "" && cs.app.session == cs {
-					cs.status = nextStatus
-				}
-				close(done)
-			})
-			select {
-			case <-done:
-				// MyGo reads frame planes until the next Update / UpdateYUV. Keep the
-				// frame that is on screen and recycle it after the next
-				// upload has replaced it.
-				if previous != nil {
-					cs.recycleVideoBuffer(previous)
-				}
-				previous = frame
-				if frame.rgba != nil {
-					cs.captureRGBAPreview(frame.rgba)
-				} else if frame.image != nil {
-					cs.captureYUVPreview(frame.image)
-				}
-				cs.renderedFrameCount.Add(1)
-				cs.lastRenderedFrameAt.Store(time.Now().UnixNano())
-				cs.clearTransientDesktopWarningIfActive()
-				cs.firstFrameOnce.Do(func() {
-					cs.firstFrameReady.Store(true)
-					cs.updateSessionUI(func() {})
-					log.Printf("session %s first video frame after %s", cs.id, time.Since(cs.startedAt))
-				})
-			case <-cs.done:
-				return
-			}
+			cs.stageVideoFrame(frame, nextStatus, sessionWin)
 		}
 	}
 }

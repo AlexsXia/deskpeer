@@ -23,12 +23,13 @@ import (
 // 3.36 Mbps video / ~3.7 Mbps wire, never overflowing a 4 Mbps TURN server
 // even on keyframes).
 const (
-	// rtpPacingFactor: P2P frames drain at 2x the encoder target. An offline
-	// sweep against drop-tail bottlenecks (20M/50ms, 30M/20ms, 14M/80ms) for a
-	// 1080p60 12 Mbps stream lost 0 keyframe packets at 2x versus 42–57% with
-	// the old 10 ms burst; 2.5x still overflowed the 20 Mbps/50 ms uplink.
-	rtpPacingFactorNum = 2
-	rtpPacingFactorDen = 1
+	// rtpPacingFactor: wide TURN and legacy stateless pacing drain at 2x target;
+	// P2P stream pacing uses rtpP2PPacingFactorNum (3x) so active mouse-move /
+	// scroll motion bursts clear in <1 frame instead of queuing 140-496ms.
+	rtpPacingFactorNum    = 2
+	rtpPacingFactorDen    = 1
+	rtpP2PPacingFactorNum = 3
+	rtpP2PPacingFactorDen = 1
 	// rtpRelayPacingFactor: TURN relay drains at 1.1x target so even the
 	// 3.2 Mbps relay ceiling stays under 4.0 Mbps on the wire (including
 	// ~8–10% RTP/SRTP/TURN/UDP/IP overhead) during keyframe bursts.
@@ -60,6 +61,11 @@ const (
 	// the node's session cap (94%) so audio/control/RTCP retain headroom.
 	rtpRelayWireCeilingNum = 94
 	rtpRelayWireCeilingDen = 100
+	// rtpLargeFrameWireBytes / rtpLargeFramePackets separate normal P-frames
+	// (3x P2P burst for sub-frame mouse-move/scroll drain) from large keyframes
+	// (2x P2P drain so 20-30 Mbps home broadband uplinks stay 0% drop-tail).
+	rtpLargeFrameWireBytes = 120 * 1024
+	rtpLargeFramePackets   = 100
 )
 
 // rtpStreamPacer is a stateful inter-frame leaky-bucket wire pacer. Unlike
@@ -67,22 +73,28 @@ const (
 // pacing on <= 4-packet frames, and ignored SRTP/TURN/UDP/IP wire overhead),
 // rtpStreamPacer bounds continuous wire rate across consecutive frames.
 type rtpStreamPacer struct {
-	rateBps     int
-	burstWindow time.Duration
-	maxBacklog  time.Duration
-	debtEnd     time.Time
+	rateBps           int
+	largeFrameRateBps int
+	burstWindow       time.Duration
+	maxBacklog        time.Duration
+	debtEnd           time.Time
+	largeBurstActive  bool
 }
 
 func rtpStreamPacingRateBps(targetBps, relayNodeMaxKbps int, relay bool) int {
 	if isTightRelayPacing(targetBps, relay) {
 		relayCapBps := effectiveRelayCapBps(relayNodeMaxKbps)
-		wireCeiling := max(rtpRelayMinPacingBps, relayCapBps*rtpRelayWireCeilingNum/rtpRelayWireCeilingDen)
+		wireCeiling := max(minVideoBitrateBps, relayCapBps*rtpRelayWireCeilingNum/rtpRelayWireCeilingDen)
 		targetRate := max(rtpRelayMinPacingBps, targetBps*118/100)
-		// Never pace slower than the encoder's own sustained wire output (~1.08x
-		// payload for RTP/SRTP/TURN/UDP framing) when the user explicitly raised
-		// targetBps right up to relayCapBps, or the send queue backpressures FFmpeg.
-		wireFloor := max(rtpRelayMinPacingBps, targetBps*108/100)
-		return max(wireFloor, min(wireCeiling, targetRate))
+		// Never pace above wireCeiling on tight TURN relays: exceeding the
+		// node's session cap (e.g. 3.2 Mbps coturn max-bps) triggers immediate
+		// policer tail drops. Explicit user targets are already capped at 85%
+		// of relayCapBps so wireFloor (~1.08x) stays safely inside wireCeiling.
+		wireFloor := max(minVideoBitrateBps, targetBps*108/100)
+		return min(wireCeiling, max(wireFloor, targetRate))
+	}
+	if !relay {
+		return max(rtpMinPacingBps, targetBps*rtpP2PPacingFactorNum/rtpP2PPacingFactorDen)
 	}
 	return max(rtpMinPacingBps, targetBps*rtpPacingFactorNum/rtpPacingFactorDen)
 }
@@ -90,6 +102,10 @@ func rtpStreamPacingRateBps(targetBps, relayNodeMaxKbps int, relay bool) int {
 func newRTPStreamPacer(targetBps, relayNodeMaxKbps, fps int, relay bool) *rtpStreamPacer {
 	tightRelay := isTightRelayPacing(targetBps, relay)
 	rateBps := rtpStreamPacingRateBps(targetBps, relayNodeMaxKbps, relay)
+	largeRateBps := rateBps
+	if !relay {
+		largeRateBps = min(rateBps, max(rtpMinPacingBps, targetBps*rtpPacingFactorNum/rtpPacingFactorDen))
+	}
 	burstPkts := rtpPacingBurstPackets
 	if tightRelay {
 		burstPkts = rtpRelayBurstPackets
@@ -97,20 +113,79 @@ func newRTPStreamPacer(targetBps, relayNodeMaxKbps, fps int, relay bool) *rtpStr
 	burstBytes := burstPkts * (1200 + rtpWireOverheadBytes)
 	burstWindow := time.Duration(int64(burstBytes) * 8 * int64(time.Second) / int64(rateBps))
 	return &rtpStreamPacer{
-		rateBps:     rateBps,
-		burstWindow: burstWindow,
-		maxBacklog:  rtpFrameSendWindowCap(fps, tightRelay),
+		rateBps:           rateBps,
+		largeFrameRateBps: largeRateBps,
+		burstWindow:       burstWindow,
+		maxBacklog:        rtpFrameSendWindowCap(fps, tightRelay),
 	}
 }
 
+func isLargeRTPFrame(packets []*rtp.Packet) bool {
+	if len(packets) > rtpLargeFramePackets {
+		return true
+	}
+	wireBytes := 0
+	for _, packet := range packets {
+		if packet == nil {
+			continue
+		}
+		wireBytes += packet.MarshalSize() + rtpWireOverheadBytes
+		if wireBytes > rtpLargeFrameWireBytes {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *rtpStreamPacer) frameRateBps(packets []*rtp.Packet) int {
+	if p == nil {
+		return 0
+	}
+	if p.largeFrameRateBps > 0 && p.largeFrameRateBps < p.rateBps && isLargeRTPFrame(packets) {
+		return p.largeFrameRateBps
+	}
+	return p.rateBps
+}
+
+// selectFrameRateBps picks the pacing rate for a frame arriving at now.
+// Large keyframes (> 120 KB / > 100 pkts) drop to 2x and hold 2x while their
+// backlog drains (now < debtEnd) so queued catch-up P-frames do not burst at
+// 3x into an already-warm 20-30 Mbps home uplink buffer; once debtEnd clears,
+// all normal motion P-frames immediately resume 3x low-latency drain.
+func (p *rtpStreamPacer) selectFrameRateBps(now time.Time, packets []*rtp.Packet) int {
+	if p == nil {
+		return 0
+	}
+	if p.largeFrameRateBps <= 0 || p.largeFrameRateBps >= p.rateBps {
+		return p.rateBps
+	}
+	if !now.Before(p.debtEnd) {
+		p.largeBurstActive = false
+	}
+	if isLargeRTPFrame(packets) {
+		p.largeBurstActive = true
+	}
+	if p.largeBurstActive {
+		return p.largeFrameRateBps
+	}
+	return p.rateBps
+}
+
 func (p *rtpStreamPacer) schedulePacket(now time.Time, wireBytes int) time.Time {
-	if p == nil || p.rateBps <= 0 || wireBytes <= 0 {
+	if p == nil {
+		return now
+	}
+	return p.schedulePacketAtRate(now, wireBytes, p.rateBps)
+}
+
+func (p *rtpStreamPacer) schedulePacketAtRate(now time.Time, wireBytes, rateBps int) time.Time {
+	if p == nil || rateBps <= 0 || wireBytes <= 0 {
 		return now
 	}
 	if p.debtEnd.Before(now) {
 		p.debtEnd = now
 	}
-	pktDur := time.Duration(int64(wireBytes) * 8 * int64(time.Second) / int64(p.rateBps))
+	pktDur := time.Duration(int64(wireBytes) * 8 * int64(time.Second) / int64(rateBps))
 	sendAt := p.debtEnd.Add(-p.burstWindow)
 	if sendAt.Before(now) {
 		sendAt = now
@@ -128,12 +203,13 @@ func (p *rtpStreamPacer) schedulePacket(now time.Time, wireBytes int) time.Time 
 }
 
 func (p *rtpStreamPacer) writeFrame(ctx context.Context, packets []*rtp.Packet, write func(*rtp.Packet) error) error {
+	rateBps := p.selectFrameRateBps(time.Now(), packets)
 	for _, packet := range packets {
 		if packet == nil {
 			continue
 		}
 		now := time.Now()
-		sendAt := p.schedulePacket(now, packet.MarshalSize()+rtpWireOverheadBytes)
+		sendAt := p.schedulePacketAtRate(now, packet.MarshalSize()+rtpWireOverheadBytes, rateBps)
 		if wait := sendAt.Sub(now); wait >= rtpPacingMinSleep {
 			timer := time.NewTimer(wait)
 			select {
@@ -173,11 +249,18 @@ func rtpFrameSendWindowCap(fps int, relay bool) time.Duration {
 
 // rtpFrameSendWindow is the time budget for sending one encoded frame.
 func rtpFrameSendWindow(frameBytes, targetBps, fps int, relay bool) time.Duration {
+	return rtpFrameSendWindowForPackets(frameBytes, 0, targetBps, fps, relay)
+}
+
+func rtpFrameSendWindowForPackets(frameBytes, packetCount, targetBps, fps int, relay bool) time.Duration {
 	if frameBytes <= 0 {
 		return 0
 	}
 	tightRelay := isTightRelayPacing(targetBps, relay)
 	rate := rtpPacingRateBps(targetBps, relay)
+	if !relay && (packetCount > rtpLargeFramePackets || frameBytes+packetCount*rtpWireOverheadBytes > rtpLargeFrameWireBytes) {
+		rate = min(rate, max(rtpMinPacingBps, targetBps*rtpPacingFactorNum/rtpPacingFactorDen))
+	}
 	window := time.Duration(int64(frameBytes) * 8 * int64(time.Second) / int64(rate))
 	return min(window, rtpFrameSendWindowCap(fps, tightRelay))
 }
@@ -194,7 +277,7 @@ func rtpFrameSendOffsets(sizes []int, targetBps, fps int, relay bool) []time.Dur
 	for _, size := range sizes {
 		total += size
 	}
-	window := rtpFrameSendWindow(total, targetBps, fps, relay)
+	window := rtpFrameSendWindowForPackets(total, len(sizes), targetBps, fps, relay)
 	if window <= 0 || total <= 0 {
 		return offsets
 	}

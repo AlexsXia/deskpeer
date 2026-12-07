@@ -1,6 +1,10 @@
 package uibridge
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/ui"
+
+	"syngnat.top/deskpeer/internal/terminal"
+)
 
 // AgentOption describes one whitelisted remote Agent CLI selectable in a session.
 type AgentOption struct {
@@ -106,6 +110,8 @@ type AgentSessionState struct {
 	PtyReady          bool
 	PtyTitle          string
 	PtyLines          []string
+	PtyStyledLines    []terminal.StyledLine
+	PtySelection      TerminalSelection
 	PtyCurRow         int
 	PtyCurCol         int
 	PtyDraft          string
@@ -148,9 +154,11 @@ type AgentSessionActions struct {
 	SubmitPtyDraft   func()
 	SendPtyKey       func(key string)
 	HandlePtyInput   func(ev ui.InputEvent) bool
+	HandlePtyPointer func(ev ui.InputEvent, padX, padY, fontSize, lineHeight float32) bool
 	ResizePty        func(cols, rows int)
 	PastePty         func()
 	CopyPtyOutput    func()
+	SelectAllPty     func()
 	ClearPty         func()
 	RestartPty       func()
 }
@@ -230,6 +238,9 @@ func (a AgentSessionActions) Safe() AgentSessionActions {
 	if out.HandlePtyInput == nil {
 		out.HandlePtyInput = func(ui.InputEvent) bool { return false }
 	}
+	if out.HandlePtyPointer == nil {
+		out.HandlePtyPointer = func(ui.InputEvent, float32, float32, float32, float32) bool { return false }
+	}
 	if out.ResizePty == nil {
 		out.ResizePty = func(int, int) {}
 	}
@@ -238,6 +249,9 @@ func (a AgentSessionActions) Safe() AgentSessionActions {
 	}
 	if out.CopyPtyOutput == nil {
 		out.CopyPtyOutput = func() {}
+	}
+	if out.SelectAllPty == nil {
+		out.SelectAllPty = func() {}
 	}
 	if out.ClearPty == nil {
 		out.ClearPty = func() {}

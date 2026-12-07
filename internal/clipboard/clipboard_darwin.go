@@ -136,6 +136,7 @@ func runDarwinOutput(name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = ensureUTF8Env(os.Environ())
 	out := &darwinBuffer{max: MaxBytes}
 	var stderr bytes.Buffer
 	cmd.Stdout = out
@@ -153,6 +154,7 @@ func runDarwinInput(name string, args []string, data []byte) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = ensureUTF8Env(os.Environ())
 	cmd.Stdin = bytes.NewReader(data)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

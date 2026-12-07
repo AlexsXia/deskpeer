@@ -4,11 +4,15 @@ import (
 	"image"
 	"io"
 	"log/slog"
+	"net"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/pion/webrtc/v4"
+
 	"syngnat.top/deskpeer/internal/capture"
+	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
@@ -27,7 +31,7 @@ func TestEffectiveVideoFPSCapsSoftwareCodecs(t *testing.T) {
 		{protocol.VideoCodecAV1, 60, 2048, 1152, false, 60},
 		{protocol.VideoCodecVP9, 120, 1280, 720, false, 120},
 		{protocol.VideoCodecVP9, 144, 1920, 1080, false, 120},
-		{protocol.VideoCodecVP9, 120, 1920, 1080, true, 30},
+		{protocol.VideoCodecVP9, 120, 1920, 1080, true, 60},
 		{protocol.VideoCodecVP9, 144, 3840, 2160, false, 30},
 		{protocol.VideoCodecVP9, 60, 2560, 1440, false, 60},
 		{protocol.VideoCodecAV1, 60, 1920, 1080, false, 60},
@@ -147,17 +151,17 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		"libvpx-vp9",
 		"-cpu-used 8",
 		"-qmin 8",
-		"-qmax 56",
-		"-overshoot-pct 5",
-		"-max-intra-rate 160",
+		"-qmax 38",
+		"-overshoot-pct 15",
+		"-max-intra-rate 300",
 		"-static-thresh 1",
 		"-tile-columns 2",
 		"-threads ",
 		"-b:v 16000000",
 		"-minrate 16000000",
 		"-maxrate 16000000",
-		"-bufsize 4000000",
-		"-g 120",
+		"-bufsize 8000000",
+		"-g 300",
 	} {
 		if !strings.Contains(vp9, want) {
 			t.Fatalf("VP9 encoder args missing %q: %s", want, vp9)
@@ -174,9 +178,9 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		"-cpu-used 10",
 		"-slices 4",
 		"-qmin 8",
-		"-qmax 56",
-		"-overshoot-pct 5",
-		"-max-intra-rate 160",
+		"-qmax 42",
+		"-overshoot-pct 15",
+		"-max-intra-rate 300",
 		"-screen-content-mode 1",
 		"-auto-alt-ref 0",
 		"-threads ",
@@ -184,35 +188,49 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		"-b:v 12000000",
 		"-minrate 12000000",
 		"-maxrate 12000000",
-		"-bufsize 3000000",
-		"-g 120",
+		"-bufsize 6000000",
+		"-g 300",
 	} {
 		if !strings.Contains(vp8, want) {
 			t.Fatalf("VP8 encoder args missing %q: %s", want, vp8)
 		}
 	}
-	for _, unwanted := range []string{"-crf"} {
+	for _, unwanted := range []string{"-crf", "-drop-threshold"} {
 		if strings.Contains(vp8, unwanted) {
 			t.Fatalf("VP8 encoder args should not contain %q: %s", unwanted, vp8)
 		}
 	}
 
 	vp8At30 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP8, "libvpx", 2_800_000, 30), " ")
-	for _, want := range []string{"-g 60", "-qmin 10", "-qmax 60", "-overshoot-pct 5", "-max-intra-rate 120", "-minrate 2800000", "-bufsize 700000"} {
+	for _, want := range []string{"-g 150", "-qmin 10", "-qmax 60", "-overshoot-pct 15", "-max-intra-rate 150", "-drop-threshold 20", "-minrate 2800000", "-bufsize 1400000"} {
 		if !strings.Contains(vp8At30, want) {
 			t.Fatalf("VP8 30fps TURN encoder args missing %q: %s", want, vp8At30)
 		}
 	}
+	vp9At30 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP9, "libvpx-vp9", 2_400_000, 30), " ")
+	for _, want := range []string{"-g 150", "-qmin 10", "-qmax 56", "-overshoot-pct 15", "-max-intra-rate 150", "-aq-mode 3", "-minrate 2400000", "-bufsize 1200000"} {
+		if !strings.Contains(vp9At30, want) {
+			t.Fatalf("VP9 30fps TURN encoder args missing %q: %s", want, vp9At30)
+		}
+	}
+	vp9Mid := strings.Join(videoEncoderArgs(protocol.VideoCodecVP9, "libvpx-vp9", 8_000_000, 60), " ")
+	if !strings.Contains(vp9Mid, "-qmin 8 -qmax 42") || !strings.Contains(vp9Mid, "-max-intra-rate 300") {
+		t.Fatalf("VP9 mid-bitrate encoder args mismatch: %s", vp9Mid)
+	}
 	av1 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 30), " ")
-	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-g 60") || !strings.Contains(av1, "-preset 9") || !strings.Contains(av1, "-svtav1-params rtc=1:rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=500:buf-initial-sz=250:buf-optimal-sz=350:undershoot-pct=95:overshoot-pct=5:fps-num=30:fps-denom=1") || strings.Contains(av1, "-maxrate") {
+	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-g 150") || !strings.Contains(av1, "-preset 9") || !strings.Contains(av1, "-svtav1-params rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=1000:buf-initial-sz=500:buf-optimal-sz=650:undershoot-pct=95:overshoot-pct=15:max-qp=46:max-intra-bitrate-pct=800:fps-num=30:fps-denom=1") || strings.Contains(av1, "-maxrate") {
 		t.Fatalf("AV1 RTC CBR low-delay encoder args = %s", av1)
 	}
+	av1Narrow := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 2_400_000, 30), " ")
+	if !strings.Contains(av1Narrow, "scm=2:") || !strings.Contains(av1Narrow, "max-qp=50:max-intra-bitrate-pct=400:fps-num=30:fps-denom=1") || !strings.Contains(av1Narrow, "-g 150") {
+		t.Fatalf("AV1 narrow TURN encoder args = %s", av1Narrow)
+	}
 	vp9At120 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP9, "libvpx-vp9", 16_000_000, 120), " ")
-	if !strings.Contains(vp9At120, "-g 180") || !strings.Contains(vp9At120, "-keyint_min 180") {
-		t.Fatalf("VP9 120fps encoder args missing capped keyframe interval (-g 180): %s", vp9At120)
+	if !strings.Contains(vp9At120, "-g 600") || !strings.Contains(vp9At120, "-keyint_min 600") {
+		t.Fatalf("VP9 120fps encoder args missing 5s keyframe interval (-g 600): %s", vp9At120)
 	}
 	av1At120 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 120), " ")
-	if !strings.Contains(av1At120, "-g 180") || !strings.Contains(av1At120, "rtc=1:") || !strings.Contains(av1At120, "buf-sz=500:") || !strings.Contains(av1At120, "fps-num=120:fps-denom=1") {
+	if !strings.Contains(av1At120, "-g 600") || !strings.Contains(av1At120, "rtc=1:") || !strings.Contains(av1At120, "scm=2:") || !strings.Contains(av1At120, "buf-sz=1000:") || !strings.Contains(av1At120, "fps-num=120:fps-denom=1") {
 		t.Fatalf("AV1 120fps encoder args mismatch: %s", av1At120)
 	}
 	av1Clamped := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 200_000_000, 60), " ")
@@ -220,17 +238,39 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		t.Fatalf("AV1 bitrate > 100 Mbps was not clamped to encoder max: %s", av1Clamped)
 	}
 	av1MF := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "av1_mf", 24_000_000, 60), " ")
-	if !strings.Contains(av1MF, "-quality 90") {
-		t.Fatalf("av1_mf encoder args missing -quality 90: %s", av1MF)
+	for _, want := range []string{"-rate_control cbr", "-quality 90", "-b:v 24000000", "-maxrate 24000000", "-bufsize 12000000"} {
+		if !strings.Contains(av1MF, want) {
+			t.Fatalf("av1_mf encoder args missing %q: %s", want, av1MF)
+		}
 	}
 	nvenc := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "av1_nvenc", 20_000_000, 60), " ")
-	if !strings.Contains(nvenc, "-tune ull") || !strings.Contains(nvenc, "-zerolatency 1") || !strings.Contains(nvenc, "-maxrate 24000000") {
-		t.Fatalf("av1_nvenc encoder args = %s", nvenc)
+	for _, want := range []string{"-preset p1", "-tune ull", "-rc cbr", "-zerolatency 1", "-b:v 20000000", "-minrate 20000000", "-maxrate 20000000", "-bufsize 10000000"} {
+		if !strings.Contains(nvenc, want) {
+			t.Fatalf("av1_nvenc encoder args missing %q: %s", want, nvenc)
+		}
+	}
+	qsv := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "av1_qsv", 12_000_000, 60), " ")
+	for _, want := range []string{"-pix_fmt nv12", "-preset veryfast", "-low_power 1", "-async_depth 1", "-b:v 12000000", "-minrate 12000000", "-maxrate 12000000", "-bufsize 6000000"} {
+		if !strings.Contains(qsv, want) {
+			t.Fatalf("av1_qsv encoder args missing %q: %s", want, qsv)
+		}
+	}
+	if strings.Contains(qsv, "-look_ahead") {
+		t.Fatalf("av1_qsv must not emit unsupported -look_ahead option: %s", qsv)
+	}
+	libaom := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libaom-av1", 2_400_000, 60), " ")
+	for _, want := range []string{"-usage realtime", "-cpu-used 8", "-row-mt 1", "-lag-in-frames 0", "-b:v 2400000", "-minrate 2400000", "-maxrate 2400000", "-bufsize 1200000"} {
+		if !strings.Contains(libaom, want) {
+			t.Fatalf("libaom-av1 encoder args missing %q: %s", want, libaom)
+		}
+	}
+	if strings.Contains(libaom, "-end-usage") {
+		t.Fatalf("libaom-av1 must not emit unsupported -end-usage option: %s", libaom)
 	}
 
 	// High-bitrate VP9 (>= 24 Mbps) tightens qmin/qmax in true CBR mode while keeping keyframe spikes bounded and supports Profile 1 yuv444p.
 	vp9444 := strings.Join(videoEncoderArgsWithChroma(protocol.VideoCodecVP9, "libvpx-vp9", 50_000_000, 60, true), " ")
-	for _, want := range []string{"-profile:v 1", "-pix_fmt yuv444p", "-qmin 6", "-qmax 50", "-max-intra-rate 160", "-b:v 50000000", "-minrate 50000000", "-maxrate 50000000"} {
+	for _, want := range []string{"-profile:v 1", "-pix_fmt yuv444p", "-qmin 6", "-qmax 34", "-max-intra-rate 300", "-b:v 50000000", "-minrate 50000000", "-maxrate 50000000"} {
 		if !strings.Contains(vp9444, want) {
 			t.Fatalf("VP9 444 high-bitrate args missing %q: %s", want, vp9444)
 		}
@@ -239,7 +279,16 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		t.Fatalf("VP9 444 args must use true CBR without -crf: %s", vp9444)
 	}
 	if got := videoScaleFilter(2560, 1440, 1920, 1080, "bgra", "yuv444p"); got != "scale=1920:1080:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=yuv444p" {
-		t.Fatalf("videoScaleFilter = %q", got)
+		t.Fatalf("videoScaleFilter(444 scaled) = %q", got)
+	}
+	if got := videoScaleFilter(1920, 1080, 1920, 1080, "bgra", "yuv420p"); got != "scale=flags=fast_bilinear:out_color_matrix=bt709,format=yuv420p" {
+		t.Fatalf("videoScaleFilter(420 same-size bgra) = %q", got)
+	}
+	if got := videoScaleFilter(2560, 1440, 1920, 1080, "bgra", "yuv420p"); got != "scale=1920:1080:flags=fast_bilinear:out_color_matrix=bt709,format=yuv420p" {
+		t.Fatalf("videoScaleFilter(420 scaled bgra) = %q", got)
+	}
+	if got := videoScaleFilter(1920, 1080, 1920, 1080, "nv12", "yuv420p"); got != "scale=flags=fast_bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p" {
+		t.Fatalf("videoScaleFilter(420 same-size nv12) = %q", got)
 	}
 	if !effectiveChroma444(protocol.VideoSettings{ChromaSubsampling: protocol.ChromaSubsampling444}, protocol.VideoCodecVP9, "libvpx-vp9", false) {
 		t.Fatal("expected effectiveChroma444=true for P2P libvpx-vp9")
@@ -271,10 +320,11 @@ func TestEffectiveVideoBitrateHonorsMaxCapAndRelayBounds(t *testing.T) {
 	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 250_000); got != 37_324_800 {
 		t.Fatalf("P2P high-cap bitrate = %d, want 37324800", got)
 	}
-	// TURN defaults fit inside a 4 Mbps relay server (capped at 3.2 Mbps
-	// even if the user's P2P cap is 20–100 Mbps) and scale down to 1 Mbps floor.
-	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 20_000); got != 3_200_000 {
-		t.Fatalf("TURN high-cap bitrate = %d, want 3200000", got)
+	// Tight TURN relays (<= 6 Mbps) cap explicit user video targets at 85% of
+	// relayCapBps (3.2 Mbps -> 2.72 Mbps) so 1.08x wire framing never beats
+	// the 94% pacing ceiling / coturn policer.
+	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 20_000); got != 2_720_000 {
+		t.Fatalf("TURN high-cap bitrate = %d, want 2720000", got)
 	}
 	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 2_000); got != 2_000_000 {
 		t.Fatalf("TURN lower-cap bitrate = %d, want 2000000", got)
@@ -362,13 +412,13 @@ func TestEffectiveVideoBitrateRespectsUserTargetAndBounds(t *testing.T) {
 		t.Fatalf("clamped 261M P2P = %d, want 66355200", got)
 	}
 
-	// TURN caps at 3.2 Mbps (4 Mbps server with overhead headroom), and active
-	// file transfer yields to 4M (P2P) / 1.8M (TURN).
-	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 3_000); got != 3_000_000 {
-		t.Fatalf("explicit 3M TURN = %d, want 3000000", got)
+	// Tight TURN (3.2 Mbps) caps explicit targets at 85% (2.72 Mbps) so 3M
+	// presets cannot beat the coturn policer; file transfers yield to 4M / 1.8M.
+	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 3_000); got != 2_720_000 {
+		t.Fatalf("explicit 3M TURN = %d, want 2720000", got)
 	}
-	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 24_000); got != 3_200_000 {
-		t.Fatalf("clamped 24M TURN = %d, want 3200000", got)
+	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 24_000); got != 2_720_000 {
+		t.Fatalf("clamped 24M TURN = %d, want 2720000", got)
 	}
 	if got := effectiveVideoBitrate(2560, 1440, false, true, 100, 50_000); got != 4_000_000 {
 		t.Fatalf("file transfer 50M P2P = %d, want 4000000", got)
@@ -384,23 +434,39 @@ func TestEffectiveVideoBitrateRespectsUserTargetAndBounds(t *testing.T) {
 }
 
 func TestPerNodeTURNBitrateCapScalesFrom3MbpsTo1Gbps(t *testing.T) {
-	// 3 Mbps TURN (max_kbps=2400): 1.8M auto (75% headroom for coturn policer), 2.4M cap, 30 fps max.
-	if got := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 30, true, false, 100, 0, 2400); got != 1_800_000 {
+	// 3 Mbps TURN (max_kbps=2400): 1.8M auto (75% headroom), 2.04M explicit cap (85% payload headroom), 60 fps unlocked.
+	if got := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 60, true, false, 100, 0, 2400); got != 1_800_000 {
 		t.Fatalf("3M auto effective bitrate = %d, want 1800000", got)
 	}
-	if got := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 30, true, false, 100, 100_000, 2400); got != 2_400_000 {
-		t.Fatalf("3M 100M-clamped effective bitrate = %d, want 2400000", got)
+	if got := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 60, true, false, 100, 100_000, 2400); got != 2_040_000 {
+		t.Fatalf("3M 100M-clamped effective bitrate = %d, want 2040000", got)
 	}
-	if got := effectiveVideoFPSWithRelayCap(protocol.VideoCodecAV1, 120, 1920, 1080, true, 120, 2400); got != 30 {
-		t.Fatalf("3M TURN fps = %d, want 30", got)
+	if got := effectiveVideoFPSWithRelayCap(protocol.VideoCodecAV1, 120, 1920, 1080, true, 120, 2400); got != 60 {
+		t.Fatalf("3M TURN fps = %d, want 60", got)
 	}
 
-	// 4 Mbps TURN (max_kbps=3200): 2.4M auto (75% headroom for 3.2M coturn policer), 3.2M cap, 1.8M file transfer, 30 fps max.
-	if got := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 30, true, false, 100, 0, 3200); got != 2_400_000 {
+	// 4 Mbps TURN (max_kbps=3200): 2.4M auto, 2.72M explicit cap (85%), 1.8M file transfer, 60 fps unlocked.
+	if got := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 60, true, false, 100, 0, 3200); got != 2_400_000 {
 		t.Fatalf("4M auto effective bitrate = %d, want 2400000", got)
 	}
-	if got := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 30, true, true, 100, 100_000, 3200); got != 1_800_000 {
+	if got := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 60, true, false, 100, 3_000, 3200); got != 2_720_000 {
+		t.Fatalf("4M 3M-explicit effective bitrate = %d, want 2720000", got)
+	}
+	if got := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 60, true, true, 100, 100_000, 3200); got != 1_800_000 {
 		t.Fatalf("4M file transfer bitrate = %d, want 1800000", got)
+	}
+	if got := effectiveVideoFPSWithRelayCap(protocol.VideoCodecVP9, 120, 1920, 1080, true, 120, 3200); got != 60 {
+		t.Fatalf("4M TURN fps = %d, want 60", got)
+	}
+	// 6 Mbps tight boundary caps explicit at 85% (5.1M); 10 Mbps (> 6M) honors full 10M and caps at 60 fps (< 16M).
+	if got := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 60, true, false, 100, 6_000, 6000); got != 5_100_000 {
+		t.Fatalf("6M TURN explicit cap = %d, want 5100000", got)
+	}
+	if got := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 60, true, false, 100, 10_000, 10000); got != 10_000_000 {
+		t.Fatalf("10M TURN explicit cap = %d, want 10000000", got)
+	}
+	if got := effectiveVideoFPSWithRelayCap(protocol.VideoCodecAV1, 120, 1920, 1080, true, 120, 10000); got != 60 {
+		t.Fatalf("10M TURN fps = %d, want 60", got)
 	}
 
 	// 20 Mbps TURN (max_kbps=16000): 12M 1080p60 auto, 16M cap, up to 120 fps.
@@ -427,6 +493,35 @@ func TestPerNodeTURNBitrateCapScalesFrom3MbpsTo1Gbps(t *testing.T) {
 	// P2P mode ignores TURN node cap.
 	if got := effectiveVideoBitrateForFPSWithRelayCap(2560, 1440, 60, false, false, 100, 50_000, 2400); got != 50_000_000 {
 		t.Fatalf("P2P ignores TURN node cap = %d, want 50000000", got)
+	}
+
+	// Uncapped custom TURN node (Custom: true, MaxKbps: 0) resolves to
+	// DefaultUncappedCustomTURNMaxKbps (100 Mbps), unlocking 60/120 fps,
+	// P2P-grade auto bitrate (12M 1080p / 16M 1440p), and Sharp Text 4:4:4.
+	customCreds := client.ICECredentials{
+		TurnNodes: []client.TURNNode{
+			{Host: "custom-vps.example", Custom: true, MaxKbps: 0, URLs: []string{"turn:custom-vps.example:3478?transport=udp"}},
+		},
+	}
+	nodeCap := client.TURNNodeMaxKbps(customCreds, "custom-vps.example")
+	if nodeCap != client.DefaultUncappedCustomTURNMaxKbps {
+		t.Fatalf("uncapped custom TURNNodeMaxKbps = %d, want %d", nodeCap, client.DefaultUncappedCustomTURNMaxKbps)
+	}
+	if got := effectiveVideoFPSWithRelayCap(protocol.VideoCodecVP9, 120, 1920, 1080, true, 120, nodeCap); got != 120 {
+		t.Fatalf("uncapped custom TURN fps = %d, want 120", got)
+	}
+	if got := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 60, true, false, 100, 0, nodeCap); got != 12_000_000 {
+		t.Fatalf("uncapped custom TURN 1080p60 auto bitrate = %d, want 12000000", got)
+	}
+	if got := effectiveVideoBitrateForFPSWithRelayCap(2560, 1440, 60, true, false, 100, 0, nodeCap); got != 16_000_000 {
+		t.Fatalf("uncapped custom TURN 1440p60 auto bitrate = %d, want 16000000", got)
+	}
+	if !effectiveChroma444WithRelayCap(protocol.VideoSettings{ChromaSubsampling: protocol.ChromaSubsampling444}, protocol.VideoCodecVP9, "libvpx-vp9", true, nodeCap) {
+		t.Fatal("uncapped custom TURN must unlock Sharp Text 4:4:4 on libvpx-vp9")
+	}
+	// Official 4M node (MaxKbps: 3200) keeps 4:4:4 disabled and 2.4M/30fps caps.
+	if effectiveChroma444WithRelayCap(protocol.VideoSettings{ChromaSubsampling: protocol.ChromaSubsampling444}, protocol.VideoCodecVP9, "libvpx-vp9", true, 3200) {
+		t.Fatal("4M official TURN must keep Sharp Text 4:4:4 disabled")
 	}
 }
 
@@ -487,12 +582,179 @@ func TestEffectiveVideoFPSClampsToMonitorRefresh(t *testing.T) {
 		{120, 75, false, 75},
 		{60, 60, false, 60},
 		{120, 0, false, 120}, // unknown refresh is not clamped
-		{120, 60, true, 30},
+		{120, 60, true, 60},
+		{120, 120, true, 60},
 		{30, 60, false, 30},
 	}
 	for _, tc := range cases {
 		if got := effectiveVideoFPS(protocol.VideoCodecAV1, tc.requested, 1920, 1080, tc.relay, tc.refresh); got != tc.want {
 			t.Errorf("effectiveVideoFPS(req=%d, refresh=%d, relay=%v) = %d, want %d", tc.requested, tc.refresh, tc.relay, got, tc.want)
 		}
+	}
+}
+
+func TestNarrowTURNCapsFrameSizeTo1080pWhileWideTURNAndP2PKeep1440p(t *testing.T) {
+	// Narrow TURN (<= 4 Mbps) caps 1440p and 4K unconditionally to <= 1920x1080
+	// preserving aspect ratio (even when clients send explicit native monitor WxH).
+	w, h := videoFrameSizeForCodecWithRelayCap(protocol.VideoSettings{Width: 2560, Height: 1440}, true, protocol.VideoCodecAV1, 3200)
+	if w != 1920 || h != 1080 {
+		t.Fatalf("4M TURN 1440p = %dx%d, want 1920x1080", w, h)
+	}
+	w, h = videoFrameSizeForCodecWithRelayCap(protocol.VideoSettings{Width: 3840, Height: 2160}, true, protocol.VideoCodecVP9, 2400)
+	if w != 1920 || h != 1080 {
+		t.Fatalf("3M TURN 4K = %dx%d, want 1920x1080", w, h)
+	}
+	// Legacy official node (relayNodeMaxKbps == 0 -> 3.2 Mbps default) also caps to 1920x1080.
+	w, h = videoFrameSizeForCodecWithRelayCap(protocol.VideoSettings{Width: 2560, Height: 1440}, true, protocol.VideoCodecAV1, 0)
+	if w != 1920 || h != 1080 {
+		t.Fatalf("legacy TURN 1440p = %dx%d, want 1920x1080", w, h)
+	}
+	// 16:10 display preserves aspect ratio with even dimensions.
+	w, h = videoFrameSizeForCodecWithRelayCap(protocol.VideoSettings{Width: 2560, Height: 1600}, true, protocol.VideoCodecAV1, 3200)
+	if w != 1728 || h != 1080 {
+		t.Fatalf("4M TURN 2560x1600 = %dx%d, want 1728x1080", w, h)
+	}
+	// Smaller explicit resolutions (e.g. 720p) are never upscaled.
+	w, h = videoFrameSizeForCodecWithRelayCap(protocol.VideoSettings{Width: 1280, Height: 720}, true, protocol.VideoCodecAV1, 3200)
+	if w != 1280 || h != 720 {
+		t.Fatalf("4M TURN 720p = %dx%d, want 1280x720", w, h)
+	}
+	// Wide TURN (> 4 Mbps, e.g. 16M or uncapped 100M custom TURN) and P2P keep 2560x1440.
+	w, h = videoFrameSizeForCodecWithRelayCap(protocol.VideoSettings{Width: 2560, Height: 1440}, true, protocol.VideoCodecAV1, 16000)
+	if w != 2560 || h != 1440 {
+		t.Fatalf("16M TURN 1440p = %dx%d, want 2560x1440", w, h)
+	}
+	w, h = videoFrameSizeForCodecWithRelayCap(protocol.VideoSettings{Width: 2560, Height: 1440}, true, protocol.VideoCodecAV1, client.DefaultUncappedCustomTURNMaxKbps)
+	if w != 2560 || h != 1440 {
+		t.Fatalf("100M custom TURN 1440p = %dx%d, want 2560x1440", w, h)
+	}
+	w, h = videoFrameSizeForCodecWithRelayCap(protocol.VideoSettings{Width: 2560, Height: 1440}, false, protocol.VideoCodecAV1, 3200)
+	if w != 2560 || h != 1440 {
+		t.Fatalf("P2P 1440p = %dx%d, want 2560x1440", w, h)
+	}
+}
+
+func TestApplyVideoSettingsSharpText444OnHighBWTURNAndScaleReset(t *testing.T) {
+	ls := &liveSession{
+		agent: &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		monitors: []capture.Monitor{{
+			ID: 0, Bounds: image.Rect(0, 0, 1920, 1080), RefreshRate: 60, Primary: true,
+		}},
+		monitorsAt:   time.Now(),
+		videoChanged: make(chan struct{}, 4),
+		videoCodecs:  []protocol.VideoCodec{protocol.VideoCodecAV1, protocol.VideoCodecVP9},
+	}
+	ls.setVideoCodec(protocol.VideoCodecAV1)
+	ls.relayTransport.Store(true)
+	ls.relayMaxBitrateKbps.Store(3200)
+	ls.videoBitrateScale.Store(100)
+
+	// Narrow 4M TURN: 4:4:4 must NOT auto-switch AV1 -> VP9.
+	narrow := ls.applyVideoSettings(&protocol.VideoSettings{
+		Width: 1920, Height: 1080, FPS: 60, Codec: protocol.VideoCodecAV1, ChromaSubsampling: protocol.ChromaSubsampling444,
+	})
+	if narrow.Codec != protocol.VideoCodecAV1 {
+		t.Fatalf("narrow 4M TURN 4:4:4 switched codec to %s, want av1", narrow.Codec)
+	}
+
+	// High-BW TURN (>= 12 Mbps, e.g. 100M uncapped custom TURN): 4:4:4 auto-switches to VP9 (P2-9).
+	ls.relayMaxBitrateKbps.Store(client.DefaultUncappedCustomTURNMaxKbps)
+	ls.videoBitrateScale.Store(55)
+	wide := ls.applyVideoSettings(&protocol.VideoSettings{
+		Width: 1920, Height: 1080, FPS: 60, Codec: protocol.VideoCodecAV1, ChromaSubsampling: protocol.ChromaSubsampling444,
+	})
+	if wide.Codec != protocol.VideoCodecVP9 {
+		t.Fatalf("100M TURN 4:4:4 codec = %s, want vp9", wide.Codec)
+	}
+	// Codec change must also reset videoBitrateScale back to 100 (P2-10).
+	if got := int(ls.videoBitrateScale.Load()); got != 100 {
+		t.Fatalf("scale after codec change = %d, want 100", got)
+	}
+
+	// Resolution change resets scale back to 100 (P2-10).
+	ls.videoBitrateScale.Store(60)
+	ls.applyVideoSettings(&protocol.VideoSettings{Width: 1280, Height: 720, FPS: 60, Codec: protocol.VideoCodecVP9})
+	if got := int(ls.videoBitrateScale.Load()); got != 100 {
+		t.Fatalf("scale after resolution change = %d, want 100", got)
+	}
+
+	// FPS change resets scale back to 100 (P2-10).
+	ls.videoBitrateScale.Store(65)
+	ls.applyVideoSettings(&protocol.VideoSettings{Width: 1280, Height: 720, FPS: 30, Codec: protocol.VideoCodecVP9})
+	if got := int(ls.videoBitrateScale.Load()); got != 100 {
+		t.Fatalf("scale after FPS change = %d, want 100", got)
+	}
+}
+
+func TestDetectRelayTransportRefreshesTURNNodeBitrateCap(t *testing.T) {
+	creds := client.ICECredentials{
+		TurnNodes: []client.TURNNode{
+			{Host: "custom.turn.example", Custom: true, MaxKbps: 0, URLs: []string{"turn:custom.turn.example:3478?transport=udp"}},
+			{Host: "43.139.148.5", Custom: false, MaxKbps: 3200, URLs: []string{"turn:43.139.148.5:3478?transport=udp"}},
+			{Host: "legacy.turn.example", Custom: false, MaxKbps: 0, URLs: []string{"turn:legacy.turn.example:3478?transport=udp"}},
+		},
+	}
+	fakeLookup := func(host string) ([]net.IP, error) {
+		switch host {
+		case "custom.turn.example":
+			return []net.IP{net.ParseIP("198.51.100.10")}, nil
+		case "legacy.turn.example":
+			return []net.IP{net.ParseIP("203.0.113.20")}, nil
+		default:
+			return nil, nil
+		}
+	}
+
+	// Start with controller preferring 100M custom TURN, then ICE actually falls back to 43.139.148.5 (3.2M official).
+	ls := &liveSession{
+		agent:        &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		iceCreds:     creds,
+		videoChanged: make(chan struct{}, 2),
+		headless:     true, // skip control channel send in unit test
+	}
+	ls.relayTransport.Store(true)
+	ls.relayMaxBitrateKbps.Store(client.DefaultUncappedCustomTURNMaxKbps)
+	ls.videoBitrateScale.Store(70)
+	ls.bitrateCeilingScale = 80
+
+	relay, changed, capKbps := ls.applySelectedCandidatePair(
+		webrtc.ICECandidateTypeRelay, "43.139.148.5",
+		webrtc.ICECandidateTypeSrflx, "192.0.2.99",
+		fakeLookup,
+	)
+	if !relay || !changed || capKbps != 3200 || ls.relayMaxBitrateKbps.Load() != 3200 {
+		t.Fatalf("fallback to 43.139.148.5 = (relay=%v, changed=%v, cap=%d, stored=%d), want (true, true, 3200, 3200)",
+			relay, changed, capKbps, ls.relayMaxBitrateKbps.Load())
+	}
+	if ls.videoBitrateScale.Load() != 100 || ls.bitrateCeilingScale != 0 {
+		t.Fatalf("fallback did not reset scale/ceiling: scale=%d ceiling=%d", ls.videoBitrateScale.Load(), ls.bitrateCeilingScale)
+	}
+	select {
+	case <-ls.videoChanged:
+	default:
+		t.Fatal("TURN node cap change did not trigger video reconfigure")
+	}
+
+	// DNS-matched custom node restores 100M cap.
+	relay, changed, capKbps = ls.applySelectedCandidatePair(
+		webrtc.ICECandidateTypeHost, "10.0.0.2",
+		webrtc.ICECandidateTypeRelay, "198.51.100.10",
+		fakeLookup,
+	)
+	if !relay || !changed || capKbps != client.DefaultUncappedCustomTURNMaxKbps {
+		t.Fatalf("DNS-matched custom TURN = (relay=%v, changed=%v, cap=%d), want (true, true, %d)",
+			relay, changed, capKbps, client.DefaultUncappedCustomTURNMaxKbps)
+	}
+	<-ls.videoChanged
+
+	// DNS-matched legacy official node (MaxKbps: 0) resets cap from 100_000 back to 0 (3.2M default).
+	relay, changed, capKbps = ls.applySelectedCandidatePair(
+		webrtc.ICECandidateTypeRelay, "203.0.113.20",
+		webrtc.ICECandidateTypeHost, "10.0.0.3",
+		fakeLookup,
+	)
+	if !relay || !changed || capKbps != 0 || ls.relayMaxBitrateKbps.Load() != 0 {
+		t.Fatalf("fallback to legacy official TURN = (relay=%v, changed=%v, cap=%d, stored=%d), want (true, true, 0, 0)",
+			relay, changed, capKbps, ls.relayMaxBitrateKbps.Load())
 	}
 }

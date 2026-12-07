@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/pion/webrtc/v4"
 
 	"syngnat.top/deskpeer/internal/capture"
+	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/session"
 )
@@ -210,6 +213,110 @@ func (s *liveSession) setFileActiveFlag(flag *atomic.Bool, active bool) {
 	s.sendVideoPolicy()
 }
 
+func normalizeCandidateHost(raw string) string {
+	return strings.ToLower(strings.TrimSpace(strings.Trim(raw, "[]")))
+}
+
+// matchTURNNodeMaxKbps resolves the effective TURN node bitrate cap (in kbps)
+// for the actually-selected ICE relay candidate address against creds.
+// Returns (capKbps, true) when a node matched (capKbps may be 0 for a legacy
+// official node whose cap falls back to the 3.2 Mbps default), or (0, false)
+// when no node could be identified.
+func matchTURNNodeMaxKbps(creds client.ICECredentials, relayAddr string, lookupIP func(string) ([]net.IP, error)) (int, bool) {
+	nodes := client.ExtractTURNNodes(creds)
+	if len(nodes) == 0 {
+		return 0, false
+	}
+	normAddr := normalizeCandidateHost(relayAddr)
+	relayIP := net.ParseIP(normAddr)
+	if normAddr != "" {
+		for _, n := range nodes {
+			nodeHost := normalizeCandidateHost(n.Host)
+			if nodeHost == "" {
+				continue
+			}
+			if nodeHost == normAddr {
+				return client.TURNNodeMaxKbps(creds, n.Host), true
+			}
+			if relayIP != nil {
+				if nodeIP := net.ParseIP(nodeHost); nodeIP != nil && nodeIP.Equal(relayIP) {
+					return client.TURNNodeMaxKbps(creds, n.Host), true
+				}
+			}
+		}
+		if relayIP != nil && lookupIP != nil {
+			for _, n := range nodes {
+				nodeHost := normalizeCandidateHost(n.Host)
+				if nodeHost == "" || net.ParseIP(nodeHost) != nil {
+					continue
+				}
+				ips, err := lookupIP(nodeHost)
+				if err != nil {
+					continue
+				}
+				for _, ip := range ips {
+					if ip != nil && ip.Equal(relayIP) {
+						return client.TURNNodeMaxKbps(creds, n.Host), true
+					}
+				}
+			}
+		}
+	}
+	if len(nodes) == 1 {
+		return client.TURNNodeMaxKbps(creds, nodes[0].Host), true
+	}
+	return 0, false
+}
+
+func lookupTURNNodeIPs(host string) ([]net.IP, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	return net.DefaultResolver.LookupIP(ctx, "ip", host)
+}
+
+func (s *liveSession) applySelectedCandidatePair(localTyp webrtc.ICECandidateType, localAddr string, remoteTyp webrtc.ICECandidateType, remoteAddr string, lookupIP func(string) ([]net.IP, error)) (relay, changed bool, relayCapKbps int) {
+	relay = localTyp == webrtc.ICECandidateTypeRelay || remoteTyp == webrtc.ICECandidateTypeRelay
+	relayChanged := s.relayTransport.Swap(relay) != relay
+	capChanged := false
+	relayCapKbps = int(s.relayMaxBitrateKbps.Load())
+	if relay {
+		addrs := make([]string, 0, 2)
+		if localTyp == webrtc.ICECandidateTypeRelay && strings.TrimSpace(localAddr) != "" {
+			addrs = append(addrs, localAddr)
+		}
+		if remoteTyp == webrtc.ICECandidateTypeRelay && strings.TrimSpace(remoteAddr) != "" {
+			addrs = append(addrs, remoteAddr)
+		}
+		matched := false
+		for _, addr := range addrs {
+			if matchedCap, ok := matchTURNNodeMaxKbps(s.iceCreds, addr, lookupIP); ok {
+				if int(s.relayMaxBitrateKbps.Swap(int32(matchedCap))) != matchedCap {
+					capChanged = true
+				}
+				relayCapKbps = matchedCap
+				matched = true
+				break
+			}
+		}
+		if !matched && len(addrs) == 0 {
+			if matchedCap, ok := matchTURNNodeMaxKbps(s.iceCreds, "", lookupIP); ok {
+				if int(s.relayMaxBitrateKbps.Swap(int32(matchedCap))) != matchedCap {
+					capChanged = true
+				}
+				relayCapKbps = matchedCap
+			}
+		}
+	}
+	changed = relayChanged || capChanged
+	if changed {
+		s.resetAdaptiveBitrateCeiling()
+		s.videoBitrateScale.Store(100)
+		s.requestVideoReconfigure()
+		s.sendVideoPolicy()
+	}
+	return relay, changed, relayCapKbps
+}
+
 func (s *liveSession) detectRelayTransport(peer *session.Peer) {
 	if peer == nil {
 		return
@@ -217,11 +324,15 @@ func (s *liveSession) detectRelayTransport(peer *session.Peer) {
 	for attempt := 0; attempt < 10; attempt++ {
 		pair, err := peer.SelectedCandidatePair()
 		if err == nil && pair != nil && pair.Local != nil && pair.Remote != nil {
-			relay := pair.Local.Typ == webrtc.ICECandidateTypeRelay || pair.Remote.Typ == webrtc.ICECandidateTypeRelay
-			changed := s.relayTransport.Swap(relay) != relay
+			relay, _, relayCapKbps := s.applySelectedCandidatePair(
+				pair.Local.Typ, pair.Local.Address,
+				pair.Remote.Typ, pair.Remote.Address,
+				lookupTURNNodeIPs,
+			)
 			s.agent.log.Info(
 				"selected transport",
 				"relay", relay,
+				"relay_max_bitrate_kbps", relayCapKbps,
 				"local_type", pair.Local.Typ.String(),
 				"local_addr", pair.Local.Address,
 				"local_port", pair.Local.Port,
@@ -229,12 +340,6 @@ func (s *liveSession) detectRelayTransport(peer *session.Peer) {
 				"remote_addr", pair.Remote.Address,
 				"remote_port", pair.Remote.Port,
 			)
-			if changed {
-				s.resetAdaptiveBitrateCeiling()
-				s.videoBitrateScale.Store(100)
-				s.requestVideoReconfigure()
-				s.sendVideoPolicy()
-			}
 			return
 		}
 		delay := time.Duration(50*(attempt+1)) * time.Millisecond

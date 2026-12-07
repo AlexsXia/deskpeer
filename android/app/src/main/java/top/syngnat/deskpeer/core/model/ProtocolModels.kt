@@ -197,7 +197,7 @@ data class Device(
 @Serializable
 data class AccountPreferences(
     @SerialName("theme_preset") val themePreset: String = "12t",
-    @SerialName("color_mode") val colorMode: String = "dark",
+    @SerialName("color_mode") val colorMode: String = "system",
     @SerialName("language") val language: String = "system",
     @SerialName("default_codec") val defaultCodec: String = "auto",
     @SerialName("bitrate_cap_mbps") val bitrateCapMbps: Int = 0,
@@ -223,7 +223,7 @@ data class AccountPreferences(
 @Serializable
 data class UpdatePreferencesRequest(
     @SerialName("theme_preset") val themePreset: String = "12t",
-    @SerialName("color_mode") val colorMode: String = "dark",
+    @SerialName("color_mode") val colorMode: String = "system",
     @SerialName("language") val language: String = "system",
     @SerialName("default_codec") val defaultCodec: String = "auto",
     @SerialName("bitrate_cap_mbps") val bitrateCapMbps: Int = 0,

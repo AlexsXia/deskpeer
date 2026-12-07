@@ -162,6 +162,123 @@ func TestWritePacedRTPStopsOnCancel(t *testing.T) {
 	}
 }
 
+func TestRTPStreamPacerP2P3xAndTransportQueueCapacity(t *testing.T) {
+	// P2P (!relay) uses 3x burst pacing so active mouse-move/scroll motion clears in <1 frame.
+	if got := rtpStreamPacingRateBps(12_000_000, 0, false); got != 36_000_000 {
+		t.Fatalf("P2P 12M stream pacing rate = %d, want 36000000", got)
+	}
+	if got := rtpStreamPacingRateBps(16_000_000, 0, false); got != 48_000_000 {
+		t.Fatalf("P2P 16M stream pacing rate = %d, want 48000000", got)
+	}
+	// Wide TURN (> 6M) keeps 2x pacing; tight TURN (<= 6M) keeps wireCeiling (94%).
+	if got := rtpStreamPacingRateBps(12_000_000, 50_000, true); got != 24_000_000 {
+		t.Fatalf("wide TURN 12M stream pacing rate = %d, want 24000000", got)
+	}
+	if got := rtpStreamPacingRateBps(2_720_000, 3200, true); got != 3_008_000 {
+		t.Fatalf("tight TURN 2.72M stream pacing rate = %d, want 3008000", got)
+	}
+
+	// Send queue capacity: P2P and wide (> 6M) TURN stay shallow (cap=3) to prevent
+	// 267ms standing latency; tight (<= 6M) TURN retains cap=16 to absorb keyframes.
+	if got := rtpSendQueueCapacity(false, 0); got != 3 {
+		t.Fatalf("P2P rtpSendQueueCapacity = %d, want 3", got)
+	}
+	if got := rtpSendQueueCapacity(true, 16_000); got != 3 {
+		t.Fatalf("wide TURN rtpSendQueueCapacity = %d, want 3", got)
+	}
+	if got := rtpSendQueueCapacity(true, 100_000); got != 3 {
+		t.Fatalf("100M custom TURN rtpSendQueueCapacity = %d, want 3", got)
+	}
+	if got := rtpSendQueueCapacity(true, 3200); got != 16 {
+		t.Fatalf("4M TURN rtpSendQueueCapacity = %d, want 16", got)
+	}
+	if got := rtpSendQueueCapacity(true, 2400); got != 16 {
+		t.Fatalf("3M TURN rtpSendQueueCapacity = %d, want 16", got)
+	}
+	if got := rtpSendQueueCapacity(true, 0); got != 16 {
+		t.Fatalf("legacy default TURN rtpSendQueueCapacity = %d, want 16", got)
+	}
+}
+
+func TestRTPStreamPacerP2PDualRateNormal3xLargeKeyframe2x(t *testing.T) {
+	makeFrame := func(packetCount, payloadBytes int) []*rtp.Packet {
+		pkts := make([]*rtp.Packet, packetCount)
+		for i := range pkts {
+			pkts[i] = &rtp.Packet{Payload: make([]byte, payloadBytes)}
+		}
+		return pkts
+	}
+
+	pacer := newRTPStreamPacer(12_000_000, 0, 60, false)
+	if pacer.rateBps != 36_000_000 || pacer.largeFrameRateBps != 24_000_000 {
+		t.Fatalf("P2P 12M pacer rates = (normal=%d, large=%d), want (36000000, 24000000)", pacer.rateBps, pacer.largeFrameRateBps)
+	}
+
+	// Normal motion P-frame (~40 KB, 34 packets <= 100 pkts and <= 120 KB) uses 3x (36 Mbps).
+	normalPFrame := makeFrame(34, 1180)
+	if got := pacer.frameRateBps(normalPFrame); got != 36_000_000 {
+		t.Fatalf("normal P-frame pacing rate = %d, want 36000000 (3x)", got)
+	}
+
+	// Large keyframe (> 120 KB wire bytes) uses 2x (24 Mbps) to protect 20-30 Mbps home uplinks.
+	largeByBytes := makeFrame(98, 1200) // ~124 KB wire
+	if got := pacer.frameRateBps(largeByBytes); got != 24_000_000 {
+		t.Fatalf("large-byte keyframe pacing rate = %d, want 24000000 (2x)", got)
+	}
+	// Frame exceeding packet count threshold (> 100 packets) also uses 2x (24 Mbps).
+	largeByCount := makeFrame(101, 800)
+	if got := pacer.frameRateBps(largeByCount); got != 24_000_000 {
+		t.Fatalf("large-packet-count keyframe pacing rate = %d, want 24000000 (2x)", got)
+	}
+
+	// Tight TURN stays on wireCeiling for both normal and large frames.
+	turnPacer := newRTPStreamPacer(2_400_000, 3200, 60, true)
+	if turnPacer.frameRateBps(normalPFrame) != turnPacer.frameRateBps(largeByBytes) {
+		t.Fatalf("TURN pacer should use uniform rate, got normal=%d large=%d",
+			turnPacer.frameRateBps(normalPFrame), turnPacer.frameRateBps(largeByBytes))
+	}
+
+	// Verify 12M 1080p60 stream with 250 KB keyframes + 25 KB P-frames passes a
+	// 20 Mbps / 50ms home uplink drop-tail link with 0% packet loss using dual-rate stream pacer.
+	link := &dropTailLink{rateBps: 20_000_000, bufferBytes: 20_000_000 / 8 * 50 / 1000}
+	t0 := time.Unix(1_700_000_000, 0)
+	interval := time.Second / 60
+	var cursor time.Time
+	for frame := 0; frame < 360; frame++ {
+		frameBytes := 25_000
+		if frame%300 == 0 {
+			frameBytes = 250_000
+		}
+		sizes := packetSizesForFrame(frameBytes, 1200)
+		pkts := make([]*rtp.Packet, len(sizes))
+		for i, sz := range sizes {
+			pkts[i] = &rtp.Packet{Payload: make([]byte, sz)}
+		}
+		arrival := t0.Add(time.Duration(frame) * interval)
+		if arrival.After(cursor) {
+			cursor = arrival
+		}
+		rate := pacer.selectFrameRateBps(arrival, pkts)
+		if frame == 100 && rate != 36_000_000 {
+			t.Fatalf("steady-state motion P-frame #%d rate = %d, want 36000000 (3x)", frame, rate)
+		}
+		if frame == 300 && rate != 24_000_000 {
+			t.Fatalf("large keyframe #%d rate = %d, want 24000000 (2x)", frame, rate)
+		}
+		for _, pkt := range pkts {
+			wire := pkt.MarshalSize() + rtpWireOverheadBytes
+			sendAt := pacer.schedulePacketAtRate(cursor, wire, rate)
+			if sendAt.After(cursor) {
+				cursor = sendAt
+			}
+			link.offer(cursor.Sub(t0), wire)
+		}
+	}
+	if link.lost != 0 {
+		t.Fatalf("20 Mbps / 50ms home uplink dropped %d/%d packets with dual-rate P2P pacer", link.lost, link.sent)
+	}
+}
+
 // coturnTokenBucket models coturn's max-bps policer (400000 B/s = 3.2 Mbps
 // with a tight 20 KB burst allowance, matching 43.139.148.5 production logs).
 type coturnTokenBucket struct {
@@ -201,11 +318,21 @@ func TestRTPStreamPacerPreventsCoturnPolicerDrops(t *testing.T) {
 	if pacer.rateBps >= 3_200_000 {
 		t.Fatalf("tight-relay pacer rate = %d bps, want < 3200000", pacer.rateBps)
 	}
-	// If the user explicitly sets targetBps equal to relayCapBps, pacing must
-	// still drain at least the encoder's sustained wire rate (~1.08x) so it
-	// never backpressures FFmpeg stdout.
-	if got := rtpStreamPacingRateBps(3_200_000, 3200, true); got < 3_200_000*108/100 {
-		t.Fatalf("explicit-cap pacer rate = %d bps, want >= %d", got, 3_200_000*108/100)
+	// On tight relays (<= 6 Mbps), wireCeiling (94% of relayCapBps) must always
+	// win over wireFloor so even an uncapped/explicit target never beats the
+	// coturn policer (3.2 Mbps -> 3.008 Mbps max wire rate).
+	if got := rtpStreamPacingRateBps(3_200_000, 3200, true); got != 3_008_000 {
+		t.Fatalf("explicit-cap pacer rate = %d bps, want wireCeiling 3008000", got)
+	}
+	// Explicit 3M preset on 3.2M TURN caps video payload at 85% (2.72 Mbps),
+	// whose 1.08x wire floor (2.9376 Mbps) fits cleanly inside the 3.008 Mbps ceiling.
+	explicit3M := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 60, true, false, 100, 3_000, 3200)
+	if explicit3M != 2_720_000 {
+		t.Fatalf("explicit 3M payload on 3.2M TURN = %d, want 2720000", explicit3M)
+	}
+	explicit3MRate := rtpStreamPacingRateBps(explicit3M, 3200, true)
+	if explicit3MRate > 3_008_000 || explicit3MRate < explicit3M*108/100 {
+		t.Fatalf("explicit 3M pacer rate = %d, want in [%d, 3008000]", explicit3MRate, explicit3M*108/100)
 	}
 	bucket := &coturnTokenBucket{
 		rateBps:    3_200_000,
@@ -239,6 +366,64 @@ func TestRTPStreamPacerPreventsCoturnPolicerDrops(t *testing.T) {
 	if bucket.lost != 0 {
 		t.Fatalf("coturn 3.2 Mbps policer dropped %d/%d packets (%.2f%%)",
 			bucket.lost, bucket.sent, 100*float64(bucket.lost)/float64(bucket.sent))
+	}
+}
+
+func TestRTPStreamPacer60FPSExplicit3MZeroCoturnDrops(t *testing.T) {
+	cases := []struct {
+		name             string
+		relayNodeMaxKbps int
+		wantPayloadBps   int
+	}{
+		{"4M_TURN_3.2M_policer", 3200, 2_720_000},
+		{"3M_TURN_2.4M_policer", 2400, 2_040_000},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			const (
+				fps = 60
+				mtu = 1200
+			)
+			targetBps := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, fps, true, false, 100, 3_000, tc.relayNodeMaxKbps)
+			if targetBps != tc.wantPayloadBps {
+				t.Fatalf("effective explicit 3M bitrate = %d, want %d", targetBps, tc.wantPayloadBps)
+			}
+			pacer := newRTPStreamPacer(targetBps, tc.relayNodeMaxKbps, fps, true)
+			if pacer.rateBps >= tc.relayNodeMaxKbps*1000 {
+				t.Fatalf("pacer rate = %d bps, want < %d", pacer.rateBps, tc.relayNodeMaxKbps*1000)
+			}
+			bucket := &coturnTokenBucket{
+				rateBps:    float64(tc.relayNodeMaxKbps * 1000),
+				burstBytes: 20_000,
+				tokens:     20_000,
+			}
+			t0 := time.Unix(1_700_000_000, 0)
+			frameInterval := time.Second / time.Duration(fps)
+			pFrameBytes := targetBps / 8 / fps
+			var cursor time.Time
+			for frame := 0; frame < fps*5; frame++ {
+				frameBytes := pFrameBytes
+				if frame%(fps*5) == 0 {
+					frameBytes = 65_000 // compact narrow-TURN keyframe
+				}
+				arrival := t0.Add(time.Duration(frame) * frameInterval)
+				if arrival.After(cursor) {
+					cursor = arrival
+				}
+				for _, payloadBytes := range packetSizesForFrame(frameBytes, mtu) {
+					wireBytes := payloadBytes + 12 + rtpWireOverheadBytes
+					sendAt := pacer.schedulePacket(cursor, wireBytes)
+					if sendAt.After(cursor) {
+						cursor = sendAt
+					}
+					bucket.offer(cursor, wireBytes)
+				}
+			}
+			if bucket.lost != 0 {
+				t.Fatalf("%s dropped %d/%d packets (%.2f%%)",
+					tc.name, bucket.lost, bucket.sent, 100*float64(bucket.lost)/float64(bucket.sent))
+			}
+		})
 	}
 }
 

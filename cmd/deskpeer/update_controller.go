@@ -61,6 +61,7 @@ func (a *app) ensureUpdateSource() *updatecache.ResumableSource {
 		return src
 	}
 	src := updatecache.NewResumableSource(updatecache.Options{
+		Proxy: a.localPrefs.UpdateProxy,
 		OnProgress: func(downloaded, total int64) {
 			seq := a.updates.activeSeq.Load()
 			if seq == 0 {
@@ -74,6 +75,21 @@ func (a *app) ensureUpdateSource() *updatecache.ResumableSource {
 		return src
 	}
 	return a.updates.source.Load()
+}
+
+func (a *app) applyUpdateProxyConfig(cfg updatecache.ProxyConfig) error {
+	norm := cfg.Normalize()
+	if err := norm.Validate(); err != nil {
+		return err
+	}
+	a.localPrefs.UpdateProxy = norm
+	if err := saveLocalPrefs(a.localPrefs); err != nil {
+		return err
+	}
+	if src := a.updates.source.Load(); src != nil {
+		return src.SetProxy(norm)
+	}
+	return nil
 }
 
 func (a *app) resumedUpdateBytes() int64 {

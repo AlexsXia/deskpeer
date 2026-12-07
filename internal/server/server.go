@@ -16,7 +16,7 @@ import (
 	"syngnat.top/deskpeer/internal/store"
 )
 
-const Version = "0.0.64"
+const Version = "0.0.65"
 
 type userContextKey struct{}
 
@@ -251,7 +251,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/v1/ice/custom", s.requireUser(http.HandlerFunc(s.handleUpdateCustomICE)))
 	mux.Handle("DELETE /api/v1/ice/custom", s.requireUser(http.HandlerFunc(s.handleDeleteCustomICE)))
 	mux.Handle("GET /ws", s.requireUser(http.HandlerFunc(s.handleWebSocket)))
-	return withSecurityHeaders(mux)
+	return withSecurityHeadersForTLS(mux, s.cfg.TLSConfigured())
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -313,13 +313,17 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 }
 
 func withSecurityHeaders(next http.Handler) http.Handler {
+	return withSecurityHeadersForTLS(next, false)
+}
+
+func withSecurityHeadersForTLS(next http.Handler, tlsConfigured bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Pragma", "no-cache")
-		if r.TLS != nil {
+		if r.TLS != nil || tlsConfigured {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
 		next.ServeHTTP(w, r)

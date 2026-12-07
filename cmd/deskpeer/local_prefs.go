@@ -9,6 +9,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/updatecache"
 )
 
 const maxRecentDialCodes = 12
@@ -43,6 +44,7 @@ type LocalUIPrefs struct {
 	EncoderSpeed         string                    `json:"encoder_speed,omitempty"`
 	DecoderMode          string                    `json:"decoder_mode,omitempty"`
 	PreferredTURNNode    string                    `json:"preferred_turn_node,omitempty"`
+	UpdateProxy          updatecache.ProxyConfig   `json:"update_proxy,omitempty"`
 	DefaultChannels      DefaultDataChannels       `json:"default_channels"`
 	Shortcuts            ShortcutPrefs             `json:"shortcuts,omitempty"`
 }
@@ -54,6 +56,7 @@ func defaultLocalUIPrefs() LocalUIPrefs {
 		AccountPrefs:   client.DefaultAccountPreferences(),
 		ReleaseChannel: "stable",
 		DecoderMode:    desktopDecoderModeAuto,
+		UpdateProxy:    updatecache.DefaultProxyConfig(),
 		DefaultChannels: DefaultDataChannels{
 			Clipboard:    true,
 			FileTransfer: true,
@@ -183,8 +186,9 @@ func normalizeLocalPrefs(p LocalUIPrefs) LocalUIPrefs {
 		p.AccountPrefs.Language = normalizeLangTag(p.AccountPrefs.Language)
 	}
 	p.AccountPrefs.ThemePreset = ResolveThemePreset(p.AccountPrefs.ThemePreset).ID
+	p.UpdateProxy = p.UpdateProxy.Normalize()
 	if strings.TrimSpace(p.AccountPrefs.ColorMode) == "" {
-		p.AccountPrefs.ColorMode = "dark"
+		p.AccountPrefs.ColorMode = ResolveThemePreset(p.AccountPrefs.ThemePreset).DefaultAppearance
 	}
 	if strings.TrimSpace(p.AccountPrefs.DefaultCodec) == "" {
 		p.AccountPrefs.DefaultCodec = "auto"

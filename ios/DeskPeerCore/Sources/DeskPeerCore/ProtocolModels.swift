@@ -392,7 +392,7 @@ public struct AccountPreferences: Codable, Equatable, Sendable {
 
     public init(
         themePreset: String = "12t",
-        colorMode: String = "dark",
+        colorMode: String = "system",
         language: String = "system",
         defaultCodec: String = "auto",
         bitrateCapMbps: Int = 0,
@@ -417,7 +417,7 @@ public struct AccountPreferences: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         themePreset = try c.decodeIfPresent(String.self, forKey: .themePreset) ?? "12t"
-        colorMode = try c.decodeIfPresent(String.self, forKey: .colorMode) ?? "dark"
+        colorMode = try c.decodeIfPresent(String.self, forKey: .colorMode) ?? "system"
         language = try c.decodeIfPresent(String.self, forKey: .language) ?? "system"
         defaultCodec = try c.decodeIfPresent(String.self, forKey: .defaultCodec) ?? "auto"
         bitrateCapMbps = try c.decodeIfPresent(Int.self, forKey: .bitrateCapMbps) ?? 0

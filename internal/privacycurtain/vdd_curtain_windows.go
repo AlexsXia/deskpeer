@@ -122,8 +122,17 @@ func (v *vddCurtain) triggerLocalEscape() {
 func (v *vddCurtain) runHotkeyLoop(ready chan<- error, done chan struct{}) {
 	defer close(done)
 	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
+	taintedGUIThread := false
+	defer func() {
+		// Once this OS thread touches Win32 window classes or HWNDs it is bound
+		// to the current desktop; keep it locked so Go destroys it rather than
+		// returning it to the shared pool where SetThreadDesktop can hit ERROR_BUSY.
+		if !taintedGUIThread {
+			runtime.UnlockOSThread()
+		}
+	}()
 
+	taintedGUIThread = true
 	hInstance, err := registerVDDHotkeyClass()
 	if err != nil {
 		ready <- err
