@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.0.69
+
+### 中文
+
+- **新增**：手机横屏远控时，左侧黑边新增「按住左键 / 按住右键」快捷按键，支持左手按住、右手直接拖拽或框选，并可在手势面板随时开关。
+- **新增**：桌面端画面显示设置新增「1:1 原尺寸」缩放模式，方便高分屏用户以像素原样清晰浏览文字与代码。
+- **优化**：全面升级跨端远控清晰度、流畅度与操作跟手度：修复弱网或丢包后长达数秒的画面定格与码率锁死，消除视频时钟漂移与抖动，优化高刷屏（90/120Hz）与双指原生分辨率缩放清晰度，并降低触控与滚动延迟。
+- **优化**：Android 与 iOS 远控会话面板、浮球、工具栏与抽屉全面跟随应用的浅色与深色主题配色，仅远程画面黑边保持深黑。
+- **修复**：彻底修复 Windows 后台服务运行中但设备列表仍显示离线的问题——桌面端与后台服务现持有各自独立的登录会话，避免续期冲突与失效锁占，支持一键同步服务凭证并秒级恢复在线。
+- **修复**：修复移动端自动编解码误覆盖主机选档、iOS 偶发丢包后永久退回软件解码发热掉帧、桌面端快速点选光标回跳以及高分屏缩放诊断比例偏低等问题。
+
+### English
+
+- **New**: Landscape mobile remote sessions now include press-and-hold Left and Right mouse buttons in the side letterbox bar for effortless two-handed dragging and selection, with a toggle in the Gestures sheet.
+- **New**: Added a 1:1 Native Pixel scaling mode in desktop display settings for crisp, unscaled text on matching and high-DPI displays.
+- **Improved**: Major clarity, fluidity, and smoothness upgrade across all platforms — faster recovery from packet loss, steadier bitrate and frame pacing, native-resolution zoom, and 90/120Hz mobile support.
+- **Improved**: Mobile remote session panels, floating docks, tool rails, and drawers on both Android and iOS now follow your Light or Dark theme while keeping only the video letterbox canvas dark.
+- **Fixed**: Resolved an issue where Windows hosts appeared offline even while the background service was running by issuing an independent background service session with automatic recovery and one-click credential sync.
+- **Fixed**: Fixed mobile Auto codec overrides, permanent iOS VideoToolbox software fallback after a single lost reference frame, desktop click cursor snap-back, and inaccurate Retina display scale readings in diagnostics.
+
 ## 0.0.68
 
 ### 中文
