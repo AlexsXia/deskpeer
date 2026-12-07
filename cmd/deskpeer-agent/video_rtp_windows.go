@@ -29,7 +29,7 @@ func videoCaptureArgsWithChroma(codec protocol.VideoCodec, encoder string, monit
 func videoCaptureArgsWithRelayCap(codec protocol.VideoCodec, encoder string, monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale, maxBitrateKbps, relayNodeMaxKbps int, chroma444, hideCursor bool) []string {
 	captureWidth := monitor.Bounds.Dx()
 	captureHeight := monitor.Bounds.Dy()
-	bitrate := effectiveVideoBitrateForFPSWithRelayCap(width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps)
+	bitrate := effectiveVideoBitrateForEncoderWithRelayCap(width, height, fps, encoder, chroma444, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps)
 	targetPixFmt := videoCapturePixelFormatWithChroma(encoder, chroma444)
 	drawMouse := "1"
 	if hideCursor {
@@ -46,7 +46,7 @@ func videoCaptureArgsWithRelayCap(codec protocol.VideoCodec, encoder string, mon
 		"-video_size", fmt.Sprintf("%dx%d", captureWidth, captureHeight),
 		"-i", "desktop",
 		"-an",
-		"-vf", fmt.Sprintf("scale=%d:%d:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=%s", width, height, targetPixFmt),
+		"-vf", videoScaleFilter(captureWidth, captureHeight, width, height, "bgra", targetPixFmt),
 	}
 	args = append(args, videoCaptureFPSArgs(encoder, fps)...)
 	return append(args, videoEncoderArgsWithChroma(codec, encoder, bitrate, fps, chroma444)...)

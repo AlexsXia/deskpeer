@@ -85,11 +85,13 @@ func rtpStreamPacingRateBps(targetBps, relayNodeMaxKbps int, relay bool) int {
 	if isTightRelayPacing(targetBps, relay) {
 		relayCapBps := effectiveRelayCapBps(relayNodeMaxKbps)
 		wireCeiling := max(minVideoBitrateBps, relayCapBps*rtpRelayWireCeilingNum/rtpRelayWireCeilingDen)
-		targetRate := max(rtpRelayMinPacingBps, targetBps*118/100)
-		// Never pace above wireCeiling on tight TURN relays: exceeding the
-		// node's session cap (e.g. 3.2 Mbps coturn max-bps) triggers immediate
-		// policer tail drops. Explicit user targets are already capped at 85%
-		// of relayCapBps so wireFloor (~1.08x) stays safely inside wireCeiling.
+		targetRate := max(rtpRelayMinPacingBps, targetBps*128/100)
+		// Never pace above wireCeiling (94%) on tight TURN relays: exceeding
+		// the node's session cap (e.g. 3.2 Mbps coturn max-bps) triggers
+		// immediate policer tail drops. Auto targets (72%) drain at 1.28x
+		// (~92% of relayCapBps) and explicit presets (capped at 80%) drain at
+		// wireCeiling (94%), giving genuine headroom above +5% CBR overshoot
+		// plus ~10% wire framing so rtpSendQueue never pegs full during drag.
 		wireFloor := max(minVideoBitrateBps, targetBps*108/100)
 		return min(wireCeiling, max(wireFloor, targetRate))
 	}

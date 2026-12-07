@@ -192,7 +192,7 @@ func (cs *controllerSession) startVideoDecoderLocked() {
 	cs.videoDecoderCancel = cancel
 	cs.videoDecoderDone = done
 	cs.mu.Unlock()
-	go cs.runVideoDecoder(ctx, cancel, track, codec, width, height, hardwareDevice, generation, done)
+	go cs.runVideoDecoder(ctx, cancel, track, codec, width, height, chroma444, hardwareDevice, generation, done)
 }
 
 func (cs *controllerSession) stopVideoDecoder() {
@@ -232,7 +232,7 @@ func (cs *controllerSession) stopVideoDecoderLocked() {
 	}
 }
 
-func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context.CancelFunc, track *webrtc.TrackRemote, codec protocol.VideoCodec, width, height int, hardwareDevice string, generation uint64, done chan struct{}) {
+func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context.CancelFunc, track *webrtc.TrackRemote, codec protocol.VideoCodec, width, height int, chroma444 bool, hardwareDevice string, generation uint64, done chan struct{}) {
 	unblockCleanup := func() {}
 	defer func() {
 		unblockCleanup()
@@ -263,7 +263,17 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 		cs.reportVideoDecoderFailure(generation, fmt.Sprintf(tr("%s decoding requires ffmpeg on this PC."), strings.ToUpper(string(codec))))
 		return
 	}
-	args := videoDecoderArgsForCodecWithHardware(codec, desktopSupportsLibdav1d(), hardwareDevice, width, height)
+	opts := videoDecoderOptions{
+		Codec:          codec,
+		UseLibdav1d:    desktopSupportsLibdav1d(),
+		HardwareDevice: hardwareDevice,
+		Width:          width,
+		Height:         height,
+		Chroma444:      chroma444,
+		UseRawVideo:    desktopSupportsRawVideo(),
+	}
+	args := videoDecoderArgsForOptions(opts)
+	outputFormat := videoDecoderOutputFormat(opts)
 	cmd := exec.CommandContext(ctx, ffmpeg, args...)
 	mediaexec.ConfigureProcess(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -299,10 +309,14 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 			return cs.feedVideoRTP(ctx, track, stdin, codec, width, height, hardwareDevice != "")
 		},
 		func() error {
-			if hardwareDevice != "" {
+			switch outputFormat {
+			case videoDecoderOutputRawNV12:
 				return cs.readRawNV12Frames(ctx, stdout, width, height)
+			case videoDecoderOutputRawRGBA:
+				return cs.readRawRGBAFrames(ctx, stdout, width, height)
+			default:
+				return cs.readY4MFrames(ctx, stdout)
 			}
-			return cs.readY4MFrames(ctx, stdout)
 		},
 	)
 	waitErr := cmd.Wait()
@@ -652,6 +666,35 @@ func decoderThreads() int {
 	return min(max(runtime.NumCPU()/2, 2), 8)
 }
 
+const (
+	videoDecoderOutputY4M     = "y4m"
+	videoDecoderOutputRawNV12 = "raw_nv12"
+	videoDecoderOutputRawRGBA = "raw_rgba"
+)
+
+type videoDecoderOptions struct {
+	Codec          protocol.VideoCodec
+	UseLibdav1d    bool
+	HardwareDevice string
+	Width          int
+	Height         int
+	Chroma444      bool
+	UseRawVideo    bool
+}
+
+func videoDecoderOutputFormat(opts videoDecoderOptions) string {
+	if opts.HardwareDevice != "" {
+		if opts.UseRawVideo {
+			return videoDecoderOutputRawNV12
+		}
+		return videoDecoderOutputY4M
+	}
+	if opts.Chroma444 && opts.UseRawVideo && opts.Width > 0 && opts.Height > 0 {
+		return videoDecoderOutputRawRGBA
+	}
+	return videoDecoderOutputY4M
+}
+
 func videoDecoderArgs() []string {
 	return videoDecoderArgsForCodec(protocol.VideoCodecAuto, false)
 }
@@ -661,8 +704,19 @@ func videoDecoderArgsForCodec(codec protocol.VideoCodec, useLibdav1d bool) []str
 }
 
 func videoDecoderArgsForCodecWithHardware(codec protocol.VideoCodec, useLibdav1d bool, hardwareDevice string, width, height int) []string {
+	return videoDecoderArgsForOptions(videoDecoderOptions{
+		Codec:          codec,
+		UseLibdav1d:    useLibdav1d,
+		HardwareDevice: hardwareDevice,
+		Width:          width,
+		Height:         height,
+		UseRawVideo:    hardwareDevice != "",
+	})
+}
+
+func videoDecoderArgsForOptions(opts videoDecoderOptions) []string {
 	threads := decoderThreads()
-	if hardwareDevice != "" {
+	if opts.HardwareDevice != "" {
 		// Multi-threaded frame submission on d3d11va/videotoolbox queues multiple
 		// GPU surfaces before emitting frame 1, adding decode latency and surface
 		// pool stalls. Submit synchronously with a single host thread instead.
@@ -674,17 +728,17 @@ func videoDecoderArgsForCodecWithHardware(codec protocol.VideoCodec, useLibdav1d
 		"-max_pixels", fmt.Sprintf("%d", maxY4MPixels),
 		"-threads", strconv.Itoa(threads),
 	}
-	if hardwareDevice != "" {
+	if opts.HardwareDevice != "" {
 		args = append(args,
-			"-hwaccel", hardwareDevice,
-			"-hwaccel_output_format", hardwareOutputFormat(hardwareDevice),
-			"-c:v", string(codec),
+			"-hwaccel", opts.HardwareDevice,
+			"-hwaccel_output_format", hardwareOutputFormat(opts.HardwareDevice),
+			"-c:v", string(opts.Codec),
 		)
 	} else {
-		if codec == protocol.VideoCodecVP9 || codec == protocol.VideoCodecVP8 {
+		if opts.Codec == protocol.VideoCodecVP9 || opts.Codec == protocol.VideoCodecVP8 {
 			args = append(args, "-thread_type", "slice")
 		}
-		if codec == protocol.VideoCodecAV1 && useLibdav1d {
+		if opts.Codec == protocol.VideoCodecAV1 && opts.UseLibdav1d {
 			args = append(args, "-c:v", "libdav1d", "-max_frame_delay", "1")
 		}
 	}
@@ -694,21 +748,41 @@ func videoDecoderArgsForCodecWithHardware(codec protocol.VideoCodec, useLibdav1d
 		// >32 KB keyframe causes FFmpeg's default CFR output to duplicate frames.
 		"-fps_mode", "passthrough",
 	)
-	if hardwareDevice != "" {
+	switch videoDecoderOutputFormat(opts) {
+	case videoDecoderOutputRawNV12:
 		vf := "hwdownload,format=nv12"
-		if width > 0 && height > 0 {
+		if opts.Width > 0 && opts.Height > 0 {
 			// Guard rawvideo byte-stream alignment against an in-flight old-resolution
 			// keyframe racing past ControlVideoStatus; 1:1 dimensions pass through
 			// without scaling.
-			vf = fmt.Sprintf("hwdownload,format=nv12,scale=%d:%d:flags=fast_bilinear", width, height)
+			vf = fmt.Sprintf("hwdownload,format=nv12,scale=%d:%d:flags=fast_bilinear", opts.Width, opts.Height)
 		}
 		return append(args,
 			"-vf", vf,
 			"-flush_packets", "1",
 			"-f", "rawvideo", "-pix_fmt", "nv12", "pipe:1",
 		)
+	case videoDecoderOutputRawRGBA:
+		// Let FFmpeg/swscale convert 4:4:4 YUV -> RGBA instead of pure-Go scalar
+		// convertYUV444ToRGBA, while guarding rawvideo framing against
+		// stale-resolution keyframes via explicit scale dimensions. Use bilinear
+		// (not fast_bilinear) so light-mode SharpText whites decode to exact
+		// (255,255,255) without swscale's truncated-coeff greenish cast.
+		vf := fmt.Sprintf("scale=%d:%d:flags=bilinear:in_color_matrix=bt709,format=rgba", opts.Width, opts.Height)
+		return append(args,
+			"-vf", vf,
+			"-flush_packets", "1",
+			"-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
+		)
+	default:
+		if opts.HardwareDevice != "" {
+			return append(args,
+				"-vf", "hwdownload,format=nv12,format=yuv420p",
+				"-strict", "-1", "-flush_packets", "1", "-f", "yuv4mpegpipe", "pipe:1",
+			)
+		}
+		return append(args, "-strict", "-1", "-flush_packets", "1", "-f", "yuv4mpegpipe", "pipe:1")
 	}
-	return append(args, "-strict", "-1", "-flush_packets", "1", "-f", "yuv4mpegpipe", "pipe:1")
 }
 
 func hardwareOutputFormat(device string) string {
@@ -1011,6 +1085,44 @@ func (cs *controllerSession) readRawNV12Frames(ctx context.Context, src io.Reade
 			Matrix:  ui.BT709,
 		}
 		cs.queueVideoFrame(&decodedVideoFrame{image: img, buffer: frame})
+	}
+}
+
+func (cs *controllerSession) readRawRGBAFrames(ctx context.Context, src io.Reader, width, height int) error {
+	if width <= 0 || height <= 0 || width > maxY4MWidth || height > maxY4MHeight || int64(width)*int64(height) > maxY4MPixels {
+		return fmt.Errorf("raw RGBA frame size %dx%d exceeds the supported limit", width, height)
+	}
+	reader := bufio.NewReaderSize(src, 4<<20)
+	frameSize := width * height * 4
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil
+		}
+		var frame []byte
+		select {
+		case frame = <-cs.videoFree:
+		default:
+		}
+		if cap(frame) < frameSize {
+			frame = make([]byte, frameSize)
+		} else {
+			frame = frame[:frameSize]
+		}
+		if _, err := io.ReadFull(reader, frame); err != nil {
+			cs.recycleVideoBuffer(&decodedVideoFrame{buffer: frame})
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+		cs.queueVideoFrame(&decodedVideoFrame{
+			rgba: &image.RGBA{
+				Pix:    frame,
+				Stride: width * 4,
+				Rect:   image.Rect(0, 0, width, height),
+			},
+			buffer: frame,
+		})
 	}
 }
 

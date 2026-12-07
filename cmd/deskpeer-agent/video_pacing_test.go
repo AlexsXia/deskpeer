@@ -170,16 +170,23 @@ func TestRTPStreamPacerP2P3xAndTransportQueueCapacity(t *testing.T) {
 	if got := rtpStreamPacingRateBps(16_000_000, 0, false); got != 48_000_000 {
 		t.Fatalf("P2P 16M stream pacing rate = %d, want 48000000", got)
 	}
-	// Wide TURN (> 6M) keeps 2x pacing; tight TURN (<= 6M) keeps wireCeiling (94%).
+	// Wide TURN (> 6M) keeps 2x pacing; tight TURN (<= 6M) drains at 1.28x capped by wireCeiling (94%).
 	if got := rtpStreamPacingRateBps(12_000_000, 50_000, true); got != 24_000_000 {
 		t.Fatalf("wide TURN 12M stream pacing rate = %d, want 24000000", got)
 	}
-	if got := rtpStreamPacingRateBps(2_720_000, 3200, true); got != 3_008_000 {
-		t.Fatalf("tight TURN 2.72M stream pacing rate = %d, want 3008000", got)
+	if got := rtpStreamPacingRateBps(2_304_000, 3200, true); got != 2_949_120 {
+		t.Fatalf("tight TURN 3.2M auto (2.304M) stream pacing rate = %d, want 2949120", got)
+	}
+	if got := rtpStreamPacingRateBps(2_560_000, 3200, true); got != 3_008_000 {
+		t.Fatalf("tight TURN 3.2M explicit (2.56M) stream pacing rate = %d, want 3008000", got)
+	}
+	if got := rtpStreamPacingRateBps(1_728_000, 2400, true); got != 2_211_840 {
+		t.Fatalf("tight TURN 2.4M auto (1.728M) stream pacing rate = %d, want 2211840", got)
 	}
 
-	// Send queue capacity: P2P and wide (> 6M) TURN stay shallow (cap=3) to prevent
-	// 267ms standing latency; tight (<= 6M) TURN retains cap=16 to absorb keyframes.
+	// Send queue capacity: P2P and wide (> 6M) TURN stay shallow (cap=3);
+	// tight (<= 6M) TURN uses cap=5 to keep pre-pacer bursts safe without
+	// accumulating 389-435ms standing queue latency during drag.
 	if got := rtpSendQueueCapacity(false, 0); got != 3 {
 		t.Fatalf("P2P rtpSendQueueCapacity = %d, want 3", got)
 	}
@@ -189,14 +196,14 @@ func TestRTPStreamPacerP2P3xAndTransportQueueCapacity(t *testing.T) {
 	if got := rtpSendQueueCapacity(true, 100_000); got != 3 {
 		t.Fatalf("100M custom TURN rtpSendQueueCapacity = %d, want 3", got)
 	}
-	if got := rtpSendQueueCapacity(true, 3200); got != 16 {
-		t.Fatalf("4M TURN rtpSendQueueCapacity = %d, want 16", got)
+	if got := rtpSendQueueCapacity(true, 3200); got != 5 {
+		t.Fatalf("4M TURN rtpSendQueueCapacity = %d, want 5", got)
 	}
-	if got := rtpSendQueueCapacity(true, 2400); got != 16 {
-		t.Fatalf("3M TURN rtpSendQueueCapacity = %d, want 16", got)
+	if got := rtpSendQueueCapacity(true, 2400); got != 5 {
+		t.Fatalf("3M TURN rtpSendQueueCapacity = %d, want 5", got)
 	}
-	if got := rtpSendQueueCapacity(true, 0); got != 16 {
-		t.Fatalf("legacy default TURN rtpSendQueueCapacity = %d, want 16", got)
+	if got := rtpSendQueueCapacity(true, 0); got != 5 {
+		t.Fatalf("legacy default TURN rtpSendQueueCapacity = %d, want 5", got)
 	}
 }
 
@@ -324,11 +331,11 @@ func TestRTPStreamPacerPreventsCoturnPolicerDrops(t *testing.T) {
 	if got := rtpStreamPacingRateBps(3_200_000, 3200, true); got != 3_008_000 {
 		t.Fatalf("explicit-cap pacer rate = %d bps, want wireCeiling 3008000", got)
 	}
-	// Explicit 3M preset on 3.2M TURN caps video payload at 85% (2.72 Mbps),
-	// whose 1.08x wire floor (2.9376 Mbps) fits cleanly inside the 3.008 Mbps ceiling.
+	// Explicit 3M preset on 3.2M TURN caps video payload at 80% (2.56 Mbps),
+	// leaving headroom for +5% overshoot + ~10% wire framing under 3.008 Mbps.
 	explicit3M := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 60, true, false, 100, 3_000, 3200)
-	if explicit3M != 2_720_000 {
-		t.Fatalf("explicit 3M payload on 3.2M TURN = %d, want 2720000", explicit3M)
+	if explicit3M != 2_560_000 {
+		t.Fatalf("explicit 3M payload on 3.2M TURN = %d, want 2560000", explicit3M)
 	}
 	explicit3MRate := rtpStreamPacingRateBps(explicit3M, 3200, true)
 	if explicit3MRate > 3_008_000 || explicit3MRate < explicit3M*108/100 {
@@ -375,8 +382,8 @@ func TestRTPStreamPacer60FPSExplicit3MZeroCoturnDrops(t *testing.T) {
 		relayNodeMaxKbps int
 		wantPayloadBps   int
 	}{
-		{"4M_TURN_3.2M_policer", 3200, 2_720_000},
-		{"3M_TURN_2.4M_policer", 2400, 2_040_000},
+		{"4M_TURN_3.2M_policer", 3200, 2_560_000},
+		{"3M_TURN_2.4M_policer", 2400, 1_920_000},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -485,3 +485,264 @@ func TestOrderedInputQueueNeverDropsReleaseEventsUnderSaturation(t *testing.T) {
 		t.Fatalf("releases after non-wheel saturation = %v, want [key/a mouse/right]", gotReleases)
 	}
 }
+
+func newLoopbackInputAndPointerChannels(t *testing.T) (inputDC, pointerDC *webrtc.DataChannel, inputEvents, pointerEvents <-chan input.Event, cleanup func()) {
+	t.Helper()
+	pc1, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("NewPeerConnection pc1: %v", err)
+	}
+	pc2, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		pc1.Close()
+		t.Fatalf("NewPeerConnection pc2: %v", err)
+	}
+
+	orderedTrue := true
+	orderedFalse := false
+	maxRetransmits := uint16(0)
+	inDC, err := pc1.CreateDataChannel(protocol.DataChannelInput, &webrtc.DataChannelInit{Ordered: &orderedTrue})
+	if err != nil {
+		pc1.Close()
+		pc2.Close()
+		t.Fatalf("CreateDataChannel(input): %v", err)
+	}
+	ptrDC, err := pc1.CreateDataChannel(protocol.DataChannelPointer, &webrtc.DataChannelInit{
+		Ordered:        &orderedFalse,
+		MaxRetransmits: &maxRetransmits,
+	})
+	if err != nil {
+		pc1.Close()
+		pc2.Close()
+		t.Fatalf("CreateDataChannel(pointer): %v", err)
+	}
+
+	inOpen := make(chan struct{})
+	ptrOpen := make(chan struct{})
+	var inOnce, ptrOnce sync.Once
+	inDC.OnOpen(func() { inOnce.Do(func() { close(inOpen) }) })
+	ptrDC.OnOpen(func() { ptrOnce.Do(func() { close(ptrOpen) }) })
+
+	inEvs := make(chan input.Event, 128)
+	ptrEvs := make(chan input.Event, 128)
+	pc2.OnDataChannel(func(dc *webrtc.DataChannel) {
+		target := inEvs
+		if dc.Label() == protocol.DataChannelPointer {
+			target = ptrEvs
+		}
+		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+			var ev input.Event
+			if err := json.Unmarshal(msg.Data, &ev); err == nil {
+				select {
+				case target <- ev:
+				default:
+				}
+			}
+		})
+	})
+
+	offer, err := pc1.CreateOffer(nil)
+	if err != nil {
+		pc1.Close()
+		pc2.Close()
+		t.Fatalf("CreateOffer: %v", err)
+	}
+	if err := pc1.SetLocalDescription(offer); err != nil {
+		pc1.Close()
+		pc2.Close()
+		t.Fatalf("pc1 SetLocalDescription: %v", err)
+	}
+	<-webrtc.GatheringCompletePromise(pc1)
+
+	if err := pc2.SetRemoteDescription(*pc1.LocalDescription()); err != nil {
+		pc1.Close()
+		pc2.Close()
+		t.Fatalf("pc2 SetRemoteDescription: %v", err)
+	}
+	answer, err := pc2.CreateAnswer(nil)
+	if err != nil {
+		pc1.Close()
+		pc2.Close()
+		t.Fatalf("CreateAnswer: %v", err)
+	}
+	if err := pc2.SetLocalDescription(answer); err != nil {
+		pc1.Close()
+		pc2.Close()
+		t.Fatalf("pc2 SetLocalDescription: %v", err)
+	}
+	<-webrtc.GatheringCompletePromise(pc2)
+
+	if err := pc1.SetRemoteDescription(*pc2.LocalDescription()); err != nil {
+		pc1.Close()
+		pc2.Close()
+		t.Fatalf("pc1 SetRemoteDescription: %v", err)
+	}
+
+	for _, ch := range []struct {
+		name string
+		c    <-chan struct{}
+	}{{"input", inOpen}, {"pointer", ptrOpen}} {
+		select {
+		case <-ch.c:
+		case <-time.After(5 * time.Second):
+			pc1.Close()
+			pc2.Close()
+			t.Fatalf("loopback %s DataChannel did not open", ch.name)
+		}
+	}
+
+	return inDC, ptrDC, inEvs, ptrEvs, func() {
+		_ = inDC.Close()
+		_ = ptrDC.Close()
+		_ = pc1.Close()
+		_ = pc2.Close()
+	}
+}
+
+func TestOrderedInputQueueCoalescesConsecutiveDragMoves(t *testing.T) {
+	var q orderedInputQueue
+	q.push(input.Event{Type: "mouse", Action: "down", X: 0.2, Y: 0.5, Button: "left", Seq: 1})
+	q.push(input.Event{Type: "mouse", Action: "move", X: 0.3, Y: 0.5, Seq: 2})
+	q.push(input.Event{Type: "mouse", Action: "move", X: 0.5, Y: 0.5, Seq: 3})
+	q.push(input.Event{Type: "mouse", Action: "move", X: 0.8, Y: 0.5, Seq: 4})
+	q.push(input.Event{Type: "mouse", Action: "up", X: 0.8, Y: 0.5, Button: "left", Seq: 5})
+
+	var got []input.Event
+	for {
+		ev, ok := q.pop()
+		if !ok {
+			break
+		}
+		got = append(got, ev)
+	}
+	if len(got) != 3 {
+		t.Fatalf("coalesced queue len = %d (%+v), want 3 [down, move(0.8), up]", len(got), got)
+	}
+	if got[0].Action != "down" || got[1].Action != "move" || got[1].X != 0.8 || got[1].Seq != 4 || got[2].Action != "up" {
+		t.Fatalf("coalesced events = %+v, want [down, move(x=0.8,seq=4), up]", got)
+	}
+}
+
+func TestDragMovesStayStrictlyOrderedOnInputChannelAndHoverUsesPointerChannel(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	isolateThemeHooksForTest(t)
+
+	inDC, ptrDC, inEvents, ptrEvents, cleanup := newLoopbackInputAndPointerChannels(t)
+	defer cleanup()
+
+	done := make(chan struct{})
+	defer close(done)
+
+	cs := &controllerSession{
+		bitmap:                 ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1920, 1080))),
+		monitors:               []protocol.MonitorInfo{{ID: 0, Width: 1920, Height: 1080, RefreshRate: 60, Primary: true}},
+		videoCodecChoices:      []protocol.VideoCodec{protocol.VideoCodecAuto, protocol.VideoCodecVP9},
+		permissions:            protocol.AllPermissions(),
+		channels:               session.Channels{Input: inDC, Pointer: ptrDC},
+		done:                   done,
+		heldButtons:            make(map[string]bool),
+		heldKeys:               make(map[heldKey]bool),
+		suppressedShortcutKeys: make(map[uint32]bool),
+	}
+	cs.bindAtomicInputChannels()
+	cs.setInputReady(true)
+	cs.setPointerReady(true)
+	cs.firstFrameReady.Store(true)
+	cs.remoteVideoWidth.Store(1920)
+	cs.remoteVideoHeight.Store(1080)
+	cs.applyMonitorDefaults(cs.monitors[0])
+	a := &app{session: cs}
+	a.user.ID = ""
+	cs.app = a
+
+	var viewCtx *ui.Context
+	tt := ui.NewTester(func(c *ui.Context) {
+		viewCtx = c
+		a.sessionView(c)
+	}, 1280, 800)
+	tt.Frame()
+	bounds := cs.screen.Bounds(viewCtx)
+	if bounds.W <= 0 || bounds.H <= 0 {
+		t.Fatalf("invalid screen bounds: %+v", bounds)
+	}
+
+	// 1. Hover move (no button held) must stay on the unordered Pointer channel.
+	cs.handleInput(viewCtx, ui.InputEvent{Kind: ui.InputPointerMove, X: bounds.W * 0.25, Y: bounds.H * 0.5})
+	select {
+	case ev := <-ptrEvents:
+		if ev.Type != "mouse" || ev.Action != "move" {
+			t.Fatalf("pointer channel got %+v, want hover mouse/move", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for hover mouse/move on unordered Pointer channel")
+	}
+	select {
+	case ev := <-inEvents:
+		t.Fatalf("hover move unexpectedly sent on ordered Input channel: %+v", ev)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	// 2. Drag sequence (down -> 25 rapid moves -> up) must travel exclusively on ordered Input channel,
+	// with intermediate moves throttled/coalesced and the final drag endpoint + release preserved in order.
+	if !cs.handleInput(viewCtx, ui.InputEvent{Kind: ui.InputPointerDown, X: bounds.W * 0.2, Y: bounds.H * 0.5, Button: 0}) {
+		t.Fatal("InputPointerDown returned false")
+	}
+	for i := 1; i <= 25; i++ {
+		frac := 0.2 + 0.6*float64(i)/25.0
+		cs.handleInput(viewCtx, ui.InputEvent{Kind: ui.InputPointerMove, X: bounds.W * float32(frac), Y: bounds.H * 0.5})
+	}
+	if !cs.handleInput(viewCtx, ui.InputEvent{Kind: ui.InputPointerUp, X: bounds.W * 0.8, Y: bounds.H * 0.5, Button: 0}) {
+		t.Fatal("InputPointerUp returned false")
+	}
+
+	var dragSeq []input.Event
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case ev := <-inEvents:
+			dragSeq = append(dragSeq, ev)
+			if ev.Action == "up" {
+				goto verifyDrag
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for ordered drag up; received=%+v", dragSeq)
+		}
+	}
+
+verifyDrag:
+	if len(dragSeq) < 3 {
+		t.Fatalf("expected at least [down, move..., up] on ordered Input channel, got %+v", dragSeq)
+	}
+	if len(dragSeq) >= 27 {
+		t.Fatalf("expected rapid drag burst to coalesce (<27 events), got %d", len(dragSeq))
+	}
+	if dragSeq[0].Action != "down" || dragSeq[len(dragSeq)-1].Action != "up" {
+		t.Fatalf("drag sequence boundaries invalid: first=%+v last=%+v", dragSeq[0], dragSeq[len(dragSeq)-1])
+	}
+	var prevSeq uint64
+	for i, ev := range dragSeq {
+		if ev.Type != "mouse" {
+			t.Fatalf("dragSeq[%d] type=%q, want mouse", i, ev.Type)
+		}
+		if i > 0 && i < len(dragSeq)-1 && ev.Action != "move" {
+			t.Fatalf("dragSeq[%d] action=%q, want move", i, ev.Action)
+		}
+		if ev.Seq <= prevSeq {
+			t.Fatalf("dragSeq[%d].Seq=%d <= prev %d", i, ev.Seq, prevSeq)
+		}
+		prevSeq = ev.Seq
+	}
+	finalMove := dragSeq[len(dragSeq)-2]
+	if finalMove.Action != "move" || finalMove.X < 0.78 {
+		t.Fatalf("final drag move before release = %+v, want X >= 0.78 (final drag endpoint preserved)", finalMove)
+	}
+	if dragSeq[len(dragSeq)-1].X < 0.78 {
+		t.Fatalf("release event = %+v, want X >= 0.78", dragSeq[len(dragSeq)-1])
+	}
+	// Confirm zero drag moves leaked onto unordered Pointer channel.
+	select {
+	case ev := <-ptrEvents:
+		t.Fatalf("drag move unexpectedly leaked onto unordered Pointer channel: %+v", ev)
+	case <-time.After(40 * time.Millisecond):
+	}
+}

@@ -11,6 +11,84 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
+type sessionToolbarCache struct {
+	valid           bool
+	locale          string
+	shortcutEnabled bool
+	shortcutRaw     [10]string
+	prefs           ShortcutPrefs
+	filesTooltip    string
+	diagTooltip     string
+	disconnectTip   string
+	builds          int
+
+	metaValid     bool
+	metaHeight    int
+	metaFPS       int
+	metaChroma444 bool
+	metaTransport uint8 // 0=none, 1=P2P, 2=TURN
+	metaText      string
+}
+
+func (cs *controllerSession) filesChannelReady() bool {
+	if cs == nil {
+		return false
+	}
+	if cs.filesReadyBound.Load() {
+		return cs.filesReadyAtomic.Load()
+	}
+	cs.mu.Lock()
+	ready := cs.filesReady
+	cs.mu.Unlock()
+	return ready
+}
+
+func (a *app) cachedToolbarShortcuts(cs *controllerSession) (prefs ShortcutPrefs, filesTip, diagTip, disconnectTip string) {
+	if a == nil {
+		return defaultShortcutPrefs(), tr("File Transfer"), tr("Toggle Diagnostics"), tr("Disconnect Session")
+	}
+	if cs == nil || len(shortcutSpecs) > len(cs.toolbarCache.shortcutRaw) {
+		p := a.shortcutPrefs()
+		return p,
+			formatSessionToolTipWithShortcut("File Transfer", "", p, shortcutSendFile, runtime.GOOS),
+			formatSessionToolTipWithShortcut("Toggle Diagnostics", "", p, shortcutToggleDiagnostics, runtime.GOOS),
+			formatSessionToolTipWithShortcut("Disconnect Session", "", p, shortcutDisconnect, runtime.GOOS)
+	}
+	rawPrefs := a.localPrefs.Shortcuts
+	enabled := rawPrefs.Enabled == nil || *rawPrefs.Enabled
+	locale := appLocale()
+	var sig [10]string
+	for i, spec := range shortcutSpecs {
+		if rawPrefs.Bindings != nil {
+			if v, ok := rawPrefs.Bindings[spec.ID]; ok {
+				sig[i] = v
+				continue
+			}
+		}
+		sig[i] = spec.DefaultCombo
+	}
+	if cs.toolbarCache.valid &&
+		cs.toolbarCache.locale == locale &&
+		cs.toolbarCache.shortcutEnabled == enabled &&
+		cs.toolbarCache.shortcutRaw == sig {
+		return cs.toolbarCache.prefs, cs.toolbarCache.filesTooltip, cs.toolbarCache.diagTooltip, cs.toolbarCache.disconnectTip
+	}
+	p := a.shortcutPrefs()
+	filesTip = formatSessionToolTipWithShortcut("File Transfer", "", p, shortcutSendFile, runtime.GOOS)
+	diagTip = formatSessionToolTipWithShortcut("Toggle Diagnostics", "", p, shortcutToggleDiagnostics, runtime.GOOS)
+	disconnectTip = formatSessionToolTipWithShortcut("Disconnect Session", "", p, shortcutDisconnect, runtime.GOOS)
+	cs.toolbarCache.valid = true
+	cs.toolbarCache.locale = locale
+	cs.toolbarCache.shortcutEnabled = enabled
+	cs.toolbarCache.shortcutRaw = sig
+	cs.toolbarCache.prefs = p
+	cs.toolbarCache.filesTooltip = filesTip
+	cs.toolbarCache.diagTooltip = diagTip
+	cs.toolbarCache.disconnectTip = disconnectTip
+	cs.toolbarCache.builds++
+	return p, filesTip, diagTip, disconnectTip
+}
+
 func (cs *controllerSession) closeAllSessionPopovers() {
 	if cs == nil {
 		return
@@ -24,35 +102,72 @@ func compactSessionMeta(cs *controllerSession) string {
 	if cs == nil {
 		return ""
 	}
-	var parts []string
-	if settings, ok := cs.currentVideoSettings(); ok {
-		if settings.Height > 0 {
-			parts = append(parts, fmt.Sprintf("%dp", settings.Height))
-		}
+	height := 0
+	fps := -1
+	if cs.videoFPSIndex >= 0 && cs.videoFPSIndex < len(protocol.VideoFPSOptions) &&
+		cs.videoResolutionIndex >= 0 && cs.videoResolutionIndex < len(cs.resolutionPresets) {
+		height = cs.resolutionPresets[cs.videoResolutionIndex].Height
 		if cs.hasMeasuredFPS.Load() {
-			parts = append(parts, fmt.Sprintf("%dfps", max(0, int(cs.renderedFPS.Load()))))
-		} else if settings.FPS > 0 {
-			parts = append(parts, fmt.Sprintf("%dfps", settings.FPS))
+			fps = max(0, int(cs.renderedFPS.Load()))
+		} else if target := protocol.VideoFPSOptions[cs.videoFPSIndex]; target > 0 {
+			fps = target
 		}
 	}
-	if cs.videoChroma444Active.Load() {
-		parts = append(parts, "4:4:4")
-	}
+	chroma444 := cs.videoChroma444Active.Load()
+	var transport uint8
 	if cs.forceRelay || cs.videoRelayActive.Load() {
-		parts = append(parts, "TURN")
+		transport = 2
+	} else if cs.pathLabelBound.Load() {
+		if cs.pathKnownAtomic.Load() {
+			if cs.pathIsRelayAtomic.Load() {
+				transport = 2
+			} else {
+				transport = 1
+			}
+		}
 	} else {
 		cs.mu.Lock()
 		pathLabel := strings.TrimSpace(cs.pathLabel)
 		cs.mu.Unlock()
 		if pathLabel != "" {
 			if strings.Contains(strings.ToLower(pathLabel), "relay") {
-				parts = append(parts, "TURN")
+				transport = 2
 			} else {
-				parts = append(parts, "P2P")
+				transport = 1
 			}
 		}
 	}
-	return strings.Join(parts, " · ")
+	if cs.toolbarCache.metaValid &&
+		cs.toolbarCache.metaHeight == height &&
+		cs.toolbarCache.metaFPS == fps &&
+		cs.toolbarCache.metaChroma444 == chroma444 &&
+		cs.toolbarCache.metaTransport == transport {
+		return cs.toolbarCache.metaText
+	}
+	var parts []string
+	if height > 0 {
+		parts = append(parts, fmt.Sprintf("%dp", height))
+	}
+	if fps >= 0 {
+		parts = append(parts, fmt.Sprintf("%dfps", fps))
+	}
+	if chroma444 {
+		parts = append(parts, "4:4:4")
+	}
+	switch transport {
+	case 1:
+		parts = append(parts, "P2P")
+	case 2:
+		parts = append(parts, "TURN")
+	}
+	text := strings.Join(parts, " · ")
+	cs.toolbarCache.metaValid = true
+	cs.toolbarCache.metaHeight = height
+	cs.toolbarCache.metaFPS = fps
+	cs.toolbarCache.metaChroma444 = chroma444
+	cs.toolbarCache.metaTransport = transport
+	cs.toolbarCache.metaText = text
+	return text
 }
 
 func sessionCompactPillButton(
@@ -508,14 +623,12 @@ func (a *app) renderSessionTopBar(c *ui.Context, p palette, cs *controllerSessio
 				}
 			}
 			ui.Box(c).Grow(1).HeightPercent(100).DragWindow()
+			scPrefs, filesTip, diagTip, disconnectTip := a.cachedToolbarShortcuts(cs)
 			if cs != nil && !cs.isNonDesktopMode() {
 				access := cs.permissionSnapshot()
-				cs.mu.Lock()
-				filesReady := cs.filesReady
-				cs.mu.Unlock()
+				filesReady := cs.filesChannelReady()
 				sysOn := cs.audioSystemOn.Load()
 				micOn := cs.audioMicOn.Load()
-				scPrefs := a.shortcutPrefs()
 
 				displayBtn := sessionCompactPillButton(
 					c, p, monitorSVG, "Display", "Display settings", true, cs.displayPopoverOpen, false, false,
@@ -562,7 +675,7 @@ func (a *app) renderSessionTopBar(c *ui.Context, p palette, cs *controllerSessio
 						cs.closeAllSessionPopovers()
 						cs.toggleFileManager()
 					},
-				).Tooltip(formatSessionToolTipWithShortcut("File Transfer", "", scPrefs, shortcutSendFile, runtime.GOOS))
+				).Tooltip(filesTip)
 
 				sessionCompactPillButton(
 					c, p, activitySVG, "Diagnostics", "Diagnostics / PIN", false, cs.diagnosticsOpen.Load(), false, false,
@@ -570,7 +683,7 @@ func (a *app) renderSessionTopBar(c *ui.Context, p palette, cs *controllerSessio
 						cs.closeAllSessionPopovers()
 						cs.diagnosticsOpen.Store(!cs.diagnosticsOpen.Load())
 					},
-				).Tooltip(formatSessionToolTipWithShortcut("Toggle Diagnostics", "", scPrefs, shortcutToggleDiagnostics, runtime.GOOS))
+				).Tooltip(diagTip)
 			}
 			sessionCompactPillButton(
 				c, p, nil, "Disconnect", "Disconnect", false, false, true, false,
@@ -580,7 +693,7 @@ func (a *app) renderSessionTopBar(c *ui.Context, p palette, cs *controllerSessio
 					}
 					a.closeSession()
 				},
-			).Tooltip(formatSessionToolTipWithShortcut("Disconnect Session", "", a.shortcutPrefs(), shortcutDisconnect, runtime.GOOS))
+			).Tooltip(disconnectTip)
 		})
 }
 

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"io"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -536,5 +538,108 @@ func TestAdaptiveBitrateCeilingProbeExponentialBackoff(t *testing.T) {
 	s.resetAdaptiveBitrateCeiling()
 	if s.ceilingRelaxWindowLocked() != 90*time.Second {
 		t.Fatalf("relax window after reset = %v, want 90s", s.ceilingRelaxWindowLocked())
+	}
+}
+
+func TestRTCPCurrentEffectiveBitrateUsesEncoderAndChroma444Ceiling(t *testing.T) {
+	videoCodecSupportMu.Lock()
+	prevLoaded := videoCodecSupportLoaded
+	prevData := videoCodecSupportData
+	prevNeg := videoCodecSupportNegUntil
+	videoCodecSupportLoaded = true
+	videoCodecSupportNegUntil = time.Time{}
+	videoCodecSupportData = videoCodecSupport{
+		codecs: []protocol.VideoCodec{protocol.VideoCodecAV1, protocol.VideoCodecVP9},
+		encoders: map[protocol.VideoCodec]string{
+			protocol.VideoCodecAV1: "av1_nvenc",
+			protocol.VideoCodecVP9: "libvpx-vp9",
+		},
+		encoderCandidates: map[protocol.VideoCodec][]string{
+			protocol.VideoCodecAV1: {"av1_nvenc", "libsvtav1"},
+			protocol.VideoCodecVP9: {"libvpx-vp9"},
+		},
+	}
+	videoCodecSupportMu.Unlock()
+	t.Cleanup(func() {
+		videoCodecSupportMu.Lock()
+		videoCodecSupportLoaded = prevLoaded
+		videoCodecSupportData = prevData
+		videoCodecSupportNegUntil = prevNeg
+		videoCodecSupportMu.Unlock()
+	})
+
+	newSession := func(codec protocol.VideoCodec, w, h int, chroma string) *liveSession {
+		s := &liveSession{
+			agent:        &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+			videoChanged: make(chan struct{}, 4),
+		}
+		s.setVideoCodec(codec)
+		s.videoBitrateScale.Store(100)
+		s.videoFrameSent.Store(true)
+		s.videoFrameAt.Store(time.Now().Add(-10 * time.Second).UnixNano())
+		s.videoSettings.Store(&protocol.VideoSettings{
+			Width:             w,
+			Height:            h,
+			FPS:               60,
+			Codec:             codec,
+			ChromaSubsampling: chroma,
+			MaxBitrateKbps:    100_000,
+		})
+		return s
+	}
+
+	// 1080p60 and 1440p60 libvpx-vp9 4:4:4 with MaxBitrateKbps=100_000 must
+	// report 16 Mbps / 24 Mbps (NOT 37.3M / 66.4M hardware 0.30 bpp ceilings),
+	// so moderate 10% loss does NOT halve after 2 reports and PLI storms do NOT
+	// halve scale.
+	for _, tc := range []struct {
+		name    string
+		w, h    int
+		wantBps int
+	}{
+		{"1080p60_vp9_444", 1920, 1080, 16_000_000},
+		{"1440p60_vp9_444", 2560, 1440, 24_000_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSession(protocol.VideoCodecVP9, tc.w, tc.h, protocol.ChromaSubsampling444)
+			if got := s.currentEffectiveBitrateBps(); got != tc.wantBps {
+				t.Fatalf("currentEffectiveBitrateBps() = %d, want %d", got, tc.wantBps)
+			}
+			// Two moderate-loss reports (~10%, fraction=26) must NOT trigger high-bitrate halving.
+			s.adjustVideoBitrate(26)
+			s.adjustVideoBitrate(26)
+			if got := int(s.videoBitrateScale.Load()); got != 100 {
+				t.Fatalf("scale changed after 2 moderate reports on %d bps stream: got %d, want 100", tc.wantBps, got)
+			}
+			// Third moderate report steps gently to 90 (not halved to 50).
+			s.adjustVideoBitrate(26)
+			if got := int(s.videoBitrateScale.Load()); got != 90 {
+				t.Fatalf("scale after 3 moderate reports = %d, want 90 (gentle, not halved)", got)
+			}
+			<-s.videoChanged
+
+			// Reset to 100%; confirmed PLI storm with fresh loss must NOT halve <= 24 Mbps stream.
+			s.videoBitrateScale.Store(100)
+			s.adjustVideoBitrate(26)
+			for i := 0; i < rtcpPLIStormThreshold; i++ {
+				s.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
+				s.requestKeyframe()
+			}
+			if got := int(s.videoBitrateScale.Load()); got != 100 {
+				t.Fatalf("PLI storm halved <= 24M VP9-444 stream to %d, want 100", got)
+			}
+		})
+	}
+
+	// Hardware av1_nvenc 1440p60 with MaxBitrateKbps=100_000 retains full 0.30 bpp (66.36M)
+	// and fast high-bitrate backoff.
+	hw := newSession(protocol.VideoCodecAV1, 2560, 1440, "")
+	if got := hw.currentEffectiveBitrateBps(); got != 66_355_200 {
+		t.Fatalf("av1_nvenc 1440p60 currentEffectiveBitrateBps() = %d, want 66355200", got)
+	}
+	hw.adjustVideoBitrate(26)
+	hw.adjustVideoBitrate(26)
+	if got := int(hw.videoBitrateScale.Load()); got != 50 {
+		t.Fatalf("av1_nvenc 66.4M scale after 2 moderate reports = %d, want 50", got)
 	}
 }

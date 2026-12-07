@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,6 +124,81 @@ func TestEmbeddedHardwareProbeBitstreamsDecodeAndRejectUnsupportedHW(t *testing.
 		}
 		if !hasValidY4MFrame(out) {
 			t.Fatalf("software decode of embedded %s probe did not emit valid Y4M frame (len=%d)", tc.codec, len(out))
+		}
+	}
+}
+
+func TestHasRawVideoMuxerAndProbeArgsSync(t *testing.T) {
+	muxers := "File formats:\n D. = Demuxing supported\n .E = Muxing supported\n --\n  E  ivf             On2 IVF\n  E  rawvideo        raw video\n  E  yuv4mpegpipe    YUV4MPEG pipe\n"
+	if !hasRawVideoMuxer(muxers) {
+		t.Fatal("expected rawvideo muxer to be detected")
+	}
+	if hasRawVideoMuxer("File formats:\n  D  rawvideo        raw video\n  E  yuv4mpegpipe    YUV4MPEG pipe\n") {
+		t.Fatal("demux-only rawvideo must not be treated as rawvideo muxer")
+	}
+	if hasRawVideoMuxer("File formats:\n  E  yuv4mpegpipe    YUV4MPEG pipe\n") {
+		t.Fatal("missing rawvideo muxer must return false")
+	}
+	encoders := "Encoders:\n V..... = Video\n ------\n VF...D rawvideo             raw video\n V....D wrapped_avframe      AVFrame to AVPacket passthrough\n"
+	if !hasRawVideoEncoder(encoders) {
+		t.Fatal("expected rawvideo encoder to be detected")
+	}
+	if hasRawVideoEncoder("Encoders:\n V....D wrapped_avframe      AVFrame to AVPacket passthrough\n") {
+		t.Fatal("missing rawvideo encoder must return false")
+	}
+
+	rawArgs := strings.Join(videoHardwareProbeArgsForRawVideo(protocol.VideoCodecAV1, "d3d11va", true), " ")
+	for _, want := range []string{
+		"-hwaccel d3d11va",
+		"-hwaccel_output_format d3d11",
+		"-vf hwdownload,format=nv12,scale=64:64:flags=fast_bilinear",
+		"-frames:v 1",
+		"-flush_packets 1",
+		"-f rawvideo -pix_fmt nv12 pipe:1",
+	} {
+		if !strings.Contains(rawArgs, want) {
+			t.Fatalf("rawvideo HW probe args missing %q: %s", want, rawArgs)
+		}
+	}
+	if strings.Contains(rawArgs, "yuv4mpegpipe") {
+		t.Fatalf("rawvideo HW probe args unexpectedly contain yuv4mpegpipe: %s", rawArgs)
+	}
+
+	y4mArgs := strings.Join(videoHardwareProbeArgsForRawVideo(protocol.VideoCodecVP9, "videotoolbox", false), " ")
+	for _, want := range []string{
+		"-hwaccel videotoolbox",
+		"-hwaccel_output_format videotoolbox_vld",
+		"-vf hwdownload,format=nv12,format=yuv420p",
+		"-frames:v 1",
+		"-strict -1 -f yuv4mpegpipe pipe:1",
+	} {
+		if !strings.Contains(y4mArgs, want) {
+			t.Fatalf("Y4M fallback HW probe args missing %q: %s", want, y4mArgs)
+		}
+	}
+	if strings.Contains(y4mArgs, "rawvideo") {
+		t.Fatalf("Y4M fallback HW probe args unexpectedly contain rawvideo: %s", y4mArgs)
+	}
+}
+
+func TestVerifyDesktopHardwareDecoderRawVideoAndY4MFallback(t *testing.T) {
+	ffmpeg, err := mediaexec.FindFFmpeg()
+	if err != nil {
+		t.Skipf("ffmpeg not available: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	hasRaw := probeDesktopRawVideoMuxer(ctx, ffmpeg)
+	if !hasRaw {
+		t.Skip("local ffmpeg lacks rawvideo muxer")
+	}
+	if dev, ok := desktopHardwareDecodeDevice(protocol.VideoCodecVP9); ok && dev != "" {
+		if !verifyDesktopHardwareDecoderWithRawVideo(ctx, ffmpeg, protocol.VideoCodecVP9, dev, true) {
+			t.Fatalf("rawvideo NV12 HW probe failed for verified VP9 device %q", dev)
+		}
+		if !verifyDesktopHardwareDecoderWithRawVideo(ctx, ffmpeg, protocol.VideoCodecVP9, dev, false) {
+			t.Fatalf("Y4M fallback HW probe failed for verified VP9 device %q", dev)
 		}
 	}
 }

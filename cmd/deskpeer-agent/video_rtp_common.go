@@ -93,7 +93,7 @@ func rtpSendQueueCapacity(relay bool, relayNodeMaxKbps int) int {
 	if relay {
 		relayCapBps := effectiveRelayCapBps(relayNodeMaxKbps)
 		if relayCapBps > 0 && relayCapBps <= 6_000_000 {
-			return 16
+			return 5
 		}
 	}
 	return 3
@@ -141,7 +141,8 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		if scale <= 0 {
 			scale = 100
 		}
-		pacingBps := effectiveVideoBitrateForFPSWithRelayCap(width, height, fps, relay, fileActive, scale, settings.MaxBitrateKbps, relayCapKbps)
+		chroma444 := effectiveChroma444WithRelayCap(settings, codec, encoder, relay, relayCapKbps)
+		pacingBps := effectiveVideoBitrateForEncoderWithRelayCap(width, height, fps, encoder, chroma444, relay, fileActive, scale, settings.MaxBitrateKbps, relayCapKbps)
 		packetizer := s.videoPacketizers[codec]
 		if packetizer == nil {
 			var err error
@@ -157,7 +158,6 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		}
 		s.sendVideoPolicy()
 
-		chroma444 := effectiveChroma444WithRelayCap(settings, codec, encoder, relay, relayCapKbps)
 		hideCursor := s.effectiveHideRemoteCursor(settings)
 		encoderSpeed := s.activeEncoderSpeedWithChroma(encoder, settings, width, height, fps, chroma444)
 		procCtx, cancel := context.WithCancel(ctx)

@@ -68,6 +68,7 @@ func (cs *controllerSession) handleFilesChannelClosed() {
 	if cs == nil {
 		return
 	}
+	cs.filesReadyAtomic.Store(false)
 	cs.mu.Lock()
 	cs.filesReady = false
 	fm := cs.fileMgr
