@@ -11,15 +11,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -39,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,8 +46,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -66,10 +61,12 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.webrtc.RendererCommon
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.session.DisplayRefreshRatePolicy
 import top.syngnat.deskpeer.core.session.DockAnchor
 import top.syngnat.deskpeer.core.session.FloatingDockMath
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionOrientation
+import top.syngnat.deskpeer.ui.components.SessionViewportState
 import top.syngnat.deskpeer.ui.components.TextureViewRenderer
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
@@ -211,15 +208,12 @@ fun N4FloatingDock(
 @Composable
 fun N4VideoSurface(
     engine: SessionEngine,
-    remoteW: Int,
-    remoteH: Int,
-    zoomScale: Float,
-    panOffset: Offset,
+    viewport: SessionViewportState,
 ) {
     val context = LocalContext.current
     val egl = engine.eglBaseContext ?: return
     val renderer = remember(engine) {
-        TextureViewRenderer(context).apply {
+        TextureViewRenderer(context, useNativeZoomViewport = true).apply {
             init(
                 egl,
                 object : RendererCommon.RendererEvents {
@@ -230,39 +224,32 @@ fun N4VideoSurface(
             )
         }
     }
-    DisposableEffect(engine, renderer) {
+    DisposableEffect(engine, renderer, viewport) {
+        viewport.attachRenderer(renderer)
         engine.attachRenderer(renderer)
-        onDispose { engine.releaseRenderer(renderer) }
+        onDispose {
+            viewport.attachRenderer(null)
+            engine.releaseRenderer(renderer)
+        }
     }
     Box(Modifier.fillMaxSize().clipToBounds()) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = zoomScale
-                    scaleY = zoomScale
-                    translationX = panOffset.x
-                    translationY = panOffset.y
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            val aspect = if (remoteW > 0 && remoteH > 0) remoteW.toFloat() / remoteH.toFloat() else 16f / 9f
-            val containerAspect = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else aspect
-            val mod = if (containerAspect > aspect) Modifier.fillMaxHeight().aspectRatio(aspect) else Modifier.fillMaxWidth().aspectRatio(aspect)
-            AndroidView(factory = { renderer }, modifier = mod)
-        }
+        AndroidView(factory = { renderer }, modifier = Modifier.fillMaxSize())
     }
 }
 
 @Composable
 fun N4ZoomPill(
-    zoomScale: Float,
+    viewport: SessionViewportState,
+    stageSize: IntSize,
+    controlsVisible: Boolean,
     bottomPadding: Int,
-    onStep: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isZoomed by remember(viewport) { derivedStateOf { viewport.isZoomed } }
+    if (!isZoomed && !controlsVisible) return
+    val zoomTenths by remember(viewport) { derivedStateOf { viewport.zoomTenths } }
     val n4 = LocalN4Palette.current
-    val label = "${(zoomScale * 10f).roundToInt() / 10f}x"
+    val label = "${zoomTenths / 10f}x"
     Row(
         modifier = modifier
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
@@ -274,23 +261,29 @@ fun N4ZoomPill(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            modifier = Modifier.size(32.dp).clip(CircleShape).clickable { onStep(zoomScale - 0.5f) },
+            modifier = Modifier.size(32.dp).clip(CircleShape).clickable {
+                viewport.stepZoom(viewport.zoomScale - 0.5f, stageSize.width.toFloat(), stageSize.height.toFloat())
+            },
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Outlined.Remove, contentDescription = stringResource(R.string.accessibility_zoom_out), tint = n4.stageText, modifier = Modifier.size(16.dp))
         }
         Text(
             text = label,
-            color = if (zoomScale > 1.05f) n4.stageAccent else n4.stageText,
+            color = if (isZoomed) n4.stageAccent else n4.stageText,
             fontSize = N4TokensGen.TextXs,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier
                 .clip(CircleShape)
-                .clickable { onStep(if (zoomScale > 1.05f) 1f else 2f) }
+                .clickable {
+                    viewport.stepZoom(if (viewport.isZoomed) 1f else 2f, stageSize.width.toFloat(), stageSize.height.toFloat())
+                }
                 .padding(horizontal = 8.dp, vertical = 5.dp),
         )
         Box(
-            modifier = Modifier.size(32.dp).clip(CircleShape).clickable { onStep(zoomScale + 0.5f) },
+            modifier = Modifier.size(32.dp).clip(CircleShape).clickable {
+                viewport.stepZoom(viewport.zoomScale + 0.5f, stageSize.width.toFloat(), stageSize.height.toFloat())
+            },
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Outlined.Add, contentDescription = stringResource(R.string.accessibility_zoom_in), tint = n4.stageText, modifier = Modifier.size(16.dp))
@@ -309,10 +302,13 @@ internal fun N4SessionSystemChromeEffect(
     activity: Activity?,
     orientation: SessionOrientation,
     nonVideoMode: Boolean,
+    connectedVideo: Boolean,
+    targetFps: Int,
 ) {
     DisposableEffect(activity, nonVideoMode) {
         if (activity == null) return@DisposableEffect onDispose { }
         val orig = activity.requestedOrientation
+        val savedRefresh = DisplayRefreshRatePolicy.captureWindowState(activity)
         activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val ctrl = if (nonVideoMode) null else WindowCompat.getInsetsController(activity.window, activity.window.decorView)
         ctrl?.hide(WindowInsetsCompat.Type.systemBars())
@@ -320,7 +316,13 @@ internal fun N4SessionSystemChromeEffect(
         onDispose {
             activity.requestedOrientation = orig
             activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            DisplayRefreshRatePolicy.restoreWindowState(activity, savedRefresh)
             ctrl?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+    LaunchedEffect(activity, connectedVideo, targetFps) {
+        if (activity != null && connectedVideo) {
+            DisplayRefreshRatePolicy.applyForVideoSession(activity, targetFps)
         }
     }
     LaunchedEffect(activity, orientation, nonVideoMode) {

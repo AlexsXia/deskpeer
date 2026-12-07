@@ -3796,5 +3796,121 @@ struct DeskPeerCoreVerify {
             expect(TerminalInputHelper.formatPasteInput("a\r\nb\nc") == "a\rb\rc", "formatPasteInput normalizes CRLF and LF to CR")
             expect(TerminalInputHelper.formatPasteInput("a\r\nb") == "a\rb", "formatPasteInput normalizes pure CRLF to CR")
         }
+
+        // 19. Mobile Media CR Fixes (P0-8 auto codec, P0-9 VT recovery, P0-10 Metal zoom, P1-15 touch/scroll, P2 color & pointer dedup)
+        do {
+            // P0-8: Auto mode trusts host-selected VP9 without forcing AV1 or emitting fallback warning
+            let autoDecision = VideoCodecNegotiation.resolveAutoVideoStatusDecision(
+                reported: .vp9,
+                negotiated: [.av1, .vp9, .vp8]
+            )
+            expect(autoDecision?.activateCodec == .vp9, "Auto video.status activates host-selected VP9")
+            expect(autoDecision?.preserveAutoPreference == true, "Auto video.status preserves AUTO preference")
+            expect(autoDecision?.emitFallbackWarning == false, "Auto video.status emits no false fallback warning")
+            expect(autoDecision?.sendCodecOverride == nil, "Auto video.status sends no codec override")
+            expect(VideoCodecNegotiation.resolveAutoVideoStatusDecision(reported: .auto, negotiated: [.av1, .vp9]) == nil, "Non-RTP auto status yields nil")
+
+            // P0-9: VideoToolbox -17694 / -8969 delta recovery & repeated keyframe threshold
+            var resets = 0
+            var kfFails = 0
+            expect(
+                VideoToolboxErrorPolicy.classify(
+                    status: VideoToolboxErrorPolicy.videoDecoderReferenceMissingErr,
+                    isKeyframe: false,
+                    consecutiveResetFailures: &resets,
+                    consecutiveKeyframeFailures: &kfFails
+                ) == .requestKeyframe && resets == 0 && kfFails == 0,
+                "VT -17694 on non-keyframe requests keyframe without permanent failure"
+            )
+            expect(
+                VideoToolboxErrorPolicy.classify(
+                    status: VideoToolboxErrorPolicy.codecBadDataErr,
+                    isKeyframe: false,
+                    consecutiveResetFailures: &resets,
+                    consecutiveKeyframeFailures: &kfFails
+                ) == .requestKeyframe && resets == 0 && kfFails == 0,
+                "VT -8969 on non-keyframe requests keyframe without permanent failure"
+            )
+            expect(
+                VideoToolboxErrorPolicy.classify(
+                    status: VideoToolboxErrorPolicy.videoDecoderReferenceMissingErr,
+                    isKeyframe: true,
+                    consecutiveResetFailures: &resets,
+                    consecutiveKeyframeFailures: &kfFails
+                ) == .resetSessionAndRequestKeyframe && kfFails == 1,
+                "First VT keyframe failure resets session and requests keyframe"
+            )
+            expect(
+                VideoToolboxErrorPolicy.classify(
+                    status: VideoToolboxErrorPolicy.codecBadDataErr,
+                    isKeyframe: true,
+                    consecutiveResetFailures: &resets,
+                    consecutiveKeyframeFailures: &kfFails
+                ) == .resetSessionAndRequestKeyframe && kfFails == 2,
+                "Second VT keyframe failure resets session and requests keyframe"
+            )
+            expect(
+                VideoToolboxErrorPolicy.classify(
+                    status: VideoToolboxErrorPolicy.codecBadDataErr,
+                    isKeyframe: true,
+                    consecutiveResetFailures: &resets,
+                    consecutiveKeyframeFailures: &kfFails
+                ) == .permanentFailure && kfFails == 3,
+                "Third consecutive VT keyframe failure trips permanent software fallback"
+            )
+
+            // P0-10: Metal native-resolution zoom layout caps drawable dimension to <= 4096px
+            let layout1x = TouchGestureMath.zoomedMetalRendererLayout(
+                viewWidth: 390, viewHeight: 844, zoomScale: 1.0, panX: 0, panY: 0, screenScale: 3.0
+            )
+            expect(layout1x.originX == 0 && layout1x.originY == 0 && layout1x.width == 390 && layout1x.height == 844 && layout1x.contentScaleFactor == 3.0, "1x Metal layout matches container at full @3x scale")
+            let layout4x = TouchGestureMath.zoomedMetalRendererLayout(
+                viewWidth: 390, viewHeight: 844, zoomScale: 4.0, panX: 0, panY: 0, screenScale: 3.0
+            )
+            expect(abs(layout4x.width - 1560) < 0.01 && abs(layout4x.height - 3376) < 0.01, "4x Metal layout scales frame to 4x container")
+            expect(layout4x.height * layout4x.contentScaleFactor <= 4096.5 && layout4x.contentScaleFactor >= 1.0, "4x Metal layout caps drawable size safely within 4096px")
+
+            // P1-15: Two-finger scroll step = 9pt, pinch/scroll intent disambiguation, uniform split-deck delta
+            expect(TouchGestureMath.twoFingerScrollStepPt == 9.0, "iOS two-finger scroll step is 9pt")
+            expect(TouchGestureMath.classifyTwoFingerIntent(centroidDistPt: 16, spanDeltaPt: 2) == .scroll, "Two-finger parallel drag classifies as scroll")
+            expect(TouchGestureMath.classifyTwoFingerIntent(centroidDistPt: 4, spanDeltaPt: 22) == .zoom, "Two-finger pinch classifies as zoom")
+            expect(TouchGestureMath.classifyTwoFingerIntent(centroidDistPt: 5, spanDeltaPt: 5) == .undecided, "Small two-finger motion stays undecided")
+            let (sdx, sdy) = TouchGestureMath.splitDeckNormalizedDelta(dxPt: 20, dyPt: 20, padWidthPt: 390, padHeightPt: 146, sensitivity: 1.0)
+            expect(abs(sdx - sdy) < 1e-9, "Split deck applies uniform X/Y normalization scale without vertical skew")
+
+            // P2: VP9 color metadata parsing (BT.709 limited vs BT.601 full-range)
+            // Construct minimal VP9 profile 0 keyframe (1920x1080): BT.709 (colorSpace=2), limited range (0)
+            let vp9LimitedBytes: [UInt8] = [
+                0x82,             // marker=2, profile=0, show_existing=0, keyframe=0, show=1, error_resilient=0
+                0x49, 0x83, 0x42, // sync code
+                0x40,             // color_space=2 (010), color_range=0 (0), width_minus_1 high 4 bits = 0000
+                0x77, 0xF0,       // width_minus_1 = 1919 (0x077F), height_minus_1 high 4 bits = 0000
+                0x43, 0x70,       // height_minus_1 = 1079 (0x0437), trailing bits
+                0x00,
+            ]
+            let parsedVp9 = VideoCodecConfigParser.parseVP9Keyframe(Data(vp9LimitedBytes))
+            expect(parsedVp9?.width == 1920 && parsedVp9?.height == 1080, "VP9 parser extracts 1920x1080")
+            expect(parsedVp9?.colourPrimaries == 1 && parsedVp9?.transferCharacteristics == 1 && parsedVp9?.matrixCoefficients == 1 && parsedVp9?.fullRange == false, "VP9 parser preserves BT.709 limited range metadata")
+
+            // BT.601 (colorSpace=1), full range (1)
+            let vp9FullBytes: [UInt8] = [
+                0x82,
+                0x49, 0x83, 0x42,
+                0x30,             // color_space=1 (001), color_range=1 (1), width high 4 bits = 0000
+                0x77, 0xF0,
+                0x43, 0x70,
+                0x00,
+            ]
+            let parsedVp9Full = VideoCodecConfigParser.parseVP9Keyframe(Data(vp9FullBytes))
+            expect(parsedVp9Full?.colourPrimaries == 6 && parsedVp9Full?.matrixCoefficients == 6 && parsedVp9Full?.fullRange == true, "VP9 parser preserves BT.601 full range metadata")
+
+            // P2: Pointer move pixel deduplication
+            var dedup = PointerMoveDeduplicator()
+            expect(dedup.shouldSend(x: 0.5, y: 0.5, remoteWidth: 1920, remoteHeight: 1080), "First pointer move sends")
+            expect(!dedup.shouldSend(x: 0.5001, y: 0.5001, remoteWidth: 1920, remoteHeight: 1080), "Same-pixel sub-pixel jitter is deduplicated")
+            expect(dedup.shouldSend(x: 0.501, y: 0.5, remoteWidth: 1920, remoteHeight: 1080), "Distinct remote pixel sends")
+            dedup.reset()
+            expect(dedup.shouldSend(x: 0.501, y: 0.5, remoteWidth: 1920, remoteHeight: 1080), "Reset allows resending same pixel")
+        }
     }
 }

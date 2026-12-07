@@ -30,12 +30,7 @@ struct N4SessionView: View {
     @State private var portraitSplitDeck = true
     @State private var leftDragLocked = false
     @State private var leftPadHeld = false
-    @State private var virtualCursor = CGPoint(x: 0.5, y: 0.5)
-    @State private var videoZoom: Double = 1.0
-    @State private var videoPanX: Double = 0.0
-    @State private var videoPanY: Double = 0.0
-    @State private var zoomCommandSeq = 0
-    @State private var requestedZoom: Double? = nil
+    @State private var viewportStore = SessionViewportOverlayStore()
     @State private var sessionOrientation: SessionOrientation = .default
     @State private var controlsVisible = false
     @State private var keyboardOpen = false
@@ -105,10 +100,7 @@ struct N4SessionView: View {
                         dragLocked: leftDragLocked,
                         canControlMouse: chrome.permissions.mouse,
                         onMoveDelta: { dxNorm, dyNorm in
-                            let nx = min(max(Double(virtualCursor.x) + dxNorm, 0.0), 1.0)
-                            let ny = min(max(Double(virtualCursor.y) + dyNorm, 0.0), 1.0)
-                            virtualCursor = CGPoint(x: nx, y: ny)
-                            engine.sendPointer(InputEvent(type: "mouse", action: "move", x: nx, y: ny))
+                            viewportStore.moveCursorRelative(dxNorm: dxNorm, dyNorm: dyNorm, engine: engine)
                         },
                         onScroll: { dy in engine.wheelLast(delta: dy) },
                         onLeftClick: { engine.clickLast(button: "left") },
@@ -133,7 +125,7 @@ struct N4SessionView: View {
                 hapticEnabled: $hapticEnabled,
                 onSelectMonitor: { id in
                     engine.switchMonitor(id)
-                    stepZoom(1.0)
+                    viewportStore.resetZoom()
                     activeDrawer = .none
                 },
                 onFps: { engine.selectFps($0) },
@@ -197,19 +189,15 @@ struct N4SessionView: View {
         ZStack {
             MetalVideoView(
                 engine: engine,
+                viewportStore: viewportStore,
                 trackpadMode: pointerMode.isVirtualMouse || showDeck,
+                leftPressed: leftPadHeld,
                 leftDragLocked: leftDragLocked,
                 remoteWidth: chrome.frameWidth,
                 remoteHeight: chrome.frameHeight,
                 canMouse: chrome.permissions.screen && chrome.permissions.mouse,
                 sensitivity: sensitivity,
                 hapticEnabled: hapticEnabled,
-                onCursorTransformChange: { cursor, zoom, panX, panY in
-                    virtualCursor = cursor
-                    videoZoom = zoom
-                    videoPanX = panX
-                    videoPanY = panY
-                },
                 onReleaseDragLock: { releaseDragLockIfNeeded() },
                 onThreeFingerDown: {
                     withAnimation(N4Motion.hudSlide(reduced: reducedMotion)) { controlsVisible.toggle() }
@@ -220,35 +208,9 @@ struct N4SessionView: View {
                     if chrome.permissions.keyboard { keyboardOpen.toggle() }
                     showHint = false
                     dockTouchSeq += 1
-                },
-                zoomCommandSeq: zoomCommandSeq,
-                requestedZoom: requestedZoom
+                }
             )
             .ignoresSafeArea()
-
-            if pointerMode.isVirtualMouse || showDeck {
-                GeometryReader { geo in
-                    let mon = chrome.monitors.first(where: { $0.id == chrome.selectedMonitor })
-                    let rw = chrome.frameWidth ?? mon?.width ?? 1920
-                    let rh = chrome.frameHeight ?? mon?.height ?? 1080
-                    if let pt = VirtualMouseMath.cursorScreenPosition(
-                        normalizedX: Double(virtualCursor.x),
-                        normalizedY: Double(virtualCursor.y),
-                        viewWidth: Double(geo.size.width),
-                        viewHeight: Double(geo.size.height),
-                        remoteWidth: rw,
-                        remoteHeight: rh,
-                        zoomScale: videoZoom,
-                        panX: videoPanX,
-                        panY: videoPanY
-                    ) {
-                        VirtualMouseCursorView(leftPressed: leftPadHeld || leftDragLocked)
-                            .position(x: pt.x + 14, y: pt.y + 14)
-                    }
-                }
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-            }
 
             if chrome.permissions.keyboard {
                 SystemImeBridgeField(
@@ -317,17 +279,7 @@ struct N4SessionView: View {
                 onDismiss: { engine.clearWarning() }
             )
 
-            if videoZoom > TouchGestureMath.zoomSnapThreshold || controlsVisible {
-                VStack {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        N4ZoomStepperPill(zoom: videoZoom) { stepZoom($0) }
-                            .padding(.trailing, 14)
-                            .padding(.bottom, controlsVisible ? 124 : 14)
-                    }
-                }
-            }
+            N4ZoomStepperPill(viewportStore: viewportStore, controlsVisible: controlsVisible)
 
             if controlsVisible {
                 VStack {
@@ -366,11 +318,6 @@ struct N4SessionView: View {
                 .transition(.opacity)
             }
         }
-    }
-
-    private func stepZoom(_ target: Double) {
-        requestedZoom = target
-        zoomCommandSeq += 1
     }
 
     private func sendKey(_ key: String) {

@@ -40,7 +40,7 @@ func videoCaptureArgsWithRelayCap(codec protocol.VideoCodec, encoder string, mon
 	if chroma444 && targetPixFmt == "yuv444p" {
 		inputPixFmt = "bgr0"
 	}
-	vf := videoScaleFilter(monitor.CaptureWidth(), monitor.CaptureHeight(), width, height, inputPixFmt, targetPixFmt)
+	vf := videoScaleFilterForEncoder(monitor.CaptureWidth(), monitor.CaptureHeight(), width, height, inputPixFmt, targetPixFmt, encoder)
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin",
 		"-fflags", "nobuffer",

@@ -84,7 +84,7 @@ func TestVP8CaptureArgsUseLibvpx(t *testing.T) {
 	if strings.Contains(joined, "-thread_queue_size") {
 		t.Fatalf("VP8 args must not pass -thread_queue_size as input option: %s", joined)
 	}
-	if !strings.Contains(joined, "-i Capture screen 0:none") || !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-cpu-used 10") || !strings.Contains(joined, "-slices 4") || !strings.Contains(joined, "-screen-content-mode 1") || !strings.Contains(joined, "-auto-alt-ref 0") || !strings.Contains(joined, "scale=flags=fast_bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p") || !strings.Contains(joined, "-fps_mode vfr") || !strings.Contains(joined, "-f ivf") {
+	if !strings.Contains(joined, "-i Capture screen 0:none") || !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-cpu-used 10") || !strings.Contains(joined, "-slices 4") || !strings.Contains(joined, "-screen-content-mode 1") || !strings.Contains(joined, "-auto-alt-ref 0") || !strings.Contains(joined, "scale=flags=fast_bilinear:in_color_matrix=bt470bg:out_color_matrix=bt470bg,format=yuv420p") || !strings.Contains(joined, "-fps_mode vfr") || !strings.Contains(joined, "-f ivf") {
 		t.Fatalf("VP8 args = %s", joined)
 	}
 }

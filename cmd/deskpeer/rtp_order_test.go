@@ -150,3 +150,56 @@ func TestRTPReordererHoldsHighBitrateWindowUntilNACKArrives(t *testing.T) {
 		t.Fatalf("push(base+window+1) ready=%d gap=%v, want flush with gap", len(ready), gap)
 	}
 }
+
+func TestRTPReordererRingBufferWrapAndMultiGap(t *testing.T) {
+	reorderer := newRTPReorderer()
+	t0 := time.Unix(1_700_000_000, 0)
+	if ready, gap := reorderer.pushAt(packet(65533), t0); len(ready) != 1 || gap {
+		t.Fatalf("init push ready=%d gap=%v", len(ready), gap)
+	}
+	// Out-of-order across wraparound: 65535 (gap at 65534), 2 (gap at 0,1), 0, 1.
+	_, _ = reorderer.pushAt(packet(2), t0.Add(30*time.Millisecond))
+	_, _ = reorderer.pushAt(packet(65535), t0.Add(10*time.Millisecond))
+	_, _ = reorderer.pushAt(packet(1), t0.Add(20*time.Millisecond))
+
+	deadline, ok := reorderer.nextDeadline(100 * time.Millisecond)
+	if !ok || !deadline.Equal(t0.Add(110*time.Millisecond)) {
+		t.Fatalf("nextDeadline = (%v, %v), want %v", deadline, ok, t0.Add(110*time.Millisecond))
+	}
+
+	// Expire 65535 while keeping 1 & 2 pending.
+	ready, gap := reorderer.flushExpired(t0.Add(115*time.Millisecond), 100*time.Millisecond)
+	if len(ready) != 1 || !gap || ready[0].SequenceNumber != 65535 {
+		t.Fatalf("flushExpired = (%v, %v), want [65535] gap=true", ready, gap)
+	}
+	// Now lowest pending must automatically advance to seq 1 (added at +20ms).
+	deadline2, ok := reorderer.nextDeadline(100 * time.Millisecond)
+	if !ok || !deadline2.Equal(t0.Add(120*time.Millisecond)) {
+		t.Fatalf("second nextDeadline = (%v, %v), want %v", deadline2, ok, t0.Add(120*time.Millisecond))
+	}
+	// Delivering seq 0 drains 0, 1, 2 cleanly without gap.
+	ready, gap = reorderer.pushAt(packet(0), t0.Add(118*time.Millisecond))
+	if gap || len(ready) != 3 || ready[0].SequenceNumber != 0 || ready[1].SequenceNumber != 1 || ready[2].SequenceNumber != 2 {
+		t.Fatalf("drain across wrap = (%v, %v), want [0 1 2] gap=false", ready, gap)
+	}
+	if reorderer.hasPending() {
+		t.Fatal("expected empty reorderer after draining wrap")
+	}
+}
+
+func BenchmarkRTPReordererOutOfOrderPushAndDeadline(b *testing.B) {
+	reorderer := newRTPReorderer()
+	t0 := time.Unix(1_700_000_000, 0)
+	pkts := make([]*rtp.Packet, 2048)
+	for i := range pkts {
+		pkts[i] = &rtp.Packet{Header: rtp.Header{SequenceNumber: uint16(i)}, Payload: []byte{1}}
+	}
+	_, _ = reorderer.pushAt(pkts[0], t0)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		seq := uint16(2 + (i % 1024))
+		_, _ = reorderer.pushAt(pkts[seq], t0)
+		_, _ = reorderer.nextDeadline(100 * time.Millisecond)
+	}
+}

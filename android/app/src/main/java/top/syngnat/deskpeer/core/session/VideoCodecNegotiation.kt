@@ -61,6 +61,48 @@ fun automaticVideoCodec(negotiated: Collection<VideoCodec>): VideoCodec? {
     }
 }
 
+/**
+ * Resolves the codec wire value to include in an outgoing `video.settings` control message.
+ * When the user selected [VideoCodec.AUTO] and no explicit override is passed, always send
+ * `"auto"` so the host's hardware-aware auto selector (`autoVideoCodecForHost`) remains in charge
+ * instead of pinning the previously active RTP codec.
+ */
+fun resolveOutgoingVideoSettingsCodec(
+    codecOverride: VideoCodec?,
+    preferredCodec: VideoCodec,
+): VideoCodec = codecOverride ?: preferredCodec
+
+data class AutoVideoStatusDecision(
+    val activateCodec: VideoCodec,
+    val preserveAutoPreference: Boolean,
+    val emitFallbackWarning: Boolean,
+    val sendCodecOverride: VideoCodec?,
+)
+
+/**
+ * Resolves how an Auto-mode controller should react to the host's `video.status` codec report.
+ * Mirrors Desktop (`session_controller.go`): trust the host-selected codec (e.g. VP9 on hosts
+ * without AV1 hardware encoding), preserve the AUTO preference, never force-override back to AV1,
+ * and never display a false fallback warning.
+ */
+fun resolveAutoVideoStatusDecision(
+    reported: VideoCodec,
+    negotiated: Collection<VideoCodec>,
+): AutoVideoStatusDecision? {
+    if (!reported.isRtp) return null
+    if (negotiated.isNotEmpty() && reported !in negotiated && automaticVideoCodec(negotiated) == null) {
+        return null
+    }
+    return AutoVideoStatusDecision(
+        activateCodec = reported,
+        preserveAutoPreference = true,
+        emitFallbackWarning = false,
+        sendCodecOverride = null,
+    )
+}
+
+internal const val WEBRTC_ZERO_PLAYOUT_DELAY_FIELD_TRIAL = "WebRTC-ZeroPlayoutDelay/Enabled/"
+
 fun nextVideoCodecFallback(active: VideoCodec, negotiated: Collection<VideoCodec>): VideoCodec? {
     return when (active) {
         VideoCodec.AV1 -> when {

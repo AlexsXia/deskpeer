@@ -16,10 +16,11 @@ import (
 )
 
 var (
-	startDarwinDisplayStream       = capture.StartDisplayStream
-	startDarwinDisplayStreamFormat = capture.StartDisplayStreamWithFormat
-	darwinSCKRetryDelay            = 300 * time.Millisecond
-	darwinSCKRetryElapsedLimit     = 2500 * time.Millisecond
+	startDarwinDisplayStream        = capture.StartDisplayStream
+	startDarwinDisplayStreamFormat  = capture.StartDisplayStreamWithFormat
+	startDarwinDisplayStreamOptions = capture.StartDisplayStreamWithOptions
+	darwinSCKRetryDelay             = 300 * time.Millisecond
+	darwinSCKRetryElapsedLimit      = 2500 * time.Millisecond
 )
 
 func shouldUseScreenCaptureKitStream() bool {
@@ -114,6 +115,8 @@ func startVideoCaptureWithRelayCap(
 			attemptStart := time.Now()
 			if chroma444 {
 				stream, err = startDarwinDisplayStreamFormat(ctx, monitor.ID, width, height, fps, hideCursor, true)
+			} else if encoder == "libvpx" {
+				stream, err = startDarwinDisplayStreamOptions(ctx, monitor.ID, width, height, fps, hideCursor, false, true)
 			} else {
 				stream, err = startDarwinDisplayStream(ctx, monitor.ID, width, height, fps, hideCursor)
 			}
@@ -141,7 +144,7 @@ func startVideoCaptureWithRelayCap(
 			keepaliveInterval := sckKeepaliveInterval(encoder, fps)
 			pumpCtx, pumpCancel := context.WithCancel(ctx)
 			proc, encErr := startRawPipeEncoder(pumpCtx, ffmpegPath, args, stderr, "", func(stdin io.WriteCloser) error {
-				return pumpDarwinFrames(pumpCtx, stream, keepaliveInterval, stdin, screenLocked)
+				return pumpDarwinFramesWithRefresh(pumpCtx, stream, keepaliveInterval, monitor.RefreshRate, fps, stdin, screenLocked)
 			}, func() {
 				pumpCancel()
 				_ = stream.Close()

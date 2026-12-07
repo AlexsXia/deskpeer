@@ -56,8 +56,8 @@ func TestVideoRawStdinArgsBuildPipeCommand(t *testing.T) {
 	}
 
 	scaled := strings.Join(videoRawStdinArgs("bgra", 2560, 1440, protocol.VideoCodecVP8, "libvpx", 1280, 720, 60, false, false, 100, 0), " ")
-	if !strings.Contains(scaled, "scale=1280:720:flags=bicubic:out_color_matrix=bt709,format=yuv420p") {
-		t.Fatalf("scaled raw args missing expected bicubic scale filter: %s", scaled)
+	if !strings.Contains(scaled, "scale=1280:720:flags=bicubic:out_color_matrix=bt470bg,format=yuv420p") {
+		t.Fatalf("scaled VP8 raw args missing expected BT.601 bicubic scale filter: %s", scaled)
 	}
 	if !strings.Contains(scaled, "-slices 4") {
 		t.Fatalf("scaled VP8 raw args missing -slices 4: %s", scaled)
@@ -83,10 +83,21 @@ func TestVideoRawStdinArgsBuildPipeCommand(t *testing.T) {
 	}
 
 	y4m := strings.Join(videoY4MStdinArgs(protocol.VideoCodecVP9, "libvpx-vp9", 1920, 1080, 60, false, false, 100, 0), " ")
-	for _, want := range []string{"-use_wallclock_as_timestamps 1", "-f yuv4mpegpipe", "-i pipe:0", "scale=1920:1080:flags=bicubic:out_color_matrix=bt709,format=yuv420p"} {
+	for _, want := range []string{"-use_wallclock_as_timestamps 1", "-f yuv4mpegpipe", "-i pipe:0", "-vf format=yuv420p"} {
 		if !strings.Contains(y4m, want) {
 			t.Fatalf("y4m stdin args missing %q: %s", want, y4m)
 		}
+	}
+	if strings.Contains(y4m, "flags=bicubic") {
+		t.Fatalf("y4m stdin args should not run a redundant bicubic scale pass: %s", y4m)
+	}
+	y4mVP8 := strings.Join(videoY4MStdinArgs(protocol.VideoCodecVP8, "libvpx", 1920, 1080, 60, false, false, 100, 0), " ")
+	if !strings.Contains(y4mVP8, "in_color_matrix=bt709:out_color_matrix=bt470bg,format=yuv420p") {
+		t.Fatalf("y4m VP8 args missing bt709->bt470bg conversion: %s", y4mVP8)
+	}
+	y4mQSV := strings.Join(videoY4MStdinArgs(protocol.VideoCodecAV1, "av1_qsv", 1920, 1080, 60, false, false, 100, 0), " ")
+	if !strings.Contains(y4mQSV, "in_color_matrix=bt709:out_color_matrix=bt709,format=nv12") {
+		t.Fatalf("y4m av1_qsv args missing in_color_matrix=bt709: %s", y4mQSV)
 	}
 }
 

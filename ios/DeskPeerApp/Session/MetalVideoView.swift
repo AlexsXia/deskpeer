@@ -1,36 +1,99 @@
 import DeskPeerCore
 import MetalKit
+import QuartzCore
 import SwiftUI
 import UIKit
 import WebRTC
 
+/// Isolated viewport overlay state shared between `MetalVideoView`, `N4PortraitSplitDeck`,
+/// and discrete zoom stepper UI.
+///
+/// Cursor position and pan offsets are intentionally NOT `@Published` so 60-120Hz touch
+/// movement updates the synchronous `CALayer` cursor and `RTCMTLVideoView` frame directly
+/// with zero SwiftUI body rebuilds and zero 1-frame `DispatchQueue.main.async` lag.
+/// Only discrete `zoomBucket` (0.1x increments) and `isZoomed` are `@Published` for leaf
+/// zoom controls.
+final class SessionViewportOverlayStore: ObservableObject {
+    @Published private(set) var zoomBucket: Int = 10
+    @Published private(set) var isZoomed: Bool = false
+
+    private(set) var cursor: CGPoint = CGPoint(x: 0.5, y: 0.5)
+    private(set) var zoomScale: Double = TouchGestureMath.minZoom
+    private(set) var panX: Double = 0.0
+    private(set) var panY: Double = 0.0
+
+    weak var coordinator: MetalVideoView.Coordinator?
+
+    var zoomDisplayValue: Double {
+        Double(zoomBucket) / 10.0
+    }
+
+    func updateZoomState(zoom: Double, panX: Double, panY: Double) {
+        self.zoomScale = zoom
+        self.panX = panX
+        self.panY = panY
+        let nextZoomed = zoom > TouchGestureMath.zoomSnapThreshold
+        let nextBucket = Int((zoom * 10.0).rounded())
+        if isZoomed != nextZoomed {
+            isZoomed = nextZoomed
+        }
+        if zoomBucket != nextBucket {
+            zoomBucket = nextBucket
+        }
+    }
+
+    func setCursor(_ point: CGPoint) {
+        cursor = CGPoint(
+            x: min(max(point.x, 0.0), 1.0),
+            y: min(max(point.y, 0.0), 1.0)
+        )
+    }
+
+    func moveCursorRelative(dxNorm: Double, dyNorm: Double, engine: WebRTCSessionEngine) {
+        let nx = min(max(Double(cursor.x) + dxNorm, 0.0), 1.0)
+        let ny = min(max(Double(cursor.y) + dyNorm, 0.0), 1.0)
+        let next = CGPoint(x: nx, y: ny)
+        cursor = next
+        coordinator?.syncCursorFromExternal(next)
+        engine.sendPointer(InputEvent(type: "mouse", action: "move", x: nx, y: ny))
+    }
+
+    func stepZoom(_ targetZoom: Double) {
+        coordinator?.applyExternalZoom(targetZoom)
+    }
+
+    func resetZoom() {
+        stepZoom(TouchGestureMath.minZoom)
+    }
+}
+
 struct MetalVideoView: UIViewRepresentable {
     let engine: WebRTCSessionEngine
+    let viewportStore: SessionViewportOverlayStore
     let trackpadMode: Bool
+    let leftPressed: Bool
     let leftDragLocked: Bool
     let remoteWidth: Int?
     let remoteHeight: Int?
     let canMouse: Bool
     let sensitivity: Double
     let hapticEnabled: Bool
-    let onCursorTransformChange: (CGPoint, Double, Double, Double) -> Void
     let onReleaseDragLock: () -> Void
     let onThreeFingerDown: () -> Void
     let onThreeFingerUp: () -> Void
-    var zoomCommandSeq: Int = 0
-    var requestedZoom: Double? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
             engine: engine,
+            viewportStore: viewportStore,
             trackpadMode: trackpadMode,
+            leftPressed: leftPressed,
             leftDragLocked: leftDragLocked,
             remoteWidth: remoteWidth,
             remoteHeight: remoteHeight,
             canMouse: canMouse,
             sensitivity: sensitivity,
             hapticEnabled: hapticEnabled,
-            onCursorTransformChange: onCursorTransformChange,
             onReleaseDragLock: onReleaseDragLock,
             onThreeFingerDown: onThreeFingerDown,
             onThreeFingerUp: onThreeFingerUp
@@ -48,9 +111,18 @@ struct MetalVideoView: UIViewRepresentable {
         renderer.delegate = context.coordinator
         renderer.isUserInteractionEnabled = false
         container.addSubview(renderer)
+        container.rendererView = renderer
 
+        let cursorView = VirtualMouseCursorOverlayView(frame: container.bounds)
+        cursorView.isUserInteractionEnabled = false
+        container.addSubview(cursorView)
+        container.cursorOverlayView = cursorView
+
+        context.coordinator.containerView = container
         context.coordinator.rendererView = renderer
+        context.coordinator.cursorOverlayView = cursorView
         container.coordinator = context.coordinator
+        viewportStore.coordinator = context.coordinator
         engine.attachRenderer(renderer)
         Self.configureHighRefreshRate(in: renderer)
 
@@ -81,11 +153,14 @@ struct MetalVideoView: UIViewRepresentable {
         container.addGestureRecognizer(pan)
         container.addGestureRecognizer(swipeDown)
         container.addGestureRecognizer(swipeUp)
+        context.coordinator.refreshCursorOverlay(in: container)
         return container
     }
 
     func updateUIView(_ uiView: TouchContainerView, context: Context) {
+        let wasTrackpad = context.coordinator.trackpadMode
         context.coordinator.trackpadMode = trackpadMode
+        context.coordinator.leftPressed = leftPressed
         context.coordinator.leftDragLocked = leftDragLocked
         context.coordinator.canMouse = canMouse
         context.coordinator.sensitivity = min(max(sensitivity, 0.5), 2.5)
@@ -93,15 +168,16 @@ struct MetalVideoView: UIViewRepresentable {
         if let rw = remoteWidth, let rh = remoteHeight, rw > 0, rh > 0 {
             context.coordinator.remoteVideoSize = CGSize(width: rw, height: rh)
         }
-        context.coordinator.onCursorTransformChange = onCursorTransformChange
         context.coordinator.onReleaseDragLock = onReleaseDragLock
         context.coordinator.onThreeFingerDown = onThreeFingerDown
         context.coordinator.onThreeFingerUp = onThreeFingerUp
-        if let targetZoom = requestedZoom, zoomCommandSeq != context.coordinator.lastZoomCommandSeq {
-            context.coordinator.lastZoomCommandSeq = zoomCommandSeq
-            context.coordinator.applyExternalZoom(targetZoom, in: uiView)
+        viewportStore.coordinator = context.coordinator
+        if trackpadMode && !wasTrackpad {
+            let (px, py) = engine.currentPointerPosition()
+            context.coordinator.syncCursorFromExternal(CGPoint(x: px, y: py))
+        } else {
+            context.coordinator.refreshCursorOverlay(in: uiView)
         }
-        Self.configureHighRefreshRate(in: context.coordinator.rendererView ?? uiView)
     }
 
     static func configureHighRefreshRate(in rootView: UIView?) {
@@ -119,46 +195,132 @@ struct MetalVideoView: UIViewRepresentable {
         }
     }
 
+    fileprivate static func applyContentScaleFactor(_ scale: CGFloat, in view: UIView) {
+        if abs(view.contentScaleFactor - scale) > 0.01 {
+            view.contentScaleFactor = scale
+        }
+        if let mtkView = view as? MTKView, abs(mtkView.contentScaleFactor - scale) > 0.01 {
+            mtkView.contentScaleFactor = scale
+        }
+        for subview in view.subviews {
+            applyContentScaleFactor(scale, in: subview)
+        }
+    }
+
     final class TouchContainerView: UIView {
-        var coordinator: Coordinator?
+        weak var coordinator: Coordinator?
+        weak var rendererView: UIView?
+        weak var cursorOverlayView: VirtualMouseCursorOverlayView?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            MetalVideoView.configureHighRefreshRate(in: self)
+            MetalVideoView.configureHighRefreshRate(in: rendererView ?? self)
         }
 
         override func layoutSubviews() {
             super.layoutSubviews()
-            let centerPt = CGPoint(x: bounds.midX, y: bounds.midY)
-            for subview in subviews {
-                subview.transform = .identity
-                subview.bounds = bounds
-                subview.center = centerPt
-            }
-            MetalVideoView.configureHighRefreshRate(in: self)
+            cursorOverlayView?.frame = bounds
             coordinator?.reapplyZoomTransform(in: self)
+        }
+    }
+
+    /// Synchronous CoreAnimation virtual mouse cursor rendered directly inside
+    /// `TouchContainerView` with zero SwiftUI rebuilds and zero 1-frame dispatch lag.
+    final class VirtualMouseCursorOverlayView: UIView {
+        private let cursorContainerLayer = CALayer()
+        private let pressRingLayer = CAShapeLayer()
+        private let arrowOutlineLayer = CAShapeLayer()
+        private let arrowFillLayer = CAShapeLayer()
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            backgroundColor = .clear
+            isUserInteractionEnabled = false
+            setupLayers()
+        }
+
+        required init?(coder: NSCoder) {
+            super.init(coder: coder)
+            backgroundColor = .clear
+            isUserInteractionEnabled = false
+            setupLayers()
+        }
+
+        private func setupLayers() {
+            let size: CGFloat = 28.0
+            cursorContainerLayer.anchorPoint = .zero
+            cursorContainerLayer.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+            cursorContainerLayer.isHidden = true
+
+            let ringPath = UIBezierPath(ovalIn: CGRect(x: -7, y: -7, width: 18, height: 18))
+            pressRingLayer.path = ringPath.cgPath
+            pressRingLayer.fillColor = UIColor(red: 0.25, green: 0.68, blue: 1.0, alpha: 0.28).cgColor
+            pressRingLayer.strokeColor = UIColor(red: 0.25, green: 0.68, blue: 1.0, alpha: 1.0).cgColor
+            pressRingLayer.lineWidth = 2.0
+            pressRingLayer.isHidden = true
+
+            let arrow = UIBezierPath()
+            arrow.move(to: .zero)
+            arrow.addLine(to: CGPoint(x: 0, y: size * 0.80))
+            arrow.addLine(to: CGPoint(x: size * 0.23, y: size * 0.62))
+            arrow.addLine(to: CGPoint(x: size * 0.39, y: size * 0.94))
+            arrow.addLine(to: CGPoint(x: size * 0.53, y: size * 0.87))
+            arrow.addLine(to: CGPoint(x: size * 0.37, y: size * 0.56))
+            arrow.addLine(to: CGPoint(x: size * 0.64, y: size * 0.55))
+            arrow.close()
+
+            arrowOutlineLayer.path = arrow.cgPath
+            arrowOutlineLayer.fillColor = UIColor.clear.cgColor
+            arrowOutlineLayer.strokeColor = UIColor.white.cgColor
+            arrowOutlineLayer.lineWidth = 3.2
+            arrowOutlineLayer.lineCap = .round
+            arrowOutlineLayer.lineJoin = .round
+            arrowOutlineLayer.shadowColor = UIColor.black.cgColor
+            arrowOutlineLayer.shadowOpacity = 0.45
+            arrowOutlineLayer.shadowRadius = 2.0
+            arrowOutlineLayer.shadowOffset = CGSize(width: 1.0, height: 1.5)
+
+            arrowFillLayer.path = arrow.cgPath
+            arrowFillLayer.fillColor = UIColor(red: 0.05, green: 0.06, blue: 0.08, alpha: 1.0).cgColor
+
+            cursorContainerLayer.addSublayer(pressRingLayer)
+            cursorContainerLayer.addSublayer(arrowOutlineLayer)
+            cursorContainerLayer.addSublayer(arrowFillLayer)
+            layer.addSublayer(cursorContainerLayer)
+        }
+
+        func update(visible: Bool, screenPoint: CGPoint?, leftPressed: Bool) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+            guard visible, let screenPoint else {
+                cursorContainerLayer.isHidden = true
+                return
+            }
+            cursorContainerLayer.isHidden = false
+            cursorContainerLayer.position = screenPoint
+            pressRingLayer.isHidden = !leftPressed
         }
     }
 
     final class Coordinator: NSObject, RTCVideoViewDelegate, UIGestureRecognizerDelegate {
         private let engine: WebRTCSessionEngine
+        private let viewportStore: SessionViewportOverlayStore
+        weak var containerView: TouchContainerView?
         weak var rendererView: RTCMTLVideoView?
+        weak var cursorOverlayView: VirtualMouseCursorOverlayView?
         var trackpadMode: Bool
+        var leftPressed: Bool
         var leftDragLocked: Bool
         var canMouse: Bool
         var sensitivity: Double
         var hapticEnabled: Bool
         var remoteVideoSize: CGSize
-        var onCursorTransformChange: (CGPoint, Double, Double, Double) -> Void
         var onReleaseDragLock: () -> Void
         var onThreeFingerDown: () -> Void
         var onThreeFingerUp: () -> Void
 
         private var lastCursor: CGPoint = CGPoint(x: 0.5, y: 0.5)
-        private var lastReportedCursor: CGPoint = CGPoint(x: 0.5, y: 0.5)
-        private var lastReportedZoom: Double = TouchGestureMath.minZoom
-        private var lastReportedPanX: Double = 0
-        private var lastReportedPanY: Double = 0
         private var lastPanPoint: CGPoint?
         private var activePanTouchCount: Int = 0
         private var hadMultiTouchInCurrentPan = false
@@ -171,25 +333,29 @@ struct MetalVideoView: UIViewRepresentable {
         private var panY: Double = 0
         private var lastPinchCenter: CGPoint?
         private var lastPinchScale: CGFloat = 1.0
-        private var pinchZoomActive = false
-        var lastZoomCommandSeq: Int = 0
+        private var twoFingerOriginCentroid: CGPoint?
+        private var twoFingerOriginSpan: CGFloat?
+        private var twoFingerIntent: TouchGestureMath.TwoFingerIntent = .undecided
 
         init(
             engine: WebRTCSessionEngine,
+            viewportStore: SessionViewportOverlayStore,
             trackpadMode: Bool,
+            leftPressed: Bool,
             leftDragLocked: Bool,
             remoteWidth: Int?,
             remoteHeight: Int?,
             canMouse: Bool,
             sensitivity: Double,
             hapticEnabled: Bool,
-            onCursorTransformChange: @escaping (CGPoint, Double, Double, Double) -> Void,
             onReleaseDragLock: @escaping () -> Void,
             onThreeFingerDown: @escaping () -> Void,
             onThreeFingerUp: @escaping () -> Void
         ) {
             self.engine = engine
+            self.viewportStore = viewportStore
             self.trackpadMode = trackpadMode
+            self.leftPressed = leftPressed
             self.leftDragLocked = leftDragLocked
             if let rw = remoteWidth, let rh = remoteHeight, rw > 0, rh > 0 {
                 self.remoteVideoSize = CGSize(width: rw, height: rh)
@@ -199,32 +365,70 @@ struct MetalVideoView: UIViewRepresentable {
             self.canMouse = canMouse
             self.sensitivity = min(max(sensitivity, 0.5), 2.5)
             self.hapticEnabled = hapticEnabled
-            self.onCursorTransformChange = onCursorTransformChange
             self.onReleaseDragLock = onReleaseDragLock
             self.onThreeFingerDown = onThreeFingerDown
             self.onThreeFingerUp = onThreeFingerUp
+            super.init()
+            let (px, py) = engine.currentPointerPosition()
+            let initial = CGPoint(x: px, y: py)
+            self.lastCursor = initial
+            viewportStore.setCursor(initial)
         }
 
-        private func notifyCursorTransform() {
-            let eps = 0.0001
-            let changed =
-                abs(lastCursor.x - lastReportedCursor.x) > eps ||
-                abs(lastCursor.y - lastReportedCursor.y) > eps ||
-                abs(zoomScale - lastReportedZoom) > eps ||
-                abs(panX - lastReportedPanX) > 0.25 ||
-                abs(panY - lastReportedPanY) > 0.25
-            guard changed else { return }
-            lastReportedCursor = lastCursor
-            lastReportedZoom = zoomScale
-            lastReportedPanX = panX
-            lastReportedPanY = panY
-            let cursor = lastCursor
+        private func publishZoomIfNeeded() {
             let zoom = zoomScale
             let px = panX
             let py = panY
-            DispatchQueue.main.async { [weak self] in
-                self?.onCursorTransformChange(cursor, zoom, px, py)
+            if Thread.isMainThread {
+                viewportStore.updateZoomState(zoom: zoom, panX: px, panY: py)
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    self?.viewportStore.updateZoomState(zoom: zoom, panX: px, panY: py)
+                }
             }
+        }
+
+        private func updateSharedCursor(_ point: CGPoint, in view: UIView?) {
+            let clamped = CGPoint(
+                x: min(max(point.x, 0.0), 1.0),
+                y: min(max(point.y, 0.0), 1.0)
+            )
+            lastCursor = clamped
+            viewportStore.setCursor(clamped)
+            if trackpadMode {
+                refreshCursorOverlay(in: view ?? containerView)
+            }
+        }
+
+        func syncCursorFromExternal(_ point: CGPoint) {
+            lastCursor = CGPoint(
+                x: min(max(point.x, 0.0), 1.0),
+                y: min(max(point.y, 0.0), 1.0)
+            )
+            refreshCursorOverlay(in: containerView)
+        }
+
+        func refreshCursorOverlay(in view: UIView?) {
+            guard let cursorView = cursorOverlayView else { return }
+            guard trackpadMode, let view, view.bounds.width > 0, view.bounds.height > 0 else {
+                cursorView.update(visible: false, screenPoint: nil, leftPressed: false)
+                return
+            }
+            let rw = Int(max(remoteVideoSize.width, 1))
+            let rh = Int(max(remoteVideoSize.height, 1))
+            let pt = VirtualMouseMath.cursorScreenPosition(
+                normalizedX: Double(lastCursor.x),
+                normalizedY: Double(lastCursor.y),
+                viewWidth: Double(view.bounds.width),
+                viewHeight: Double(view.bounds.height),
+                remoteWidth: rw,
+                remoteHeight: rh,
+                zoomScale: zoomScale,
+                panX: panX,
+                panY: panY
+            )
+            let screenPt = pt.map { CGPoint(x: $0.x, y: $0.y) }
+            cursorView.update(visible: true, screenPoint: screenPt, leftPressed: leftPressed || leftDragLocked)
         }
 
         func videoView(_ videoView: RTCVideoRenderer, didChangeVideoSize size: CGSize) {
@@ -233,6 +437,7 @@ struct MetalVideoView: UIViewRepresentable {
                     self.remoteVideoSize = size
                 }
                 MetalVideoView.configureHighRefreshRate(in: self.rendererView)
+                self.refreshCursorOverlay(in: self.containerView)
             }
             engine.notifyVideoFrameRendered(size: size)
         }
@@ -248,27 +453,34 @@ struct MetalVideoView: UIViewRepresentable {
             return false
         }
 
-        func applyExternalZoom(_ targetZoom: Double, in view: UIView) {
+        func applyExternalZoom(_ targetZoom: Double) {
+            guard let view = containerView else { return }
             let clamped = min(max(targetZoom, TouchGestureMath.minZoom), TouchGestureMath.maxZoom)
             if clamped <= TouchGestureMath.zoomSnapThreshold {
                 zoomScale = TouchGestureMath.minZoom
                 panX = 0
                 panY = 0
             } else {
+                let ratio = clamped / max(zoomScale, 1.0)
+                panX *= ratio
+                panY *= ratio
                 zoomScale = clamped
             }
             reapplyZoomTransform(in: view)
-            notifyCursorTransform()
         }
 
         func reapplyZoomTransform(in view: UIView) {
             guard let renderer = rendererView else { return }
+            let vw = Double(view.bounds.width)
+            let vh = Double(view.bounds.height)
+            guard vw > 0, vh > 0 else { return }
+
             let clamped = TouchGestureMath.clampViewportPan(
                 zoom: zoomScale,
                 panX: panX,
                 panY: panY,
-                viewWidth: Double(view.bounds.width),
-                viewHeight: Double(view.bounds.height)
+                viewWidth: vw,
+                viewHeight: vh
             )
             panX = clamped.0
             panY = clamped.1
@@ -276,12 +488,67 @@ struct MetalVideoView: UIViewRepresentable {
                 zoomScale = TouchGestureMath.minZoom
                 panX = 0
                 panY = 0
-                renderer.transform = .identity
-            } else {
-                renderer.transform = CGAffineTransform(translationX: panX, y: panY)
-                    .scaledBy(x: zoomScale, y: zoomScale)
             }
-            notifyCursorTransform()
+
+            let screenScale = Double(view.window?.screen.scale ?? UIScreen.main.scale)
+            let layout = TouchGestureMath.zoomedMetalRendererLayout(
+                viewWidth: vw,
+                viewHeight: vh,
+                zoomScale: zoomScale,
+                panX: panX,
+                panY: panY,
+                screenScale: screenScale
+            )
+            let targetFrame = CGRect(
+                x: layout.originX,
+                y: layout.originY,
+                width: layout.width,
+                height: layout.height
+            )
+            if renderer.transform != .identity {
+                renderer.transform = .identity
+            }
+            if renderer.frame != targetFrame {
+                renderer.frame = targetFrame
+            }
+            MetalVideoView.applyContentScaleFactor(CGFloat(layout.contentScaleFactor), in: renderer)
+            publishZoomIfNeeded()
+            refreshCursorOverlay(in: view)
+        }
+
+        private func twoFingerSpan(for gr: UIGestureRecognizer, in view: UIView) -> CGFloat? {
+            guard gr.numberOfTouches >= 2 else { return nil }
+            let p0 = gr.location(ofTouch: 0, in: view)
+            let p1 = gr.location(ofTouch: 1, in: view)
+            return hypot(p1.x - p0.x, p1.y - p0.y) * 0.5
+        }
+
+        private func updateTwoFingerIntentIfNeeded(centroid: CGPoint, span: CGFloat?) {
+            if twoFingerOriginCentroid == nil {
+                twoFingerOriginCentroid = centroid
+                twoFingerOriginSpan = span
+                return
+            }
+            guard twoFingerIntent == .undecided, let originC = twoFingerOriginCentroid else { return }
+            let centroidDist = hypot(centroid.x - originC.x, centroid.y - originC.y)
+            let spanDelta: CGFloat
+            if let span, let originS = twoFingerOriginSpan {
+                spanDelta = span - originS
+            } else {
+                spanDelta = 0
+            }
+            twoFingerIntent = TouchGestureMath.classifyTwoFingerIntent(
+                centroidDistPt: Double(centroidDist),
+                spanDeltaPt: Double(spanDelta)
+            )
+        }
+
+        private func resetTwoFingerTracking() {
+            twoFingerOriginCentroid = nil
+            twoFingerOriginSpan = nil
+            twoFingerIntent = .undecided
+            scrollAccumX = 0
+            scrollAccumY = 0
         }
 
         private func mapPoint(_ pt: CGPoint, in view: UIView, fallback: CGPoint? = nil) -> CGPoint? {
@@ -324,8 +591,7 @@ struct MetalVideoView: UIViewRepresentable {
                 guard let mapped = mapPoint(gr.location(in: v), in: v) else { return }
                 target = mapped
             }
-            lastCursor = target
-            notifyCursorTransform()
+            updateSharedCursor(target, in: v)
             engine.sendInput(InputEvent(type: "mouse", action: "move", x: target.x, y: target.y))
             engine.sendInput(InputEvent(type: "mouse", action: "down", x: target.x, y: target.y, button: "left"))
             engine.sendInput(InputEvent(type: "mouse", action: "up", x: target.x, y: target.y, button: "left"))
@@ -340,8 +606,7 @@ struct MetalVideoView: UIViewRepresentable {
                 guard let mapped = mapPoint(gr.location(in: v), in: v) else { return }
                 target = mapped
             }
-            lastCursor = target
-            notifyCursorTransform()
+            updateSharedCursor(target, in: v)
             engine.sendInput(InputEvent(type: "mouse", action: "move", x: target.x, y: target.y))
             for _ in 0..<2 {
                 engine.sendInput(InputEvent(type: "mouse", action: "down", x: target.x, y: target.y, button: "left"))
@@ -358,8 +623,7 @@ struct MetalVideoView: UIViewRepresentable {
                 guard let mapped = mapPoint(gr.location(in: v), in: v) else { return }
                 target = mapped
             }
-            lastCursor = target
-            notifyCursorTransform()
+            updateSharedCursor(target, in: v)
             engine.sendInput(InputEvent(type: "mouse", action: "move", x: target.x, y: target.y))
             engine.sendInput(InputEvent(type: "mouse", action: "down", x: target.x, y: target.y, button: "right"))
             engine.sendInput(InputEvent(type: "mouse", action: "up", x: target.x, y: target.y, button: "right"))
@@ -368,8 +632,7 @@ struct MetalVideoView: UIViewRepresentable {
         @objc func handleLongPress(_ gr: UILongPressGestureRecognizer) {
             guard canMouse, !trackpadMode, gr.state == .began, let v = gr.view else { return }
             guard let target = mapPoint(gr.location(in: v), in: v) else { return }
-            lastCursor = target
-            notifyCursorTransform()
+            updateSharedCursor(target, in: v)
             if hapticEnabled {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             }
@@ -386,18 +649,28 @@ struct MetalVideoView: UIViewRepresentable {
                 releaseDirectDragIfNeeded()
                 lastPinchCenter = center
                 lastPinchScale = 1.0
-                pinchZoomActive = false
+                if twoFingerOriginCentroid == nil {
+                    twoFingerOriginCentroid = center
+                    twoFingerOriginSpan = twoFingerSpan(for: gr, in: v)
+                    twoFingerIntent = .undecided
+                }
             case .changed:
                 guard gr.numberOfTouches >= 2 else { return }
-                if !pinchZoomActive && abs(gr.scale - 1.0) > 0.08 {
-                    pinchZoomActive = true
+                let span = twoFingerSpan(for: gr, in: v)
+                updateTwoFingerIntentIfNeeded(centroid: center, span: span)
+                if twoFingerIntent == .undecided && abs(gr.scale - 1.0) > 0.08 {
+                    twoFingerIntent = .zoom
                     scrollAccumX = 0
                     scrollAccumY = 0
                     lastPinchScale = gr.scale
                     lastPinchCenter = center
                     return
                 }
-                guard pinchZoomActive else { return }
+                guard twoFingerIntent == .zoom else {
+                    lastPinchScale = gr.scale
+                    lastPinchCenter = center
+                    return
+                }
                 let prevCenter = lastPinchCenter ?? center
                 let factor = Double(gr.scale / max(lastPinchScale, 0.01))
                 lastPinchScale = gr.scale
@@ -421,7 +694,9 @@ struct MetalVideoView: UIViewRepresentable {
             default:
                 lastPinchCenter = nil
                 lastPinchScale = 1.0
-                pinchZoomActive = false
+                if activePanTouchCount < 2 {
+                    resetTwoFingerTracking()
+                }
             }
         }
 
@@ -437,12 +712,19 @@ struct MetalVideoView: UIViewRepresentable {
                 if activePanTouchCount != touches || gr.state == .began {
                     activePanTouchCount = touches
                     lastPanPoint = pt
+                    if twoFingerOriginCentroid == nil {
+                        twoFingerOriginCentroid = pt
+                        twoFingerOriginSpan = twoFingerSpan(for: gr, in: v)
+                        twoFingerIntent = .undecided
+                    }
                     scrollAccumX = 0
                     scrollAccumY = 0
                     return
                 }
                 if gr.state == .changed, let prev = lastPanPoint {
-                    if pinchZoomActive {
+                    let span = twoFingerSpan(for: gr, in: v)
+                    updateTwoFingerIntentIfNeeded(centroid: pt, span: span)
+                    if twoFingerIntent != .scroll {
                         lastPanPoint = pt
                         scrollAccumX = 0
                         scrollAccumY = 0
@@ -452,7 +734,12 @@ struct MetalVideoView: UIViewRepresentable {
                     scrollAccumX += Double(pt.x - prev.x)
                     scrollAccumY += Double(pt.y - prev.y)
                     lastPanPoint = pt
-                    let step = TouchGestureMath.naturalWheelSteps(accumX: scrollAccumX, accumY: scrollAccumY, stepPx: 32, deltaPerStep: 60)
+                    let step = TouchGestureMath.naturalWheelSteps(
+                        accumX: scrollAccumX,
+                        accumY: scrollAccumY,
+                        stepPx: TouchGestureMath.twoFingerScrollStepPt,
+                        deltaPerStep: 60
+                    )
                     scrollAccumX = step.remainderX
                     scrollAccumY = step.remainderY
                     if step.deltaY != 0 || step.deltaX != 0 {
@@ -461,8 +748,7 @@ struct MetalVideoView: UIViewRepresentable {
                             anchor = lastCursor
                         } else if let mapped = mapPoint(pt, in: v, fallback: lastCursor) {
                             anchor = mapped
-                            lastCursor = mapped
-                            notifyCursorTransform()
+                            updateSharedCursor(mapped, in: v)
                         } else {
                             anchor = lastCursor
                         }
@@ -472,6 +758,7 @@ struct MetalVideoView: UIViewRepresentable {
                     lastPanPoint = nil
                     activePanTouchCount = 0
                     hadMultiTouchInCurrentPan = false
+                    resetTwoFingerTracking()
                 }
                 return
             }
@@ -483,6 +770,7 @@ struct MetalVideoView: UIViewRepresentable {
                     lastPanPoint = nil
                     activePanTouchCount = 0
                     hadMultiTouchInCurrentPan = false
+                    resetTwoFingerTracking()
                 }
                 return
             }
@@ -495,8 +783,7 @@ struct MetalVideoView: UIViewRepresentable {
                 directPanningZoomed = !trackpadMode && zoomScale > TouchGestureMath.zoomSnapThreshold
                 if !trackpadMode && !directPanningZoomed && canMouse {
                     if let target = mapPoint(pt, in: v) {
-                        lastCursor = target
-                        notifyCursorTransform()
+                        updateSharedCursor(target, in: v)
                         engine.sendInput(InputEvent(type: "mouse", action: "move", x: target.x, y: target.y))
                         engine.sendInput(InputEvent(type: "mouse", action: "down", x: target.x, y: target.y, button: "left"))
                         directDragging = true
@@ -509,13 +796,13 @@ struct MetalVideoView: UIViewRepresentable {
                         let base = max(min(v.bounds.width, v.bounds.height), 1)
                         let dx = (pt.x - prev.x) / base * sensitivity
                         let dy = (pt.y - prev.y) / base * sensitivity
-                        lastCursor = CGPoint(
+                        let nextCursor = CGPoint(
                             x: min(max(lastCursor.x + dx, 0.0), 1.0),
                             y: min(max(lastCursor.y + dy, 0.0), 1.0)
                         )
                         lastPanPoint = pt
-                        notifyCursorTransform()
-                        engine.sendPointer(InputEvent(type: "mouse", action: "move", x: lastCursor.x, y: lastCursor.y))
+                        updateSharedCursor(nextCursor, in: v)
+                        engine.sendPointer(InputEvent(type: "mouse", action: "move", x: nextCursor.x, y: nextCursor.y))
                     } else {
                         lastPanPoint = pt
                     }
@@ -529,8 +816,7 @@ struct MetalVideoView: UIViewRepresentable {
                         lastPanPoint = pt
                     }
                 } else if canMouse, let target = mapPoint(pt, in: v) {
-                    lastCursor = target
-                    notifyCursorTransform()
+                    updateSharedCursor(target, in: v)
                     if !directDragging {
                         engine.sendInput(InputEvent(type: "mouse", action: "move", x: target.x, y: target.y))
                         engine.sendInput(InputEvent(type: "mouse", action: "down", x: target.x, y: target.y, button: "left"))

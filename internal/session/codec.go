@@ -10,6 +10,8 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
+const PlayoutDelayExtensionURI = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
+
 var videoRTCPFeedback = []webrtc.RTCPFeedback{
 	{Type: "goog-remb"},
 	{Type: "transport-cc"},
@@ -51,7 +53,27 @@ func newVideoMediaEngine() (*webrtc.MediaEngine, error) {
 			return nil, fmt.Errorf("register %s: %w", codec.MimeType, err)
 		}
 	}
+	if err := engine.RegisterHeaderExtension(
+		webrtc.RTPHeaderExtensionCapability{URI: PlayoutDelayExtensionURI},
+		webrtc.RTPCodecTypeVideo,
+	); err != nil {
+		return nil, fmt.Errorf("register playout-delay header extension: %w", err)
+	}
 	return engine, nil
+}
+
+// PlayoutDelayExtensionID returns the negotiated 1-byte RFC 5285 header
+// extension ID for playout-delay on sender, or 0 if not negotiated.
+func PlayoutDelayExtensionID(sender *webrtc.RTPSender) uint8 {
+	if sender == nil {
+		return 0
+	}
+	for _, ext := range sender.GetParameters().HeaderExtensions {
+		if ext.URI == PlayoutDelayExtensionURI && ext.ID > 0 && ext.ID <= 14 {
+			return uint8(ext.ID)
+		}
+	}
+	return 0
 }
 
 func VideoCodecMime(codec protocol.VideoCodec) string {

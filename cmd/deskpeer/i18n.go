@@ -1769,6 +1769,7 @@ var zhHansMessages = map[string]string{
 	"Scaling":                     "画面缩放",
 	"Fit":                         "等比适应",
 	"Fill":                        "铺满",
+	"1:1":                         "1:1 原尺寸",
 	"Fit window":                  "贴合窗口",
 	"Trim empty black bars by resizing the window to match the remote display aspect ratio.": "自动裁去多余黑边，让窗口比例贴合远程屏幕。",
 	"Connecting File Transfer…":   "正在连接文件传输…",

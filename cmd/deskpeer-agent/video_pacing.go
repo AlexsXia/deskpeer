@@ -78,28 +78,34 @@ type rtpStreamPacer struct {
 	burstWindow          time.Duration
 	maxBacklog           time.Duration
 	largeFrameMaxBacklog time.Duration
+	tightRelay           bool
 	debtEnd              time.Time
 	largeBurstActive     bool
+	timer                *time.Timer
 }
 
 func rtpStreamPacingRateBps(targetBps, relayNodeMaxKbps int, relay bool) int {
-	if isTightRelayPacing(targetBps, relay) {
+	if relay {
 		relayCapBps := effectiveRelayCapBps(relayNodeMaxKbps)
 		wireCeiling := max(minVideoBitrateBps, relayCapBps*rtpRelayWireCeilingNum/rtpRelayWireCeilingDen)
-		targetRate := max(rtpRelayMinPacingBps, targetBps*128/100)
-		// Never pace above wireCeiling (94%) on tight TURN relays: exceeding
-		// the node's session cap (e.g. 3.2 Mbps coturn max-bps) triggers
-		// immediate policer tail drops. Auto targets (72%) drain at 1.28x
-		// (~92% of relayCapBps) and explicit presets (capped at 80%) drain at
-		// wireCeiling (94%), giving genuine headroom above +5% CBR overshoot
-		// plus ~10% wire framing so rtpSendQueue never pegs full during drag.
-		wireFloor := max(minVideoBitrateBps, targetBps*108/100)
-		return min(wireCeiling, max(wireFloor, targetRate))
+		if isTightRelayPacing(targetBps, relay) {
+			targetRate := max(rtpRelayMinPacingBps, targetBps*128/100)
+			// Never pace above wireCeiling (94%) on TURN relays: exceeding the
+			// node's session cap (e.g. 3.2 Mbps coturn max-bps) triggers
+			// immediate policer tail drops. Auto targets (72%) drain at 1.28x
+			// (~92% of relayCapBps) and explicit presets (capped at 80%) drain at
+			// wireCeiling (94%), giving genuine headroom above +5% CBR overshoot
+			// plus ~10% wire framing so rtpSendQueue never pegs full during drag.
+			wireFloor := max(minVideoBitrateBps, targetBps*108/100)
+			return min(wireCeiling, max(wireFloor, targetRate))
+		}
+		rate := max(rtpMinPacingBps, targetBps*rtpPacingFactorNum/rtpPacingFactorDen)
+		if relayCapBps > 0 && rate > wireCeiling {
+			return wireCeiling
+		}
+		return rate
 	}
-	if !relay {
-		return max(rtpMinPacingBps, targetBps*rtpP2PPacingFactorNum/rtpP2PPacingFactorDen)
-	}
-	return max(rtpMinPacingBps, targetBps*rtpPacingFactorNum/rtpPacingFactorDen)
+	return max(rtpMinPacingBps, targetBps*rtpP2PPacingFactorNum/rtpP2PPacingFactorDen)
 }
 
 func newRTPStreamPacer(targetBps, relayNodeMaxKbps, fps int, relay bool) *rtpStreamPacer {
@@ -122,6 +128,7 @@ func newRTPStreamPacer(targetBps, relayNodeMaxKbps, fps int, relay bool) *rtpStr
 		burstWindow:          burstWindow,
 		maxBacklog:           maxBacklog,
 		largeFrameMaxBacklog: max(maxBacklog, rtpRelayFrameSendWindowCap),
+		tightRelay:           tightRelay,
 	}
 }
 
@@ -183,6 +190,17 @@ func (p *rtpStreamPacer) schedulePacket(now time.Time, wireBytes int) time.Time 
 	return p.schedulePacketAtRate(now, wireBytes, p.rateBps)
 }
 
+func (p *rtpStreamPacer) frameBacklogCap() time.Duration {
+	if p == nil {
+		return 0
+	}
+	backlogCap := p.maxBacklog
+	if p.largeBurstActive && p.largeFrameMaxBacklog > backlogCap {
+		backlogCap = p.largeFrameMaxBacklog
+	}
+	return backlogCap
+}
+
 func (p *rtpStreamPacer) schedulePacketAtRate(now time.Time, wireBytes, rateBps int) time.Time {
 	if p == nil || rateBps <= 0 || wireBytes <= 0 {
 		return now
@@ -195,37 +213,94 @@ func (p *rtpStreamPacer) schedulePacketAtRate(now time.Time, wireBytes, rateBps 
 	if sendAt.Before(now) {
 		sendAt = now
 	}
-	backlogCap := p.maxBacklog
-	if p.largeBurstActive && p.largeFrameMaxBacklog > backlogCap {
-		backlogCap = p.largeFrameMaxBacklog
-	}
+	backlogCap := p.frameBacklogCap()
 	maxSendAt := now.Add(backlogCap)
-	if sendAt.After(maxSendAt) {
+	if backlogCap > 0 && sendAt.After(maxSendAt) {
 		sendAt = maxSendAt
 	}
 	p.debtEnd = p.debtEnd.Add(pktDur)
-	maxDebtEnd := maxSendAt.Add(p.burstWindow)
-	if p.debtEnd.After(maxDebtEnd) {
-		p.debtEnd = maxDebtEnd
+	if backlogCap > 0 {
+		maxDebtEnd := maxSendAt.Add(p.burstWindow)
+		if p.debtEnd.After(maxDebtEnd) {
+			p.debtEnd = maxDebtEnd
+		}
 	}
 	return sendAt
 }
 
+// sleep waits for wait using a reusable timer on p (avoiding per-packet timer
+// heap allocations) and returns early if ctx is canceled.
+func (p *rtpStreamPacer) sleep(ctx context.Context, wait time.Duration) error {
+	if wait <= 0 {
+		return ctx.Err()
+	}
+	if p.timer == nil {
+		p.timer = time.NewTimer(wait)
+	} else {
+		if !p.timer.Stop() {
+			select {
+			case <-p.timer.C:
+			default:
+			}
+		}
+		p.timer.Reset(wait)
+	}
+	select {
+	case <-ctx.Done():
+		if !p.timer.Stop() {
+			select {
+			case <-p.timer.C:
+			default:
+			}
+		}
+		return ctx.Err()
+	case <-p.timer.C:
+		return nil
+	}
+}
+
+// stop releases the reusable timer owned by p.
+func (p *rtpStreamPacer) stop() {
+	if p == nil || p.timer == nil {
+		return
+	}
+	if !p.timer.Stop() {
+		select {
+		case <-p.timer.C:
+		default:
+		}
+	}
+}
+
 func (p *rtpStreamPacer) writeFrame(ctx context.Context, packets []*rtp.Packet, write func(*rtp.Packet) error) error {
-	rateBps := p.selectFrameRateBps(time.Now(), packets)
+	frameStart := time.Now()
+	rateBps := p.selectFrameRateBps(frameStart, packets)
+	var frameDeadline time.Time
+	// Enforce a frame-level send-window cap on P2P and wide relays so a
+	// single oversized frame cannot stall indefinitely; tight TURN relays
+	// stay strictly wire-rate paced so tail packets never burst past coturn's
+	// 20 KB token bucket.
+	if !p.tightRelay {
+		if capWindow := p.frameBacklogCap(); capWindow > 0 {
+			frameDeadline = frameStart.Add(capWindow)
+		}
+	}
 	for _, packet := range packets {
 		if packet == nil {
 			continue
 		}
 		now := time.Now()
 		sendAt := p.schedulePacketAtRate(now, packet.MarshalSize()+rtpWireOverheadBytes, rateBps)
+		if !frameDeadline.IsZero() && sendAt.After(frameDeadline) {
+			sendAt = frameDeadline
+			maxDebtEnd := frameDeadline.Add(p.burstWindow)
+			if p.debtEnd.After(maxDebtEnd) {
+				p.debtEnd = maxDebtEnd
+			}
+		}
 		if wait := sendAt.Sub(now); wait >= rtpPacingMinSleep {
-			timer := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
+			if err := p.sleep(ctx, wait); err != nil {
+				return err
 			}
 		}
 		if err := write(packet); err != nil {

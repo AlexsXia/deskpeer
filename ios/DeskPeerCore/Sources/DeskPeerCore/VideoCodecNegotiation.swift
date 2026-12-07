@@ -72,6 +72,22 @@ public enum VideoCodecNegotiation {
         return nil
     }
 
+    public static func resolveAutoVideoStatusDecision(
+        reported: VideoCodec,
+        negotiated: [VideoCodec]
+    ) -> AutoVideoStatusDecision? {
+        guard reported.isRtp else { return nil }
+        if !negotiated.isEmpty && !negotiated.contains(reported) && automaticCodec(negotiated: negotiated) == nil {
+            return nil
+        }
+        return AutoVideoStatusDecision(
+            activateCodec: reported,
+            preserveAutoPreference: true,
+            emitFallbackWarning: false,
+            sendCodecOverride: nil
+        )
+    }
+
     public static let supportedFpsOptions: [Int] = [30, 60, 90, 120]
 
     public static func normalizeFps(_ fps: Int) -> Int {
@@ -433,10 +449,66 @@ public enum VideoCodecNegotiation {
     }
 }
 
+public struct AutoVideoStatusDecision: Equatable, Sendable {
+    public let activateCodec: VideoCodec
+    public let preserveAutoPreference: Bool
+    public let emitFallbackWarning: Bool
+    public let sendCodecOverride: VideoCodec?
+
+    public init(
+        activateCodec: VideoCodec,
+        preserveAutoPreference: Bool,
+        emitFallbackWarning: Bool,
+        sendCodecOverride: VideoCodec?
+    ) {
+        self.activateCodec = activateCodec
+        self.preserveAutoPreference = preserveAutoPreference
+        self.emitFallbackWarning = emitFallbackWarning
+        self.sendCodecOverride = sendCodecOverride
+    }
+}
+
 public enum TouchGestureMath {
     public static let minZoom: Double = 1.0
     public static let maxZoom: Double = 4.0
     public static let zoomSnapThreshold: Double = 1.03
+    public static let twoFingerScrollStepPt: Double = 9.0
+    public static let twoFingerScrollSlopPt: Double = 12.0
+    public static let twoFingerPinchSlopPt: Double = 18.0
+
+    public enum TwoFingerIntent: Equatable, Sendable {
+        case undecided
+        case scroll
+        case zoom
+    }
+
+    public static func classifyTwoFingerIntent(
+        centroidDistPt: Double,
+        spanDeltaPt: Double,
+        scrollSlopPt: Double = twoFingerScrollSlopPt,
+        pinchSlopPt: Double = twoFingerPinchSlopPt
+    ) -> TwoFingerIntent {
+        let absSpan = abs(spanDeltaPt)
+        if absSpan >= pinchSlopPt && absSpan > centroidDistPt * 0.65 {
+            return .zoom
+        }
+        if centroidDistPt >= scrollSlopPt && absSpan <= centroidDistPt * 0.65 {
+            return .scroll
+        }
+        return .undecided
+    }
+
+    public static func splitDeckNormalizedDelta(
+        dxPt: Double,
+        dyPt: Double,
+        padWidthPt: Double,
+        padHeightPt: Double,
+        sensitivity: Double
+    ) -> (Double, Double) {
+        let scale = max(min(padWidthPt, padHeightPt), 120.0)
+        let factor = sensitivity * 1.4 / scale
+        return (dxPt * factor, dyPt * factor)
+    }
 
     public struct WheelStepResult: Equatable, Sendable {
         public let deltaY: Int
@@ -449,6 +521,50 @@ public enum TouchGestureMath {
         public let zoomScale: Double
         public let panX: Double
         public let panY: Double
+    }
+
+    public struct MetalRendererLayout: Equatable, Sendable {
+        public let originX: Double
+        public let originY: Double
+        public let width: Double
+        public let height: Double
+        public let contentScaleFactor: Double
+    }
+
+    /// Computes the frame and capped `contentScaleFactor` for an `RTCMTLVideoView`
+    /// clipped inside its stage container so Metal rasterizes zoomed content directly
+    /// from the native video texture without CoreAnimation upscaling blur or exceeding
+    /// Metal's maximum drawable dimensions.
+    public static func zoomedMetalRendererLayout(
+        viewWidth: Double,
+        viewHeight: Double,
+        zoomScale: Double,
+        panX: Double,
+        panY: Double,
+        screenScale: Double,
+        maxDrawableDimensionPx: Double = 4096.0
+    ) -> MetalRendererLayout {
+        let safeW = max(viewWidth, 1.0)
+        let safeH = max(viewHeight, 1.0)
+        let safeScreenScale = max(screenScale, 1.0)
+        let zoomed = zoomScale.isFinite && zoomScale > zoomSnapThreshold
+        let z = zoomed ? min(max(zoomScale, minZoom), maxZoom) : minZoom
+        let px = zoomed && panX.isFinite ? panX : 0.0
+        let py = zoomed && panY.isFinite ? panY : 0.0
+        let width = safeW * z
+        let height = safeH * z
+        let originX = (safeW / 2.0) + px - (width / 2.0)
+        let originY = (safeH / 2.0) + py - (height / 2.0)
+        let maxAxis = max(width, height)
+        let cappedScale = min(safeScreenScale, maxDrawableDimensionPx / max(maxAxis, 1.0))
+        let effectiveScale = max(1.0, cappedScale)
+        return MetalRendererLayout(
+            originX: originX,
+            originY: originY,
+            width: width,
+            height: height,
+            contentScaleFactor: effectiveScale
+        )
     }
 
     public static func naturalWheelSteps(

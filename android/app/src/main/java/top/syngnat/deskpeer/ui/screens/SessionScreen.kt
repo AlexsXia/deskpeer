@@ -20,15 +20,12 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -74,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -86,7 +84,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -121,23 +118,23 @@ import kotlinx.coroutines.delay
 import org.webrtc.RendererCommon
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.session.DisplayRefreshRatePolicy
 import top.syngnat.deskpeer.core.session.DockAnchor
 import top.syngnat.deskpeer.core.session.DockOffset
 import top.syngnat.deskpeer.core.session.FloatingDockMath
 import top.syngnat.deskpeer.core.session.InputMappings
 import top.syngnat.deskpeer.core.session.PointerControlMode
-import top.syngnat.deskpeer.core.session.RemoteViewport
 import top.syngnat.deskpeer.core.session.SessionChromeState
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionOrientation
 import top.syngnat.deskpeer.core.session.SessionPhase
 import top.syngnat.deskpeer.core.session.TouchGestureMath
 import top.syngnat.deskpeer.core.session.VideoCodec
-import top.syngnat.deskpeer.core.session.VirtualMouseMath
 import kotlin.math.roundToInt
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.RemoteGestureLayer
 import top.syngnat.deskpeer.ui.components.SecondaryActionButton
+import top.syngnat.deskpeer.ui.components.SessionViewportState
 import top.syngnat.deskpeer.ui.components.TextureViewRenderer
 import top.syngnat.deskpeer.ui.components.VirtualMouseButtonPad
 import top.syngnat.deskpeer.ui.components.VirtualMouseCursor
@@ -192,9 +189,7 @@ fun SessionScreen(
     var dockYFraction by rememberSaveable { mutableFloatStateOf(0.42f) }
     var dockIdle by remember { mutableStateOf(false) }
     var dockTouchSeq by remember { mutableIntStateOf(0) }
-    var zoomScale by remember { mutableFloatStateOf(1f) }
-    var panOffset by remember { mutableStateOf(Offset.Zero) }
-    var virtualCursor by remember { mutableStateOf(Offset(0.5f, 0.5f)) }
+    val viewport = remember(engine) { SessionViewportState() }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
 
     BackHandler {
@@ -223,9 +218,11 @@ fun SessionScreen(
     }
 
     val nonVideoMode = state.agentMode || state.shellMode || state.filesMode
+    val connectedVideo = state.phase == SessionPhase.CONNECTED && !nonVideoMode
     DisposableEffect(activity, nonVideoMode) {
         if (activity == null) return@DisposableEffect onDispose { }
         val originalOrientation = activity.requestedOrientation
+        val savedRefresh = DisplayRefreshRatePolicy.captureWindowState(activity)
         activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val controller = if (nonVideoMode) null else WindowCompat.getInsetsController(activity.window, activity.window.decorView)
         controller?.hide(WindowInsetsCompat.Type.systemBars())
@@ -233,7 +230,14 @@ fun SessionScreen(
         onDispose {
             activity.requestedOrientation = originalOrientation
             activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            DisplayRefreshRatePolicy.restoreWindowState(activity, savedRefresh)
             controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    LaunchedEffect(activity, connectedVideo, state.quality.fps) {
+        if (activity != null && connectedVideo) {
+            DisplayRefreshRatePolicy.applyForVideoSession(activity, state.quality.fps)
         }
     }
 
@@ -267,15 +271,13 @@ fun SessionScreen(
     }
 
     LaunchedEffect(stageSize) {
-        if (stageSize.width > 0 && stageSize.height > 0 && zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD) {
-            val (clampedX, clampedY) = TouchGestureMath.clampViewportPan(
-                zoom = zoomScale,
-                panX = panOffset.x,
-                panY = panOffset.y,
-                viewWidth = stageSize.width.toFloat(),
-                viewHeight = stageSize.height.toFloat(),
-            )
-            panOffset = Offset(clampedX, clampedY)
+        viewport.clampPanForStage(stageSize.width.toFloat(), stageSize.height.toFloat())
+    }
+
+    LaunchedEffect(pointerMode.isVirtualMouse, engine) {
+        if (pointerMode.isVirtualMouse && engine != null) {
+            val (nx, ny) = engine.currentPointer()
+            viewport.updateCursor(nx.toFloat(), ny.toFloat())
         }
     }
 
@@ -309,27 +311,16 @@ fun SessionScreen(
         if (engine != null && state.phase == SessionPhase.CONNECTED) {
             VideoStage(
                 engine = engine,
-                remoteWidth = remoteWidth,
-                remoteHeight = remoteHeight,
-                zoomScale = zoomScale,
-                panOffset = panOffset,
+                viewport = viewport,
             )
             RemoteGestureLayer(
                 engine = engine,
                 trackpad = pointerMode.isVirtualMouse,
                 remoteWidth = remoteWidth,
                 remoteHeight = remoteHeight,
+                viewport = viewport,
                 sensitivity = appUiState.trackpadSensitivity,
                 hapticEnabled = appUiState.hapticFeedback,
-                zoomScale = zoomScale,
-                panOffset = panOffset,
-                onTransformChange = { nextScale, nextPan ->
-                    zoomScale = nextScale
-                    panOffset = nextPan
-                },
-                onCursorChange = { nx, ny ->
-                    virtualCursor = Offset(nx, ny)
-                },
                 leftDragLocked = leftDragLocked,
                 onReleaseDragLock = {
                     if (leftDragLocked) {
@@ -354,24 +345,13 @@ fun SessionScreen(
                 modifier = Modifier.fillMaxSize(),
             )
             if (pointerMode.isVirtualMouse && stageSize.width > 0 && stageSize.height > 0) {
-                val cursorPoint = VirtualMouseMath.cursorScreenPosition(
-                    normalizedX = virtualCursor.x,
-                    normalizedY = virtualCursor.y,
-                    viewWidthPx = stageSize.width.toFloat(),
-                    viewHeightPx = stageSize.height.toFloat(),
+                VirtualMouseCursor(
+                    viewport = viewport,
+                    stageSize = stageSize,
                     remoteWidth = remoteWidth,
                     remoteHeight = remoteHeight,
-                    zoomScale = zoomScale,
-                    panXPx = panOffset.x,
-                    panYPx = panOffset.y,
+                    leftPressed = leftPadHeld || leftDragLocked,
                 )
-                if (cursorPoint != null) {
-                    VirtualMouseCursor(
-                        screenX = cursorPoint.xPx,
-                        screenY = cursorPoint.yPx,
-                        leftPressed = leftPadHeld || leftDragLocked,
-                    )
-                }
             }
             if (
                 pointerMode.isVirtualMouse &&
@@ -408,95 +388,12 @@ fun SessionScreen(
                     onScroll = { delta -> engine.wheel(delta) },
                 )
             }
-            if (zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD || controlsVisible) {
-                val zoomInDescription = stringResource(R.string.accessibility_zoom_in)
-                val zoomOutDescription = stringResource(R.string.accessibility_zoom_out)
-                val resetZoomDescription = stringResource(R.string.accessibility_reset_zoom)
-                val zoomText = "${(zoomScale * 10f).roundToInt() / 10f}x"
-                fun applyStepZoom(targetZoom: Float) {
-                    val clampedZoom = targetZoom.coerceIn(TouchGestureMath.MIN_ZOOM, TouchGestureMath.MAX_ZOOM)
-                    if (clampedZoom <= TouchGestureMath.ZOOM_SNAP_THRESHOLD) {
-                        zoomScale = TouchGestureMath.MIN_ZOOM
-                        panOffset = Offset.Zero
-                    } else {
-                        val (cx, cy) = TouchGestureMath.clampViewportPan(
-                            zoom = clampedZoom,
-                            panX = panOffset.x * (clampedZoom / zoomScale.coerceAtLeast(1f)),
-                            panY = panOffset.y * (clampedZoom / zoomScale.coerceAtLeast(1f)),
-                            viewWidth = stageSize.width.toFloat(),
-                            viewHeight = stageSize.height.toFloat(),
-                        )
-                        zoomScale = clampedZoom
-                        panOffset = Offset(cx, cy)
-                    }
-                }
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                        .padding(end = 14.dp, bottom = if (controlsVisible) 132.dp else 18.dp)
-                        .clip(CircleShape)
-                        .background(StageSurface.copy(alpha = 0.92f))
-                        .border(1.dp, StageBorder, CircleShape)
-                        .padding(horizontal = 4.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD) {
-                                applyStepZoom(zoomScale - 0.5f)
-                            }
-                            .semantics { contentDescription = zoomOutDescription },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Outlined.Remove,
-                            contentDescription = null,
-                            tint = if (zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD) StageText else StageMuted.copy(alpha = 0.45f),
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable {
-                                if (zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD) {
-                                    applyStepZoom(1f)
-                                } else {
-                                    applyStepZoom(2f)
-                                }
-                            }
-                            .semantics { contentDescription = resetZoomDescription }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = zoomText,
-                            color = if (zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD) StageAccent else StageText,
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = zoomScale < TouchGestureMath.MAX_ZOOM - 0.05f) {
-                                applyStepZoom(zoomScale + 0.5f)
-                            }
-                            .semantics { contentDescription = zoomInDescription },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Outlined.Add,
-                            contentDescription = null,
-                            tint = if (zoomScale < TouchGestureMath.MAX_ZOOM - 0.05f) StageText else StageMuted.copy(alpha = 0.45f),
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-            }
+            SessionZoomPill(
+                viewport = viewport,
+                stageSize = stageSize,
+                controlsVisible = controlsVisible,
+                modifier = Modifier.align(Alignment.BottomEnd),
+            )
         }
 
         if (state.phase == SessionPhase.CONNECTED) {
@@ -680,7 +577,11 @@ fun SessionScreen(
         MonitorSheet(
             monitors = state.monitors,
             selectedMonitor = state.selectedMonitor,
-            onSelected = { engine?.selectMonitor(it); showMonitors = false },
+            onSelected = {
+                engine?.selectMonitor(it)
+                viewport.resetZoom()
+                showMonitors = false
+            },
             onDismiss = { showMonitors = false },
         )
     }
@@ -741,15 +642,12 @@ fun SessionScreen(
 @Composable
 private fun VideoStage(
     engine: SessionEngine,
-    remoteWidth: Int,
-    remoteHeight: Int,
-    zoomScale: Float,
-    panOffset: Offset,
+    viewport: SessionViewportState,
 ) {
     val context = LocalContext.current
     val eglBaseContext = engine.eglBaseContext ?: return
     val renderer = remember(engine) {
-        TextureViewRenderer(context).apply {
+        TextureViewRenderer(context, useNativeZoomViewport = true).apply {
             init(
                 eglBaseContext,
                 object : RendererCommon.RendererEvents {
@@ -760,38 +658,95 @@ private fun VideoStage(
             )
         }
     }
-    DisposableEffect(engine, renderer) {
+    DisposableEffect(engine, renderer, viewport) {
+        viewport.attachRenderer(renderer)
         engine.attachRenderer(renderer)
         onDispose {
+            viewport.attachRenderer(null)
             engine.releaseRenderer(renderer)
         }
     }
     Box(
         modifier = Modifier.fillMaxSize().clipToBounds(),
     ) {
-        BoxWithConstraints(
+        AndroidView(factory = { renderer }, modifier = Modifier.fillMaxSize())
+    }
+}
+
+@Composable
+private fun SessionZoomPill(
+    viewport: SessionViewportState,
+    stageSize: IntSize,
+    controlsVisible: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val isZoomed by remember(viewport) { derivedStateOf { viewport.isZoomed } }
+    if (!isZoomed && !controlsVisible) return
+    val zoomTenths by remember(viewport) { derivedStateOf { viewport.zoomTenths } }
+    val canZoomIn = zoomTenths < ((TouchGestureMath.MAX_ZOOM - 0.05f) * 10f).roundToInt()
+    val zoomInDescription = stringResource(R.string.accessibility_zoom_in)
+    val zoomOutDescription = stringResource(R.string.accessibility_zoom_out)
+    val resetZoomDescription = stringResource(R.string.accessibility_reset_zoom)
+    val zoomText = "${zoomTenths / 10f}x"
+    Row(
+        modifier = modifier
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+            .padding(end = 14.dp, bottom = if (controlsVisible) 132.dp else 18.dp)
+            .clip(CircleShape)
+            .background(StageSurface.copy(alpha = 0.92f))
+            .border(1.dp, StageBorder, CircleShape)
+            .padding(horizontal = 4.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = zoomScale
-                    scaleY = zoomScale
-                    translationX = panOffset.x
-                    translationY = panOffset.y
-                },
+                .size(34.dp)
+                .clip(CircleShape)
+                .clickable(enabled = isZoomed) {
+                    viewport.stepZoom(viewport.zoomScale - 0.5f, stageSize.width.toFloat(), stageSize.height.toFloat())
+                }
+                .semantics { contentDescription = zoomOutDescription },
             contentAlignment = Alignment.Center,
         ) {
-            val aspect = if (remoteWidth > 0 && remoteHeight > 0) {
-                remoteWidth.toFloat() / remoteHeight.toFloat()
-            } else {
-                16f / 9f
-            }
-            val containerAspect = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else aspect
-            val viewModifier = if (containerAspect > aspect) {
-                Modifier.fillMaxHeight().aspectRatio(aspect)
-            } else {
-                Modifier.fillMaxWidth().aspectRatio(aspect)
-            }
-            AndroidView(factory = { renderer }, modifier = viewModifier)
+            Icon(
+                Icons.Outlined.Remove,
+                contentDescription = null,
+                tint = if (isZoomed) StageText else StageMuted.copy(alpha = 0.45f),
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable {
+                    viewport.stepZoom(if (viewport.isZoomed) 1f else 2f, stageSize.width.toFloat(), stageSize.height.toFloat())
+                }
+                .semantics { contentDescription = resetZoomDescription }
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = zoomText,
+                color = if (isZoomed) StageAccent else StageText,
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .clickable(enabled = canZoomIn) {
+                    viewport.stepZoom(viewport.zoomScale + 0.5f, stageSize.width.toFloat(), stageSize.height.toFloat())
+                }
+                .semantics { contentDescription = zoomInDescription },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Outlined.Add,
+                contentDescription = null,
+                tint = if (canZoomIn) StageText else StageMuted.copy(alpha = 0.45f),
+                modifier = Modifier.size(16.dp),
+            )
         }
     }
 }

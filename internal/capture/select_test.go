@@ -132,3 +132,15 @@ func TestIsBGRAFrameMostlyBlack(t *testing.T) {
 		t.Fatal("zero dimensions must return false")
 	}
 }
+
+func TestRefreshRateAtDoesNotFabricate60WhenUnknown(t *testing.T) {
+	if got := refreshRateAt(nil, 0); got != 0 {
+		t.Fatalf("refreshRateAt(nil, 0) = %d, want 0", got)
+	}
+	if got := refreshRateAt([]int{0, 144}, 0); got != 0 {
+		t.Fatalf("refreshRateAt([0,144], 0) = %d, want 0", got)
+	}
+	if got := refreshRateAt([]int{0, 144}, 1); got != 144 {
+		t.Fatalf("refreshRateAt([0,144], 1) = %d, want 144", got)
+	}
+}

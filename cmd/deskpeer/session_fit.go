@@ -11,6 +11,7 @@ import (
 const (
 	sessionFitContain = 0 // proportional fit (no distortion)
 	sessionFitFill    = 1 // fill viewport edge-to-edge (no black bars)
+	sessionFitActual  = 2 // 1:1 native physical pixel size
 )
 
 const (
@@ -94,14 +95,22 @@ func (cs *controllerSession) setFitMode(mode int) {
 	if cs == nil {
 		return
 	}
-	if mode != sessionFitFill {
+	if mode != sessionFitFill && mode != sessionFitActual {
 		mode = sessionFitContain
 	}
 	if cs.fitMode == mode {
 		return
 	}
 	cs.fitMode = mode
+	cs.fitModeAtomic.Store(int32(mode))
+	if mode == sessionFitActual {
+		cs.actualPanX = 0.5
+		cs.actualPanY = 0.5
+	}
 	cs.markUIStateDirty()
+	if cs.videoChroma444Active.Load() {
+		cs.schedule444PrescaleSync()
+	}
 	if cs.app != nil {
 		cs.app.invalidateSessionWindow()
 	}
@@ -132,7 +141,7 @@ func (cs *controllerSession) remoteFrameSize() (int, int) {
 // maybeAutoSnapWindowAspect trims empty black bars automatically once per
 // remote aspect ratio (initial frame or monitor aspect change) when windowed.
 func (cs *controllerSession) maybeAutoSnapWindowAspect() {
-	if cs == nil || cs.app == nil || cs.fitMode == sessionFitFill {
+	if cs == nil || cs.app == nil || cs.fitMode == sessionFitFill || cs.fitMode == sessionFitActual {
 		return
 	}
 	if cs.isNonDesktopMode() || cs.isFileManagerOpen() || cs.diagnosticsOpen.Load() || !cs.isActiveTab() {
@@ -156,7 +165,7 @@ func (cs *controllerSession) maybeAutoSnapWindowAspect() {
 	// Queue via win.Update so we never trigger a native resize synchronously
 	// inside the ui.View draw/layout pass.
 	win.Update(func() {
-		if cs.closed.Load() || win.IsDestroyed() || !cs.isActiveTab() || cs.isNonDesktopMode() || cs.isFileManagerOpen() || cs.diagnosticsOpen.Load() || cs.fitMode == sessionFitFill {
+		if cs.closed.Load() || win.IsDestroyed() || !cs.isActiveTab() || cs.isNonDesktopMode() || cs.isFileManagerOpen() || cs.diagnosticsOpen.Load() || cs.fitMode == sessionFitFill || cs.fitMode == sessionFitActual {
 			return
 		}
 		cs.snapWindowToAspectWithWin(win, frameW, frameH)

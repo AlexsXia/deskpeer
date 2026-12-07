@@ -24,6 +24,7 @@ type parsedWindowShortcut struct {
 
 type n4SessionCacheKey struct {
 	version        uint64
+	telemetryVer   uint64
 	dark           bool
 	highContrast   bool
 	reduceMotion   bool
@@ -31,11 +32,14 @@ type n4SessionCacheKey struct {
 	locale         string
 	connected      bool
 	diagOpen       bool
+	openPopover    uint8
 	audioSystem    bool
 	audioMic       bool
 	clipboardSync  bool
 	relayActive    bool
 	chroma444      bool
+	sharpText444   bool
+	swapCmdCtrl    bool
 	renderedFPS    int32
 	hasMeasuredFPS bool
 	status         string
@@ -43,7 +47,14 @@ type n4SessionCacheKey struct {
 	toastTone      badgeTone
 	stageTitle     string
 	bitrateDirty   bool
+	bitrateDraft   int
 	fitMode        int
+	selectedMon    int
+	videoFPSIdx    int
+	videoResIdx    int
+	encoderSpeed   string
+	turnProbeBusy  bool
+	preferredTURN  string
 	tabsVersion    uint64
 	activeTabID    string
 	closeAllPrompt bool
@@ -62,7 +73,8 @@ type n4SessionViewCache struct {
 	shortcutRaw     [10]string
 	parsedShortcuts []parsedWindowShortcut
 	builds          int
-	fullscreenFn    func() bool // optional test hook overriding sessionWin.IsFullScreen
+	fullscreenFn    func() bool      // optional test hook overriding sessionWin.IsFullScreen
+	nowFn           func() time.Time // optional test hook overriding time.Now
 }
 
 func sessionWindowFullscreen(a *app, cs *controllerSession) bool {
@@ -96,37 +108,31 @@ func (a *app) renderN4SessionView(c *ui.Context) {
 
 	uin4.RenderSessionWindow(c, st, act, func() {
 		if cs != nil && cs.bitmap != nil {
-			imageView := ui.Image(c, cs.bitmap).
-				Fill().
-				Fit(cs.videoImageFit()).
-				Bind(&cs.screen)
-			if !stageStatus.Visible {
-				imageView = imageView.
-					Focusable().
-					AutoFocus().
-					TextCaret(ui.Rect{X: 0, Y: 0, W: 1, H: 16})
-				if cursor, ok := cs.activePointerCursor(); ok {
-					imageView = imageView.Cursor(cursor)
-				}
-				imageView.HandleInput(func(ev ui.InputEvent) bool {
-					return cs.handleInput(c, ev)
-				})
-			}
+			cs.renderVideoStageImage(c, !stageStatus.Visible)
 		}
 	})
 }
 
 func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage sessionStageStatus) uibridge.SessionState {
-	if cs == nil || stage.Visible || cs.isNonDesktopMode() || cs.isFileManagerOpen() ||
-		cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen {
+	if cs == nil || stage.Visible || cs.isNonDesktopMode() || cs.isFileManagerOpen() {
 		if cs != nil {
 			cs.n4Cache.valid = false
 			cs.n4Cache.builds++
 		}
 		return a.buildN4SessionState(c, cs, stage)
 	}
+	var openPop uint8
+	switch {
+	case cs.displayPopoverOpen:
+		openPop = 1
+	case cs.audioPopoverOpen:
+		openPop = 2
+	case cs.actionsPopoverOpen:
+		openPop = 3
+	}
 	key := n4SessionCacheKey{
 		version:        cs.uiStateVersion.Load(),
+		telemetryVer:   cs.telemetryVersion.Load(),
 		dark:           a.resolveDarkMode(c),
 		highContrast:   c.Preferences().HighContrast,
 		reduceMotion:   c.Preferences().ReduceMotion,
@@ -134,11 +140,14 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		locale:         appLocale(),
 		connected:      cs.mediaConnected.Load(),
 		diagOpen:       cs.diagnosticsOpen.Load(),
+		openPopover:    openPop,
 		audioSystem:    cs.audioSystemOn.Load(),
 		audioMic:       cs.audioMicOn.Load(),
 		clipboardSync:  cs.clipboardSyncEnabled.Load(),
 		relayActive:    cs.videoRelayActive.Load(),
 		chroma444:      cs.videoChroma444Active.Load(),
+		sharpText444:   cs.sharpText444,
+		swapCmdCtrl:    cs.swapCmdCtrl,
 		renderedFPS:    cs.renderedFPS.Load(),
 		hasMeasuredFPS: cs.hasMeasuredFPS.Load(),
 		status:         cs.status,
@@ -146,13 +155,23 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		toastTone:      cs.sessionToastTone,
 		stageTitle:     stage.Title,
 		bitrateDirty:   cs.bitrateSliderDirty,
+		bitrateDraft:   cs.bitrateSliderDraftMbps,
 		fitMode:        cs.fitMode,
+		selectedMon:    cs.selectedMonitor,
+		videoFPSIdx:    cs.videoFPSIndex,
+		videoResIdx:    cs.videoResolutionIndex,
+		encoderSpeed:   cs.encoderSpeed,
+		turnProbeBusy:  a.turnProbeBusy,
+		preferredTURN:  a.preferredTURNNode(),
 		tabsVersion:    a.tabsVersion.Load(),
 		activeTabID:    a.activeSessionID,
 		closeAllPrompt: a.sessionClosePromptOpen,
 		tabEnded:       cs.ended.Load(),
 	}
 	now := time.Now()
+	if cs.n4Cache.nowFn != nil {
+		now = cs.n4Cache.nowFn()
+	}
 	if cs.n4Cache.valid && cs.n4Cache.key == key && now.Sub(cs.n4Cache.builtAt) < time.Second {
 		return cs.n4Cache.state
 	}
@@ -419,7 +438,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 			FPS:         fpsVal,
 			PacketLoss:  lossPct,
 			BitrateMbps: bitrate,
-			CodecLabel:  strings.ToUpper(string(cs.currentVideoCodecPreference())),
+			CodecLabel:  cs.activeVideoCodecLabel(),
 			Resolution:  resLbl,
 			ScaleLabel:  formatRenderScaleLabel(scalePct, drawW, drawH),
 			ClarityHint: cs.clarityDiagnosticHint(scalePct),
@@ -657,7 +676,7 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 					lossPct = float64(tel.PacketsLost) * 100.0 / total
 				}
 				summary := fmt.Sprintf("Device=%s RTT=%.1fms Jitter=%.2fms Loss=%.2f%% Bitrate=%.2fMbps Codec=%s",
-					cs.targetName, tel.RTTMs, tel.JitterMs, lossPct, br, string(cs.currentVideoCodecPreference()))
+					cs.targetName, tel.RTTMs, tel.JitterMs, lossPct, br, cs.activeVideoCodecLabel())
 				_ = clipboard.New().Write(clipboard.KindText, []byte(summary))
 				cs.showSessionToast(tr("Diagnostics copied"), badgeSuccess)
 			}

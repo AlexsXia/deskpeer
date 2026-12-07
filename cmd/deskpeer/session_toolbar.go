@@ -549,10 +549,10 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 				sessionSettingCard(c, p, func() {
 					sessionSettingInlineRow(c, p, "Scaling", func() {
 						fitIdx := cs.fitMode
-						if fitIdx != sessionFitFill {
+						if fitIdx != sessionFitFill && fitIdx != sessionFitActual {
 							fitIdx = sessionFitContain
 						}
-						sessionChoiceBar(c, p, []string{tr("Fit"), tr("Fill")}, fitIdx, "", cs.setFitMode)
+						sessionChoiceBar(c, p, []string{tr("Fit"), tr("Fill"), tr("1:1")}, fitIdx, "", cs.setFitMode)
 					})
 
 					if len(cs.resolutionPresets) > 0 {

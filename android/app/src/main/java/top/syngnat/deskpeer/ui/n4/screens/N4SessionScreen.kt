@@ -32,7 +32,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -50,9 +49,8 @@ import top.syngnat.deskpeer.core.session.InputMappings
 import top.syngnat.deskpeer.core.session.PointerControlMode
 import top.syngnat.deskpeer.core.session.SessionOrientation
 import top.syngnat.deskpeer.core.session.SessionPhase
-import top.syngnat.deskpeer.core.session.TouchGestureMath
-import top.syngnat.deskpeer.core.session.VirtualMouseMath
 import top.syngnat.deskpeer.ui.components.RemoteGestureLayer
+import top.syngnat.deskpeer.ui.components.SessionViewportState
 import top.syngnat.deskpeer.ui.components.VirtualMouseButtonPad
 import top.syngnat.deskpeer.ui.components.VirtualMouseCursor
 import top.syngnat.deskpeer.ui.n4.kit.N4PortraitSplitDeck
@@ -102,9 +100,7 @@ fun N4SessionScreen(
     var dockYFraction by rememberSaveable { mutableFloatStateOf(0.42f) }
     var dockIdle by remember { mutableStateOf(false) }
     var dockTouchSeq by remember { mutableIntStateOf(0) }
-    var zoomScale by remember { mutableFloatStateOf(1f) }
-    var panOffset by remember { mutableStateOf(Offset.Zero) }
-    var virtualCursor by remember { mutableStateOf(Offset(0.5f, 0.5f)) }
+    val viewport = remember(engine) { SessionViewportState() }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
 
     BackHandler {
@@ -127,11 +123,17 @@ fun N4SessionScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
+    val nonVideoMode = state.agentMode || state.shellMode || state.filesMode
     N4SessionSystemChromeEffect(
         activity = activity,
         orientation = orientation,
-        nonVideoMode = state.agentMode || state.shellMode || state.filesMode,
+        nonVideoMode = nonVideoMode,
+        connectedVideo = state.phase == SessionPhase.CONNECTED && !nonVideoMode,
+        targetFps = state.quality.fps,
     )
+    LaunchedEffect(stageSize) {
+        viewport.clampPanForStage(stageSize.width.toFloat(), stageSize.height.toFloat())
+    }
     LaunchedEffect(controlsVisible, showKeyboard, dockTouchSeq) {
         if (controlsVisible || showKeyboard) {
             showHint = false
@@ -151,22 +153,26 @@ fun N4SessionScreen(
     val remoteW = state.frameWidth ?: monitor?.width ?: 1920
     val remoteH = state.frameHeight ?: monitor?.height ?: 1080
     val showPortraitDeckNow = state.phase == SessionPhase.CONNECTED && !orientation.isLandscape && portraitSplitDeck && state.permissions.mouse && !showKeyboard
+    val showVirtualCursor = pointerMode.isVirtualMouse || showPortraitDeckNow
+    LaunchedEffect(showVirtualCursor, engine) {
+        if (showVirtualCursor && engine != null) {
+            val (nx, ny) = engine.currentPointer()
+            viewport.updateCursor(nx.toFloat(), ny.toFloat())
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().background(n4.stageBg)) {
         Box(modifier = Modifier.fillMaxWidth().weight(1f).onSizeChanged { stageSize = it }) {
             if (engine != null && state.phase == SessionPhase.CONNECTED) {
-                N4VideoSurface(engine, remoteW, remoteH, zoomScale, panOffset)
+                N4VideoSurface(engine = engine, viewport = viewport)
                 RemoteGestureLayer(
                     engine = engine,
-                    trackpad = pointerMode.isVirtualMouse || showPortraitDeckNow,
+                    trackpad = showVirtualCursor,
                     remoteWidth = remoteW,
                     remoteHeight = remoteH,
+                    viewport = viewport,
                     sensitivity = appUiState.trackpadSensitivity,
                     hapticEnabled = appUiState.hapticFeedback,
-                    zoomScale = zoomScale,
-                    panOffset = panOffset,
-                    onTransformChange = { s, p -> zoomScale = s; panOffset = p },
-                    onCursorChange = { nx, ny -> virtualCursor = Offset(nx, ny) },
                     leftDragLocked = leftDragLocked,
                     onReleaseDragLock = {
                         if (leftDragLocked) {
@@ -191,20 +197,14 @@ fun N4SessionScreen(
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                if ((pointerMode.isVirtualMouse || showPortraitDeckNow) && stageSize.width > 0 && stageSize.height > 0) {
-                    VirtualMouseMath.cursorScreenPosition(
-                        normalizedX = virtualCursor.x,
-                        normalizedY = virtualCursor.y,
-                        viewWidthPx = stageSize.width.toFloat(),
-                        viewHeightPx = stageSize.height.toFloat(),
+                if (showVirtualCursor && stageSize.width > 0 && stageSize.height > 0) {
+                    VirtualMouseCursor(
+                        viewport = viewport,
+                        stageSize = stageSize,
                         remoteWidth = remoteW,
                         remoteHeight = remoteH,
-                        zoomScale = zoomScale,
-                        panXPx = panOffset.x,
-                        panYPx = panOffset.y,
-                    )?.let { pt ->
-                        VirtualMouseCursor(pt.xPx, pt.yPx, leftPressed = leftPadHeld || leftDragLocked)
-                    }
+                        leftPressed = leftPadHeld || leftDragLocked,
+                    )
                 }
 
                 if (pointerMode.isVirtualMouse && !showPortraitDeckNow && showMouseButtons && state.permissions.mouse && !showKeyboard && stageSize.width > 0 && stageSize.height > 0) {
@@ -227,24 +227,13 @@ fun N4SessionScreen(
                     )
                 }
 
-                if (zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD || controlsVisible) {
-                    N4ZoomPill(
-                        zoomScale = zoomScale,
-                        bottomPadding = if (controlsVisible) 128 else 14,
-                        onStep = { target ->
-                            val next = target.coerceIn(TouchGestureMath.MIN_ZOOM, TouchGestureMath.MAX_ZOOM)
-                            if (next <= TouchGestureMath.ZOOM_SNAP_THRESHOLD) {
-                                zoomScale = 1f
-                                panOffset = Offset.Zero
-                            } else {
-                                val (cx, cy) = TouchGestureMath.clampViewportPan(next, panOffset.x, panOffset.y, stageSize.width.toFloat(), stageSize.height.toFloat())
-                                zoomScale = next
-                                panOffset = Offset(cx, cy)
-                            }
-                        },
-                        modifier = Modifier.align(Alignment.BottomEnd),
-                    )
-                }
+                N4ZoomPill(
+                    viewport = viewport,
+                    stageSize = stageSize,
+                    controlsVisible = controlsVisible,
+                    bottomPadding = if (controlsVisible) 128 else 14,
+                    modifier = Modifier.align(Alignment.BottomEnd),
+                )
 
                 if (!showKeyboard && stageSize.width > 0 && stageSize.height > 0) {
                     N4FloatingDock(
@@ -344,9 +333,9 @@ fun N4SessionScreen(
                     val h = stageSize.height.coerceAtLeast(240).toFloat()
                     engine.movePointerRelative(dx, dy, w, h, 1f)
                     val (nx, ny) = engine.currentPointer()
-                    virtualCursor = Offset(nx.toFloat(), ny.toFloat())
+                    viewport.updateCursor(nx.toFloat(), ny.toFloat())
                 },
-                onScrollDelta = { dx, dy -> engine.wheel(delta = dy * 28, deltaX = dx * 28) },
+                onScrollDelta = { dx, dy -> engine.wheel(delta = dy, deltaX = dx) },
                 onLeftClick = { engine.clickLast("left") },
                 onRightClick = { engine.clickLast("right") },
                 onToggleDragLock = {
@@ -371,8 +360,7 @@ fun N4SessionScreen(
         onPortraitSplitDeckChange = { portraitSplitDeck = it },
         onMonitorSelected = { id ->
             engine?.selectMonitor(id)
-            zoomScale = 1f
-            panOffset = Offset.Zero
+            viewport.resetZoom()
             activeDrawer = N4SessionDrawer.NONE
         },
         onDismiss = { activeDrawer = N4SessionDrawer.NONE },

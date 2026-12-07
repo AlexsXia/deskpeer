@@ -212,6 +212,19 @@ func canAutoStepDownEncoderSpeed(requested, encoder, activeSpeed string) bool {
 	return canAutoStepDownEncoderSpeedForBackend(requested, encoder, activeSpeed, "")
 }
 
+func encoderSpeedParamValue(encoder, speed string) (int, bool) {
+	switch encoder {
+	case "libsvtav1":
+		return svtAV1PresetForSpeed(speed), true
+	case "libvpx-vp9":
+		return vp9CPUUsedForSpeed(speed), true
+	case "libvpx":
+		return vp8CPUUsedForSpeed(speed), true
+	default:
+		return 0, false
+	}
+}
+
 func canAutoStepDownEncoderSpeedForBackend(requested, encoder, activeSpeed, captureBackend string) bool {
 	if protocol.NormalizeEncoderSpeed(requested) != "" {
 		return false
@@ -219,11 +232,27 @@ func canAutoStepDownEncoderSpeedForBackend(requested, encoder, activeSpeed, capt
 	if !encoderHasSpeedLevels(encoder) {
 		return false
 	}
+	// Wayland PipeWire keepalive-time=500 delivers sparse (~2fps) idle frames,
+	// so FPS-based throughput monitoring would falsely kill software AV1/VP9.
+	if captureBackend == "wayland-pipewire" {
+		return false
+	}
 	steadyNativePipe := captureBackend == "dxgi" || captureBackend == "sck" || captureBackend == "cgdisplay"
 	if encoderRateControlUsesWallclock(encoder) && !steadyNativePipe {
 		return false
 	}
-	return activeSpeed != "" && activeSpeed != protocol.EncoderSpeedFast
+	if activeSpeed == "" || activeSpeed == protocol.EncoderSpeedFast {
+		return false
+	}
+	idx := encoderSpeedIndex(activeSpeed)
+	if idx+1 >= len(encoderSpeedOrder) {
+		return false
+	}
+	// Only step down when the next speed level actually changes the effective
+	// encoder knob (e.g. libvpx-vp9 balanced=8 and fast=8 are identical).
+	curParam, okCur := encoderSpeedParamValue(encoder, activeSpeed)
+	nextParam, okNext := encoderSpeedParamValue(encoder, encoderSpeedOrder[idx+1])
+	return okCur && okNext && nextParam != curParam
 }
 
 const (
@@ -241,11 +270,12 @@ const (
 // healthy window, threshold 4: 2 consecutive slow windows still trigger, while
 // a brief idle pause between mouse-move bursts decays instead of wiping).
 type encoderThroughputTracker struct {
-	targetFPS   int
-	firstAt     time.Time
-	windowStart time.Time
-	windowBase  uint64
-	slowStrikes int
+	targetFPS         int
+	firstAt           time.Time
+	windowStart       time.Time
+	windowBase        uint64
+	windowBaseBlocked time.Duration
+	slowStrikes       int
 }
 
 func newEncoderThroughputTracker(targetFPS int) *encoderThroughputTracker {
@@ -253,6 +283,13 @@ func newEncoderThroughputTracker(targetFPS int) *encoderThroughputTracker {
 }
 
 func (t *encoderThroughputTracker) observe(now time.Time, totalFrames uint64) bool {
+	return t.observeWithBackpressure(now, totalFrames, 0)
+}
+
+// observeWithBackpressure adjusts the window measurement for cumulative time
+// spent blocked on rtpSendQueue <- packets so narrow-TURN pacer backpressure
+// does not masquerade as CPU encoder starvation and falsely downgrade AV1.
+func (t *encoderThroughputTracker) observeWithBackpressure(now time.Time, totalFrames uint64, totalBlocked time.Duration) bool {
 	if totalFrames == 0 {
 		return false
 	}
@@ -266,6 +303,7 @@ func (t *encoderThroughputTracker) observe(now time.Time, totalFrames uint64) bo
 	if t.windowStart.IsZero() {
 		t.windowStart = now
 		t.windowBase = totalFrames
+		t.windowBaseBlocked = totalBlocked
 		return false
 	}
 	elapsed := now.Sub(t.windowStart)
@@ -273,10 +311,22 @@ func (t *encoderThroughputTracker) observe(now time.Time, totalFrames uint64) bo
 		return false
 	}
 	produced := float64(totalFrames - t.windowBase)
-	actualFPS := produced / elapsed.Seconds()
-	minFPS := float64(t.targetFPS*encoderThroughputMinPct) / 100.0
+	windowBlocked := totalBlocked - t.windowBaseBlocked
+	if windowBlocked < 0 {
+		windowBlocked = 0
+	}
 	t.windowStart = now
 	t.windowBase = totalFrames
+	t.windowBaseBlocked = totalBlocked
+
+	unblocked := elapsed - windowBlocked
+	if unblocked < time.Second {
+		// Reader was mostly blocked waiting on downstream RTP pacing; suppress
+		// slow-encoder strikes for this window.
+		return false
+	}
+	actualFPS := produced / unblocked.Seconds()
+	minFPS := float64(t.targetFPS*encoderThroughputMinPct) / 100.0
 	if actualFPS < minFPS {
 		t.slowStrikes += encoderThroughputStrikeStep
 		if t.slowStrikes >= encoderThroughputStrikes {

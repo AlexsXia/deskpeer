@@ -333,12 +333,14 @@ type liveSession struct {
 	lastFileProgSent    atomic.Int64
 	clipboardBatch      filetransfer.ClipboardBatch
 	sendFilesMu         sync.Mutex
-	relayTransport       atomic.Bool
-	relayMaxBitrateKbps  atomic.Int32
-	iceCreds             client.ICECredentials
-	videoSettings        atomic.Pointer[protocol.VideoSettings]
-	videoSettingsMon     atomic.Int32 // monitor ID the stored videoSettings were normalized for
-	videoChanged         chan struct{}
+	relayTransport         atomic.Bool
+	relayTransportDetected atomic.Bool
+	relayMaxBitrateKbps    atomic.Int32
+	iceCreds               client.ICECredentials
+	videoSettings          atomic.Pointer[protocol.VideoSettings]
+	videoSettingsMon       atomic.Int32 // monitor ID the stored videoSettings were normalized for
+	videoChanged           chan struct{}
+	urgentVideoRestart     atomic.Bool
 	videoBitrateScale    atomic.Uint32
 	lastBitrateChange    atomic.Int64
 	bitrateMu            sync.Mutex
@@ -1436,6 +1438,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if nodeCap := client.TURNNodeMaxKbps(creds, turnHost); nodeCap > 0 {
 		ls.relayMaxBitrateKbps.Store(int32(nodeCap))
 	}
+	ls.syncPeerVideoWireRateCap()
 
 	peer.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		a.log.Info("peer state", "state", state.String())

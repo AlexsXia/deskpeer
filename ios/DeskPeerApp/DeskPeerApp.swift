@@ -152,8 +152,15 @@ private struct RootContentView: View {
                     )
                     .id(ObjectIdentifier(engine))
                 } else {
-                    SessionView(engine: engine)
-                        .id(ObjectIdentifier(engine))
+                    SessionView(
+                        engine: engine,
+                        chromeStore: vm.sessionChromeStore,
+                        telemetry: vm.sessionTelemetry,
+                        vm: vm,
+                        initialSensitivity: vm.trackpadSensitivity,
+                        initialHaptics: vm.hapticFeedback
+                    )
+                    .id(ObjectIdentifier(engine))
                 }
             } else {
                 VStack(spacing: 0) {

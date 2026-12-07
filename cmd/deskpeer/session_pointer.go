@@ -375,13 +375,14 @@ func (cs *controllerSession) queueDragMove(x, y float64) {
 		cs.pointerMu.Unlock()
 		return
 	}
-	if cs.dragState.lastSentAt.IsZero() || now.Sub(cs.dragState.lastSentAt) >= pointerMoveIntervalDefault {
+	if cs.dragState.lastSentAt.IsZero() || now.Sub(cs.dragState.lastSentAt) >= cs.currentPointerMoveInterval(true) {
 		cs.dragState.pending = false
 		cs.dragState.hasSent = true
 		cs.dragState.lastSentX = x
 		cs.dragState.lastSentY = y
 		cs.dragState.lastSentAt = now
-		cs.enqueueOrderedInput(input.Event{Type: "mouse", Action: "move", X: x, Y: y})
+		seq := cs.pointerSeq.Add(1)
+		cs.enqueueOrderedInput(input.Event{Type: "mouse", Action: "move", X: x, Y: y, Seq: seq})
 		cs.pointerMu.Unlock()
 		return
 	}
@@ -399,11 +400,16 @@ func (cs *controllerSession) queueDragMove(x, y float64) {
 }
 
 func (cs *controllerSession) flushPendingDragMove() {
+	_ = cs.flushPendingDragMoveWithSeq(false)
+}
+
+func (cs *controllerSession) flushPendingDragMoveWithSeq(allocNextSeq bool) uint64 {
 	if cs == nil {
-		return
+		return 0
 	}
 	var directSender func(input.Event)
 	var directEvent input.Event
+	var nextSeq uint64
 	cs.pointerMu.Lock()
 	cs.pendingPointer = false
 	cs.hasSentPointer = false
@@ -415,7 +421,7 @@ func (cs *controllerSession) flushPendingDragMove() {
 		cs.dragState.lastSentY = y
 		cs.dragState.lastSentAt = time.Now()
 		if cs.inputAllowed("mouse") {
-			ev := input.Event{Type: "mouse", Action: "move", X: x, Y: y}
+			ev := input.Event{Type: "mouse", Action: "move", X: x, Y: y, Seq: cs.pointerSeq.Add(1)}
 			if cs.inputSender != nil {
 				directSender = cs.inputSender
 				directEvent = ev
@@ -427,10 +433,14 @@ func (cs *controllerSession) flushPendingDragMove() {
 	if cs.heldMouseButtonsCount.Load() == 0 {
 		cs.dragState = dragPointerState{}
 	}
+	if allocNextSeq {
+		nextSeq = cs.pointerSeq.Add(1)
+	}
 	cs.pointerMu.Unlock()
 	if directSender != nil {
 		directSender(directEvent)
 	}
+	return nextSeq
 }
 
 func (cs *controllerSession) ensurePointerLoop() {
@@ -522,10 +532,11 @@ func (cs *controllerSession) pointerSendLoop(notify <-chan struct{}) {
 
 		var waitDur time.Duration
 		if dragPending && cs.heldMouseButtonsCount.Load() > 0 && !cs.closed.Load() {
+			dragInterval := cs.currentPointerMoveInterval(true)
 			now := time.Now()
 			elapsed := now.Sub(dragLastSent)
-			if !dragLastSent.IsZero() && elapsed < pointerMoveIntervalDefault {
-				waitDur = pointerMoveIntervalDefault - elapsed
+			if !dragLastSent.IsZero() && elapsed < dragInterval {
+				waitDur = dragInterval - elapsed
 			} else {
 				stopTimer()
 				w, h := cs.remotePointerDimensions()
@@ -541,7 +552,8 @@ func (cs *controllerSession) pointerSendLoop(notify <-chan struct{}) {
 						cs.dragState.lastSentY = y
 						cs.dragState.lastSentAt = now
 						if cs.inputAllowed("mouse") {
-							cs.enqueueOrderedInput(input.Event{Type: "mouse", Action: "move", X: x, Y: y})
+							seq := cs.pointerSeq.Add(1)
+							cs.enqueueOrderedInput(input.Event{Type: "mouse", Action: "move", X: x, Y: y, Seq: seq})
 						}
 					}
 				}
@@ -585,8 +597,9 @@ func (cs *controllerSession) pointerSendLoop(notify <-chan struct{}) {
 				cs.lastSentPointerX = x
 				cs.lastSentPointerY = y
 				cs.lastPointerSent = now
+				seq := cs.pointerSeq.Add(1)
 				cs.pointerMu.Unlock()
-				cs.sendInput(input.Event{Type: "mouse", Action: "move", X: x, Y: y})
+				cs.sendInput(input.Event{Type: "mouse", Action: "move", X: x, Y: y, Seq: seq})
 				continue
 			}
 		}
@@ -614,6 +627,29 @@ func (cs *controllerSession) cancelPendingPointerMove() {
 	cs.hasSentPointer = false
 	cs.dragState = dragPointerState{}
 	cs.pointerMu.Unlock()
+}
+
+func (cs *controllerSession) cancelPendingPointerMoveWithSeq() uint64 {
+	if cs == nil {
+		return 0
+	}
+	cs.pointerMu.Lock()
+	cs.pendingPointer = false
+	cs.hasSentPointer = false
+	cs.dragState = dragPointerState{}
+	seq := cs.pointerSeq.Add(1)
+	cs.pointerMu.Unlock()
+	return seq
+}
+
+func (cs *controllerSession) allocPointerSeq() uint64 {
+	if cs == nil {
+		return 0
+	}
+	cs.pointerMu.Lock()
+	seq := cs.pointerSeq.Add(1)
+	cs.pointerMu.Unlock()
+	return seq
 }
 
 func mapRemoteCursorShape(shape string) ui.Cursor {

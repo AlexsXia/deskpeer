@@ -643,3 +643,124 @@ func TestRTCPCurrentEffectiveBitrateUsesEncoderAndChroma444Ceiling(t *testing.T)
 		t.Fatalf("av1_nvenc 66.4M scale after 2 moderate reports = %d, want 50", got)
 	}
 }
+
+func TestABRClampsScaleFloorAndSkipsNoOpRestartsOnNarrowTURN(t *testing.T) {
+	s := &liveSession{videoChanged: make(chan struct{}, 16)}
+	s.relayTransport.Store(true)
+	s.relayMaxBitrateKbps.Store(3200) // base auto bitrate = 2_304_000 bps -> minScale = 22
+	s.videoBitrateScale.Store(100)
+	s.videoFrameSent.Store(true)
+	s.videoFrameAt.Store(time.Now().Add(-30 * time.Second).UnixNano())
+	s.videoSettings.Store(&protocol.VideoSettings{
+		Width:  1920,
+		Height: 1080,
+		FPS:    60,
+	})
+
+	baseBps := s.currentBaseBitrateBps()
+	if baseBps != 2_304_000 {
+		t.Fatalf("baseBps = %d, want 2304000", baseBps)
+	}
+	wantMinScale := minVideoBitrateScaleForBase(baseBps)
+	if wantMinScale != 22 {
+		t.Fatalf("minScale = %d, want 22", wantMinScale)
+	}
+
+	// Repeated severe loss waves must step down to minScale (22) and STOP
+	// restarting once the effective bitrate hits the floor (never plunging to 2%).
+	restarts := 0
+	for wave := 0; wave < 10; wave++ {
+		s.lastBitrateChange.Store(time.Now().Add(-20 * time.Second).UnixNano())
+		for i := 0; i < rtcpSevereLossReportsRequired; i++ {
+			s.adjustVideoBitrate(200) // ~78% severe loss
+		}
+		select {
+		case <-s.videoChanged:
+			restarts++
+		default:
+		}
+	}
+	if got := int(s.videoBitrateScale.Load()); got != wantMinScale {
+		t.Fatalf("scale after 10 severe loss waves = %d, want clamped floor %d", got, wantMinScale)
+	}
+	if s.bitrateCeilingScale < wantMinScale {
+		t.Fatalf("bitrateCeilingScale = %d, must not plunge below floor %d", s.bitrateCeilingScale, wantMinScale)
+	}
+	// 100 -> 50 -> 25 -> 22 is at most 3 restarts (old code restarted 7+ times all the way to scale=2).
+	if restarts > 3 {
+		t.Fatalf("narrow TURN floor triggered %d restarts, want <= 3", restarts)
+	}
+
+	// Further loss at floor must produce zero restarts and leave scale untouched.
+	s.lastBitrateChange.Store(time.Now().Add(-20 * time.Second).UnixNano())
+	for i := 0; i < 6; i++ {
+		s.adjustVideoBitrate(200)
+	}
+	select {
+	case <-s.videoChanged:
+		t.Fatal("further loss at bitrate floor triggered a no-op encoder restart")
+	default:
+	}
+
+	// Recovery after a single relax window immediately leaves the floor.
+	s.bitrateMu.Lock()
+	s.lastCongestionAt = time.Now().Add(-(rtcpBitrateCeilingRelaxWindow + time.Second))
+	s.bitrateMu.Unlock()
+	s.lastBitrateChange.Store(time.Now().Add(-20 * time.Second).UnixNano())
+	for i := 0; i < rtcpLowLossReportsRequired; i++ {
+		s.adjustVideoBitrate(0)
+	}
+	if got := int(s.videoBitrateScale.Load()); got <= wantMinScale {
+		t.Fatalf("scale after first recovery probe = %d, want > %d", got, wantMinScale)
+	}
+}
+
+func TestRTCPHandlesFIRAndMild5To9PercentLossAndSettleTokenPreservation(t *testing.T) {
+	// 1) FIR triggers PLI path for matching SSRC and ignores mismatched SSRC.
+	firPackets := []rtcp.Packet{
+		&rtcp.FullIntraRequest{
+			MediaSSRC: 0,
+			FIR:       []rtcp.FIREntry{{SSRC: 2222, SequenceNumber: 1}},
+		},
+	}
+	if _, _, hasPLI := receiverReportFractionLost(firPackets, 2222); !hasPLI {
+		t.Fatal("expected FIR targeting active SSRC 2222 to trigger keyframe path")
+	}
+	if _, _, hasPLI := receiverReportFractionLost(firPackets, 9999); hasPLI {
+		t.Fatal("expected FIR targeting inactive SSRC 2222 to be ignored for 9999")
+	}
+
+	// 2) Mild 5-9% sustained loss (fraction=18 -> 7%) trims gently after 4 reports, not on 1-3 reports.
+	s := &liveSession{videoChanged: make(chan struct{}, 4)}
+	s.videoBitrateScale.Store(100)
+	s.videoFrameSent.Store(true)
+	s.videoFrameAt.Store(time.Now().Add(-10 * time.Second).UnixNano())
+	for i := 0; i < rtcpMildLossReportsRequired-1; i++ {
+		s.adjustVideoBitrate(18) // 7%
+	}
+	if got := int(s.videoBitrateScale.Load()); got != 100 {
+		t.Fatalf("mild 7%% loss changed scale early: got %d, want 100", got)
+	}
+	s.adjustVideoBitrate(18)
+	if got := int(s.videoBitrateScale.Load()); got != 90 {
+		t.Fatalf("mild 7%% sustained loss scale = %d, want 90", got)
+	}
+
+	// 3) PLI during settle window must NOT consume the 1s lastKeyframeRequest token.
+	p := &liveSession{videoChanged: make(chan struct{}, 2)}
+	p.videoFrameSent.Store(true)
+	p.videoFrameAt.Store(time.Now().Add(-2 * time.Second).UnixNano()) // still settling (< 3s)
+	p.requestKeyframe()
+	if got := p.lastKeyframeRequest.Load(); got != 0 {
+		t.Fatalf("unsettled PLI consumed lastKeyframeRequest token: %d", got)
+	}
+	// Immediately after settle completes, the very next PLI is counted.
+	p.videoFrameAt.Store(time.Now().Add(-4 * time.Second).UnixNano())
+	p.requestKeyframe()
+	p.pliMu.Lock()
+	burst := p.pliBurstCount
+	p.pliMu.Unlock()
+	if burst != 1 {
+		t.Fatalf("first settled PLI burstCount = %d, want 1", burst)
+	}
+}

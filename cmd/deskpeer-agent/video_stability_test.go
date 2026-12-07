@@ -157,6 +157,68 @@ func TestSettleVideoReconfigureReturnsWhenEncoderExits(t *testing.T) {
 	}
 }
 
+func TestSettleVideoReconfigureUrgentPLISkipsQuietDelay(t *testing.T) {
+	prevQuiet, prevMax := videoReconfigureQuiet, videoReconfigureMaxDelay
+	videoReconfigureQuiet, videoReconfigureMaxDelay = time.Second, 2*time.Second
+	t.Cleanup(func() { videoReconfigureQuiet, videoReconfigureMaxDelay = prevQuiet, prevMax })
+
+	// 1) Urgent PLI set before entering settle returns immediately.
+	s := &liveSession{videoChanged: make(chan struct{}, 1)}
+	s.requestUrgentVideoReconfigure()
+	<-s.videoChanged
+	start := time.Now()
+	urgent, exited := s.settleVideoReconfigure(context.Background(), make(chan error))
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("urgent PLI settle waited %s, want immediate bypass", elapsed)
+	}
+	if !urgent || exited {
+		t.Fatalf("urgent PLI settle = (urgent=%v, exited=%v), want (true, false)", urgent, exited)
+	}
+
+	// 2) Urgent PLI arriving while waiting in settle wakes up immediately.
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		s.requestUrgentVideoReconfigure()
+	}()
+	start = time.Now()
+	urgent, exited = s.settleVideoReconfigure(context.Background(), make(chan error))
+	if elapsed := time.Since(start); elapsed > 150*time.Millisecond {
+		t.Fatalf("mid-settle urgent PLI waited %s, want prompt wake", elapsed)
+	}
+	if !urgent || exited {
+		t.Fatalf("mid-settle urgent PLI = (urgent=%v, exited=%v), want (true, false)", urgent, exited)
+	}
+}
+
+func TestVideoEncoderFingerprintDedupsTransientFileTransferToggle(t *testing.T) {
+	s := newMonitorTestSession([]capture.Monitor{
+		{ID: 0, Bounds: image.Rect(0, 0, 1920, 1080), RefreshRate: 60, Primary: true},
+	})
+	s.monitorID.Store(0)
+	s.videoBitrateScale.Store(100)
+	s.setVideoCodec(protocol.VideoCodecVP9)
+	s.applyVideoSettings(&protocol.VideoSettings{Width: 1920, Height: 1080, FPS: 60, Codec: protocol.VideoCodecVP9})
+
+	fpBefore, ok := s.currentVideoEncoderFingerprint()
+	if !ok {
+		t.Fatal("expected valid initial fingerprint")
+	}
+
+	// File transfer starts -> fingerprint changes (fps & bitrate drop).
+	s.setIncomingFileActive(true)
+	fpDuring, ok := s.currentVideoEncoderFingerprint()
+	if !ok || fpDuring == fpBefore {
+		t.Fatalf("expected fingerprint to differ while file transfer is active: before=%+v during=%+v", fpBefore, fpDuring)
+	}
+
+	// File transfer finishes within the 200ms quiet window -> fingerprint returns to fpBefore (no restart needed).
+	s.setIncomingFileActive(false)
+	fpAfter, ok := s.currentVideoEncoderFingerprint()
+	if !ok || fpAfter != fpBefore {
+		t.Fatalf("expected fingerprint to match after transient file transfer ended: before=%+v after=%+v", fpBefore, fpAfter)
+	}
+}
+
 func TestRawPipeKeepaliveMatchesNominalRateEncoders(t *testing.T) {
 	for _, tc := range []struct {
 		encoder string
@@ -288,6 +350,33 @@ func TestRawFramePacerZeroHoldAfterRepeatAndWaitUntilReady(t *testing.T) {
 	}
 	if !pRep.shouldEmit(freshAfterRepeat.Add(interval*7/10+time.Millisecond), true) {
 		t.Fatal("subsequent fresh frame after re-anchor minReady must emit")
+	}
+}
+
+func TestRawFramePacerTightensMinReadyWhenRefreshExceedsFPS(t *testing.T) {
+	interval := time.Second / 60 // ~16.666ms
+	t0 := time.Unix(1_700_000_000, 0)
+
+	// 120Hz monitor pushing 60fps: minReadyAt tightens to nextTick - min(2ms, interval/8) (~14.67ms).
+	pHigh := newRawFramePacerForRefresh(interval, 120, 60)
+	pHigh.markEmitted(t0)
+	wantMinReady := pHigh.nextTick.Add(-min(2*time.Millisecond, interval/8))
+	if got := pHigh.minReadyAt(); got != wantMinReady {
+		t.Fatalf("120Hz->60fps minReadyAt = %v, want %v", got, wantMinReady)
+	}
+	// A 120Hz frame arriving at +12ms (earlier than tightened minReady) must wait.
+	if pHigh.shouldEmit(t0.Add(12*time.Millisecond), true) {
+		t.Fatal("120Hz->60fps frame at +12ms should wait for tightened minReadyAt")
+	}
+	if !pHigh.shouldEmit(wantMinReady, true) {
+		t.Fatal("120Hz->60fps frame at tightened minReadyAt should emit")
+	}
+
+	// 60Hz monitor pushing 60fps keeps the standard 70% minReadyAt.
+	pSame := newRawFramePacerForRefresh(interval, 60, 60)
+	pSame.markEmitted(t0)
+	if !pSame.shouldEmit(t0.Add(12*time.Millisecond), true) {
+		t.Fatal("60Hz->60fps frame at +12ms should emit at standard 70% minReadyAt")
 	}
 }
 

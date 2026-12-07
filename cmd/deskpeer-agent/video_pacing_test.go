@@ -482,3 +482,39 @@ func TestRTPStreamPacerDoesNotClampLargeP2PKeyframeAt90ms(t *testing.T) {
 		t.Fatalf("1.05 MB P2P keyframe burst clamped at %s (want >= 150ms paced drain)", span)
 	}
 }
+
+func TestRTPStreamPacerCapsWideTURNAt94PctWireCeilingAndReusesTimer(t *testing.T) {
+	// Wide TURN (> 6 Mbps, e.g. 10 Mbps or 16 Mbps node) must ALSO respect
+	// wireCeiling = relayCapBps * 94 / 100 instead of bursting 2x over the node cap!
+	if got := rtpStreamPacingRateBps(10_000_000, 10_000, true); got != 9_400_000 {
+		t.Fatalf("10M TURN 10M target pacing rate = %d, want wireCeiling 9400000", got)
+	}
+	if got := rtpStreamPacingRateBps(12_000_000, 16_000, true); got != 15_040_000 {
+		t.Fatalf("16M TURN 12M target pacing rate = %d, want wireCeiling 15040000", got)
+	}
+	// Very wide TURN (50M / 100M) still paces at 2x when below 94% ceiling.
+	if got := rtpStreamPacingRateBps(12_000_000, 50_000, true); got != 24_000_000 {
+		t.Fatalf("50M TURN 12M target pacing rate = %d, want 24000000", got)
+	}
+
+	// Verify rtpStreamPacer reuses a single timer across multiple sleeps.
+	pacer := newRTPStreamPacer(2_304_000, 3200, 60, true)
+	defer pacer.stop()
+	pkts := make([]*rtp.Packet, 10)
+	for i := range pkts {
+		pkts[i] = &rtp.Packet{Payload: make([]byte, 1200)}
+	}
+	if err := pacer.writeFrame(context.Background(), pkts, func(*rtp.Packet) error { return nil }); err != nil {
+		t.Fatalf("writeFrame: %v", err)
+	}
+	firstTimer := pacer.timer
+	if firstTimer == nil {
+		t.Fatal("expected pacer.timer to be allocated on multi-packet paced write")
+	}
+	if err := pacer.writeFrame(context.Background(), pkts, func(*rtp.Packet) error { return nil }); err != nil {
+		t.Fatalf("second writeFrame: %v", err)
+	}
+	if pacer.timer != firstTimer {
+		t.Fatal("expected rtpStreamPacer to reuse the same time.Timer across frames")
+	}
+}

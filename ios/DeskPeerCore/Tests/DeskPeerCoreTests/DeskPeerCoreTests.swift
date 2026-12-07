@@ -3969,4 +3969,95 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(deduped.first?.name, "OPPO PME110")
     }
 
+    func testMobileMediaCrAutoCodecAndVideoToolboxRecoveryAndGestures() {
+        let autoDecision = VideoCodecNegotiation.resolveAutoVideoStatusDecision(
+            reported: .vp9,
+            negotiated: [.av1, .vp9, .vp8]
+        )
+        XCTAssertEqual(autoDecision?.activateCodec, .vp9)
+        XCTAssertEqual(autoDecision?.preserveAutoPreference, true)
+        XCTAssertEqual(autoDecision?.emitFallbackWarning, false)
+        XCTAssertNil(autoDecision?.sendCodecOverride)
+
+        var resets = 0
+        var kfFails = 0
+        XCTAssertEqual(
+            VideoToolboxErrorPolicy.classify(
+                status: VideoToolboxErrorPolicy.videoDecoderReferenceMissingErr,
+                isKeyframe: false,
+                consecutiveResetFailures: &resets,
+                consecutiveKeyframeFailures: &kfFails
+            ),
+            .requestKeyframe
+        )
+        XCTAssertEqual(
+            VideoToolboxErrorPolicy.classify(
+                status: VideoToolboxErrorPolicy.codecBadDataErr,
+                isKeyframe: false,
+                consecutiveResetFailures: &resets,
+                consecutiveKeyframeFailures: &kfFails
+            ),
+            .requestKeyframe
+        )
+        XCTAssertEqual(resets, 0)
+        XCTAssertEqual(kfFails, 0)
+        XCTAssertEqual(
+            VideoToolboxErrorPolicy.classify(
+                status: VideoToolboxErrorPolicy.videoDecoderReferenceMissingErr,
+                isKeyframe: true,
+                consecutiveResetFailures: &resets,
+                consecutiveKeyframeFailures: &kfFails
+            ),
+            .resetSessionAndRequestKeyframe
+        )
+        XCTAssertEqual(
+            VideoToolboxErrorPolicy.classify(
+                status: VideoToolboxErrorPolicy.codecBadDataErr,
+                isKeyframe: true,
+                consecutiveResetFailures: &resets,
+                consecutiveKeyframeFailures: &kfFails
+            ),
+            .resetSessionAndRequestKeyframe
+        )
+        XCTAssertEqual(
+            VideoToolboxErrorPolicy.classify(
+                status: VideoToolboxErrorPolicy.codecBadDataErr,
+                isKeyframe: true,
+                consecutiveResetFailures: &resets,
+                consecutiveKeyframeFailures: &kfFails
+            ),
+            .permanentFailure
+        )
+
+        let layout4x = TouchGestureMath.zoomedMetalRendererLayout(
+            viewWidth: 390,
+            viewHeight: 844,
+            zoomScale: 4.0,
+            panX: 0,
+            panY: 0,
+            screenScale: 3.0
+        )
+        XCTAssertEqual(layout4x.width, 1560, accuracy: 0.01)
+        XCTAssertEqual(layout4x.height, 3376, accuracy: 0.01)
+        XCTAssertLessThanOrEqual(layout4x.height * layout4x.contentScaleFactor, 4096.5)
+
+        XCTAssertEqual(TouchGestureMath.twoFingerScrollStepPt, 9.0)
+        XCTAssertEqual(TouchGestureMath.classifyTwoFingerIntent(centroidDistPt: 16, spanDeltaPt: 2), .scroll)
+        XCTAssertEqual(TouchGestureMath.classifyTwoFingerIntent(centroidDistPt: 4, spanDeltaPt: 22), .zoom)
+        let (sdx, sdy) = TouchGestureMath.splitDeckNormalizedDelta(dxPt: 20, dyPt: 20, padWidthPt: 390, padHeightPt: 146, sensitivity: 1.0)
+        XCTAssertEqual(sdx, sdy, accuracy: 1e-9)
+
+        let vp9LimitedBytes: [UInt8] = [0x82, 0x49, 0x83, 0x42, 0x40, 0x77, 0xF0, 0x43, 0x70, 0x00]
+        let parsedVp9 = VideoCodecConfigParser.parseVP9Keyframe(Data(vp9LimitedBytes))
+        XCTAssertEqual(parsedVp9?.colourPrimaries, 1)
+        XCTAssertEqual(parsedVp9?.transferCharacteristics, 1)
+        XCTAssertEqual(parsedVp9?.matrixCoefficients, 1)
+        XCTAssertEqual(parsedVp9?.fullRange, false)
+
+        var dedup = PointerMoveDeduplicator()
+        XCTAssertTrue(dedup.shouldSend(x: 0.5, y: 0.5, remoteWidth: 1920, remoteHeight: 1080))
+        XCTAssertFalse(dedup.shouldSend(x: 0.5001, y: 0.5001, remoteWidth: 1920, remoteHeight: 1080))
+        XCTAssertTrue(dedup.shouldSend(x: 0.501, y: 0.5, remoteWidth: 1920, remoteHeight: 1080))
+    }
+
 }

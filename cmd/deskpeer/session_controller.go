@@ -99,6 +99,16 @@ type controllerSession struct {
 	videoResolutionIndex   int
 	videoCodecIndex        int
 	fitMode                int
+	fitModeAtomic          atomic.Int32
+	actualPanX             float32
+	actualPanY             float32
+	viewportPhysW          atomic.Int32
+	viewportPhysH          atomic.Int32
+	cachedDisplayScale     float64
+	cachedDisplayScaleAt   time.Time
+	displayScaleFn         func() float64
+	prescaleMu             sync.Mutex
+	prescaleTimer          *time.Timer
 	lastSnappedAspectW     int
 	lastSnappedAspectH     int
 	videoCodecChoices      []protocol.VideoCodec
@@ -141,6 +151,8 @@ type controllerSession struct {
 	videoDecoderTransport  string
 	videoDecoderWidth      int
 	videoDecoderHeight     int
+	videoDecoderOutWidth   int
+	videoDecoderOutHeight  int
 	videoDecoderChroma444  bool
 	videoDecoderCancel     context.CancelFunc
 	videoDecoderGeneration uint64
@@ -179,7 +191,9 @@ type controllerSession struct {
 	renderedFrameCount     atomic.Int64
 	lastRenderedFrameAt    atomic.Int64
 	renderedFPS            atomic.Int32
+	decodedFPS             atomic.Int32
 	hasMeasuredFPS         atomic.Bool
+	telemetryVersion       atomic.Uint64
 	showLocalCursor    bool
 	sharpText444       bool
 	encoderSpeed       string
@@ -1011,22 +1025,7 @@ func (a *app) sessionView(c *ui.Context) {
 					} else {
 						if cs != nil && cs.renderLegacyNonVideoStage(c, p) {
 						} else if cs != nil && cs.bitmap != nil {
-							imageView := ui.Image(c, cs.bitmap).
-								Fill().
-								Fit(cs.videoImageFit()).
-								Bind(&cs.screen)
-							if !stageStatus.Visible && !a.sessionClosePromptOpen {
-								imageView = imageView.
-									Focusable().
-									AutoFocus().
-									TextCaret(ui.Rect{X: 0, Y: 0, W: 1, H: 16})
-								if cursor, ok := cs.activePointerCursor(); ok {
-									imageView = imageView.Cursor(cursor)
-								}
-								imageView.HandleInput(func(ev ui.InputEvent) bool {
-									return cs.handleInput(c, ev)
-								})
-							}
+							cs.renderVideoStageImage(c, !stageStatus.Visible && !a.sessionClosePromptOpen)
 						}
 						renderSessionStageOverlay(c, p, stageStatus, a.closeSession, a.reconnectSessionViaTURN)
 					}
@@ -1195,11 +1194,15 @@ func (cs *controllerSession) flushScroll() {
 	cs.pendingScroll = false
 	cs.pendingScrollDX = 0
 	cs.pendingScrollDY = 0
+	var seq uint64
+	if dx != 0 || dy != 0 {
+		seq = cs.pointerSeq.Add(1)
+	}
 	cs.pointerMu.Unlock()
 	if dx == 0 && dy == 0 {
 		return
 	}
-	cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: dy, DeltaX: dx})
+	cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: dy, DeltaX: dx, Seq: seq})
 }
 
 func (cs *controllerSession) cancelPendingScroll() {
@@ -1399,6 +1402,9 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 	}
 	switch ev.Kind {
 	case ui.InputPointerMove:
+		if cs.fitMode == sessionFitActual {
+			cs.updateActualPanOnPointer(c, ev.X, ev.Y)
+		}
 		x, y, inside, ok := cs.normalizedBounds(c, ev.X, ev.Y)
 		held := cs.hasHeldButton()
 		if !ok || (!inside && !held) {
@@ -1421,8 +1427,8 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		if !ok || !inside {
 			return false
 		}
-		cs.cancelPendingPointerMove()
 		cs.flushScroll()
+		seq := cs.cancelPendingPointerMoveWithSeq()
 		button := mouseButton(ev.Button)
 		cs.inputMu.Lock()
 		if cs.heldButtons == nil {
@@ -1432,7 +1438,7 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		cs.heldMouseButtonsCount.Store(int32(len(cs.heldButtons)))
 		cs.lastPointerX, cs.lastPointerY = x, y
 		cs.inputMu.Unlock()
-		cs.sendInput(input.Event{Type: "mouse", Action: "down", X: x, Y: y, Button: button})
+		cs.sendInput(input.Event{Type: "mouse", Action: "down", X: x, Y: y, Button: button, Seq: seq})
 		return true
 	case ui.InputPointerUp:
 		button := mouseButton(ev.Button)
@@ -1451,8 +1457,8 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		delete(cs.heldButtons, button)
 		cs.heldMouseButtonsCount.Store(int32(len(cs.heldButtons)))
 		cs.inputMu.Unlock()
-		cs.flushPendingDragMove()
-		cs.sendInput(input.Event{Type: "mouse", Action: "up", X: x, Y: y, Button: button})
+		seq := cs.flushPendingDragMoveWithSeq(true)
+		cs.sendInput(input.Event{Type: "mouse", Action: "up", X: x, Y: y, Button: button, Seq: seq})
 		return true
 	case ui.InputScroll:
 		x, y, inside, ok := cs.normalizedBounds(c, ev.X, ev.Y)
@@ -1469,14 +1475,17 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		if deltaY == 0 && deltaX == 0 {
 			return false
 		}
-		cs.cancelPendingPointerMove()
 		if ev.Precise {
+			cs.cancelPendingPointerMove()
 			cs.queueScroll(x, y, deltaX, deltaY)
 		} else {
 			cs.flushScroll()
-			cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: deltaY, DeltaX: deltaX})
+			seq := cs.cancelPendingPointerMoveWithSeq()
+			cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: deltaY, DeltaX: deltaX, Seq: seq})
 		}
-		return true
+		// Returning false avoids triggering 60-120 Hz full-window UI rebuilds on
+		// trackpad/wheel scrolling, matching InputPointerMove above.
+		return false
 	case ui.InputKeyDown, ui.InputKeyUp:
 		cs.flushScroll()
 		return cs.handleKey(ev)
@@ -1816,6 +1825,19 @@ func (cs *controllerSession) normalizedBounds(c *ui.Context, localX, localY floa
 	w, h := cs.bitmap.Size()
 	if bounds.W <= 0 || bounds.H <= 0 || w <= 0 || h <= 0 {
 		return 0, 0, false, false
+	}
+	if cs.fitMode == sessionFitActual {
+		dipW, dipH := cs.actualModeDipSize()
+		if dipW <= 0 || dipH <= 0 {
+			return 0, 0, false, false
+		}
+		offX, offY := computeActualPixelPlacement(bounds.W, bounds.H, dipW, dipH, cs.actualPanX, cs.actualPanY)
+		rx := localX - offX
+		ry := localY - offY
+		inside := localX >= 0 && localY >= 0 && localX <= bounds.W && localY <= bounds.H && rx >= 0 && ry >= 0 && rx <= dipW && ry <= dipH
+		nx := min(max(float64(rx/dipW), 0), 1)
+		ny := min(max(float64(ry/dipH), 0), 1)
+		return nx, ny, inside, true
 	}
 	if cs.fitMode == sessionFitFill {
 		inside := localX >= 0 && localY >= 0 && localX <= bounds.W && localY <= bounds.H
@@ -2467,6 +2489,7 @@ func (cs *controllerSession) close() {
 	}
 	cs.cancelPendingPointerMove()
 	cs.cancelPendingScroll()
+	cs.stopPrescaleTimer()
 	cs.stopRequestTimeout()
 	cs.stopNegotiationTimeout()
 	cs.bgPauseMu.Lock()
@@ -2524,7 +2547,7 @@ func (cs *controllerSession) releaseAll() {
 		cs.sendInput(input.Event{Type: "key", Action: "up", Code: k.Code, Key: k.Key})
 	}
 	for _, btn := range buttons {
-		cs.sendInput(input.Event{Type: "mouse", Action: "up", X: x, Y: y, Button: btn})
+		cs.sendInput(input.Event{Type: "mouse", Action: "up", X: x, Y: y, Button: btn, Seq: cs.allocPointerSeq()})
 	}
 }
 

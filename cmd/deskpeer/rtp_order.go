@@ -6,21 +6,29 @@ import (
 	"github.com/pion/rtp"
 )
 
-const rtpReorderWindow = 4096
+const (
+	rtpReorderWindow = 4096
+	rtpReorderMask   = rtpReorderWindow - 1
+)
 
 type rtpPending struct {
 	packet  *rtp.Packet
 	addedAt time.Time
+	seq     uint16
+	used    bool
 }
 
 type rtpReorderer struct {
-	next    uint16
-	started bool
-	pending map[uint16]rtpPending
+	next          uint16
+	started       bool
+	count         int
+	minPendingSeq uint16
+	hasMinPending bool
+	slots         [rtpReorderWindow]rtpPending
 }
 
 func newRTPReorderer() *rtpReorderer {
-	return &rtpReorderer{pending: make(map[uint16]rtpPending)}
+	return &rtpReorderer{}
 }
 
 func (r *rtpReorderer) push(packet *rtp.Packet) ([]*rtp.Packet, bool) {
@@ -45,17 +53,36 @@ func (r *rtpReorderer) pushAt(packet *rtp.Packet, now time.Time) ([]*rtp.Packet,
 		r.next++
 		return r.drain(ready), false
 	case delta <= rtpReorderWindow:
-		if _, exists := r.pending[packet.SequenceNumber]; !exists {
-			r.pending[packet.SequenceNumber] = rtpPending{packet: packet, addedAt: now}
+		slot := &r.slots[packet.SequenceNumber&rtpReorderMask]
+		if !slot.used {
+			*slot = rtpPending{
+				packet:  packet,
+				addedAt: now,
+				seq:     packet.SequenceNumber,
+				used:    true,
+			}
+			r.count++
+			if !r.hasMinPending || delta < uint16(r.minPendingSeq-r.next) {
+				r.minPendingSeq = packet.SequenceNumber
+				r.hasMinPending = true
+			}
 		}
 		return nil, false
 	case delta < 1<<15:
-		r.pending = make(map[uint16]rtpPending)
+		r.resetPending()
 		r.next = packet.SequenceNumber + 1
 		return []*rtp.Packet{packet}, true
 	default:
 		return nil, false
 	}
+}
+
+func (r *rtpReorderer) resetPending() {
+	if r.count > 0 {
+		clear(r.slots[:])
+		r.count = 0
+	}
+	r.hasMinPending = false
 }
 
 func (r *rtpReorderer) flush() ([]*rtp.Packet, bool) {
@@ -65,7 +92,7 @@ func (r *rtpReorderer) flush() ([]*rtp.Packet, bool) {
 func (r *rtpReorderer) flushExpired(now time.Time, timeout time.Duration) ([]*rtp.Packet, bool) {
 	var ready []*rtp.Packet
 	anyGap := false
-	for len(r.pending) > 0 {
+	for r.count > 0 {
 		batch, gap := r.flushNext(now, timeout, false)
 		if len(batch) == 0 && !gap {
 			break
@@ -79,74 +106,81 @@ func (r *rtpReorderer) flushExpired(now time.Time, timeout time.Duration) ([]*rt
 }
 
 func (r *rtpReorderer) nextDeadline(timeout time.Duration) (time.Time, bool) {
-	if len(r.pending) == 0 || timeout <= 0 {
+	if r.count == 0 || !r.hasMinPending || timeout <= 0 {
 		return time.Time{}, false
 	}
-	var bestSeq uint16
-	bestDelta := uint16(1<<15 - 1)
-	for sequence := range r.pending {
-		delta := uint16(sequence - r.next)
-		if delta > 0 && delta < bestDelta {
-			bestDelta = delta
-			bestSeq = sequence
-		}
-	}
-	if bestDelta == 1<<15-1 {
-		return time.Time{}, false
-	}
-	entry := r.pending[bestSeq]
-	if entry.addedAt.IsZero() {
+	entry := r.slots[r.minPendingSeq&rtpReorderMask]
+	if !entry.used || entry.addedAt.IsZero() {
 		return time.Time{}, false
 	}
 	return entry.addedAt.Add(timeout), true
 }
 
 func (r *rtpReorderer) flushNext(now time.Time, timeout time.Duration, force bool) ([]*rtp.Packet, bool) {
-	if len(r.pending) == 0 {
+	if r.count == 0 || !r.hasMinPending {
 		return nil, false
 	}
-	var bestSeq uint16
-	bestDelta := uint16(1<<15 - 1)
-	for sequence := range r.pending {
-		delta := uint16(sequence - r.next)
-		if delta > 0 && delta < bestDelta {
-			bestDelta = delta
-			bestSeq = sequence
+	bestSeq := r.minPendingSeq
+	slot := &r.slots[bestSeq&rtpReorderMask]
+	if !slot.used || slot.seq != bestSeq {
+		r.refreshMinPending()
+		if !r.hasMinPending {
+			return nil, false
 		}
+		bestSeq = r.minPendingSeq
+		slot = &r.slots[bestSeq&rtpReorderMask]
 	}
-	if bestDelta == 1<<15-1 {
-		r.pending = make(map[uint16]rtpPending)
-		return nil, false
-	}
-	entry := r.pending[bestSeq]
-	if !force && (entry.addedAt.IsZero() || now.Sub(entry.addedAt) < timeout) {
+	if !force && (slot.addedAt.IsZero() || now.Sub(slot.addedAt) < timeout) {
 		return nil, false
 	}
 	gap := bestSeq != r.next
-	delete(r.pending, bestSeq)
+	pkt := slot.packet
+	*slot = rtpPending{}
+	r.count--
 	r.next = bestSeq + 1
-	ready := []*rtp.Packet{entry.packet}
+	ready := []*rtp.Packet{pkt}
 	ready = r.drain(ready)
-	for sequence := range r.pending {
-		if uint16(sequence-r.next) >= 1<<15 {
-			delete(r.pending, sequence)
-		}
-	}
 	return ready, gap
 }
 
 func (r *rtpReorderer) drain(ready []*rtp.Packet) []*rtp.Packet {
-	for {
-		entry, ok := r.pending[r.next]
-		if !ok {
-			return ready
+	for r.count > 0 {
+		slot := &r.slots[r.next&rtpReorderMask]
+		if !slot.used || slot.seq != r.next {
+			break
 		}
-		delete(r.pending, r.next)
+		ready = append(ready, slot.packet)
+		*slot = rtpPending{}
+		r.count--
 		r.next++
-		ready = append(ready, entry.packet)
 	}
+	if r.count == 0 {
+		r.hasMinPending = false
+		return ready
+	}
+	if !r.hasMinPending || !r.slots[r.minPendingSeq&rtpReorderMask].used || r.slots[r.minPendingSeq&rtpReorderMask].seq != r.minPendingSeq || uint16(r.minPendingSeq-r.next) >= 1<<15 {
+		r.refreshMinPending()
+	}
+	return ready
+}
+
+func (r *rtpReorderer) refreshMinPending() {
+	if r.count == 0 {
+		r.hasMinPending = false
+		return
+	}
+	for d := uint16(1); d <= rtpReorderWindow; d++ {
+		seq := r.next + d
+		slot := &r.slots[seq&rtpReorderMask]
+		if slot.used && slot.seq == seq {
+			r.minPendingSeq = seq
+			r.hasMinPending = true
+			return
+		}
+	}
+	r.resetPending()
 }
 
 func (r *rtpReorderer) hasPending() bool {
-	return len(r.pending) > 0
+	return r.count > 0
 }

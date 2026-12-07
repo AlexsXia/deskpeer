@@ -172,11 +172,12 @@ func (p *nackPacerInterceptor) filterNACK(ssrc uint32, pairs []rtcp.NackPair, no
 }
 
 type Peer struct {
-	pc        *webrtc.PeerConnection
-	p2pOnly   bool
-	relayOnly bool
-	punchNet  *punchNet
-	puncher   *hardNATPuncher
+	pc          *webrtc.PeerConnection
+	p2pOnly     bool
+	relayOnly   bool
+	punchNet    *punchNet
+	puncher     *hardNATPuncher
+	wireLimiter *videoWireRateLimiter
 
 	cbMu        sync.Mutex
 	iceCandFn   func(*webrtc.ICECandidate)
@@ -272,11 +273,16 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	if err != nil {
 		return nil, err
 	}
+	wireLimiter := newVideoWireRateLimiter()
 	interceptorRegistry := &interceptor.Registry{}
 	interceptorRegistry.Add(nackPacerFactory{
 		cooldown: videoNACKRetryCooldown,
 		maxSent:  videoNACKMaxSentPerPacket,
 	})
+	// Registered BEFORE RegisterDefaultInterceptorsWithOptions so BindLocalStream
+	// wraps the underlying SRTP writer below nack.ResponderInterceptor, ensuring
+	// NACK retransmissions share the TURN wire-rate ceiling with primary packets.
+	interceptorRegistry.Add(videoWirePacerFactory{limiter: wireLimiter})
 	if err := webrtc.RegisterDefaultInterceptorsWithOptions(
 		mediaEngine,
 		interceptorRegistry,
@@ -312,11 +318,12 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 		return nil, fmt.Errorf("create peer connection: %w", err)
 	}
 	p = &Peer{
-		pc:        pc,
-		p2pOnly:   options.P2POnly && !options.ForceRelay,
-		relayOnly: options.ForceRelay,
-		punchNet:  pn,
-		puncher:   puncher,
+		pc:          pc,
+		p2pOnly:     options.P2POnly && !options.ForceRelay,
+		relayOnly:   options.ForceRelay,
+		punchNet:    pn,
+		puncher:     puncher,
+		wireLimiter: wireLimiter,
 	}
 	if pn != nil {
 		pn.setOnMapped(func(mapping *natmap.Mapping, internalIP net.IP) {
@@ -988,7 +995,19 @@ func (p *Peer) SelectedCandidatePair() (*webrtc.ICECandidatePair, error) {
 	return transport.ICETransport().GetSelectedCandidatePair()
 }
 
+// SetVideoWireRateCap limits the combined outgoing video RTP wire rate
+// (including NACK retransmissions) to bps. Pass 0 to disable pacing (P2P).
+func (p *Peer) SetVideoWireRateCap(bps int) {
+	if p == nil || p.wireLimiter == nil {
+		return
+	}
+	p.wireLimiter.SetRateBps(bps)
+}
+
 func (p *Peer) Close() error {
+	if p.wireLimiter != nil {
+		p.wireLimiter.Close()
+	}
 	if p.puncher != nil {
 		p.puncher.Stop()
 	}

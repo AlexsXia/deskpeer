@@ -1,5 +1,7 @@
 package top.syngnat.deskpeer.core.session
 
+import kotlin.math.roundToInt
+
 enum class PointerControlMode {
     DIRECT_TOUCH,
     VIRTUAL_MOUSE,
@@ -110,5 +112,48 @@ object VirtualMouseMath {
             xPx = cx + panXPx + (unzoomedX - cx) * scale,
             yPx = cy + panYPx + (unzoomedY - cy) * scale,
         )
+    }
+}
+
+/**
+ * Deduplicates pointer move events that quantize to the same remote desktop pixel
+ * (`round(x * remoteW)`, `round(y * remoteH)`) so stationary touch jitter does not
+ * flood the pointer DataChannel at 125Hz.
+ */
+class PointerMoveDeduplicator {
+    private var hasLast = false
+    private var lastPx = 0
+    private var lastPy = 0
+    private var lastRemoteW = 0
+    private var lastRemoteH = 0
+
+    fun shouldSend(x: Double, y: Double, remoteWidth: Int, remoteHeight: Int): Boolean {
+        val w = remoteWidth.coerceAtLeast(1)
+        val h = remoteHeight.coerceAtLeast(1)
+        val px = (x.coerceIn(0.0, 1.0) * w).roundToInt()
+        val py = (y.coerceIn(0.0, 1.0) * h).roundToInt()
+        if (hasLast && px == lastPx && py == lastPy && w == lastRemoteW && h == lastRemoteH) {
+            return false
+        }
+        hasLast = true
+        lastPx = px
+        lastPy = py
+        lastRemoteW = w
+        lastRemoteH = h
+        return true
+    }
+
+    fun recordSent(x: Double, y: Double, remoteWidth: Int, remoteHeight: Int) {
+        val w = remoteWidth.coerceAtLeast(1)
+        val h = remoteHeight.coerceAtLeast(1)
+        hasLast = true
+        lastPx = (x.coerceIn(0.0, 1.0) * w).roundToInt()
+        lastPy = (y.coerceIn(0.0, 1.0) * h).roundToInt()
+        lastRemoteW = w
+        lastRemoteH = h
+    }
+
+    fun reset() {
+        hasLast = false
     }
 }
