@@ -1,6 +1,15 @@
 package main
 
-import "testing"
+import (
+	"bytes"
+	"context"
+	"os/exec"
+	"testing"
+	"time"
+
+	"syngnat.top/deskpeer/internal/mediaexec"
+	"syngnat.top/deskpeer/internal/protocol"
+)
 
 func TestHasHardwareAV1Decoder(t *testing.T) {
 	if !hasHardwareAV1Decoder(" V....D av1_videotoolbox AV1 (VideoToolbox)") {
@@ -33,5 +42,87 @@ func TestSelectDesktopHardwareDeviceForOS(t *testing.T) {
 	}
 	if got := selectDesktopHardwareDeviceForOS("windows", []string{"vaapi"}); got != "" {
 		t.Fatalf("windows accepted non-Windows device %q", got)
+	}
+}
+
+func TestProbeDesktopHardwareDecoderRequiresRuntimeVerification(t *testing.T) {
+	prevList := listDecoderHardwareDevicesFn
+	prevVerify := verifyDesktopHardwareDecoderFn
+	t.Cleanup(func() {
+		listDecoderHardwareDevicesFn = prevList
+		verifyDesktopHardwareDecoderFn = prevVerify
+	})
+
+	listDecoderHardwareDevicesFn = func(_ context.Context, _ string, _ protocol.VideoCodec) []string {
+		return []string{"d3d11va", "dxva2"}
+	}
+
+	// Unsupported GPU (e.g. GTX/RTX 20xx/older iGPU without AV1 HW decode):
+	// FFmpeg still lists d3d11va in -h decoder=av1, but runtime verification fails.
+	verifyDesktopHardwareDecoderFn = func(_ context.Context, _ string, _ protocol.VideoCodec, _ string) bool {
+		return false
+	}
+	if got := probeDesktopHardwareDecoderForOS(context.Background(), "windows", "ffmpeg", protocol.VideoCodecAV1); got != "" {
+		t.Fatalf("probeDesktopHardwareDecoderForOS returned %q despite failed runtime verification, want empty", got)
+	}
+
+	// If primary candidate fails but secondary candidate succeeds, select the verified one.
+	verifyDesktopHardwareDecoderFn = func(_ context.Context, _ string, _ protocol.VideoCodec, device string) bool {
+		return device == "dxva2"
+	}
+	if got := probeDesktopHardwareDecoderForOS(context.Background(), "windows", "ffmpeg", protocol.VideoCodecAV1); got != "dxva2" {
+		t.Fatalf("probeDesktopHardwareDecoderForOS returned %q, want dxva2", got)
+	}
+}
+
+func TestHasValidY4MFrame(t *testing.T) {
+	if hasValidY4MFrame(nil) {
+		t.Fatal("empty output must not be treated as valid Y4M frame")
+	}
+	if hasValidY4MFrame([]byte("YUV4MPEG2 W320 H180 F30:1 Ip A0:0 C420jpeg\n")) {
+		t.Fatal("header-only Y4M without FRAME payload must fail verification")
+	}
+	if hasValidY4MFrame([]byte("YUV4MPEG2 W320 H180 F30:1 Ip A0:0 C420jpeg\nFRAME\n")) {
+		t.Fatal("empty FRAME payload must fail verification")
+	}
+	if !hasValidY4MFrame([]byte("YUV4MPEG2 W320 H180 F30:1 Ip A0:0 C420jpeg\nFRAME\n\x80")) {
+		t.Fatal("valid Y4M header + FRAME + pixel byte should pass verification")
+	}
+}
+
+func TestEmbeddedHardwareProbeBitstreamsDecodeAndRejectUnsupportedHW(t *testing.T) {
+	ffmpeg, err := mediaexec.FindFFmpeg()
+	if err != nil {
+		t.Skipf("ffmpeg not available: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Unsupported hardware device must fail strict runtime verification.
+	if verifyDesktopHardwareDecoder(ctx, ffmpeg, protocol.VideoCodecAV1, "nonexistent_hwaccel") {
+		t.Fatal("nonexistent hardware device unexpectedly passed verification")
+	}
+
+	// Embedded 320x180 AV1 and VP9 probe frames must decode cleanly via software decoders.
+	for _, tc := range []struct {
+		codec   protocol.VideoCodec
+		decoder string
+	}{
+		{protocol.VideoCodecAV1, "libdav1d"},
+		{protocol.VideoCodecVP9, "vp9"},
+	} {
+		cmd := exec.CommandContext(ctx, ffmpeg,
+			"-hide_banner", "-loglevel", "error", "-nostdin",
+			"-c:v", tc.decoder, "-f", "ivf", "-i", "pipe:0",
+			"-frames:v", "1", "-strict", "-1", "-f", "yuv4mpegpipe", "pipe:1",
+		)
+		cmd.Stdin = bytes.NewReader(hardwareProbeIVF(tc.codec))
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("software decode of embedded %s probe failed: %v", tc.codec, err)
+		}
+		if !hasValidY4MFrame(out) {
+			t.Fatalf("software decode of embedded %s probe did not emit valid Y4M frame (len=%d)", tc.codec, len(out))
+		}
 	}
 }

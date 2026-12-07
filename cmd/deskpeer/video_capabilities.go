@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"os/exec"
 	"runtime"
@@ -10,6 +11,33 @@ import (
 
 	"syngnat.top/deskpeer/internal/mediaexec"
 	"syngnat.top/deskpeer/internal/protocol"
+)
+
+// Minimal valid 320x180 1-frame YUV420P IVF keyframes used to verify that the
+// active GPU driver truly supports hardware decoding for each codec instead of
+// trusting FFmpeg's compile-time `-h decoder=<codec>` device list.
+var (
+	hardwareProbeAV1IVF = []byte{
+		0x44, 0x4b, 0x49, 0x46, 0x00, 0x00, 0x20, 0x00, 0x41, 0x56, 0x30, 0x31, 0x40, 0x01, 0xb4, 0x00,
+		0x1e, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x25, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x00, 0x0a, 0x0b,
+		0x02, 0x00, 0x00, 0x04, 0xa1, 0xe7, 0xf6, 0x62, 0x57, 0xc8, 0x02, 0x32, 0x14, 0x10, 0x00, 0x83,
+		0x80, 0x02, 0x08, 0x00, 0x00, 0x00, 0x04, 0x00, 0x28, 0xe3, 0xf3, 0xb8, 0x0f, 0x82, 0xb9, 0xc4,
+		0xfd,
+	}
+	hardwareProbeVP9IVF = []byte{
+		0x44, 0x4b, 0x49, 0x46, 0x00, 0x00, 0x20, 0x00, 0x56, 0x50, 0x39, 0x30, 0x40, 0x01, 0xb4, 0x00,
+		0x1e, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x45, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x82, 0x49, 0x83, 0x42,
+		0x00, 0x13, 0xf0, 0x0b, 0x36, 0x06, 0x38, 0x24, 0x1c, 0x18, 0x42, 0x00, 0x00, 0x50, 0x43, 0xe8,
+		0xbf, 0x40, 0x00, 0x6b, 0x38, 0xf7, 0xa6, 0x9b, 0x00, 0x4e, 0x06, 0xa4, 0x45, 0x54, 0x65, 0x38,
+		0x14, 0xa0, 0xf8, 0x89, 0xcf, 0x3e, 0xb1, 0x57, 0xa3, 0xf2, 0xe9, 0xb6, 0x9c, 0xdc, 0x7f, 0xaf,
+		0x03, 0xe9, 0xb8, 0xcd, 0x93, 0x4f, 0x26, 0xcc, 0xae, 0x27, 0xec, 0x6a, 0xa4, 0x8e, 0x5b, 0xa1,
+		0x28,
+	}
+
+	verifyDesktopHardwareDecoderFn = verifyDesktopHardwareDecoder
+	listDecoderHardwareDevicesFn   = listDecoderHardwareDevices
 )
 
 var (
@@ -57,23 +85,45 @@ func desktopVideoCodecs() []protocol.VideoCodec {
 	if strings.Contains(text, " vp8 ") {
 		list = append(list, protocol.VideoCodecVP8)
 	}
-	desktopVideoCodecsList = list
 	desktopHasLibdav1d = strings.Contains(text, " libdav1d ")
-	desktopVideoCodecsLoaded = true
+	hasSoftwareAV1 := desktopHasLibdav1d || strings.Contains(text, " libaom-av1 ")
 	if len(list) == 0 {
+		desktopVideoCodecsList = nil
 		desktopHardwareDevices = nil
+		desktopVideoCodecsLoaded = true
 		return nil
 	}
 	hardware := make(map[protocol.VideoCodec]string)
+	var hwMu sync.Mutex
+	var wg sync.WaitGroup
 	for _, codec := range list {
-		probeCtx, probeCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		device := probeDesktopHardwareDecoder(probeCtx, ffmpeg, codec)
-		probeCancel()
-		if device != "" {
-			hardware[codec] = device
-		}
+		codec := codec
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			probeCtx, probeCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			device := probeDesktopHardwareDecoder(probeCtx, ffmpeg, codec)
+			probeCancel()
+			if device != "" {
+				hwMu.Lock()
+				hardware[codec] = device
+				hwMu.Unlock()
+			}
+		}()
 	}
+	wg.Wait()
+	if !hasSoftwareAV1 && hardware[protocol.VideoCodecAV1] == "" {
+		filtered := list[:0]
+		for _, codec := range list {
+			if codec != protocol.VideoCodecAV1 {
+				filtered = append(filtered, codec)
+			}
+		}
+		list = filtered
+	}
+	desktopVideoCodecsList = list
 	desktopHardwareDevices = hardware
+	desktopVideoCodecsLoaded = true
 	return append([]protocol.VideoCodec(nil), list...)
 }
 
@@ -88,7 +138,7 @@ func desktopHardwareDecodeDevice(codec protocol.VideoCodec) (string, bool) {
 	return device, ok && device != ""
 }
 
-func probeDesktopHardwareDecoder(ctx context.Context, ffmpeg string, codec protocol.VideoCodec) string {
+func listDecoderHardwareDevices(ctx context.Context, ffmpeg string, codec protocol.VideoCodec) []string {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -96,9 +146,87 @@ func probeDesktopHardwareDecoder(ctx context.Context, ffmpeg string, codec proto
 	mediaexec.ConfigureProcess(cmd)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return ""
+		return nil
 	}
-	return selectDesktopHardwareDeviceForOS(runtime.GOOS, parseSupportedHardwareDevices(string(output)))
+	return parseSupportedHardwareDevices(string(output))
+}
+
+func probeDesktopHardwareDecoder(ctx context.Context, ffmpeg string, codec protocol.VideoCodec) string {
+	return probeDesktopHardwareDecoderForOS(ctx, runtime.GOOS, ffmpeg, codec)
+}
+
+func probeDesktopHardwareDecoderForOS(ctx context.Context, goos, ffmpeg string, codec protocol.VideoCodec) string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	candidates := orderedDesktopHardwareDevicesForOS(goos, listDecoderHardwareDevicesFn(ctx, ffmpeg, codec))
+	for _, device := range candidates {
+		if verifyDesktopHardwareDecoderFn(ctx, ffmpeg, codec, device) {
+			return device
+		}
+	}
+	return ""
+}
+
+func hardwareProbeIVF(codec protocol.VideoCodec) []byte {
+	switch codec {
+	case protocol.VideoCodecAV1:
+		return hardwareProbeAV1IVF
+	case protocol.VideoCodecVP9:
+		return hardwareProbeVP9IVF
+	default:
+		return nil
+	}
+}
+
+func videoHardwareProbeArgs(codec protocol.VideoCodec, device string) []string {
+	return []string{
+		"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+		"-threads", "1",
+		"-hwaccel", device,
+		"-hwaccel_output_format", hardwareOutputFormat(device),
+		"-c:v", string(codec),
+		"-f", "ivf", "-i", "pipe:0",
+		"-fps_mode", "passthrough",
+		"-vf", "hwdownload,format=nv12,format=yuv420p",
+		"-frames:v", "1",
+		"-strict", "-1", "-f", "yuv4mpegpipe", "pipe:1",
+	}
+}
+
+func hasValidY4MFrame(output []byte) bool {
+	if !bytes.HasPrefix(output, []byte("YUV4MPEG2 ")) {
+		return false
+	}
+	idx := bytes.Index(output, []byte("\nFRAME"))
+	if idx < 0 {
+		return false
+	}
+	afterTag := output[idx+len("\nFRAME"):]
+	nl := bytes.IndexByte(afterTag, '\n')
+	if nl < 0 {
+		return false
+	}
+	return len(afterTag[nl+1:]) > 0
+}
+
+func verifyDesktopHardwareDecoder(ctx context.Context, ffmpeg string, codec protocol.VideoCodec, device string) bool {
+	probe := hardwareProbeIVF(codec)
+	if len(probe) == 0 || strings.TrimSpace(ffmpeg) == "" || strings.TrimSpace(device) == "" {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmd := exec.CommandContext(ctx, ffmpeg, videoHardwareProbeArgs(codec, device)...)
+	mediaexec.ConfigureProcess(cmd)
+	cmd.Stdin = bytes.NewReader(probe)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Run(); err != nil {
+		return false
+	}
+	return hasValidY4MFrame(stdout.Bytes())
 }
 
 func parseSupportedHardwareDevices(output string) []string {
@@ -112,9 +240,9 @@ func parseSupportedHardwareDevices(output string) []string {
 	return nil
 }
 
-func selectDesktopHardwareDeviceForOS(goos string, devices []string) string {
+func orderedDesktopHardwareDevicesForOS(goos string, devices []string) []string {
 	if len(devices) == 0 {
-		return ""
+		return nil
 	}
 	var preferred []string
 	switch goos {
@@ -127,14 +255,24 @@ func selectDesktopHardwareDeviceForOS(goos string, devices []string) string {
 	default:
 		preferred = []string{"d3d11va", "dxva2", "videotoolbox", "vaapi", "cuda", "vulkan"}
 	}
+	var out []string
 	for _, want := range preferred {
 		for _, got := range devices {
 			if strings.EqualFold(strings.TrimSpace(got), want) {
-				return want
+				out = append(out, want)
+				break
 			}
 		}
 	}
-	return ""
+	return out
+}
+
+func selectDesktopHardwareDeviceForOS(goos string, devices []string) string {
+	ordered := orderedDesktopHardwareDevicesForOS(goos, devices)
+	if len(ordered) == 0 {
+		return ""
+	}
+	return ordered[0]
 }
 
 func desktopSupportsLibdav1d() bool {

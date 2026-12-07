@@ -35,10 +35,12 @@ const (
 	maxY4MHeight = 8192
 	maxY4MPixels = 16_777_216
 
-	videoPeriodicPLIInterval     = 1200 * time.Millisecond
-	videoRenderStallPLIThreshold = 2500 * time.Millisecond
-	videoDecoderStallTimeout     = 6 * time.Second
-	videoDecoderStallMinFrames   = 3
+	videoPeriodicPLIInterval         = 1200 * time.Millisecond
+	videoRenderStallPLIThreshold     = 2500 * time.Millisecond
+	videoHardwareStartupStallTimeout = 3 * time.Second
+	videoSoftwareStartupStallTimeout = 6 * time.Second
+	videoDecoderStallTimeout         = 6 * time.Second
+	videoDecoderStallMinFrames       = 3
 )
 
 func (cs *controllerSession) attachVideoTrack(track *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
@@ -280,33 +282,29 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 		cs.reportVideoDecoderFailure(generation, fmt.Sprintf(tr("Could not start the %s decoder."), strings.ToUpper(string(codec)))+": "+err.Error())
 		return
 	}
-	unblockDone := make(chan struct{})
-	stopUnblock := context.AfterFunc(ctx, func() {
-		defer close(unblockDone)
-		_ = track.SetReadDeadline(time.Now())
-		_ = stdin.Close()
-		_ = cmd.Process.Kill()
-	})
-	unblockCleanup = func() {
-		if !stopUnblock() {
-			<-unblockDone
-		}
-	}
-
-	feedDone := make(chan error, 1)
-	go func() {
-		feedDone <- cs.feedVideoRTP(ctx, track, stdin, codec, width, height)
-	}()
-	err = cs.readY4MFrames(ctx, stdout)
-	_ = stdin.Close()
-	_ = track.SetReadDeadline(time.Now())
-	_ = cmd.Process.Kill()
+	err, feedErr := superviseDecoderPipes(
+		ctx,
+		stdin,
+		func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+		},
+		func() {
+			_ = track.SetReadDeadline(time.Now())
+		},
+		func() error {
+			return cs.feedVideoRTP(ctx, track, stdin, codec, width, height, hardwareDevice != "")
+		},
+		func() error {
+			return cs.readY4MFrames(ctx, stdout)
+		},
+	)
 	waitErr := cmd.Wait()
-	feedErr := <-feedDone
 	if ctx.Err() != nil {
 		return
 	}
-	if err == nil && feedErr != nil {
+	if (err == nil || errors.Is(err, io.EOF)) && feedErr != nil {
 		err = feedErr
 	}
 	if err == nil && waitErr != nil {
@@ -325,6 +323,66 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 	cs.reportVideoDecoderFailure(generation, detail)
 }
 
+func superviseDecoderPipes(
+	ctx context.Context,
+	stdin io.Closer,
+	killProc func(),
+	onCancel func(),
+	feedFn func() error,
+	readFn func() error,
+) (readErr error, feedErr error) {
+	var killOnce sync.Once
+	killDecoder := func() {
+		killOnce.Do(func() {
+			if stdin != nil {
+				_ = stdin.Close()
+			}
+			if killProc != nil {
+				killProc()
+			}
+		})
+	}
+	unblockDone := make(chan struct{})
+	stopUnblock := context.AfterFunc(ctx, func() {
+		defer close(unblockDone)
+		if onCancel != nil {
+			onCancel()
+		}
+		killDecoder()
+	})
+	var unblockOnce sync.Once
+	unblockCleanup := func() {
+		unblockOnce.Do(func() {
+			if !stopUnblock() {
+				<-unblockDone
+			}
+		})
+	}
+	defer unblockCleanup()
+
+	feedDone := make(chan error, 1)
+	go func() {
+		err := feedFn()
+		if err != nil {
+			// Close stdin and terminate a wedged/silent decoder (e.g. unsupported
+			// hwaccel dropping every frame without exiting) so readFn unblocks
+			// immediately instead of deadlocking forever.
+			killDecoder()
+		} else if stdin != nil {
+			_ = stdin.Close()
+		}
+		feedDone <- err
+	}()
+	readErr = readFn()
+	if onCancel != nil {
+		onCancel()
+	}
+	killDecoder()
+	feedErr = <-feedDone
+	unblockCleanup()
+	return readErr, feedErr
+}
+
 func (cs *controllerSession) tryHardwareDecoderFallback(generation uint64, codec protocol.VideoCodec, detail string) bool {
 	cs.mu.Lock()
 	active := !cs.closed.Load() && cs.activeVideoCodec == codec && cs.videoDecoderGeneration == generation
@@ -339,7 +397,7 @@ func (cs *controllerSession) tryHardwareDecoderFallback(generation uint64, codec
 	if !active {
 		return false
 	}
-	_ = detail
+	log.Printf("session %s %s hardware decoder failed; falling back to software: %s", cs.id, codec, detail)
 	if mode == desktopDecoderModeHardware {
 		cs.switchHardwareModeToAuto(fmt.Sprintf(tr("%s hardware decoder failed; switched decoder mode to Auto."), strings.ToUpper(string(codec))), true)
 		return true
@@ -349,7 +407,7 @@ func (cs *controllerSession) tryHardwareDecoderFallback(generation uint64, codec
 	return true
 }
 
-func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.TrackRemote, dst io.Writer, codec protocol.VideoCodec, width, height int) error {
+func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.TrackRemote, dst io.Writer, codec protocol.VideoCodec, width, height int, hardware bool) error {
 	writer, err := newVideoIVFWriter(dst, codec, width, height)
 	if err != nil {
 		cs.setVideoStatus(fmt.Sprintf(tr("Could not prepare the %s stream."), strings.ToUpper(string(codec))) + ": " + err.Error())
@@ -385,6 +443,7 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 	cs.requestVideoKeyframe(track)
 	var lastGapLog time.Time
 	framesWritten := 0
+	var firstFrameWrittenAt time.Time
 	lastRenderedCount := cs.renderedFrameCount.Load()
 	lastRenderProgressAt := time.Now()
 	framesWrittenAtLastRender := 0
@@ -447,6 +506,9 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 			}
 		}
 		framesWritten++
+		if firstFrameWrittenAt.IsZero() {
+			firstFrameWrittenAt = time.Now()
+		}
 		return nil
 	}
 	writePackets := func(batch []*rtp.Packet, gap bool) bool {
@@ -501,11 +563,24 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 				lastRenderProgressAt = time.Now()
 				framesWrittenAtLastRender = framesWritten
 			}
+			firstReady := cs.firstFrameReady.Load()
 			sinceRender := time.Since(lastRenderProgressAt)
-			if shouldRequestPeriodicPLI(assembler.waitingForKeyframe(), cs.firstFrameReady.Load(), sinceRender) {
+			var sinceFirstWrite time.Duration
+			if !firstFrameWrittenAt.IsZero() {
+				sinceFirstWrite = time.Since(firstFrameWrittenAt)
+			}
+			if shouldRequestPeriodicPLI(assembler.waitingForKeyframe(), firstReady, sinceRender) ||
+				(!firstReady && framesWritten > 0 && sinceFirstWrite >= videoRenderStallPLIThreshold) {
 				cs.requestVideoKeyframe(track)
 			}
-			if isDecoderOutputStalled(cs.firstFrameReady.Load(), framesWritten-framesWrittenAtLastRender, sinceRender) {
+			if isDecoderStartupStalled(firstReady, framesWritten, sinceFirstWrite, hardware) {
+				stopTimer()
+				if hardware {
+					return fmt.Errorf("video hardware decoder produced no output after %d frames", framesWritten)
+				}
+				return fmt.Errorf("video decoder produced no output after %d frames", framesWritten)
+			}
+			if isDecoderOutputStalled(firstReady, framesWritten-framesWrittenAtLastRender, sinceRender) {
 				stopTimer()
 				return errors.New("video decoder stalled without output")
 			}
@@ -515,6 +590,16 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 
 func shouldRequestPeriodicPLI(waitingForKeyframe, firstFrameReady bool, sinceLastRender time.Duration) bool {
 	return waitingForKeyframe || (firstFrameReady && sinceLastRender >= videoRenderStallPLIThreshold)
+}
+
+func isDecoderStartupStalled(firstFrameReady bool, framesWritten int, sinceFirstWrite time.Duration, hardware bool) bool {
+	if firstFrameReady || framesWritten < videoDecoderStallMinFrames || sinceFirstWrite <= 0 {
+		return false
+	}
+	if hardware {
+		return sinceFirstWrite >= videoHardwareStartupStallTimeout
+	}
+	return sinceFirstWrite >= videoSoftwareStartupStallTimeout
 }
 
 func isDecoderOutputStalled(firstFrameReady bool, framesWrittenSinceRender int, sinceLastRender time.Duration) bool {
@@ -615,13 +700,13 @@ func hardwareOutputFormat(device string) string {
 	case "d3d11va":
 		return "d3d11"
 	case "videotoolbox":
-		return "videotoolbox"
+		return "videotoolbox_vld"
 	case "vaapi":
 		return "vaapi"
 	case "cuda":
 		return "cuda"
 	case "dxva2":
-		return "dxva2"
+		return "dxva2_vld"
 	default:
 		return strings.TrimSpace(device)
 	}
