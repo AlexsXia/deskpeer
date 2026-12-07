@@ -583,6 +583,34 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(AppUpdateChecker.formatReleaseNotes("### 中文\n\n- 仅中文", locale: "en"), "• 仅中文")
         XCTAssertEqual(AppUpdateChecker.formatReleaseNotes("### English\n\n- English only", locale: "zh-Hans"), "• English only")
 
+        let verboseNotes = """
+        ### 中文
+
+        - 优化远程画面流畅度与清晰度：
+          - **被控端零拷贝**：`rawFramePacer` 队列收紧为 `cap = 3` 并减少锁争用。
+        - 新增多标签远控功能。
+
+        #### 技术细节
+        - 重构 `internal/wol/l2_linux.go` 与 `AF_PACKET`。
+
+        ### English
+
+        - Improved remote desktop smoothness:
+          - Tightened `rawFramePacer` queue to `cap = 3`.
+        - Added multi-tab remote control.
+
+        #### Technical Details
+        - Refactored `internal/wol/l2_linux.go`.
+        """
+        XCTAssertEqual(
+            AppUpdateChecker.formatReleaseNotes(verboseNotes, locale: "zh-Hans"),
+            "• 优化远程画面流畅度与清晰度\n• 新增多标签远控功能。"
+        )
+        XCTAssertEqual(
+            AppUpdateChecker.formatReleaseNotes(verboseNotes, locale: "en-US"),
+            "• Improved remote desktop smoothness\n• Added multi-tab remote control."
+        )
+
         let sums = """
         deadbeef  deskpeer-windows-0.0.44.exe
         0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef *deskpeer-ios-0.0.44-unsigned.ipa
@@ -3920,6 +3948,25 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(TerminalInputHelper.formatCommandInput(""), "\r")
         XCTAssertEqual(TerminalInputHelper.formatPasteInput("a\r\nb\nc"), "a\rb\rc")
         XCTAssertEqual(TerminalInputHelper.formatPasteInput("a\r\nb"), "a\rb")
+    }
+
+    func testMobileControllersRemainVisibleWhenOnlineOrOffline() {
+        let selfPhone = Device(id: "self-1", name: "This iPhone", platform: "ios", role: "controller", online: true)
+        let deskCtrl = Device(id: "desk-ctrl", name: "Mac (controller)", platform: "darwin", role: "controller", online: true)
+        let androidOld = Device(id: "and-old", name: "OPPO PME110 (controller)", platform: "android", role: "controller", lastSeenAt: "2026-11-30T17:11:00Z", online: false)
+        let androidOff = Device(id: "and-off", name: "OPPO PME110 (controller)", platform: "android", role: "controller", lastSeenAt: "2026-12-07T15:18:00Z", online: false)
+        let iosOff = Device(id: "ios-off", name: "Old iPhone", platform: "ios", role: "controller", online: false)
+        let winOff = Device(id: "win-off", name: "Workstation", platform: "windows", role: "target", online: false)
+
+        XCTAssertFalse(selfPhone.isVisibleInDeviceList(selfControllerId: "self-1"))
+        XCTAssertFalse(deskCtrl.isVisibleInDeviceList(selfControllerId: "self-1"))
+        XCTAssertTrue(androidOff.isVisibleInDeviceList(selfControllerId: "self-1"))
+        XCTAssertTrue(iosOff.isVisibleInDeviceList(selfControllerId: "self-1"))
+        XCTAssertTrue(winOff.isVisibleInDeviceList(selfControllerId: "self-1"))
+
+        let deduped = Device.filterVisibleDevices([selfPhone, deskCtrl, androidOld, androidOff, iosOff, winOff], selfControllerId: "self-1")
+        XCTAssertEqual(deduped.map(\.id), ["and-off", "ios-off", "win-off"])
+        XCTAssertEqual(deduped.first?.name, "OPPO PME110")
     }
 
 }

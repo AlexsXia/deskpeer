@@ -13,8 +13,12 @@ struct HomeView: View {
     @State private var selectedDevice: Device?
     @State private var showQrSheet = false
 
+    private var computerDevices: [Device] {
+        vm.devices.filter { !$0.isWoLRelay }
+    }
+
     private var onlineCount: Int {
-        vm.devices.filter(\.online).count
+        computerDevices.filter(\.online).count
     }
 
     private var filteredDevices: [Device] {
@@ -104,7 +108,7 @@ struct HomeView: View {
                         .font(.system(size: 26, weight: .semibold))
                         .foregroundStyle(p.textPrimary)
                     Spacer().frame(height: 4)
-                    Text(vm.devices.isEmpty ? L10n.t("暂无可用电脑") : "\(onlineCount) / \(vm.devices.count)")
+                    Text(computerDevices.isEmpty ? L10n.t("暂无可用电脑") : "\(onlineCount) / \(computerDevices.count)")
                         .font(.subheadline)
                         .foregroundStyle(p.textSecondary)
 
@@ -232,12 +236,19 @@ struct HomeView: View {
         }
         .background(p.bg.ignoresSafeArea())
         .sheet(item: $selectedDevice) { device in
-            ConnectionSheetView(device: device) { selected, pin, useTurn, kind in
-                selectedDevice = nil
-                Task {
-                    await vm.connectToDevice(selected, pin: pin, forceTurn: useTurn, sessionKind: kind)
+            ConnectionSheetView(
+                device: device,
+                onWake: { target in
+                    selectedDevice = nil
+                    Task { await vm.wakeDevice(target) }
+                },
+                onConnect: { selected, pin, useTurn, kind in
+                    selectedDevice = nil
+                    Task {
+                        await vm.connectToDevice(selected, pin: pin, forceTurn: useTurn, sessionKind: kind)
+                    }
                 }
-            }
+            )
             .environment(\.deskPeerPalette, p)
             .environmentObject(vm)
         }
@@ -280,7 +291,7 @@ struct HomeView: View {
                         RoundedRectangle(cornerRadius: 11, style: .continuous)
                             .stroke(online ? p.accentBorder : p.border, lineWidth: 1)
                     )
-                Image(systemName: device.isMobilePlatform ? "iphone" : "desktopcomputer")
+                Image(systemName: device.isWoLRelay ? "network" : (device.isMobilePlatform ? "iphone" : "desktopcomputer"))
                     .font(.system(size: 18))
                     .foregroundStyle(online ? p.accent : p.textMuted)
             }
@@ -307,10 +318,16 @@ struct HomeView: View {
                     Circle()
                         .fill(online ? p.success : p.textMuted)
                         .frame(width: 6, height: 6)
-                    Text(online ? L10n.t("连接") : L10n.t("离线"))
+                    let canWake = !online && controllable && !device.macAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    let statusText = device.isWoLRelay
+                        ? L10n.t("WoL 网关")
+                        : (!controllable
+                            ? (online ? L10n.t("在线") : L10n.t("离线"))
+                            : (online ? L10n.t("连接") : (canWake ? L10n.t("唤醒") : L10n.t("离线"))))
+                    Text(statusText)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(online ? p.success : p.textMuted)
-                    Text(controllable ? "· \(platformLabel) · \(fpDisplay)" : "· \(platformLabel) · \(L10n.t("不可用"))")
+                        .foregroundStyle(online ? p.success : (canWake ? p.accent : p.textMuted))
+                    Text(device.isWoLRelay ? "· \(platformLabel)" : (controllable ? "· \(platformLabel) · \(fpDisplay)" : "· \(platformLabel) · \(L10n.t("不可用"))"))
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
                         .lineLimit(1)
@@ -339,7 +356,9 @@ struct HomeView: View {
         .padding(.vertical, 12)
         .contentShape(Rectangle())
         .onTapGesture {
-            if controllable {
+            if device.isWoLRelay {
+                vm.showToast(L10n.t("唤醒中继节点 · 仅用于跨公网唤醒局域网设备"))
+            } else if controllable {
                 selectedDevice = device
             } else {
                 vm.showToast(L10n.t("手机/平板暂不支持被远程控制"))
@@ -364,6 +383,7 @@ private struct ConnectionSheetView: View {
     @EnvironmentObject private var vm: AppViewModel
 
     let device: Device
+    let onWake: (Device) -> Void
     let onConnect: (Device, String?, Bool, SessionKind) -> Void
 
     @State private var sessionKind: SessionKind = .desktop
@@ -403,6 +423,26 @@ private struct ConnectionSheetView: View {
                         .foregroundStyle(p.textSecondary)
                 }
 
+                let canWakeOffline = !device.online && !device.macAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if canWakeOffline {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(L10n.t("目标电脑当前处于离线状态，可通过已绑定的局域网唤醒网关远程开机。"))
+                            .font(.subheadline)
+                            .foregroundStyle(p.textSecondary)
+                        Text("MAC · \(device.macAddress)")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(p.textMuted)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.surfaceAlt)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: 1))
+
+                    PrimaryActionButton(title: L10n.t("远程唤醒电脑"), icon: "power") {
+                        onWake(device)
+                    }
+                } else {
                 SessionKindGridPicker(selection: $sessionKind)
                 if sessionKind == .files {
                     Text(L10n.t("零画面纯加密文件通道，支持双向浏览、文件夹上传下载与实时传输队列。"))
@@ -448,6 +488,8 @@ private struct ConnectionSheetView: View {
                 ) {
                     onConnect(device, nil, forceTurn, sessionKind)
                 }
+                .disabled(!device.online)
+                .opacity(device.online ? 1 : 0.5)
 
                 connectionOption(
                     icon: "key.fill",
@@ -458,8 +500,10 @@ private struct ConnectionSheetView: View {
                 ) {
                     pinMode = true
                 }
+                .disabled(!device.online)
+                .opacity(device.online ? 1 : 0.5)
 
-                if pinMode {
+                if pinMode && device.online {
                     DeskPeerFieldBox(label: L10n.t("无人值守 PIN"), error: pinError) {
                         SecureField(L10n.t("6 位数字 PIN"), text: $pinInput)
                             .keyboardType(.numberPad)
@@ -483,6 +527,7 @@ private struct ConnectionSheetView: View {
                         }
                     }
                 }
+                }
             }
             .padding(22)
         }
@@ -491,6 +536,11 @@ private struct ConnectionSheetView: View {
             forceTurn = vm.defaultTurn
             if device.authPolicy.lowercased() == "pin" {
                 pinMode = true
+            }
+        }
+        .onChange(of: forceTurn) { _, newValue in
+            if newValue != vm.defaultTurn {
+                Task { await vm.setDefaultTurn(newValue) }
             }
         }
         .presentationDetents([.medium, .large])
