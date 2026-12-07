@@ -28,6 +28,8 @@ import top.syngnat.deskpeer.core.model.CustomIceResponse
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.DeviceListResponse
 import top.syngnat.deskpeer.core.model.DevicePatch
+import top.syngnat.deskpeer.core.model.WakeDeviceRequest
+import top.syngnat.deskpeer.core.model.WakeDeviceResponse
 import top.syngnat.deskpeer.core.model.GuestJoinResponse
 import top.syngnat.deskpeer.core.model.IceCredentials
 import top.syngnat.deskpeer.core.model.PreferencesResponse
@@ -452,6 +454,16 @@ class ApiClient(private val secureStore: SecureStore) {
         )
     }
 
+    suspend fun wakeDevice(id: String, body: WakeDeviceRequest = WakeDeviceRequest()): WakeDeviceResponse {
+        val encodedId = java.net.URLEncoder.encode(id.trim(), "UTF-8")
+        return request(
+            method = "POST",
+            path = "/api/v1/devices/$encodedId/wake",
+            body = body,
+            authenticated = true,
+        )
+    }
+
     suspend fun approveQrAuth(qrIdOrUri: String): QrApproveResponse {
         val qrId = extractQrSessionId(qrIdOrUri)
             ?: throw IllegalArgumentException("Invalid QR session ID")
@@ -603,6 +615,7 @@ class ApiClient(private val secureStore: SecureStore) {
         is AccountPreferences -> json.encodeToString(AccountPreferences.serializer(), body)
         is UpdatePreferencesRequest -> json.encodeToString(UpdatePreferencesRequest.serializer(), body)
         is DevicePatch -> json.encodeToString(DevicePatch.serializer(), body)
+        is WakeDeviceRequest -> json.encodeToString(WakeDeviceRequest.serializer(), body)
         is Map<*, *> -> buildJsonObject {
             body.forEach { (key, value) ->
                 if (key is String && value != null) {

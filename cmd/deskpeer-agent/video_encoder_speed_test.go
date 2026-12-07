@@ -270,3 +270,66 @@ func TestAgentSessionICEPolicySingleLegTURN(t *testing.T) {
 		t.Fatalf("hardware activeEncoderSpeed = %q, want empty", got)
 	}
 }
+
+func TestAutoVideoCodecForHostAvoidsSVTAV1M9AndHighPixelRateQueueing(t *testing.T) {
+	both := []protocol.VideoCodec{protocol.VideoCodecAV1, protocol.VideoCodecVP9, protocol.VideoCodecVP8}
+	av1Only := []protocol.VideoCodec{protocol.VideoCodecAV1}
+
+	// Hardware AV1 always keeps #1 priority regardless of resolution or CPU count.
+	for _, hw := range []string{"av1_nvenc", "av1_qsv", "av1_mf"} {
+		if got := autoVideoCodecForHost(both, hw, 2560, 1440, 60, 4, "amd64"); got != protocol.VideoCodecAV1 {
+			t.Errorf("hw %s 1440p60 = %s, want av1", hw, got)
+		}
+	}
+
+	// Software SVT-AV1 keeps AV1 ONLY when preset 8 (SCM ON) has genuine CPU headroom
+	// (<= 1080p60 on >= 12 threads / Apple Silicon, or <= 1080p30 on >= 6 threads).
+	if got := autoVideoCodecForHost(both, "libsvtav1", 1920, 1080, 60, 16, "amd64"); got != protocol.VideoCodecAV1 {
+		t.Fatalf("16c amd64 1080p60 libsvtav1 = %s, want av1 (preset 8)", got)
+	}
+	if got := autoVideoCodecForHost(both, "libsvtav1", 1920, 1080, 60, 10, "arm64"); got != protocol.VideoCodecAV1 {
+		t.Fatalf("10c arm64 1080p60 libsvtav1 = %s, want av1 (preset 8)", got)
+	}
+	if got := autoVideoCodecForHost(both, "libsvtav1", 1920, 1080, 30, 8, "amd64"); got != protocol.VideoCodecAV1 {
+		t.Fatalf("8c amd64 1080p30 libsvtav1 = %s, want av1 (preset 8)", got)
+	}
+
+	// Software SVT-AV1 falling to preset >= 9 (-8.24 dB SCM off) or > 1080p60
+	// (multi-frame pipeline queueing) prefers low-latency libvpx-vp9.
+	if got := autoVideoCodecForHost(both, "libsvtav1", 1920, 1080, 60, 8, "amd64"); got != protocol.VideoCodecVP9 {
+		t.Fatalf("8c amd64 1080p60 libsvtav1 = %s, want vp9", got)
+	}
+	if got := autoVideoCodecForHost(both, "libsvtav1", 2560, 1440, 60, 16, "amd64"); got != protocol.VideoCodecVP9 {
+		t.Fatalf("16c amd64 1440p60 libsvtav1 = %s, want vp9", got)
+	}
+	if got := autoVideoCodecForHost(both, "libsvtav1", 2560, 1440, 60, 10, "arm64"); got != protocol.VideoCodecVP9 {
+		t.Fatalf("10c arm64 1440p60 libsvtav1 = %s, want vp9", got)
+	}
+	if got := autoVideoCodecForHost(both, "libaom-av1", 1920, 1080, 60, 16, "amd64"); got != protocol.VideoCodecVP9 {
+		t.Fatalf("libaom-av1 = %s, want vp9", got)
+	}
+	// If VP9 is unavailable, AV1 remains selected.
+	if got := autoVideoCodecForHost(av1Only, "libsvtav1", 2560, 1440, 60, 8, "amd64"); got != protocol.VideoCodecAV1 {
+		t.Fatalf("av1-only fallback = %s, want av1", got)
+	}
+}
+
+func TestEncoderThroughputTracker88PctThresholdCatches50FPSStutter(t *testing.T) {
+	tr := newEncoderThroughputTracker(60)
+	t0 := time.Unix(1_700_000_000, 0)
+	tr.observe(t0, 1)
+	tr.observe(t0.Add(3*time.Second), 60)
+
+	// Two consecutive 50 fps windows (150 frames / 3s = 83.3% < 88% threshold)
+	// must now trigger step-down instead of letting 48-52 fps stutter forever.
+	if tr.observe(t0.Add(6*time.Second), 210) {
+		t.Fatal("triggered on first 50fps window")
+	}
+	if !tr.observe(t0.Add(9*time.Second), 360) {
+		t.Fatal("expected two consecutive 50fps windows (< 88% of 60) to trigger step-down")
+	}
+	// 55 fps (165 frames / 3s = 91.7% >= 88%) stays healthy.
+	if tr.observe(t0.Add(12*time.Second), 525) || tr.observe(t0.Add(15*time.Second), 690) {
+		t.Fatal("healthy 55fps stream should not trigger step-down")
+	}
+}

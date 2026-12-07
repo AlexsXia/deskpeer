@@ -171,22 +171,26 @@ public struct AppUpdateChecker: Sendable {
         }
     }
 
-    private static func isDownloadsHeading(_ title: String) -> Bool {
+    private static func isExcludedReleaseHeading(_ title: String) -> Bool {
         switch title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "downloads", "download", "下载", "安装包下载":
+            return true
+        case "技术细节", "开发者说明", "内部改动", "完整提交记录":
+            return true
+        case "technical details", "developer notes", "engineering details", "internal changes", "full changelog":
             return true
         default:
             return false
         }
     }
 
-    private static func stripDownloadsSection(_ normalized: String) -> String {
+    private static func stripNonUserSections(_ normalized: String) -> String {
         var kept: [String] = []
         var skipping = false
         for raw in normalized.components(separatedBy: "\n") {
             let trimmed = raw.trimmingCharacters(in: .whitespaces)
             if let heading = parseMarkdownHeading(trimmed) {
-                if isDownloadsHeading(heading) {
+                if isExcludedReleaseHeading(heading) {
                     skipping = true
                     continue
                 }
@@ -197,6 +201,57 @@ public struct AppUpdateChecker: Sendable {
             }
         }
         return kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static let technicalCodeTokenRegex = try? NSRegularExpression(
+        pattern: "\\b(?:[A-Z]{2,}_[A-Z0-9_]{2,}|[a-z]+_[a-z]+_[a-z]+|[a-zA-Z0-9_-]+\\.(?:go|kt|swift|sh|yml|json|exe|dll|inf|cat)|(?:internal|cmd|android|ios|deploy)/[a-zA-Z0-9_./-]+)\\b",
+        options: []
+    )
+
+    private static func isTechnicalSubBullet(_ rawTrimmedBullet: String) -> Bool {
+        if rawTrimmedBullet.contains("`") {
+            return true
+        }
+        if let regex = technicalCodeTokenRegex {
+            let range = NSRange(rawTrimmedBullet.startIndex..<rawTrimmedBullet.endIndex, in: rawTrimmedBullet)
+            if regex.firstMatch(in: rawTrimmedBullet, options: [], range: range) != nil {
+                return true
+            }
+        }
+        var cleaned = rawTrimmedBullet
+        if let bulletRegex = try? NSRegularExpression(pattern: "^[-*]\\s+", options: []) {
+            let range = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
+            cleaned = bulletRegex.stringByReplacingMatches(in: cleaned, options: [], range: range, withTemplate: "")
+        }
+        if let linkRegex = try? NSRegularExpression(pattern: "\\[([^\\]]+)\\]\\(([^)]+)\\)", options: []) {
+            let range = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
+            cleaned = linkRegex.stringByReplacingMatches(in: cleaned, options: [], range: range, withTemplate: "$1")
+        }
+        cleaned = cleaned
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.count > 90
+    }
+
+    private static func nextNonBlankLineIsTechnicalSubBullet(_ lines: [String], start: Int, bulletRegex: NSRegularExpression?) -> Bool {
+        guard start < lines.count else { return false }
+        for idx in start..<lines.count {
+            let trimmedRight = lines[idx].replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+            let trimmedStart = trimmedRight.drop(while: { $0 == " " || $0 == "\t" })
+            if trimmedStart.isEmpty { continue }
+            let hasIndent = trimmedStart.startIndex > trimmedRight.startIndex
+            let candidate = String(trimmedStart)
+            let isBullet: Bool
+            if let bulletRegex {
+                let range = NSRange(candidate.startIndex..<candidate.endIndex, in: candidate)
+                isBullet = bulletRegex.firstMatch(in: candidate, options: [], range: range) != nil
+            } else {
+                isBullet = candidate.hasPrefix("- ") || candidate.hasPrefix("* ")
+            }
+            return hasIndent && isBullet && isTechnicalSubBullet(candidate)
+        }
+        return false
     }
 
     public static func selectLocalizedReleaseNotes(_ raw: String, locale: String = AppUpdateChecker.currentLocaleIdentifier()) -> String {
@@ -240,7 +295,7 @@ public struct AppUpdateChecker: Sendable {
         }
 
         if !hasZh && !hasEn {
-            return stripDownloadsSection(normalized)
+            return stripNonUserSections(normalized)
         }
 
         let zhBody = zhLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -266,11 +321,23 @@ public struct AppUpdateChecker: Sendable {
         let bulletRegex = try? NSRegularExpression(pattern: "^[-*]\\s+", options: [])
         let linkRegex = try? NSRegularExpression(pattern: "\\[([^\\]]+)\\]\\(([^)]+)\\)", options: [])
 
-        let lines = localized.components(separatedBy: "\n").map { rawLine -> String in
+        let rawLines = localized.components(separatedBy: "\n")
+        var lines: [String] = []
+        for (idx, rawLine) in rawLines.enumerated() {
             let trimmedRight = rawLine.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
             let trimmedStart = trimmedRight.drop(while: { $0 == " " || $0 == "\t" })
             let hasIndent = trimmedStart.startIndex > trimmedRight.startIndex
             var content = String(trimmedStart)
+            let isBullet: Bool
+            if let bulletRegex {
+                let range = NSRange(content.startIndex..<content.endIndex, in: content)
+                isBullet = bulletRegex.firstMatch(in: content, options: [], range: range) != nil
+            } else {
+                isBullet = content.hasPrefix("- ") || content.hasPrefix("* ")
+            }
+            if hasIndent && isBullet && isTechnicalSubBullet(content) {
+                continue
+            }
 
             if let headingRegex {
                 let range = NSRange(content.startIndex..<content.endIndex, in: content)
@@ -289,10 +356,19 @@ public struct AppUpdateChecker: Sendable {
                 .replacingOccurrences(of: "__", with: "")
                 .replacingOccurrences(of: "`", with: "")
 
-            if hasIndent && !content.trimmingCharacters(in: .whitespaces).isEmpty {
-                return "  " + content
+            if !hasIndent && isBullet && nextNonBlankLineIsTechnicalSubBullet(rawLines, start: idx + 1, bulletRegex: bulletRegex) {
+                content = content.trimmingCharacters(in: .whitespaces)
+                while content.hasSuffix("：") || content.hasSuffix(":") {
+                    content.removeLast()
+                }
+                content = content.trimmingCharacters(in: .whitespaces)
             }
-            return content
+
+            if hasIndent && !content.trimmingCharacters(in: .whitespaces).isEmpty {
+                lines.append("  " + content)
+            } else {
+                lines.append(content)
+            }
         }
 
         var collapsed: [String] = []

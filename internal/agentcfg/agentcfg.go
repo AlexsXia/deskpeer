@@ -20,6 +20,9 @@ type Config struct {
 	ForceTurn       bool              `json:"force_turn,omitempty"`
 	TurnIP          string            `json:"turn_ip,omitempty"`
 	LogFile         string            `json:"log_file,omitempty"`
+	WoLRelay        bool              `json:"wol_relay,omitempty"`
+	WoLInterface    string            `json:"wol_interface,omitempty"`
+	WoLMAC          string            `json:"wol_mac,omitempty"`
 	Env             map[string]string `json:"env,omitempty"`
 }
 
@@ -60,6 +63,11 @@ func Apply(path string) error {
 	if cfg.ForceTurn {
 		setEnv("DESKPEER_FORCE_TURN", "1")
 	}
+	if cfg.WoLRelay {
+		setEnv("DESKPEER_WOL_RELAY", "1")
+	}
+	setEnv("DESKPEER_WOL_IFACE", cfg.WoLInterface)
+	setEnv("DESKPEER_WOL_MAC", cfg.WoLMAC)
 	return nil
 }
 

@@ -98,7 +98,7 @@ func (cs *controllerSession) switchHardwareModeToAuto(reason string, keepHardwar
 			cs.app.localPrefs.DecoderMode = desktopDecoderModeAuto
 			_ = saveLocalPrefs(cs.app.localPrefs)
 		}
-		if cs.app != nil && cs.app.session == cs {
+		if cs.app != nil && cs.app.hasSession(cs) {
 			cs.status = reason
 		}
 	})
@@ -141,18 +141,16 @@ func (cs *controllerSession) renderSessionDecoderSection(c *ui.Context, p palett
 	if len(choices) == 0 {
 		return
 	}
-	ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
-		tText(c, "Decoder").FontSize(11).FontWeight(600).TextColor(p.TextMuted)
-		labels := make([]string, len(choices))
-		for index, choice := range choices {
-			labels[index] = desktopDecoderModeLabel(choice)
-		}
-		selectedIdx := desktopDecoderModeChoiceIndex(cs.decoderModeSnapshot(), choices)
-		seg := ui.Segmented(c, &selectedIdx, labels...).
-			Label(tr("Decoder")).
-			Tooltip(tr("Hardware appears only when FFmpeg reports a real hardware decoder for the active codec. Unsupported streams switch the session back to Auto."))
-		if seg.Changed() {
-			cs.applyDecoderModeChoice(selectedIdx)
-		}
+	labels := make([]string, len(choices))
+	for index, choice := range choices {
+		labels[index] = desktopDecoderModeLabel(choice)
+	}
+	selectedIdx := desktopDecoderModeChoiceIndex(cs.decoderModeSnapshot(), choices)
+	sessionSettingInlineRow(c, p, "Decoder", func() {
+		sessionChoiceBar(
+			c, p, labels, selectedIdx,
+			tr("Hardware appears only when FFmpeg reports a real hardware decoder for the active codec. Unsupported streams switch the session back to Auto."),
+			cs.applyDecoderModeChoice,
+		)
 	})
 }

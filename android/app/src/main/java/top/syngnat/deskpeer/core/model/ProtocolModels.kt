@@ -231,6 +231,9 @@ data class Device(
     val isMobilePlatform: Boolean
         get() = platform.trim().lowercase().let { it == "android" || it == "ios" }
 
+    val isWoLRelay: Boolean
+        get() = role.trim().equals("wol_relay", ignoreCase = true)
+
     val isAndroidHost: Boolean
         get() = !role.trim().equals("controller", ignoreCase = true) && platform.trim().equals("android", ignoreCase = true)
 
@@ -241,7 +244,7 @@ data class Device(
         get() = hostMode.trim().equals(Wire.HOST_MODE_ROOTLESS, ignoreCase = true)
 
     val isRemoteControllable: Boolean
-        get() = !role.trim().equals("controller", ignoreCase = true) && (!isMobilePlatform || isAndroidHost)
+        get() = !role.trim().equals("controller", ignoreCase = true) && !isWoLRelay && (!isMobilePlatform || isAndroidHost)
 
     fun supportedSessionKinds(): List<String> = if (isAndroidHost) {
         buildList {
@@ -252,6 +255,70 @@ data class Device(
         }
     } else {
         listOf(SessionKind.DESKTOP, SessionKind.FILES, SessionKind.AGENT, SessionKind.SHELL)
+    }
+
+    fun isVisibleInDeviceList(selfControllerId: String?, selfTargetId: String? = null): Boolean {
+        if (!selfControllerId.isNullOrBlank() && id == selfControllerId) {
+            return false
+        }
+        if (!selfTargetId.isNullOrBlank() && id == selfTargetId) {
+            return false
+        }
+        return if (role.trim().equals("controller", ignoreCase = true)) {
+            isMobilePlatform
+        } else {
+            true
+        }
+    }
+
+    companion object {
+        fun stripControllerSuffix(name: String): String {
+            val trimmed = name.trim()
+            val suffix = " (controller)"
+            return if (trimmed.length > suffix.length && trimmed.endsWith(suffix, ignoreCase = true)) {
+                trimmed.dropLast(suffix.length).trim()
+            } else {
+                trimmed
+            }
+        }
+
+        fun filterVisibleDevices(
+            list: List<Device>,
+            selfControllerId: String?,
+            selfTargetId: String? = null,
+        ): List<Device> {
+            val out = ArrayList<Device>(list.size)
+            val mobileIdx = HashMap<String, Int>()
+            for (raw in list) {
+                if (!raw.isVisibleInDeviceList(selfControllerId, selfTargetId)) continue
+                if (raw.role.trim().equals("controller", ignoreCase = true) && raw.isMobilePlatform) {
+                    val cleanName = stripControllerSuffix(raw.name)
+                    val dev = if (cleanName.isNotEmpty()) raw.copy(name = cleanName) else raw
+                    val key = "${dev.platform.trim().lowercase()}:${dev.name.trim().lowercase()}"
+                    val prevIdx = mobileIdx[key]
+                    if (prevIdx != null) {
+                        val cur = out[prevIdx]
+                        val devSeen = dev.lastSeenAt.orEmpty()
+                        val curSeen = cur.lastSeenAt.orEmpty()
+                        val devCreated = dev.createdAt.orEmpty()
+                        val curCreated = cur.createdAt.orEmpty()
+                        val prefer = when {
+                            dev.online != cur.online -> dev.online
+                            devSeen != curSeen -> devSeen > curSeen
+                            devCreated != curCreated -> devCreated > curCreated
+                            else -> !dev.publicKey.isNullOrBlank() && cur.publicKey.isNullOrBlank()
+                        }
+                        if (prefer) out[prevIdx] = dev
+                        continue
+                    }
+                    mobileIdx[key] = out.size
+                    out.add(dev)
+                } else {
+                    out.add(raw)
+                }
+            }
+            return out
+        }
     }
 }
 
@@ -326,6 +393,31 @@ data class DevicePatch(
     @SerialName("last_ip") val lastIp: String? = null,
     @SerialName("preferred_codec") val preferredCodec: String? = null,
     val tags: String? = null,
+)
+
+@Serializable
+data class WakeDeviceRequest(
+    @SerialName("mac_address") val macAddress: String? = null,
+    @SerialName("broadcast_addr") val broadcastAddr: String? = null,
+    @SerialName("relay_device_id") val relayDeviceId: String? = null,
+)
+
+@Serializable
+data class WakeRelayResult(
+    @SerialName("relay_device_id") val relayDeviceId: String = "",
+    @SerialName("relay_device_name") val relayDeviceName: String = "",
+    val ok: Boolean = false,
+    val method: String = "",
+    val error: String = "",
+)
+
+@Serializable
+data class WakeDeviceResponse(
+    @SerialName("target_device_id") val targetDeviceId: String = "",
+    @SerialName("mac_address") val macAddress: String = "",
+    @SerialName("relays_tried") val relaysTried: Int = 0,
+    @SerialName("relays_succeeded") val relaysSucceeded: Int = 0,
+    val results: List<WakeRelayResult> = emptyList(),
 )
 
 @Serializable

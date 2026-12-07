@@ -692,7 +692,7 @@ jobs:
               dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
               "$ffmpeg" -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i "$smoke_ivf" -vf "scale=320:180:flags=fast_bilinear,format=nv12" -f rawvideo -pix_fmt nv12 "$smoke_nv12"
               test "$(wc -c < "$smoke_nv12")" -eq $((320 * 180 * 3 / 2 * 2))
-              "$ffmpeg" -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i "$smoke_ivf" -vf "scale=320:180:flags=fast_bilinear:out_color_matrix=bt709,format=rgba" -f rawvideo -pix_fmt rgba "$smoke_rgba"
+              "$ffmpeg" -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i "$smoke_ivf" -vf "scale=320:180:flags=bilinear:in_color_matrix=bt709,format=rgba" -f rawvideo -pix_fmt rgba "$smoke_rgba"
               test "$(wc -c < "$smoke_rgba")" -eq $((320 * 180 * 4 * 2))
               rm -f "$smoke_ivf" "$smoke_nv12" "$smoke_rgba"
             fi
@@ -838,6 +838,12 @@ jobs:
             tar -xzf "$RUNNER_TEMP/ffmpeg-artifacts/$arch/deskpeer-ffmpeg-linux-$arch.tar.gz" -C "$stage/ffmpeg"
             test -x "$stage/ffmpeg/ffmpeg"
             install -m 0755 deploy/linux-agent/install.sh "$stage/install.sh"
+            install -m 0755 deploy/linux-agent/install-openwrt.sh "$stage/install-openwrt.sh"
+            install -m 0755 deploy/linux-agent/openwrt-init.sh "$stage/openwrt-init.sh"
+            mkdir -p "$stage/luci"
+            install -m 0644 deploy/linux-agent/luci/menu.json "$stage/luci/menu.json"
+            install -m 0644 deploy/linux-agent/luci/acl.json "$stage/luci/acl.json"
+            install -m 0644 deploy/linux-agent/luci/overview.js "$stage/luci/overview.js"
             install -m 0755 deploy/linux-agent/deskpeer-xvfb.sh "$stage/deskpeer-xvfb.sh"
             install -m 0644 deploy/linux-agent/deskpeer-agent.service "$stage/deskpeer-agent.service"
             install -m 0644 deploy/agent/agent.json.example "$stage/agent.json.example"
@@ -847,6 +853,11 @@ jobs:
             tar -tzf "$archive" | grep -Fx "deskpeer-agent-${VERSION}-linux-${arch}/deskpeer-agent"
             tar -tzf "$archive" | grep -Fx "deskpeer-agent-${VERSION}-linux-${arch}/ffmpeg/ffmpeg"
             tar -tzf "$archive" | grep -Fx "deskpeer-agent-${VERSION}-linux-${arch}/install.sh"
+            tar -tzf "$archive" | grep -Fx "deskpeer-agent-${VERSION}-linux-${arch}/install-openwrt.sh"
+            tar -tzf "$archive" | grep -Fx "deskpeer-agent-${VERSION}-linux-${arch}/openwrt-init.sh"
+            tar -tzf "$archive" | grep -Fx "deskpeer-agent-${VERSION}-linux-${arch}/luci/menu.json"
+            tar -tzf "$archive" | grep -Fx "deskpeer-agent-${VERSION}-linux-${arch}/luci/acl.json"
+            tar -tzf "$archive" | grep -Fx "deskpeer-agent-${VERSION}-linux-${arch}/luci/overview.js"
             tar -tzf "$archive" | grep -Fx "deskpeer-agent-${VERSION}-linux-${arch}/deskpeer-xvfb.sh"
             tar -tzf "$archive" | grep -Fx "deskpeer-agent-${VERSION}-linux-${arch}/deskpeer-agent.service"
             tar -tzf "$archive" | grep -Fx "deskpeer-agent-${VERSION}-linux-${arch}/agent.json.example"

@@ -89,11 +89,11 @@ func (cs *controllerSession) telemetryLoop() {
 			}
 			if statusText != "" {
 				cs.updateSessionUI(func() {
-					if cs.app.session == cs {
+					if cs.app != nil && cs.app.hasSession(cs) {
 						cs.status = statusText
 					}
 				})
-			} else if open || fpsChanged || rttChanged {
+			} else if cs.isActiveTab() && (open || fpsChanged || rttChanged) {
 				cs.updateSessionUI(func() {})
 			}
 		}

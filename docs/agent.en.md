@@ -48,6 +48,40 @@ deskpeer-agent
 # Or launch a virtual X11 desktop instead: deskpeer-xvfb.sh
 ```
 
+### OpenWrt / iStoreOS lightweight cross-network Wake-on-LAN relay (`--wol-relay`)
+
+<p align="center">
+  <img src="assets/openwrt-wol-flow-en.png" alt="OpenWrt / iStoreOS Remote Wake-on-LAN Flow" width="100%" />
+</p>
+
+The standalone Linux tarballs (`deskpeer-agent-<ver>-linux-amd64.tar.gz` / `linux-arm64.tar.gz`) ship a static `CGO_ENABLED=0` `deskpeer-agent` binary compatible with OpenWrt / iStoreOS (musl libc), plus `install-openwrt.sh` and `openwrt-init.sh` (`procd` service script that skips FFmpeg to save ~30 MB of flash).
+
+**One-line online install / upgrade** (auto-detects architecture and `br-lan`, verifies SHA-256, installs the LuCI web UI under **Services → DeskPeer 唤醒网关**, prompts login, and enables `procd` autostart):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Syngnat/deskpeer/main/deploy/linux-agent/install-openwrt.sh | sh
+
+# Install without CLI login and sign in visually from LuCI:
+curl -fsSL https://raw.githubusercontent.com/Syngnat/deskpeer/main/deploy/linux-agent/install-openwrt.sh | sh -s -- --no-login
+
+# Optional flags: --url <self-hosted-signal> --iface br-lan --name iStoreOS --gh-proxy <mirror-prefix>
+# Uninstall (also cleans up LuCI files and rpcd plugin):
+curl -fsSL https://raw.githubusercontent.com/Syngnat/deskpeer/main/deploy/linux-agent/install-openwrt.sh | sh -s -- --uninstall
+```
+
+**Offline tarball install** (reuses the local `deskpeer-agent` binary automatically):
+
+```sh
+tar -xzf deskpeer-agent-<ver>-linux-amd64.tar.gz
+cd deskpeer-agent-<ver>-linux-amd64
+sh install-openwrt.sh
+```
+
+Highlights & security boundaries:
+- Maintains an outbound encrypted signaling WebSocket only (no inbound port forwarding or public IP needed). When a same-account controller calls `POST /api/v1/devices/{id}/wake`, the router broadcasts both Layer-2 EtherType `0x0842` magic frames and UDP port 9 packets on the target LAN interface (e.g. `br-lan`).
+- Enrolls with `role=wol_relay`, appears as a **WoL Gateway** across Desktop, Android, and iOS, rejects all desktop/shell/agent/file sessions, allocates no 9-digit Device Code, and skips FFmpeg/NAT probing.
+- Regular target agents automatically detect and report their physical wired NIC MAC address when unset on the control plane (without ever overwriting a user's manual override).
+
 How to connect:
 - **Same-account trusted access**: Sign in on Desktop, Android, or iOS and click the host under **My devices** to open an interactive PTY terminal and transfer files over P2P or TURN.
 - **Cross-account / guest access**: Enter the host's permanent **9-digit Device Code + 6-digit unattended PIN** from any controller.
@@ -117,6 +151,10 @@ Relative paths inside the JSON file resolve relative to the config file director
 | `DESKPEER_PARENT_PID` | Parent PID for managed mode; Agent exits when parent disappears. |
 | `DESKPEER_DOWNLOAD_DIR` | File transfer target directory (defaults to `Downloads/DeskPeer`). |
 | `DESKPEER_UNATTENDED_PATH` | Unattended state file (PIN hash & `allow_external`); passed automatically by the desktop client to both the managed Agent and Windows service config (`unattended_path` and `env`) so both read/write the same file. |
+| `DESKPEER_WOL_RELAY=1` | Run in lightweight Wake-on-LAN relay-only mode (`--wol-relay`), skipping media/NAT subsystems and rejecting remote sessions; tailored for OpenWrt / iStoreOS routers. |
+| `DESKPEER_WOL_IFACE` | LAN interface name for Wake-on-LAN broadcasts (e.g. `br-lan` on OpenWrt / iStoreOS; matches `--wol-iface`). |
+| `DESKPEER_WOL_MAC` | Explicit MAC address override to auto-report to the control plane (otherwise auto-detected only when the saved MAC is empty). |
+| `DESKPEER_DISABLE_WOL_RELAY=1` | Opt this agent out of acting as a same-account Wake-on-LAN relay node. |
 | `DESKPEER_FORCE_TURN=1` | Force TURN relay only (diagnostics). |
 | `DESKPEER_TURN_IP` | Override TURN IP when local DNS / Fake-IP (`198.18.0.0/15`) interferes. |
 | `DESKPEER_RELAY_ACCEPTANCE_MS` | Minimum wait before allowing automatic relay selection (default `1000` ms; `2000` restores Pion default). |

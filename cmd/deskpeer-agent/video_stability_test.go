@@ -202,7 +202,7 @@ func TestRawFramePacerSustains60FPSWithoutDriftOrOverfeed(t *testing.T) {
 		ms := pStatic.readTimeoutMs(now, 33)
 		now = now.Add(time.Duration(max(ms, 1)) * time.Millisecond)
 		if pStatic.shouldEmit(now, false) {
-			pStatic.markEmitted(now)
+			pStatic.markEmittedRepeat(now)
 			emitted++
 		}
 	}
@@ -289,6 +289,106 @@ func TestRawFramePacerZeroHoldAfterRepeatAndWaitUntilReady(t *testing.T) {
 	if !pRep.shouldEmit(freshAfterRepeat.Add(interval*7/10+time.Millisecond), true) {
 		t.Fatal("subsequent fresh frame after re-anchor minReady must emit")
 	}
+}
+
+func TestRawFramePacerEliminatesPreVSyncDUPResonance(t *testing.T) {
+	const targetFPS = 60
+	interval := time.Second / targetFPS
+	t0 := time.Unix(1_700_000_000, 0)
+
+	// Verify maxReadTimeoutMs rounds UP past interval + repeatGrace (never truncating 16.67ms -> 16ms).
+	pCheck := newRawFramePacer(interval)
+	if got := pCheck.maxReadTimeoutMs(40); got < 20 {
+		t.Fatalf("60fps maxReadTimeoutMs = %d, want >= 20 (past 16.67ms + 3ms repeatGrace)", got)
+	}
+
+	// Simulate active continuous motion across 59.94 / 60 / 75 / 120 / 144 Hz
+	// monitors while 125 Hz (8 ms) mouse-move wakes poke AcquireNextFrame
+	// (gotNewFrame=false) every 8 ms. Must produce ZERO premature DUPs and a
+	// smooth ~59.9-60.0 fps cadence!
+	for _, tc := range []struct {
+		name     string
+		periodNs int64
+		minFresh int
+		maxFresh int
+	}{
+		{"59.94Hz", 16_683_350, 118, 121},
+		{"60Hz", 16_666_667, 118, 121},
+		{"75Hz", 13_333_333, 117, 122},
+		{"120Hz", 8_333_333, 117, 122},
+		{"144Hz", 6_944_444, 117, 122},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newRawFramePacer(interval)
+			maxTO := p.maxReadTimeoutMs(40)
+			const dur = 2 * time.Second
+			now := t0
+			nextVSync := t0
+			nextMouseWake := t0.Add(8 * time.Millisecond)
+
+			freshCount := 0
+			dupCount := 0
+			var lastEmit time.Time
+			var maxDt time.Duration
+			hasPending := false
+
+			for now.Sub(t0) < dur {
+				var wakeAt time.Time
+				if hasPending {
+					wakeAt = now.Add(p.waitUntilReady(now))
+				} else {
+					toMs := p.readTimeoutMs(now, maxTO)
+					toAt := now.Add(time.Duration(max(toMs, 1)) * time.Millisecond)
+					wakeAt = minTime(toAt, minTime(nextVSync, nextMouseWake))
+				}
+				if wakeAt.After(now) {
+					now = wakeAt
+				}
+				if !now.Before(nextVSync) {
+					hasPending = true
+					for !nextVSync.After(now) {
+						nextVSync = nextVSync.Add(time.Duration(tc.periodNs))
+					}
+				}
+				for !nextMouseWake.After(now) {
+					nextMouseWake = nextMouseWake.Add(8 * time.Millisecond)
+				}
+				if !p.shouldEmit(now, hasPending) {
+					continue
+				}
+				if !lastEmit.IsZero() {
+					if dt := now.Sub(lastEmit); dt > maxDt {
+						maxDt = dt
+					}
+				}
+				lastEmit = now
+				if hasPending {
+					hasPending = false
+					p.markEmitted(now)
+					freshCount++
+				} else {
+					p.markEmittedRepeat(now)
+					dupCount++
+				}
+			}
+			if dupCount != 0 {
+				t.Fatalf("%s + 125Hz mouse wakes triggered %d premature DUPs (fresh=%d)", tc.name, dupCount, freshCount)
+			}
+			if freshCount < tc.minFresh || freshCount > tc.maxFresh {
+				t.Fatalf("%s fresh emits in 2s = %d, want [%d, %d]", tc.name, freshCount, tc.minFresh, tc.maxFresh)
+			}
+			if maxDt > 22*time.Millisecond {
+				t.Fatalf("%s max inter-frame gap = %v, want <= 22ms", tc.name, maxDt)
+			}
+		})
+	}
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 type slowCheckWriter struct {

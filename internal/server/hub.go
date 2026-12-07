@@ -27,10 +27,22 @@ type client struct {
 	guest        *guestMember
 	share        *shareTarget
 	deviceID     string
+	deviceName   string
+	deviceRole   string
 	metaMu       sync.RWMutex
 	capabilities []string
 	hostMode     string
 	writeMu      sync.Mutex
+}
+
+type wolRelayReply struct {
+	deviceID string
+	payload  protocol.WoLResultPayload
+}
+
+type wolWaiter struct {
+	expected map[string]struct{}
+	ch       chan wolRelayReply
 }
 
 func (c *client) setRuntimeMeta(capabilities []string, hostMode string) {
@@ -73,15 +85,17 @@ func (c *client) runtimeMeta() ([]string, string) {
 }
 
 type hub struct {
-	mu       sync.RWMutex
-	clients  map[string]*client
-	sessions map[string]sessionPeers
+	mu         sync.RWMutex
+	clients    map[string]*client
+	sessions   map[string]sessionPeers
+	wolWaiters map[string]*wolWaiter
 }
 
 func newHub() *hub {
 	return &hub{
-		clients:  make(map[string]*client),
-		sessions: make(map[string]sessionPeers),
+		clients:    make(map[string]*client),
+		sessions:   make(map[string]sessionPeers),
+		wolWaiters: make(map[string]*wolWaiter),
 	}
 }
 
@@ -242,6 +256,77 @@ func (h *hub) userClients(userID string) []*client {
 		}
 	}
 	return out
+}
+
+func (h *hub) onlineWoLRelays(userID, excludeDeviceID string) []*client {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]*client, 0)
+	for _, c := range h.clients {
+		if c.guest != nil || c.share != nil || c.user.ID != userID {
+			continue
+		}
+		if c.deviceID == "" || c.deviceID == excludeDeviceID {
+			continue
+		}
+		caps, _ := c.runtimeMeta()
+		if !protocol.HasCapability(caps, protocol.CapabilityWoLRelay) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func (h *hub) registerWoLWaiter(requestID string, expectedDeviceIDs []string) (<-chan wolRelayReply, func()) {
+	expected := make(map[string]struct{}, len(expectedDeviceIDs))
+	for _, id := range expectedDeviceIDs {
+		if id != "" {
+			expected[id] = struct{}{}
+		}
+	}
+	w := &wolWaiter{
+		expected: expected,
+		ch:       make(chan wolRelayReply, len(expected)+1),
+	}
+	h.mu.Lock()
+	if h.wolWaiters == nil {
+		h.wolWaiters = make(map[string]*wolWaiter)
+	}
+	h.wolWaiters[requestID] = w
+	h.mu.Unlock()
+	cleanup := func() {
+		h.mu.Lock()
+		if cur, ok := h.wolWaiters[requestID]; ok && cur == w {
+			delete(h.wolWaiters, requestID)
+		}
+		h.mu.Unlock()
+	}
+	return w.ch, cleanup
+}
+
+func (h *hub) resolveWoLResult(deviceID string, payload protocol.WoLResultPayload) bool {
+	if deviceID == "" || payload.RequestID == "" {
+		return false
+	}
+	h.mu.Lock()
+	w, ok := h.wolWaiters[payload.RequestID]
+	if !ok {
+		h.mu.Unlock()
+		return false
+	}
+	if _, expected := w.expected[deviceID]; !expected {
+		h.mu.Unlock()
+		return false
+	}
+	delete(w.expected, deviceID)
+	ch := w.ch
+	h.mu.Unlock()
+	select {
+	case ch <- wolRelayReply{deviceID: deviceID, payload: payload}:
+	default:
+	}
+	return true
 }
 
 func (c *client) send(ctx context.Context, env protocol.Envelope) error {

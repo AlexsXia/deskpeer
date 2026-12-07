@@ -150,9 +150,7 @@ type app struct {
 	accountPrefs           client.AccountPreferences
 	availablePresets       []client.ThemePresetDescriptor
 	accountSyncMu          sync.Mutex
-	accountSyncCancel      context.CancelFunc
-	accountSyncDone        chan struct{}
-	accountSyncGen         uint64
+	signalMux              *accountSignalMux
 	prefsSaveMu            sync.Mutex
 	prefsSaveSeq           uint64
 	signalRTTMs            int
@@ -183,12 +181,17 @@ type app struct {
 	fleetGroupFilter       string
 	fleetStatusFilter      int // 0=all, 1=online, 2=favorite
 	fleetListView          bool
-	fleetInspectorGroup    string
-	fleetInspectorMAC      string
-	fleetInspectorPolicy   string
-	fleetInspectorCodec    string
-	fleetInspectorEditing  string
-	fleetInspectorSaving   bool
+	fleetInspectorGroup        string
+	fleetInspectorMAC          string
+	fleetInspectorPolicy       string
+	fleetInspectorCodec        string
+	fleetInspectorEditing      string
+	fleetInspectorSyncedID     string
+	fleetInspectorSyncedGroup  string
+	fleetInspectorSyncedMAC    string
+	fleetInspectorSyncedPolicy string
+	fleetInspectorSyncedCodec  string
+	fleetInspectorSaving       bool
 	searchFocusRequested   bool
 	inlineDialInput        string
 	inlineDialSelection    textInputSelection
@@ -237,6 +240,17 @@ type app struct {
 	startSeq               uint64
 	startCancel            context.CancelFunc
 	session                *controllerSession
+	sessions               []*controllerSession
+	activeSessionID        string
+	tabsVersion            atomic.Uint64
+	sessionWinFocused      atomic.Bool
+	sessionClosePromptOpen bool
+	sessionCloseConfirmed  bool
+	tabStripScroll         ui.ScrollState
+	peerCapsMu             sync.RWMutex
+	peerCaps               map[string][]string
+	winKeyHookMu           sync.Mutex
+	appWinKeyHook          *winKeyHook
 	sessionWin             atomic.Pointer[mygo.Window]
 	devicePreviews         map[string]devicePreviewState
 	updates                updateState
@@ -638,15 +652,23 @@ func (a *app) deleteDevice(id string) {
 		return
 	}
 	email := a.user.Email
+	deleteIDs := a.collectDuplicateMobileDeviceIDs(id)
 	a.busy = true
 	a.status = tr("Removing device…")
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		err := a.client.DeleteDevice(ctx, id)
-		if err != nil && sessionInvalid(err) {
-			if refreshErr := a.refreshAccessToken(ctx); refreshErr == nil {
-				err = a.client.DeleteDevice(ctx, id)
+		var err error
+		for i, targetID := range deleteIDs {
+			delErr := a.client.DeleteDevice(ctx, targetID)
+			if delErr != nil && sessionInvalid(delErr) {
+				if refreshErr := a.refreshAccessToken(ctx); refreshErr == nil {
+					delErr = a.client.DeleteDevice(ctx, targetID)
+				}
+			}
+			if i == 0 && delErr != nil {
+				err = delErr
+				break
 			}
 		}
 		var devices []client.Device
@@ -665,9 +687,13 @@ func (a *app) deleteDevice(id string) {
 			if devices != nil {
 				a.devices = devices
 			} else {
+				removed := make(map[string]struct{}, len(deleteIDs))
+				for _, rid := range deleteIDs {
+					removed[rid] = struct{}{}
+				}
 				filtered := a.devices[:0]
 				for _, d := range a.devices {
-					if d.ID != id {
+					if _, drop := removed[d.ID]; !drop {
 						filtered = append(filtered, d)
 					}
 				}
@@ -693,7 +719,7 @@ func (a *app) signOut() {
 		_ = api.LogoutWithToken(ctx, token)
 	}(c, refresh)
 	a.user = client.User{}
-	a.closeSession()
+	a.closeAllSessions()
 	a.stopAccountSync()
 	a.stopManagedAgent()
 	a.clearSession()
@@ -730,6 +756,11 @@ func (a *app) signOut() {
 	a.fleetInspectorPolicy = ""
 	a.fleetInspectorCodec = ""
 	a.fleetInspectorEditing = ""
+	a.fleetInspectorSyncedID = ""
+	a.fleetInspectorSyncedGroup = ""
+	a.fleetInspectorSyncedMAC = ""
+	a.fleetInspectorSyncedPolicy = ""
+	a.fleetInspectorSyncedCodec = ""
 	a.fleetInspectorSaving = false
 	a.confirmDeleteDeviceID = ""
 	a.activeNav = navWorkspace
@@ -787,8 +818,12 @@ func isMobilePlatform(platform string) bool {
 	}
 }
 
+func isWoLRelayDevice(d client.Device) bool {
+	return strings.EqualFold(strings.TrimSpace(d.Role), "wol_relay")
+}
+
 func isRemoteControllableDevice(d client.Device) bool {
-	if strings.EqualFold(strings.TrimSpace(d.Role), "controller") {
+	if strings.EqualFold(strings.TrimSpace(d.Role), "controller") || isWoLRelayDevice(d) {
 		return false
 	}
 	if strings.EqualFold(strings.TrimSpace(d.Platform), "ios") {
@@ -797,15 +832,85 @@ func isRemoteControllableDevice(d client.Device) bool {
 	return true
 }
 
+func stripControllerSuffix(name string) string {
+	trimmed := strings.TrimSpace(name)
+	const suffix = " (controller)"
+	if len(trimmed) > len(suffix) && strings.EqualFold(trimmed[len(trimmed)-len(suffix):], suffix) {
+		return strings.TrimSpace(trimmed[:len(trimmed)-len(suffix)])
+	}
+	return trimmed
+}
+
+func mobileControllerDedupKey(d client.Device) string {
+	if !strings.EqualFold(strings.TrimSpace(d.Role), "controller") || !isMobilePlatform(d.Platform) {
+		return ""
+	}
+	baseName := strings.ToLower(stripControllerSuffix(d.Name))
+	if baseName == "" {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(d.Platform)) + ":" + baseName
+}
+
+func mobileControllerPreferred(cand, cur client.Device) bool {
+	if cand.Online != cur.Online {
+		return cand.Online
+	}
+	if cand.LastSeenAt != cur.LastSeenAt {
+		return cand.LastSeenAt > cur.LastSeenAt
+	}
+	if cand.CreatedAt != cur.CreatedAt {
+		return cand.CreatedAt > cur.CreatedAt
+	}
+	return strings.TrimSpace(cand.PublicKey) != "" && strings.TrimSpace(cur.PublicKey) == ""
+}
+
+func (a *app) collectDuplicateMobileDeviceIDs(id string) []string {
+	ids := []string{id}
+	var target client.Device
+	found := false
+	for _, d := range a.devices {
+		if d.ID == id {
+			target = d
+			found = true
+			break
+		}
+	}
+	if !found {
+		return ids
+	}
+	key := mobileControllerDedupKey(target)
+	if key == "" {
+		return ids
+	}
+	for _, d := range a.devices {
+		if d.ID != id && mobileControllerDedupKey(d) == key {
+			ids = append(ids, d.ID)
+		}
+	}
+	return ids
+}
+
 func visibleDevicesFor(devices []client.Device, controllerID, localAgentID string) []client.Device {
 	visible := make([]client.Device, 0, len(devices))
+	mobileIdx := make(map[string]int)
 	for _, device := range devices {
 		if controllerID != "" && device.ID == controllerID && device.ID != localAgentID {
 			continue
 		}
 		if strings.EqualFold(strings.TrimSpace(device.Role), "controller") {
-			if !device.Online || !isMobilePlatform(device.Platform) {
+			if !isMobilePlatform(device.Platform) {
 				continue
+			}
+			device.Name = stripControllerSuffix(device.Name)
+			if key := mobileControllerDedupKey(device); key != "" {
+				if idx, exists := mobileIdx[key]; exists {
+					if mobileControllerPreferred(device, visible[idx]) {
+						visible[idx] = device
+					}
+					continue
+				}
+				mobileIdx[key] = len(visible)
 			}
 		}
 		visible = append(visible, device)
@@ -878,6 +983,11 @@ func (a *app) copyFixedDeviceCode(code string) {
 
 func (a *app) preferredDeviceID(devices []client.Device) string {
 	for _, device := range devices {
+		if !a.isLocalDevice(device) && isRemoteControllableDevice(device) {
+			return device.ID
+		}
+	}
+	for _, device := range devices {
 		if !a.isLocalDevice(device) {
 			return device.ID
 		}
@@ -926,9 +1036,9 @@ func formatTimestamp(raw string) string {
 func (a *app) shutdown() {
 	a.quitting.Store(true)
 	a.shutdownOnce.Do(func() {
+		a.closeAllSessions()
 		a.stopAccountSync()
 		a.cancelQRPolling()
-		a.closeSession()
 		a.stopManagedAgentAndWait()
 		a.clearHostSessionUI()
 		a.destroyTray()

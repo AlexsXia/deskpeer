@@ -123,7 +123,7 @@ func pumpDXGIFrames(ctx context.Context, stream *capture.DXGIDisplayStream, fps 
 		keepaliveInterval = frameInterval
 	}
 	pacer := newRawFramePacer(keepaliveInterval)
-	maxTimeoutMs := max(8, min(33, int(frameInterval/time.Millisecond)))
+	maxTimeoutMs := pacer.maxReadTimeoutMs(40)
 	observer := rawFrameObserverFromContext(ctx)
 
 	writer := newAsyncRawPipeWriter(ctx, stream.FrameSize(), stdin)

@@ -60,7 +60,7 @@ type win32Msg struct {
 }
 
 type winKeyHook struct {
-	cs       *controllerSession
+	target   atomic.Pointer[controllerSession]
 	pid      uint32
 	state    winKeyHookState
 	events   chan ui.InputEvent
@@ -110,7 +110,11 @@ func ensureWinKeyHookCallback() uintptr {
 }
 
 func (h *winKeyHook) isForegroundSessionActive() bool {
-	if h == nil || h.cs == nil || !h.cs.canCaptureWinKey() {
+	if h == nil {
+		return false
+	}
+	cs := h.target.Load()
+	if cs == nil || !cs.isActiveTab() || !cs.canCaptureWinKey() {
 		return false
 	}
 	hwnd, _, _ := procGetForegroundWindow.Call()
@@ -128,66 +132,105 @@ func (h *winKeyHook) resetState() {
 	}
 }
 
-func (cs *controllerSession) startWinKeyHook() {
-	if cs == nil || cs.winKeyHook != nil {
+func (a *app) syncWinKeyHookTarget() {
+	if a == nil {
 		return
 	}
-	h := &winKeyHook{
-		cs:     cs,
-		pid:    uint32(os.Getpid()),
-		events: make(chan ui.InputEvent, 64),
-		ready:  make(chan struct{}),
-		done:   make(chan struct{}),
+	var target *controllerSession
+	if cur := a.session; cur != nil && !cur.closed.Load() && !cur.ended.Load() && !cur.isNonDesktopMode() {
+		target = cur
 	}
-	cs.winKeyHook = h
-	activeWinKeyHook.Store(h)
-
-	go func() {
-		for ev := range h.events {
-			if cs.closed.Load() {
-				continue
+	a.winKeyHookMu.Lock()
+	h := a.appWinKeyHook
+	if target == nil {
+		if h != nil {
+			h.target.Store(nil)
+			h.resetState()
+		}
+		a.winKeyHookMu.Unlock()
+		return
+	}
+	if h == nil {
+		h = &winKeyHook{
+			pid:    uint32(os.Getpid()),
+			events: make(chan ui.InputEvent, 64),
+			ready:  make(chan struct{}),
+			done:   make(chan struct{}),
+		}
+		h.target.Store(target)
+		a.appWinKeyHook = h
+		activeWinKeyHook.Store(h)
+		a.winKeyHookMu.Unlock()
+		target.winKeyHook = h
+		go func() {
+			for ev := range h.events {
+				curTarget := h.target.Load()
+				if curTarget == nil || curTarget.closed.Load() || !curTarget.isActiveTab() {
+					continue
+				}
+				curTarget.handleKey(ev)
 			}
-			cs.handleKey(ev)
-		}
-	}()
-
-	go func() {
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-		defer close(h.done)
-
-		tid, _, _ := procGetCurrentThreadID.Call()
-		h.threadID.Store(uint32(tid))
-
-		cb := ensureWinKeyHookCallback()
-		hookHandle, _, _ := procSetWindowsHookExW.Call(whKeyboardLL, cb, 0, 0)
-		close(h.ready)
-		if hookHandle == 0 {
-			activeWinKeyHook.CompareAndSwap(h, nil)
-			return
-		}
-		defer func() {
-			activeWinKeyHook.CompareAndSwap(h, nil)
-			_, _, _ = procUnhookWindowsHookEx.Call(hookHandle)
 		}()
+		go func() {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			defer close(h.done)
 
-		var msg win32Msg
-		for {
-			r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
-			if int32(r) <= 0 {
-				break
+			tid, _, _ := procGetCurrentThreadID.Call()
+			h.threadID.Store(uint32(tid))
+
+			cb := ensureWinKeyHookCallback()
+			hookHandle, _, _ := procSetWindowsHookExW.Call(whKeyboardLL, cb, 0, 0)
+			close(h.ready)
+			if hookHandle == 0 {
+				h.target.Store(nil)
+				activeWinKeyHook.CompareAndSwap(h, nil)
+				a.winKeyHookMu.Lock()
+				if a.appWinKeyHook == h {
+					a.appWinKeyHook = nil
+				}
+				a.winKeyHookMu.Unlock()
+				h.stopOnce.Do(func() {
+					close(h.events)
+				})
+				return
 			}
-		}
-	}()
+			defer func() {
+				activeWinKeyHook.CompareAndSwap(h, nil)
+				_, _, _ = procUnhookWindowsHookEx.Call(hookHandle)
+			}()
+
+			var msg win32Msg
+			for {
+				r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
+				if int32(r) <= 0 {
+					break
+				}
+			}
+		}()
+		return
+	}
+	prev := h.target.Swap(target)
+	if prev != target {
+		h.resetState()
+	}
+	target.winKeyHook = h
+	a.winKeyHookMu.Unlock()
 }
 
-func (cs *controllerSession) stopWinKeyHook() {
-	if cs == nil || cs.winKeyHook == nil {
+func (a *app) stopAppWinKeyHook() {
+	if a == nil {
 		return
 	}
-	h := cs.winKeyHook
-	cs.winKeyHook = nil
+	a.winKeyHookMu.Lock()
+	h := a.appWinKeyHook
+	a.appWinKeyHook = nil
+	a.winKeyHookMu.Unlock()
+	if h == nil {
+		return
+	}
 	h.stopOnce.Do(func() {
+		h.target.Store(nil)
 		activeWinKeyHook.CompareAndSwap(h, nil)
 		h.state.reset()
 		<-h.ready
@@ -197,4 +240,20 @@ func (cs *controllerSession) stopWinKeyHook() {
 		<-h.done
 		close(h.events)
 	})
+}
+
+func (cs *controllerSession) startWinKeyHook() {
+	if cs != nil && cs.app != nil {
+		cs.app.syncWinKeyHookTarget()
+	}
+}
+
+func (cs *controllerSession) stopWinKeyHook() {
+	if cs == nil {
+		return
+	}
+	cs.winKeyHook = nil
+	if cs.app != nil {
+		cs.app.syncWinKeyHookTarget()
+	}
 }

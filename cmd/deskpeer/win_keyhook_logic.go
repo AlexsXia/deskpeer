@@ -250,6 +250,9 @@ func (cs *controllerSession) canCaptureWinKey() bool {
 	if cs == nil || cs.closed.Load() || cs.isNonDesktopMode() || cs.isHeadlessMode() || cs.isFileManagerOpen() || !cs.sessionWinFocused.Load() {
 		return false
 	}
+	if cs.app != nil && cs.app.sessionClosePromptOpen {
+		return false
+	}
 	if cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen {
 		return false
 	}

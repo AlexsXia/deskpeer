@@ -38,9 +38,11 @@ type FilePaneState struct {
 	Roots         []FilePaneRoot
 	Breadcrumbs   []FilePaneBreadcrumb
 	Filter        string
-	Entries       []FilePaneEntry
-	SelectedCount int
-	AllSelected   bool
+	Entries           []FilePaneEntry
+	SelectedCount     int
+	SelectedSizeLabel string
+	TotalCount        int
+	AllSelected       bool
 	Loading       bool
 	ErrorText     string
 	EmptyHint     string

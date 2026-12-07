@@ -216,6 +216,17 @@ public actor ApiClient {
         )
     }
 
+    public func wakeDevice(id: String, body: WakeDeviceRequest = WakeDeviceRequest()) async throws -> WakeDeviceResponse {
+        let encodedId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        return try await request(
+            method: "POST",
+            path: "/api/v1/devices/\(encodedId)/wake",
+            body: body,
+            authenticated: true
+        )
+    }
+
     public func ice() async throws -> IceCredentials {
         try await request(
             method: "GET",

@@ -25,8 +25,10 @@ func (a *app) saveShortcutPrefs(next ShortcutPrefs) {
 	if err := saveLocalPrefs(a.localPrefs); err != nil {
 		log.Printf("save shortcut preferences: %v", err)
 	}
-	if cur := a.session; cur != nil {
-		cur.swapCmdCtrl = resolveSwapCmdCtrl(normalized.CrossOSKeyMap, runtime.GOOS, cur.targetPlatform)
+	for _, cur := range a.activeSessionList() {
+		if cur != nil {
+			cur.swapCmdCtrl = resolveSwapCmdCtrl(normalized.CrossOSKeyMap, runtime.GOOS, cur.targetPlatform)
+		}
 	}
 }
 

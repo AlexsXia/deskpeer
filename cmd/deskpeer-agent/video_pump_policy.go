@@ -69,6 +69,35 @@ func (p *rawFramePacer) minReadyAt() time.Time {
 	return p.nextTick.Add(-p.interval * 3 / 10)
 }
 
+// repeatGrace defers keepalive duplicate emission slightly past nextTick while
+// active fresh frames are flowing (e.g. +3 ms -> 19.67 ms at 60 fps) so 59.94/60 Hz
+// VSync jitter and 125 Hz mouse-move DXGI wakes never trigger premature DUPs
+// right before the real DWM present.
+func (p *rawFramePacer) repeatGrace() time.Duration {
+	return min(3*time.Millisecond, p.interval/4)
+}
+
+func (p *rawFramePacer) repeatDeadline() time.Time {
+	if !p.hasFrame {
+		return time.Time{}
+	}
+	if p.lastWasRepeat {
+		return p.nextTick
+	}
+	return p.nextTick.Add(p.repeatGrace())
+}
+
+// maxReadTimeoutMs rounds the capture wait ceiling UP past interval + repeatGrace
+// so AcquireNextFrame / SCK waits never truncate 16.67 ms to 16 ms and wake up
+// 0.5–0.7 ms ahead of every 60 Hz VSync.
+func (p *rawFramePacer) maxReadTimeoutMs(capMs int) int {
+	if capMs <= 0 {
+		capMs = 40
+	}
+	need := int((p.interval+p.repeatGrace()+time.Millisecond-1)/time.Millisecond) + 1
+	return min(capMs, max(8, need))
+}
+
 // waitUntilReady returns how long a pump holding an already-captured fresh
 // frame should sleep before emitting it at minReady (0 when ready now or when
 // the previous emission was a repeatLatest duplicate).
@@ -106,7 +135,7 @@ func (p *rawFramePacer) readTimeoutMs(now time.Time, maxTimeoutMs int) int {
 	if !p.hasFrame {
 		return maxTimeoutMs
 	}
-	rem := p.nextTick.Sub(now)
+	rem := p.repeatDeadline().Sub(now)
 	if rem <= 0 {
 		return 0
 	}
@@ -121,26 +150,27 @@ func (p *rawFramePacer) readTimeoutMs(now time.Time, maxTimeoutMs int) int {
 }
 
 // shouldEmit reports whether a frame should be written to the encoder now.
-// Fresh damaged frames emit immediately with zero added latency whenever the
-// previous frame was a keepalive repeat (eliminating 59.94 Hz / jitter holds)
-// or once at least 70% of a frame interval has elapsed (preventing 120/144 Hz
-// displays from over-feeding a 60 fps encoder), while static frames emit on
-// the exact monotonic nextTick deadline.
+// Fresh damaged frames emit immediately whenever the previous frame was a
+// keepalive repeat or once at least 70% of a frame interval has elapsed
+// (preventing 120/144 Hz displays from over-feeding a 60 fps encoder).
+// Static duplicate keepalives wait until nextTick + repeatGrace during active
+// motion to eliminate 59.94/60 Hz pre-VSync DUP resonance, and hold a steady
+// nominal cadence once already in static idle (lastWasRepeat).
 func (p *rawFramePacer) shouldEmit(now time.Time, gotNewFrame bool) bool {
 	if !p.hasFrame {
 		return gotNewFrame
 	}
-	if gotNewFrame && p.lastWasRepeat {
-		return true
-	}
-	slack := min(2*time.Millisecond, p.interval/8)
-	if !now.Before(p.nextTick.Add(-slack)) {
-		return true
-	}
 	if gotNewFrame {
+		if p.lastWasRepeat {
+			return true
+		}
 		return !now.Before(p.minReadyAt())
 	}
-	return false
+	if p.lastWasRepeat {
+		slack := min(time.Millisecond, p.interval/8)
+		return !now.Before(p.nextTick.Add(-slack))
+	}
+	return !now.Before(p.repeatDeadline())
 }
 
 // markEmitted advances the monotonic deadline after emitting a fresh frame.
@@ -161,9 +191,10 @@ func (p *rawFramePacer) markEmittedFrame(now time.Time, isRepeat bool) {
 		p.lastWasRepeat = isRepeat
 		return
 	}
-	if !isRepeat && p.lastWasRepeat {
-		// Fresh frame emitted immediately after a duplicate keepalive:
-		// re-anchor the schedule to now + interval to prevent bursting.
+	if !isRepeat && (p.lastWasRepeat || !now.Before(p.nextTick)) {
+		// Fresh frame emitted after a duplicate keepalive or slightly past
+		// nextTick (e.g. 59.94 Hz display / minor DWM jitter): re-anchor the
+		// schedule to now + interval to prevent bursting or cumulative drift.
 		p.nextTick = now.Add(p.interval)
 		p.lastWasRepeat = false
 		return

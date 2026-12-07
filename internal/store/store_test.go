@@ -581,3 +581,54 @@ func TestDeviceCodeGenerationLookupAndMigration(t *testing.T) {
 		t.Fatalf("GetDeviceByCode after migration = (%+v, %v)", got, err)
 	}
 }
+
+func TestDeduplicateMobileControllersOnOpenAndUpsert(t *testing.T) {
+	ctx := context.Background()
+	dbPath := t.TempDir() + "/dedupe.db"
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := st.CreateUser(ctx, "owner@example.com", "hash", "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.db.ExecContext(ctx, `INSERT INTO devices(id,user_id,name,platform,public_key,role,created_at,last_seen_at) VALUES
+		('m-old','`+u.ID+`','OPPO PME110 (controller)','android','pk-old','controller',100,200),
+		('m-mid','`+u.ID+`','OPPO PME110 (controller)','android','pk-new','controller',150,300),
+		('m-new','`+u.ID+`','OPPO PME110','android','pk-new','controller',180,500),
+		('m-other','`+u.ID+`','iPhone 16','ios','pk-ios','controller',190,400),
+		('pc-1','`+u.ID+`','Workstation','windows','pk-pc','target',100,600)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	reopened, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+
+	list, err := reopened.ListDevices(ctx, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 3 {
+		t.Fatalf("expected 3 devices after dedupe migration, got %d (%+v)", len(list), list)
+	}
+	if _, err := reopened.GetDevice(ctx, "m-new"); err != nil {
+		t.Fatalf("expected freshest mobile controller m-new to survive: %v", err)
+	}
+	if _, err := reopened.GetDevice(ctx, "m-old"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected stale duplicate m-old to be removed, err=%v", err)
+	}
+
+	reused, ok, err := reopened.FindAndRefreshControllerDevice(ctx, u.ID, "OPPO PME110", "android", "pk-reinstalled")
+	if err != nil || !ok {
+		t.Fatalf("FindAndRefreshControllerDevice = (%+v, %v, %v), want ok=true", reused, ok, err)
+	}
+	if reused.ID != "m-new" || reused.PublicKey != "pk-reinstalled" {
+		t.Fatalf("reused controller = %+v, want ID=m-new PublicKey=pk-reinstalled", reused)
+	}
+}

@@ -633,7 +633,6 @@ func TestReadRawNV12FramesDecodesPackedNV12Directly(t *testing.T) {
 
 func TestReadRawRGBAFramesDecodesPackedRGBADirectly(t *testing.T) {
 	cs := &controllerSession{videoFrames: make(chan *decodedVideoFrame, 2), videoFree: make(chan []byte, 3)}
-	// 2x1 RGBA: 8 bytes per frame, 2 frames total.
 	payload := []byte{
 		255, 0, 0, 255, 0, 255, 0, 255,
 		0, 0, 255, 255, 255, 255, 255, 255,

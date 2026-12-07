@@ -88,6 +88,47 @@ func resolveEncoderSpeedForHostWithChroma(requested string, width, height, fps, 
 	return encoderSpeedOrder[min(len(encoderSpeedOrder)-1, start+max(downgrades, 0))]
 }
 
+// autoVideoCodecForHost selects the best codec when the controller requests
+// "auto". Hardware AV1 (av1_nvenc / av1_qsv / av1_mf) always keeps #1 priority.
+// On software-only hosts (libsvtav1 / libaom-av1), if auto speed would fall to
+// SVT-AV1 preset >= 9 (which disables screen-content tools, losing ~8.2 dB) or
+// pixel rate exceeds 1080p60 (where SVT-AV1's multi-frame thread pipeline
+// queues 65–184 ms), prefer low-latency libvpx-vp9 when available.
+func autoVideoCodecForHost(
+	codecs []protocol.VideoCodec,
+	av1Encoder string,
+	width, height, fps, cpus int,
+	arch string,
+) protocol.VideoCodec {
+	chosen := protocol.AutoVideoCodec(codecs)
+	if chosen != protocol.VideoCodecAV1 {
+		return chosen
+	}
+	if !protocol.VideoCodecSupported(protocol.VideoCodecVP9, codecs) {
+		return chosen
+	}
+	if av1Encoder == "" || !isSoftwareVideoEncoder(av1Encoder) {
+		return chosen
+	}
+	if av1Encoder == "libaom-av1" {
+		return protocol.VideoCodecVP9
+	}
+	if width <= 0 || height <= 0 {
+		return chosen
+	}
+	if fps <= 0 {
+		fps = 60
+	}
+	const ref1080p60 = 1920 * 1080 * 60
+	if int64(width)*int64(height)*int64(fps) > ref1080p60 {
+		return protocol.VideoCodecVP9
+	}
+	if svtAV1PresetForSpeed(autoEncoderSpeed(width, height, fps, cpus, arch)) >= 9 {
+		return protocol.VideoCodecVP9
+	}
+	return chosen
+}
+
 func svtAV1PresetForSpeed(speed string) int {
 	return 8 + encoderSpeedIndex(speed)
 }
@@ -169,7 +210,7 @@ const (
 	encoderThroughputWindow     = 3 * time.Second
 	encoderThroughputStrikeStep = 2
 	encoderThroughputStrikes    = 4
-	encoderThroughputMinPct     = 75
+	encoderThroughputMinPct     = 88
 	maxEncoderSpeedDowngrades   = 2
 )
 

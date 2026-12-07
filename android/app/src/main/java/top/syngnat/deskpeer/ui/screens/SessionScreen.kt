@@ -1280,7 +1280,14 @@ private fun SessionConnectionStage(state: SessionChromeState) {
                             else -> R.string.session_waiting_title
                         },
                     )
-                    SessionPhase.NEGOTIATING -> stringResource(R.string.session_negotiating_title)
+                    SessionPhase.NEGOTIATING -> stringResource(
+                        when {
+                            state.filesMode -> R.string.files_session_negotiating_title
+                            state.agentMode -> R.string.agent_session_negotiating_title
+                            state.shellMode -> R.string.shell_session_negotiating_title
+                            else -> R.string.session_negotiating_title
+                        },
+                    )
                     else -> stringResource(R.string.session_preparing)
                 },
                 color = StageText,

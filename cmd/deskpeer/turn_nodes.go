@@ -311,24 +311,7 @@ func (a *app) reconnectSessionViaTURN() {
 	if a == nil || a.session == nil {
 		return
 	}
-	cs := a.session
-	a.transportMode = 1
-	targetID := cs.targetID
-	pin := cs.getUnattendedPIN()
-	guestMode := cs.guestMode
-	kind := cs.sessionKind()
-	shellID := cs.activeShellID()
-	a.closeSession()
-	a.pendingShellID = shellID
-	if guestMode {
-		if pin != "" && a.guestSessionPIN == "" {
-			a.guestSessionPIN = pin
-		}
-		a.startSessionWithKind(kind)
-	} else {
-		a.selected = targetID
-		a.startSessionWithAttempt(1, targetID, pin, "", pin != "", kind)
-	}
+	a.reconnectSessionTab(a.session, true)
 }
 
 // setPreferredTURNNode persists the selected TURN relay node ("" = Auto) and,
@@ -378,30 +361,85 @@ func (a *app) buildBridgeTURNNodes() (preferred string, items []uibridge.TURNNod
 	return preferred, items, activeLabel, probing
 }
 
+func renderLegacyTURNNodeRow(c *ui.Context, p palette, title string, badgeText string, badgeBG, badgeFG, badgeBorder ui.Color, selected bool, onClick func()) {
+	btn := ui.ButtonBase(c).
+		Label(title).
+		WidthPercent(100).
+		Padding(5, 9).
+		Radius(7).
+		Background(p.CardBG).
+		Border(1, p.Border)
+	if selected {
+		btn.Background(p.AccentSoft).Border(1, p.AccentSoftBorder)
+	} else if btn.Hovered() {
+		btn.Background(p.FlatButtonHoverBG)
+	}
+	btn.Children(func() {
+		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
+			dotColor := p.BorderStrong
+			if selected {
+				dotColor = p.Accent
+			}
+			ui.Box(c).Width(6).Height(6).Radius(3).Background(dotColor).Shrink(0)
+			ui.Text(c, title).FontSize(11.5).FontWeight(600).TextColor(p.Text).SingleLine().Grow(1)
+			if badgeText != "" {
+				ui.Box(c).Padding(2, 6).Radius(999).Background(badgeBG).Border(1, badgeBorder).Shrink(0).Children(func() {
+					ui.Text(c, badgeText).FontSize(10).FontWeight(600).TextColor(badgeFG).SingleLine()
+				})
+			}
+			if selected {
+				ui.Icon(c, checkSVG).Size(13, 13).TextColor(p.AccentOnSurface).Shrink(0)
+			}
+		})
+	})
+	if btn.Clicked() && onClick != nil {
+		onClick()
+	}
+}
+
 func (a *app) renderLegacyTURNNodeSelector(c *ui.Context, p palette, inSession bool) {
 	preferred, choices, _, probing := a.turnNodeChoices()
 	if inSession && len(choices) == 0 && (a.session == nil || !a.session.forceRelay) {
 		return
 	}
-	ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+	body := func() {
 		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
-			tText(c, "TURN relay node").FontSize(11).FontWeight(600).TextColor(p.TextMuted)
+			tText(c, "TURN relay node").FontSize(11).FontWeight(700).TextColor(p.TextMuted).SingleLine()
 			ui.Box(c).Grow(1)
 			if probing {
 				pillBadge(c, p, tr("Probing…"), badgeNeutral)
 			}
 			secondaryButton(c, p, "Probe TURN nodes", refreshSVG, probing, func() {
 				a.refreshTURNNodesAsync(true)
-			}).Height(26)
+			}).Height(24)
 		})
-		ui.Row(c).WidthPercent(100).Wrap().Gap(6).Children(func() {
-			sessionToolButton(c, p, tr("Auto (lowest latency)"), preferred == "", false, false, func() {
+		ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
+			renderLegacyTURNNodeRow(c, p, tr("Auto (lowest latency)"), "", ui.Color{}, ui.Color{}, ui.Color{}, preferred == "", func() {
 				a.setPreferredTURNNode("", inSession)
 			})
 			for _, ch := range choices {
 				node := ch
 				selected := preferred != "" && preferred == node.Host
-				sessionToolButton(c, p, formatTURNNodeChoiceLabel(node), selected, false, false, func() {
+				label := strings.TrimSpace(node.Label)
+				if label == "" {
+					label = node.Host
+				}
+				badgeText := ""
+				badgeBG, badgeFG, badgeBorder := p.NeutralBadgeBG, p.TextMuted, p.NeutralBadgeBorder
+				if node.Probed {
+					if node.Reachable {
+						badgeText = fmt.Sprintf("%d ms", node.RTTMs)
+						if node.RTTMs >= 150 {
+							badgeBG, badgeFG, badgeBorder = p.WarningSoft, p.Warning, p.WarningBorder
+						} else {
+							badgeBG, badgeFG, badgeBorder = p.SuccessSoft, p.Success, p.SuccessBorder
+						}
+					} else {
+						badgeText = tr("Unavailable")
+						badgeBG, badgeFG, badgeBorder = p.DangerSoft, p.Danger, p.DangerBorder
+					}
+				}
+				renderLegacyTURNNodeRow(c, p, label, badgeText, badgeBG, badgeFG, badgeBorder, selected, func() {
 					a.setPreferredTURNNode(node.Host, inSession)
 				})
 			}
@@ -413,5 +451,10 @@ func (a *app) renderLegacyTURNNodeSelector(c *ui.Context, p palette, inSession b
 		} else {
 			tText(c, "Auto picks the lowest-latency reachable TURN server. Choose a node manually to pin relay traffic.").FontSize(10).TextColor(p.TextMuted)
 		}
-	})
+	}
+	if inSession {
+		sessionSettingCard(c, p, body)
+		return
+	}
+	ui.Column(c).WidthPercent(100).Gap(6).Children(body)
 }

@@ -174,21 +174,21 @@ func lightPalette(highContrast, mica bool) palette {
 		ControlBorder:      ui.Hex("#7A6C88"),
 		Text:               ui.Hex("#141117"),
 		TextMuted:          ui.Hex("#5A4E66"),
-		Accent:             ui.Hex("#9E4711"),
-		AccentTop:          ui.Hex("#AC5016"),
-		AccentBottom:       ui.Hex("#8B3D0E"),
-		AccentBorder:       ui.Hex("#78340A"),
-		AccentGlow:         ui.RGBA(158, 71, 17, 0.16),
+		Accent:             ui.Hex("#4F46E5"),
+		AccentTop:          ui.Hex("#5B52EE"),
+		AccentBottom:       ui.Hex("#4338CA"),
+		AccentBorder:       ui.Hex("#3730A3"),
+		AccentGlow:         ui.RGBA(79, 70, 229, 0.16),
 		AccentText:         ui.Hex("#FFFFFF"),
-		AccentHover:        ui.Hex("#8E3F0F"),
-		AccentPressed:      ui.Hex("#78340A"),
-		AccentOnSurface:    ui.Hex("#94410E"),
-		AccentSoft:         ui.Hex("#FCEEE4"),
-		AccentSoftBorder:   ui.Hex("#E8C4AD"),
-		BrandTop:           ui.Hex("#9E4711"),
-		BrandBottom:        ui.Hex("#8B3D0E"),
+		AccentHover:        ui.Hex("#4338CA"),
+		AccentPressed:      ui.Hex("#3730A3"),
+		AccentOnSurface:    ui.Hex("#4338CA"),
+		AccentSoft:         ui.Hex("#E7E8FF"),
+		AccentSoftBorder:   ui.Hex("#C2C5FA"),
+		BrandTop:           ui.Hex("#4F46E5"),
+		BrandBottom:        ui.Hex("#4338CA"),
 		BrandBorder:        ui.Hex("#D5CCB9"),
-		BrandGlow:          ui.RGBA(158, 71, 17, 0.12),
+		BrandGlow:          ui.RGBA(79, 70, 229, 0.12),
 		BrandSurface:       ui.Hex("#FDF9EE"),
 		BrandIcon:          ui.Hex("#303030"),
 		BrandText:          ui.Hex("#FFFFFF"),
@@ -235,11 +235,11 @@ func lightPalette(highContrast, mica bool) palette {
 		p.BorderStrong = ui.Hex("#5D506B")
 		p.ControlBorder = ui.Hex("#4B3F57")
 		p.TextMuted = ui.Hex("#463B52")
-		p.Accent = ui.Hex("#95420E")
-		p.AccentTop = ui.Hex("#9F4810")
-		p.AccentBottom = ui.Hex("#82380B")
-		p.AccentBorder = ui.Hex("#6C2E08")
-		p.AccentOnSurface = ui.Hex("#8C3E0D")
+		p.Accent = ui.Hex("#3F37C9")
+		p.AccentTop = ui.Hex("#4338CA")
+		p.AccentBottom = ui.Hex("#312E81")
+		p.AccentBorder = ui.Hex("#252269")
+		p.AccentOnSurface = ui.Hex("#3730A3")
 		p.BrandBorder = ui.Hex("#6B6254")
 	}
 	return p
@@ -379,6 +379,8 @@ func (a *app) setAppearance(mode int) {
 	}
 	a.appearance = mode
 	appSetThemeSource(themeSourceForAppearance(a.appearance))
+	a.syncSessionWindowTheme()
+	a.invalidateSessionWindow()
 	if err := appSaveAppearance(a.appearance); err != nil {
 		log.Printf("save appearance: %v", err)
 	}

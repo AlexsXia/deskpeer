@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -93,18 +94,21 @@ fun HomeScreen(
     onSetForceTurn: (Boolean) -> Unit = {},
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
     onShowNotice: (String) -> Unit = {},
+    onWakeDevice: (Device) -> Unit = {},
     onConnect: (Device, String?, String) -> Unit,
     showBottomBar: Boolean = true,
     applyBottomInsets: Boolean = true,
 ) {
     val p = LocalDeskPeerPalette.current
     val unsupportedMobileNotice = stringResource(R.string.mobile_remote_control_unsupported)
+    val wolGatewayNotice = stringResource(R.string.wol_gateway_notice)
     var selectedDevice by remember { mutableStateOf<Device?>(null) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var filterTab by rememberSaveable { mutableIntStateOf(0) } // 0=All, 1=Online, 2=Favorites
     var showQrScanner by rememberSaveable { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val onlineCount = uiState.devices.count { it.online }
+    val computerDevices = uiState.devices.filterNot { it.isWoLRelay }
+    val onlineCount = computerDevices.count { it.online }
 
     if (showQrScanner) {
         QrScannerDialog(
@@ -228,10 +232,10 @@ fun HomeScreen(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    if (uiState.devices.isEmpty()) {
+                    if (computerDevices.isEmpty()) {
                         stringResource(R.string.home_subtitle)
                     } else {
-                        stringResource(R.string.home_online_summary, onlineCount, uiState.devices.size)
+                        stringResource(R.string.home_online_summary, onlineCount, computerDevices.size)
                     },
                     color = p.textSecondary,
                     style = MaterialTheme.typography.bodyMedium,
@@ -277,7 +281,9 @@ fun HomeScreen(
                                 device = device,
                                 onToggleFavorite = { onToggleFavorite(device) },
                                 onClick = {
-                                    if (device.isRemoteControllable) {
+                                    if (device.isWoLRelay) {
+                                        onShowNotice(wolGatewayNotice)
+                                    } else if (device.isRemoteControllable) {
                                         selectedDevice = device
                                     } else {
                                         onShowNotice(unsupportedMobileNotice)
@@ -317,6 +323,10 @@ fun HomeScreen(
             onSetForceTurn = onSetForceTurn,
             sheetState = sheetState,
             onDismiss = { selectedDevice = null },
+            onWake = {
+                selectedDevice = null
+                onWakeDevice(device)
+            },
             onConnect = { selected, pin, sessionKind ->
                 selectedDevice = null
                 onConnect(selected, pin, sessionKind)
@@ -483,10 +493,10 @@ private fun DeviceRow(device: Device, onToggleFavorite: () -> Unit, onClick: () 
                 )
                 val fp = device.fingerprintShort()
                 val fpDisplay = if (fp == "UNVERIFIED") fp else fp.take(9)
-                val metaSuffix = if (controllable) {
-                    " · $platform · $fpDisplay"
-                } else {
-                    " · $platform · ${stringResource(R.string.mobile_remote_control_unsupported)}"
+                val metaSuffix = when {
+                    device.isWoLRelay -> " · ${stringResource(R.string.wol_gateway_label)}"
+                    controllable -> " · $platform · $fpDisplay"
+                    else -> " · $platform · ${stringResource(R.string.mobile_remote_control_unsupported)}"
                 }
                 Text(metaSuffix, color = p.textMuted, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -515,6 +525,7 @@ private fun ConnectionSheet(
     onSetForceTurn: (Boolean) -> Unit,
     sheetState: SheetState,
     onDismiss: () -> Unit,
+    onWake: () -> Unit = {},
     onConnect: (Device, String?, String) -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
@@ -544,7 +555,12 @@ private fun ConnectionSheet(
             )
         },
     ) {
-        Column(Modifier.padding(horizontal = 22.dp, vertical = 8.dp)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp, vertical = 8.dp),
+        ) {
             SectionLabel(stringResource(R.string.connection_sheet_eyebrow), Modifier.padding(bottom = 8.dp))
             Text(
                 stringResource(R.string.connection_sheet_title, device.name),
@@ -645,6 +661,14 @@ private fun ConnectionSheet(
                 isAgentCli -> R.string.connect_agent_cli_unattended
                 isRemoteShell -> R.string.connect_remote_shell_unattended
                 else -> R.string.connect_unattended
+            }
+            if (!device.online && device.macAddress.isNotBlank()) {
+                PrimaryActionButton(
+                    stringResource(R.string.action_wake_pc),
+                    enabled = true,
+                    onClick = onWake,
+                )
+                Spacer(Modifier.height(10.dp))
             }
             ConnectionOption(
                 when {

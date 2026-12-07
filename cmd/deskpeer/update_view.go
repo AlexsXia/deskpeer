@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 )
 
 func (a *app) updateBadge(c *ui.Context, p palette) ui.Element {
@@ -322,10 +323,10 @@ func (a *app) updateDrawerBody(c *ui.Context, p palette) {
 
 func (a *app) updateNotesSection(c *ui.Context, p palette) {
 	ui.Column(c).Grow(1).MinHeight(0).WidthPercent(100).Gap(7).Children(func() {
-		ui.Text(c, tr("Release notes")).FontSize(10.5).FontWeight(700).TextColor(p.Text).Shrink(0)
-		notes := ""
+		ui.Text(c, tr("Release notes")).FontSize(12).FontWeight(700).TextColor(p.Text).Shrink(0)
+		var parsed parsedReleaseNotes
 		if a.updates.release != nil {
-			notes = selectLocalizedReleaseNotes(a.updates.release.Notes, appLocale())
+			parsed = parseReleaseNotes(a.updates.release.Notes, appLocale())
 		}
 		ui.Scroll(c).
 			Grow(1).
@@ -334,112 +335,96 @@ func (a *app) updateNotesSection(c *ui.Context, p palette) {
 			Background(p.SurfaceSubtle).
 			Border(1, p.Border).
 			Radius(10).
-			Padding(11).
+			Padding(12).
 			Children(func() {
-				if strings.TrimSpace(notes) == "" {
-					ui.Text(c, tr("No release notes were provided for this version.")).FontSize(10.5).TextColor(p.TextMuted)
+				if len(parsed.Items) == 0 && strings.TrimSpace(parsed.PlainText) == "" {
+					ui.Text(c, tr("No release notes were provided for this version.")).FontSize(12).TextColor(p.TextMuted)
 					return
 				}
-				updateNotesText(c, p, notes)
+				a.updateNotesContent(c, p, parsed)
 			})
 	})
 }
 
-func selectLocalizedReleaseNotes(notes, locale string) string {
-	trimmed := strings.TrimSpace(notes)
-	if trimmed == "" {
-		return ""
-	}
-	var zhLines, enLines []string
-	hasZh := false
-	hasEn := false
-	section := ""
-	for _, raw := range strings.Split(strings.ReplaceAll(notes, "\r\n", "\n"), "\n") {
-		lineTrimmed := strings.TrimSpace(raw)
-		if levelTitle, isHeading := parseMarkdownHeading(lineTrimmed); isHeading {
-			switch classifyReleaseNotesHeading(levelTitle) {
-			case "zh":
-				section = "zh"
-				hasZh = true
-			case "en":
-				section = "en"
-				hasEn = true
-			default:
-				section = ""
-			}
-			continue
-		}
-		switch section {
-		case "zh":
-			zhLines = append(zhLines, raw)
-		case "en":
-			enLines = append(enLines, raw)
-		}
-	}
-	if !hasZh && !hasEn {
-		return notes
-	}
-	zhBody := strings.TrimSpace(strings.Join(zhLines, "\n"))
-	enBody := strings.TrimSpace(strings.Join(enLines, "\n"))
-	preferZh := strings.HasPrefix(strings.ToLower(strings.TrimSpace(locale)), "zh")
-	if preferZh {
-		if zhBody != "" {
-			return zhBody
-		}
-		if enBody != "" {
-			return enBody
-		}
-		return notes
-	}
-	if enBody != "" {
-		return enBody
-	}
-	if zhBody != "" {
-		return zhBody
-	}
-	return notes
-}
-
-func parseMarkdownHeading(trimmedLine string) (string, bool) {
-	if !strings.HasPrefix(trimmedLine, "##") {
-		return "", false
-	}
-	rest := strings.TrimLeft(trimmedLine, "#")
-	if rest == trimmedLine || len(rest) == 0 || (rest[0] != ' ' && rest[0] != '\t') {
-		return "", false
-	}
-	return strings.TrimSpace(rest), true
-}
-
-func classifyReleaseNotesHeading(title string) string {
-	switch strings.ToLower(strings.TrimSpace(title)) {
-	case "中文", "简体中文", "中文说明", "更新说明", "zh", "zh-cn", "zh-hans":
-		return "zh"
-	case "english", "en", "en-us":
-		return "en"
-	default:
-		return ""
-	}
-}
-
-func updateNotesText(c *ui.Context, p palette, notes string) {
-	ui.Column(c).Gap(7).Children(func() {
-		for _, raw := range strings.Split(notes, "\n") {
-			line := strings.TrimSpace(strings.TrimPrefix(raw, "\r"))
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			if strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") {
-				line = strings.TrimSpace(line[2:])
-				ui.Row(c).AlignItems(ui.Start).Gap(7).Children(func() {
-					ui.Column(c).Width(5).Height(5).Radius(3).Background(p.Accent).Margin(6, 0, 0, 0).Shrink(0)
-					ui.Text(c, line).FontSize(10.5).LineHeight(1.5).TextColor(p.TextMuted).Selectable()
+func (a *app) updateNotesContent(c *ui.Context, p palette, parsed parsedReleaseNotes) {
+	ui.Column(c).WidthPercent(100).Gap(10).Children(func() {
+		if len(parsed.Items) > 0 {
+			for _, item := range parsed.Items {
+				it := item
+				label, tone := releaseNote12TCategory(it.Category)
+				ui.Row(c).WidthPercent(100).AlignItems(ui.Start).Gap(8).Children(func() {
+					pillBadge(c, p, label, tone)
+					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						if it.Title != "" {
+							ui.Text(c, it.Title).FontSize(12).FontWeight(650).LineHeight(1.45).TextColor(p.Text).Selectable()
+						}
+						if it.Body != "" {
+							color := p.Text
+							if it.Title != "" {
+								color = p.TextMuted
+							}
+							if len(it.BodySpans) > 0 {
+								spans := make([]ui.Span, 0, len(it.BodySpans))
+								for _, sp := range it.BodySpans {
+									s := ui.Span{Text: sp.Text, Color: color}
+									if sp.Bold {
+										s.Weight = 650
+										s.Color = p.Text
+									}
+									if sp.Code {
+										s.Font = "monospace"
+										s.Color = p.Text
+										s.Background = p.CardBG
+										s.Radius = 4
+										s.PaddingX = 4
+									}
+									spans = append(spans, s)
+								}
+								ui.RichText(c, spans...).FontSize(12).LineHeight(1.45).TextColor(color)
+							} else {
+								ui.Text(c, it.Body).FontSize(12).LineHeight(1.45).TextColor(color).Selectable()
+							}
+						}
+					})
 				})
-				continue
 			}
-			ui.Text(c, line).FontSize(10.5).LineHeight(1.5).TextColor(p.TextMuted).Selectable()
+		} else {
+			ui.Text(c, parsed.PlainText).FontSize(12).LineHeight(1.5).TextColor(p.TextMuted).Selectable()
+		}
+
+		if parsed.TechnicalNotes != "" {
+			ui.Box(c).WidthPercent(100).Height(1).Background(p.Border)
+			ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
+				toggleLabel := "Show technical details"
+				if a.updates.showTechnicalNotes {
+					toggleLabel = "Hide technical details"
+				}
+				ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+					secondaryButton(c, p, toggleLabel, nil, false, func() {
+						a.updates.showTechnicalNotes = !a.updates.showTechnicalNotes
+					}).Height(26).PaddingX(10)
+				})
+				if a.updates.showTechnicalNotes {
+					ui.Text(c, parsed.TechnicalNotes).FontSize(11).LineHeight(1.45).TextColor(p.TextMuted).Selectable()
+				}
+			})
 		}
 	})
+}
+
+func releaseNote12TCategory(cat uibridge.ReleaseNoteCategory) (string, badgeTone) {
+	switch cat {
+	case uibridge.ReleaseNoteFeature:
+		return "Added", badgeAccent
+	case uibridge.ReleaseNoteImprove:
+		return "Improved", badgeSuccess
+	case uibridge.ReleaseNoteFix:
+		return "Fixed", badgeNeutral
+	case uibridge.ReleaseNoteSecurity:
+		return "Security", badgeDanger
+	default:
+		return "Updated", badgeNeutral
+	}
 }
 
 func (a *app) updateProgressCard(c *ui.Context, p palette) {

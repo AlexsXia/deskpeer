@@ -409,6 +409,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sessionKind: String = SessionKind.DESKTOP,
         onStarted: () -> Unit,
     ) {
+        if (device.isWoLRelay) {
+            updateUi { it.copy(notice = app.getString(R.string.wol_gateway_notice)) }
+            return
+        }
         if (!device.isRemoteControllable) {
             updateUi { it.copy(notice = app.getString(R.string.mobile_remote_control_unsupported)) }
             return
@@ -464,6 +468,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setForceTurn(enabled: Boolean) {
         preferences.edit().putBoolean("force_turn", enabled).apply()
         updateUi { it.copy(forceTurn = enabled) }
+        if (_accountPreferences.value.defaultTurn != enabled) {
+            updateAccountPreferences(_accountPreferences.value.copy(defaultTurn = enabled))
+        }
     }
 
     fun setDecoderMode(mode: DecoderMode) {
@@ -1150,6 +1157,34 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun wakeDevice(device: Device) {
+        if (!_uiState.value.loggedIn) return
+        viewModelScope.launch {
+            runCatching { api.wakeDevice(device.id) }
+                .onSuccess { resp ->
+                    val relayNames = resp.results.filter { it.ok }.mapNotNull { r ->
+                        r.relayDeviceName.trim().ifBlank { r.relayDeviceId.take(8) }.ifBlank { null }
+                    }
+                    when {
+                        resp.relaysSucceeded > 0 -> {
+                            val via = relayNames.joinToString(", ").ifBlank { resp.relaysSucceeded.toString() }
+                            updateUi { it.copy(notice = app.getString(R.string.notice_wake_sent_relay, via)) }
+                        }
+                        resp.relaysTried == 0 -> {
+                            updateUi { it.copy(notice = app.getString(R.string.notice_wake_no_relay)) }
+                        }
+                        else -> {
+                            val detail = resp.results.firstOrNull { it.error.isNotBlank() }?.error ?: ""
+                            updateUi { it.copy(error = app.getString(R.string.error_wake_relay_failed, detail.ifBlank { "timeout" })) }
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    updateUi { it.copy(error = humanError(err)) }
+                }
+        }
+    }
+
     fun approveQrLogin(qrIdOrUri: String, onDone: (Boolean) -> Unit = {}) {
         if (!_uiState.value.loggedIn || qrIdOrUri.isBlank()) {
             onDone(false)
@@ -1331,22 +1366,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (presence.deviceId.isNotBlank()) {
                     var found = false
                     updateUi { st ->
-                        val updated = st.devices.map { d ->
-                            if (d.id == presence.deviceId) {
-                                found = true
-                                d.copy(
-                                    online = presence.online,
-                                    capabilities = if (presence.capabilities.isNotEmpty()) presence.capabilities else d.capabilities,
-                                    hostMode = presence.hostMode.ifBlank { d.hostMode },
-                                )
-                            } else {
-                                d
-                            }
-                        }.filter { d ->
-                            val selfTarget = api.currentTargetId()
-                            (selfTarget.isNullOrBlank() || d.id != selfTarget) &&
-                                (!d.role.trim().equals("controller", ignoreCase = true) || (d.online && d.isMobilePlatform))
-                        }
+                        val updated = Device.filterVisibleDevices(
+                            st.devices.map { d ->
+                                if (d.id == presence.deviceId) {
+                                    found = true
+                                    d.copy(
+                                        online = presence.online,
+                                        capabilities = if (presence.capabilities.isNotEmpty()) presence.capabilities else d.capabilities,
+                                        hostMode = presence.hostMode.ifBlank { d.hostMode },
+                                    )
+                                } else {
+                                    d
+                                }
+                            },
+                            api.currentControllerId(),
+                            api.currentTargetId(),
+                        )
                         st.copy(devices = updated)
                     }
                     if (!found && presence.online) {
@@ -1396,10 +1431,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        val pubKey = identity.publicBundle()
+        if (!forceCreate) {
+            val reusable = runCatching { api.listDevices() }.getOrNull()
+                ?.filter {
+                    it.role.trim().equals("controller", ignoreCase = true) &&
+                        it.platform.trim().equals("android", ignoreCase = true) &&
+                        it.publicKey == pubKey
+                }
+                ?.maxByOrNull { it.lastSeenAt?.takeIf { s -> s.isNotBlank() } ?: it.createdAt.orEmpty() }
+            if (reusable != null) {
+                api.saveControllerId(reusable.id)
+                registeredControllerId = reusable.id
+                return@withContext
+            }
+        }
         val controller = api.createControllerDevice(
             name = controllerName(),
             platform = "android",
-            publicKey = identity.publicBundle(),
+            publicKey = pubKey,
         )
         api.saveControllerId(controller.id)
         registeredControllerId = controller.id
@@ -1612,7 +1662,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             model
         }
-        return "$device (controller)"
+        return device
     }
 
     private fun humanError(error: Throwable): String {
@@ -1631,7 +1681,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 "registration_disabled" -> app.getString(R.string.error_registration_disabled)
                 "rate_limited" -> app.getString(R.string.error_rate_limited)
                 "qr_expired", "qr_not_found" -> app.getString(R.string.error_qr_expired)
-                else -> app.getString(R.string.error_generic)
+                "missing_mac_address" -> app.getString(R.string.error_missing_mac_address)
+                else -> if (error.status == 404) {
+                    app.getString(R.string.error_wake_unsupported_server)
+                } else {
+                    app.getString(R.string.error_generic)
+                }
             }
         }
         return when (error) {
@@ -1695,12 +1750,4 @@ internal fun filterRemoteVisibleDevices(
     list: List<Device>,
     selfControllerId: String?,
     selfTargetId: String? = null,
-): List<Device> = list.filter { d ->
-    if (!selfControllerId.isNullOrBlank() && d.id == selfControllerId) return@filter false
-    if (!selfTargetId.isNullOrBlank() && d.id == selfTargetId) return@filter false
-    if (d.role.trim().equals("controller", ignoreCase = true)) {
-        d.online && d.isMobilePlatform
-    } else {
-        true
-    }
-}
+): List<Device> = Device.filterVisibleDevices(list, selfControllerId, selfTargetId)

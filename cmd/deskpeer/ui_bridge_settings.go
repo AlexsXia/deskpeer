@@ -197,9 +197,11 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 		SetSharpText444: func(on bool) {
 			a.localPrefs.SharpText444 = on
 			_ = saveLocalPrefs(a.localPrefs)
-			if a.session != nil && a.session.sharpText444 != on {
-				a.session.sharpText444 = on
-				go a.session.sendVideoSettings()
+			for _, s := range a.activeSessionList() {
+				if s != nil && !s.isNonDesktopMode() && s.sharpText444 != on {
+					s.sharpText444 = on
+					go s.sendVideoSettings()
+				}
 			}
 		},
 		SetDefaultChannel: func(key string, on bool) {
@@ -436,9 +438,14 @@ func (a *app) buildN4UpdateState() uibridge.UpdateState {
 		phase = uibridge.UpdatePhaseDisabled
 	}
 	notes := ""
+	var items []uibridge.ReleaseNoteItem
+	techNotes := ""
 	avail := a.availableUpdateVersion
 	if a.updates.release != nil {
-		notes = a.updates.release.Notes
+		parsed := parseReleaseNotes(a.updates.release.Notes, appLocale())
+		notes = parsed.PlainText
+		items = parsed.Items
+		techNotes = parsed.TechnicalNotes
 		if avail == "" {
 			avail = a.updates.release.Version
 		}
@@ -473,9 +480,12 @@ func (a *app) buildN4UpdateState() uibridge.UpdateState {
 		HasUpdate:        a.hasUpdateBadge(),
 		Phase:            phase,
 		CurrentVersion:   currentVersion(),
-		AvailableVersion: avail,
-		ReleaseNotes:     notes,
-		Progress:         a.updateProgress(),
+		AvailableVersion:      avail,
+		ReleaseNotes:          notes,
+		ReleaseItems:          items,
+		ReleaseTechnicalNotes: techNotes,
+		ShowTechnicalNotes:    a.updates.showTechnicalNotes,
+		Progress:              a.updateProgress(),
 		ProgressDetail:   progDetail,
 		ErrorText:        errText,
 		ErrorTitle:       errTitle,
@@ -497,8 +507,9 @@ func (a *app) buildN4UpdateActions() uibridge.UpdateActions {
 		Retry:           a.retryUpdate,
 		Cancel:          a.cancelUpdateDownload,
 		Install:         a.restartForUpdate,
-		OpenURL:         a.openUpdateReleasesPage,
-		CopyErrorDetail: a.copyUpdateErrorDetail,
+		OpenURL:              a.openUpdateReleasesPage,
+		CopyErrorDetail:      a.copyUpdateErrorDetail,
+		ToggleTechnicalNotes: func() { a.updates.showTechnicalNotes = !a.updates.showTechnicalNotes },
 	}
 }
 

@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"log/slog"
-	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -30,7 +28,6 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/securemsg"
 	"syngnat.top/deskpeer/internal/session"
-	"syngnat.top/deskpeer/internal/unattended"
 )
 
 type heldKey struct {
@@ -50,6 +47,8 @@ type controllerSession struct {
 	targetPublicKey    string
 	androidControl     androidSessionControl
 	guestMode       bool
+	guestClient     *client.Client
+	useSharedSignal bool
 	forceRelay          bool
 	p2pOnly             bool
 	turnHost            string
@@ -57,7 +56,24 @@ type controllerSession struct {
 	p2pRetryAttempt     int
 	requestMode     string
 	unattendedPIN   string
+	reconnectPIN    string
 	userID          string
+	initialShellID  string
+	connectCancel   context.CancelFunc
+	connecting      atomic.Bool
+	ended           atomic.Bool
+	endTitle        string
+	endReason       string
+	endCanRetryTURN bool
+	activeTab       atomic.Bool
+	tabAudioOverride atomic.Int32
+	bgVideoPaused   atomic.Bool
+	bgPauseMu       sync.Mutex
+	bgPauseTimer    *time.Timer
+	peerMultiSession atomic.Bool
+	peerVideoPause   atomic.Bool
+	bitrateSliderDirty     bool
+	bitrateSliderDraftMbps int
 	retrying        atomic.Bool
 	peer            *session.Peer
 	channels        session.Channels
@@ -85,6 +101,9 @@ type controllerSession struct {
 	videoFPSIndex          int
 	videoResolutionIndex   int
 	videoCodecIndex        int
+	fitMode                int
+	lastSnappedAspectW     int
+	lastSnappedAspectH     int
 	videoCodecChoices      []protocol.VideoCodec
 	agentVideoCodecs       []protocol.VideoCodec
 	preferredVideoCodec    protocol.VideoCodec
@@ -315,405 +334,14 @@ func (a *app) startSessionWithKind(sessionKind string) {
 }
 
 func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride, initialStatusOverride string, unattendedOverride bool, sessionKindOverride string) {
-	if a.session != nil || a.busy || (a.user.ID == "" && !a.guestMode) {
-		return
-	}
-	targetID := a.selected
-	if targetIDOverride != "" {
-		targetID = targetIDOverride
-	}
-	device, ok := a.selectedDeviceByID(targetID)
-	if !ok {
-		a.err = tr("Select a device first.")
-		return
-	}
-	if !a.canConnectTarget(device) {
-		return
-	}
-	useUnattended, pin, normalizeWorkbench := resolveSessionUnattended(
-		a.guestMode, a.guestSessionPIN, attempt, unattendedOverride, pinOverride, a.unattendedConnect, a.unattendedPassword,
-	)
-	if normalizeWorkbench {
-		a.unattendedPassword = pin
-	}
-	a.sessionAuthErr = ""
-	if useUnattended {
-		if pin == "" {
-			a.sessionAuthErr = trf("Enter the device's %d-digit unattended PIN.", unattended.PINLength)
-			a.err = a.sessionAuthErr
-			return
-		}
-		if err := unattended.ValidatePIN(pin); err != nil {
-			a.sessionAuthErr = trf("Unattended PIN must be exactly %d digits.", unattended.PINLength)
-			a.err = a.sessionAuthErr
-			return
-		}
-		if device.PublicKey == "" {
-			a.sessionAuthErr = tr("This device has no encryption key. Sign in again on the target PC.")
-			a.err = a.sessionAuthErr
-			return
-		}
-	} else {
-		pin = ""
-	}
-	a.busy = true
-	a.err = ""
-	if initialStatusOverride != "" {
-		a.status = initialStatusOverride
-	} else {
-		a.status = "Preparing session…"
-	}
-	forceRelay := envFlag("DESKPEER_FORCE_TURN") || a.transportMode == 1
-	p2pOnly := !forceRelay
-	previewOwner := a.user.Email
-	guestMode := a.guestMode
-	guestLocalID := a.guestLocalID
-	sessionClient := a.sessionClient()
-	userID := a.user.ID
-	requestedChannels := a.preConnectChannels
-	quickPermMode := a.quickPermissionMode
-	requestedMonitor := a.selectedMonitorIdx
-	sessionKind := normalizeSessionKindForDevice(device, sessionKindOverride)
-	initialShellID := a.pendingShellID
-	a.pendingShellID = ""
-	preferredCodec := protocol.NormalizeVideoCodec(protocol.VideoCodec(strings.ToLower(strings.TrimSpace(a.accountPrefs.DefaultCodec))))
-	requestedPerms := protocol.AllPermissions()
-	if !requestedChannels.Input {
-		requestedPerms.Mouse = false
-		requestedPerms.Keyboard = false
-		requestedPerms.Terminal = false
-	}
-	if !requestedChannels.Clipboard {
-		requestedPerms.Clipboard = false
-		requestedPerms.ClipboardFiles = false
-	}
-	if !requestedChannels.FileTransfer {
-		requestedPerms.Files = false
-		requestedPerms.ClipboardFiles = false
-	}
-	if !requestedChannels.Audio {
-		requestedPerms.AudioSystem = false
-		requestedPerms.AudioMic = false
-	}
-	if guestMode {
-		switch quickPermMode {
-		case 1: // View only
-			requestedPerms = protocol.Permissions{Screen: true}
-		case 2: // Files only
-			requestedPerms = protocol.Permissions{Screen: true, Files: true}
-		}
-	}
-	requestedPerms.Screen = true
-	seq, ctx, cancel := a.beginStartSession(45 * time.Second)
-	failIfCurrent := func(err error) {
-		if a.isCurrentStart(seq) {
-			a.failSession(err)
-		}
-	}
-	go func() {
-		defer cancel()
-		defer a.finishStartSession(seq)
-		started := time.Now()
-		sessionID := protocol.NewID()
-
-		localID, err := a.ensureLocalDeviceWith(ctx, guestMode, guestLocalID, userID)
-		if err != nil && !guestMode && sessionInvalid(err) {
-			if refreshErr := a.refreshAccessToken(ctx); refreshErr == nil {
-				localID, err = a.ensureLocalDeviceWith(ctx, guestMode, guestLocalID, userID)
-			}
-		}
-		if err != nil {
-			failIfCurrent(err)
-			return
-		}
-		if !a.isCurrentStart(seq) {
-			return
-		}
-		log.Printf("session %s local device ready after %s", sessionID, time.Since(started))
-		creds, err := sessionClient.ICE(ctx)
-		if err != nil && !guestMode && sessionInvalid(err) {
-			if refreshErr := a.refreshAccessToken(ctx); refreshErr == nil {
-				creds, err = sessionClient.ICE(ctx)
-			}
-		}
-		var chosenTURNHost string
-		if err == nil {
-			creds = client.OverrideTurnIP(creds, os.Getenv("DESKPEER_TURN_IP"))
-			creds = client.RepairFakeTurnDNS(creds)
-			creds, chosenTURNHost = a.resolveTURNForSession(ctx, creds, forceRelay)
-		}
-		if err != nil {
-			failIfCurrent(err)
-			return
-		}
-		if !a.isCurrentStart(seq) {
-			return
-		}
-		log.Printf("session %s ICE credentials ready after %s (urls=%d force_turn=%t p2p_only=%t ice_urls=%v)", sessionID, time.Since(started), len(creds.URLs), forceRelay, p2pOnly, creds.URLs)
-		if !forceRelay {
-			go natprobe.Default().WarmUp(context.Background(), creds.URLs)
-		}
-		a.stopAccountSyncAndWait(500 * time.Millisecond)
-		ws, err := sessionClient.DialSignal(ctx)
-		if err != nil {
-			failIfCurrent(err)
-			return
-		}
-		if !a.isCurrentStart(seq) {
-			_ = ws.Close()
-			return
-		}
-		log.Printf("session %s signaling connected after %s", sessionID, time.Since(started))
-		hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", localID, "", protocol.ClientHelloPayload{
-			Platform: runtime.GOOS, DeviceName: "DeskPeer Controller", Capabilities: []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic"},
-		})
-		if err != nil {
-			_ = ws.Close()
-			failIfCurrent(err)
-			return
-		}
-		if err := ws.Send(ctx, hello); err != nil {
-			_ = ws.Close()
-			failIfCurrent(err)
-			return
-		}
-		if !a.isCurrentStart(seq) {
-			_ = ws.Close()
-			return
-		}
-
-		localNAT := natprobe.Result{Type: natprobe.TypeUnknown}
-		if !forceRelay {
-			localNAT = natprobe.Default().WaitOrCached(ctx, creds.URLs, 1200*time.Millisecond)
-		}
-		log.Printf("session %s local NAT probe: type=%s step=%d multi_ip=%v", sessionID, localNAT.Type, localNAT.PortStep, localNAT.IsMultiIP())
-		peer, err := session.NewWithOptions(creds, session.Options{ForceRelay: forceRelay, P2POnly: p2pOnly, Logger: slog.Default(), LocalNATType: localNAT.Type})
-		if err != nil {
-			_ = ws.Close()
-			failIfCurrent(err)
-			return
-		}
-		channels, err := peer.OpenChannels()
-		if err != nil {
-			_ = peer.Close()
-			_ = ws.Close()
-			failIfCurrent(err)
-			return
-		}
-		if !a.isCurrentStart(seq) {
-			_ = peer.Close()
-			_ = ws.Close()
-			return
-		}
-		initialCodec := preferredCodec
-		if initialCodec == "" {
-			initialCodec = protocol.VideoCodecAuto
-		}
-		initialMonitor := -1
-		if requestedMonitor > 0 {
-			initialMonitor = requestedMonitor
-		}
-		sysPlayer, micPlayer := newSessionAudioPlayers(sessionKind)
-		cs := &controllerSession{
-			app: a, id: sessionID, localID: localID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetHostMode: protocol.NormalizeHostMode(device.HostMode), targetCapabilities: append([]string(nil), device.Capabilities...), targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, turnHost: chosenTURNHost, p2pRetryAttempt: attempt, unattendedPIN: pin, userID: userID, startedAt: started,
-			peer: peer, channels: *channels, ws: ws, status: "Negotiating…", agent: newSessionAgentStateForKind(sessionKind), term: newSessionTerminalStateForKind(sessionKind, initialShellID), fileMgr: newSessionFileManager(protocol.NormalizeSessionKind(sessionKind) == protocol.SessionKindFiles),
-			localNATType: localNAT.Type, localNATStep: localNAT.PortStep, localNATMultiIP: localNAT.IsMultiIP(),
-			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 5), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, sharpText444: a.localPrefs.SharpText444, encoderSpeed: protocol.NormalizeEncoderSpeed(a.localPrefs.EncoderSpeed), swapCmdCtrl: resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform), clipboardWakeCh: make(chan struct{}, 1), done: make(chan struct{}), systemPlayer: sysPlayer, micPlayer: micPlayer,
-			previewOwner: previewOwner, decoderMode: normalizeDesktopDecoderMode(a.localPrefs.DecoderMode), hardwareDecodeBlocked: make(map[protocol.VideoCodec]bool),
-		}
-		cs.initAndroidSessionDefaults()
-		cs.audioSystemOn.Store(requestedPerms.AudioSystem && !cs.isNonDesktopMode())
-		cs.audioMicOn.Store(false)
-		cs.clipboardSyncEnabled.Store(requestedPerms.Clipboard && !cs.isNonDesktopMode())
-		cs.permissions = requestedPerms
-		cs.bindChannels()
-		peer.OnTrack(cs.attachVideoTrack)
-		peer.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
-			log.Printf("session %s peer state: %s", cs.id, state)
-			switch state {
-			case webrtc.PeerConnectionStateConnecting:
-				cs.updateSessionUI(func() {
-					if cs.app.session == cs && !cs.mediaConnected.Load() {
-						cs.status = "Connecting media…"
-					}
-				})
-			case webrtc.PeerConnectionStateConnected:
-				cs.mediaConnected.Store(true)
-				cs.stopNegotiationTimeout()
-				log.Printf("session %s media connected after %s", cs.id, time.Since(cs.startedAt))
-				go func() {
-					for attempt := 0; attempt < 10; attempt++ {
-						pair, pairErr := peer.SelectedCandidatePair()
-						if pairErr == nil && pair != nil && pair.Local != nil && pair.Remote != nil {
-							label := pair.Local.Typ.String() + " ↔ " + pair.Remote.Typ.String()
-							cs.mu.Lock()
-							cs.pathLabel = label
-							cs.mu.Unlock()
-							cs.pathIsRelayAtomic.Store(strings.Contains(strings.ToLower(label), "relay"))
-							cs.pathKnownAtomic.Store(strings.TrimSpace(label) != "")
-							cs.pathLabelBound.Store(true)
-							log.Printf("session %s selected candidate pair: %s", cs.id, label)
-							return
-						}
-						time.Sleep(200 * time.Millisecond)
-					}
-				}()
-				cs.updateSessionUI(cs.applyConnectedStatus)
-			case webrtc.PeerConnectionStateFailed:
-				if cs.trySilentP2PRetry("peer state failed") {
-					return
-				}
-				message := tr("WebRTC media connection failed. Check network or firewall settings on both devices.")
-				if p2pOnly {
-					cs.mu.Lock()
-					diag := formatP2PNetDiagDetailed(cs.localNATType, cs.peerNATType, cs.localSrflxCands, cs.remoteSrflxCands, cs.localNATMultiIP, cs.localIPv6Cands, cs.remoteIPv6Cands)
-					cs.mu.Unlock()
-					message = tr("P2P connection failed. TURN is disabled; select TURN relay manually to retry.") + diag
-				} else if forceRelay {
-					message = tr("TURN relay connection failed. Check the relay or switch to P2P.")
-				}
-				cs.failActiveSession(message, "Session failed")
-			case webrtc.PeerConnectionStateClosed:
-				cs.endActiveSessionWithNotice(tr("Remote connection closed unexpectedly."), "Connection lost", "Connection lost")
-			}
-		})
-		peer.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
-			cs.mu.Lock()
-			cs.lastICEState = state.String()
-			cs.mu.Unlock()
-			log.Printf("session %s ICE state: %s", cs.id, state)
-		})
-		peer.OnICECandidate(cs.onLocalICECandidate)
-		peer.OnExtraICECandidate(cs.onExtraICECandidate)
-
-		requestPayload, err := buildSessionRequestPayload(device, cs.id, cs.localID, pin, !guestMode && userID != "")
-		if err != nil {
-			cs.close()
-			failIfCurrent(err)
-			return
-		}
-		cs.mu.Lock()
-		cs.requestMode = requestPayload.Mode
-		cs.mu.Unlock()
-		requestPayload.VideoCodecs = desktopVideoCodecs()
-		requestPayload.VideoCodec = initialCodec
-		requestPayload.RequestedPermissions = &requestedPerms
-		if initialMonitor >= 0 {
-			monCopy := initialMonitor
-			requestPayload.MonitorIndex = &monCopy
-		}
-		cs.applySessionKindToRequest(sessionKind, &requestPayload)
-		if name := localHostName(); name != "" {
-			requestPayload.ControllerName = name
-		}
-		requestPayload.ControllerOS = runtime.GOOS
-		requestPayload.ControllerEmail = previewOwner
-		requestPayload.Transport = protocol.SessionTransportP2P
-		if forceRelay {
-			requestPayload.Transport = protocol.SessionTransportTURN
-			requestPayload.TURNHost = chosenTURNHost
-		}
-		if localNAT.Type != "" && localNAT.Type != natprobe.TypeUnknown {
-			requestPayload.NATType = localNAT.Type
-			requestPayload.NATPortStep = localNAT.PortStep
-		}
-		switch requestPayload.Mode {
-		case protocol.SessionModeUnattended:
-			cs.status = "Negotiating unattended access…"
-		case protocol.SessionModeTrusted:
-			cs.status = "Connecting directly…"
-		default:
-			cs.status = "Waiting for remote approval…"
-		}
-		if !a.isCurrentStart(seq) || a.quitting.Load() {
-			cs.close()
-			return
-		}
-		commitCh := make(chan bool, 1)
-		a.update(func() {
-			if !a.isCurrentStart(seq) || a.session != nil || a.quitting.Load() {
-				commitCh <- false
-				return
-			}
-			a.session = cs
-			commitCh <- true
-		})
-		var committed bool
-		select {
-		case committed = <-commitCh:
-		case <-ctx.Done():
-		}
-		if !committed {
-			cs.close()
-			return
-		}
-		if err := cs.sendSignal(protocol.TypeSessionRequest, requestPayload); err != nil {
-			a.update(func() {
-				if a.session == cs {
-					a.session = nil
-				}
-			})
-			cs.close()
-			failIfCurrent(err)
-			return
-		}
-		if requestPayload.Mode != protocol.SessionModeAttended {
-			cs.startRequestTimeout(sessionRequestTimeout)
-		}
-		log.Printf("session %s request sent after %s", sessionID, time.Since(started))
-
-		a.update(func() {
-			if a.session != cs || cs.closed.Load() {
-				return
-			}
-			a.unattendedPassword = ""
-			a.sessionAuthErr = ""
-			a.busy = false
-			a.status = "Session connecting"
-			cs.initDesktopBitmap()
-			cs.sessionWinFocused.Store(true)
-			if !cs.isNonDesktopMode() {
-				cs.startWinKeyHook()
-			}
-			if existing := a.sessionWin.Load(); existing != nil {
-				existing.SetTitle("DeskPeer — " + device.Name)
-				existing.Update(func() {})
-			} else {
-				win := mygo.NewWindow(mygo.WindowOptions{
-					Title:                "DeskPeer — " + device.Name,
-					StateKey:             "deskpeer-session",
-					TitleBarStyle:        mygo.TitleBarHidden,
-					TitleBarHeight:       40,
-					TrafficLightPosition: &mygo.Point{X: 16, Y: 13},
-					BackgroundColor:      "#090B0E",
-					Width:                1440, Height: 900, MinWidth: 720, MinHeight: 480,
-					Content: ui.View(a.sessionView),
-				})
-				win.SetWindowButtonsTheme(mygo.ThemeDark)
-				win.OnClosed(func() {
-					if a.sessionWin.CompareAndSwap(win, nil) {
-						a.closeSession()
-					}
-				})
-				win.OnFocus(func() {
-					if cur := a.session; cur != nil {
-						cur.onSessionWindowFocus()
-					}
-				})
-				win.OnBlur(func() {
-					if cur := a.session; cur != nil {
-						cur.onSessionWindowBlur()
-					}
-				})
-				a.sessionWin.Store(win)
-			}
-		})
-		if !cs.isNonDesktopMode() {
-			go cs.videoDisplayLoop()
-		}
-		go cs.receiveLoop()
-		go cs.telemetryLoop()
-	}()
+	a.startSessionInTab(sessionStartParams{
+		attempt:       attempt,
+		targetID:      targetIDOverride,
+		pinOverride:   pinOverride,
+		initialStatus: initialStatusOverride,
+		unattended:    unattendedOverride,
+		sessionKind:   sessionKindOverride,
+	})
 }
 
 func (cs *controllerSession) bindChannels() {
@@ -733,7 +361,6 @@ func (cs *controllerSession) bindChannels() {
 	})
 	cs.bindAtomicInputChannels()
 	cs.remoteWarningBound.Store(true)
-	cs.pathLabelBound.Store(true)
 	cs.filesReadyBound.Store(true)
 	cs.channels.Input.OnOpen(func() {
 		cs.setInputReady(true)
@@ -800,17 +427,30 @@ func (cs *controllerSession) toggleAudio(source audio.Source) {
 	if source == audio.SourceSystem {
 		enabled := !cs.audioSystemOn.Load()
 		cs.audioSystemOn.Store(enabled)
-		if cs.systemPlayer != nil {
-			cs.systemPlayer.SetMuted(!enabled)
+		if enabled && cs.tabAudioOverride.Load() == tabAudioModeForceMute {
+			if cs.isActiveTab() {
+				cs.tabAudioOverride.Store(tabAudioModeAuto)
+			} else {
+				cs.tabAudioOverride.Store(tabAudioModeForceOn)
+			}
 		}
+		cs.applyEffectiveAudioMute()
 		cs.sendAudioState()
 	} else {
 		enabled := !cs.audioMicOn.Load()
 		cs.audioMicOn.Store(enabled)
-		if cs.micPlayer != nil {
-			cs.micPlayer.SetMuted(!enabled)
+		if enabled && cs.tabAudioOverride.Load() == tabAudioModeForceMute {
+			if cs.isActiveTab() {
+				cs.tabAudioOverride.Store(tabAudioModeAuto)
+			} else {
+				cs.tabAudioOverride.Store(tabAudioModeForceOn)
+			}
 		}
+		cs.applyEffectiveAudioMute()
 		cs.sendAudioState()
+	}
+	if cs.app != nil {
+		cs.app.tabsVersion.Add(1)
 	}
 	cs.updateSessionUI(func() {
 		cs.status = cs.audioLabel(source)
@@ -834,7 +474,7 @@ func (cs *controllerSession) handleAudio(source audio.Source, data []byte) {
 		enabled = cs.audioMicOn.Load()
 		player = cs.micPlayer
 	}
-	if !enabled || player == nil {
+	if !enabled || !cs.effectiveAudioAudible() || player == nil {
 		return
 	}
 	pcm, err := audio.DecodePacket(data)
@@ -1342,15 +982,16 @@ func (a *app) sessionView(c *ui.Context) {
 		cs.commitPendingVideoFrame()
 	}
 	stageStatus := buildSessionStageStatus(cs, a.status, a.err)
-	// Remote desktop video stage intentionally uses a dedicated dark chrome surface
-	// independent of the main window's light/dark setting to avoid bright bezel glare.
-	p := darkPalette(c.Preferences().HighContrast, false)
+	// Follow the active light/dark appearance for tabs, toolbar, popovers, diagnostics,
+	// file transfer, and Agent CLI; only the remote desktop video canvas backdrop stays dark.
+	p := a.resolvePalette(c, false)
 	ui.Themed(c, p.uiTheme(c.Preferences())).Fill().Children(func() {
 		a.registerSessionWindowShortcuts(c, cs)
-		ui.Column(c).Fill().Background(p.StageBG).Children(func() {
+		ui.Column(c).Fill().Background(p.WindowBG).Children(func() {
+			a.render12TSessionTabBar(c, p)
 			a.renderSessionTopBar(c, p, cs, stageStatus)
 			ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.Border)
-			if cs != nil && !stageStatus.Visible {
+			if cs != nil && !cs.ended.Load() && !stageStatus.Visible {
 				if _, warning := cs.activeRemoteWarning(); warning != "" {
 					ui.Row(c).WidthPercent(100).Shrink(0).Padding(7, 12).Gap(8).AlignItems(ui.Center).Background(p.WarningSoft).Children(func() {
 						ui.Icon(c, alertSVG).Size(15, 15).TextColor(p.Warning)
@@ -1362,33 +1003,46 @@ func (a *app) sessionView(c *ui.Context) {
 					ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.WarningBorder)
 				}
 			}
+			stageKey := "12t-stage-empty"
+			if cs != nil {
+				stageKey = "12t-stage-" + cs.id
+			}
+			videoBackdrop := cs == nil || (!cs.isAgentMode() && !cs.isFileManagerOpen() && !cs.isHeadlessMode() && !cs.isShellMode())
+			stageCanvasBG := p.WindowBG
+			if videoBackdrop {
+				stageCanvasBG = p.StageBG
+			}
 			ui.Row(c).WidthPercent(100).Grow(1).Shrink(1).Basis(0).MinHeight(0).Children(func() {
-				ui.Box(c).Grow(1).HeightPercent(100).MinWidth(0).Children(func() {
-					if cs != nil && cs.renderLegacyNonVideoStage(c, p) {
-					} else if cs != nil && cs.bitmap != nil {
-						imageView := ui.Image(c, cs.bitmap).
-							Fill().
-							Fit(ui.Contain).
-							Bind(&cs.screen)
-						if !stageStatus.Visible {
-							imageView = imageView.
-								Focusable().
-								AutoFocus().
-								TextCaret(ui.Rect{X: 0, Y: 0, W: 1, H: 16})
-							if cursor, ok := cs.activePointerCursor(); ok {
-								imageView = imageView.Cursor(cursor)
+				ui.Box(c).Key(stageKey).Grow(1).HeightPercent(100).MinWidth(0).Background(stageCanvasBG).Children(func() {
+					if cs != nil && cs.ended.Load() {
+						a.render12TTabEndOverlay(c, p, cs)
+					} else {
+						if cs != nil && cs.renderLegacyNonVideoStage(c, p) {
+						} else if cs != nil && cs.bitmap != nil {
+							imageView := ui.Image(c, cs.bitmap).
+								Fill().
+								Fit(cs.videoImageFit()).
+								Bind(&cs.screen)
+							if !stageStatus.Visible && !a.sessionClosePromptOpen {
+								imageView = imageView.
+									Focusable().
+									AutoFocus().
+									TextCaret(ui.Rect{X: 0, Y: 0, W: 1, H: 16})
+								if cursor, ok := cs.activePointerCursor(); ok {
+									imageView = imageView.Cursor(cursor)
+								}
+								imageView.HandleInput(func(ev ui.InputEvent) bool {
+									return cs.handleInput(c, ev)
+								})
 							}
-							imageView.HandleInput(func(ev ui.InputEvent) bool {
-								return cs.handleInput(c, ev)
-							})
 						}
+						renderSessionStageOverlay(c, p, stageStatus, a.closeSession, a.reconnectSessionViaTURN)
 					}
-					renderSessionStageOverlay(c, p, stageStatus, a.closeSession, a.reconnectSessionViaTURN)
 				})
-				if cs != nil && !stageStatus.Visible {
+				if cs != nil && !cs.ended.Load() && !stageStatus.Visible {
 					cs.renderLegacyAndroidNavRail(c, p)
 				}
-				if cs != nil && !cs.isNonDesktopMode() {
+				if cs != nil && !cs.ended.Load() && !cs.isNonDesktopMode() {
 					cs.diagnosticsDrawer(c, p)
 				}
 			})
@@ -1402,9 +1056,10 @@ func (a *app) sessionView(c *ui.Context) {
 				})
 			})
 		}
-		if cs != nil && !cs.isFileManagerOpen() {
+		if cs != nil && !cs.ended.Load() && !cs.isFileManagerOpen() {
 			cs.renderFileTransferCard(c, p)
 		}
+		a.render12TCloseAllTabsModal(c, p)
 	})
 }
 func (cs *controllerSession) selectMonitor(id int) {
@@ -1531,7 +1186,7 @@ func (cs *controllerSession) queueScroll(x, y float64, deltaX, deltaY int32) {
 	cs.pendingScrollDX = clampScrollDelta(cs.pendingScrollDX + deltaX)
 	cs.pendingScrollDY = clampScrollDelta(cs.pendingScrollDY + deltaY)
 	if cs.scrollTimer == nil {
-		cs.scrollTimer = time.AfterFunc(16*time.Millisecond, cs.flushScroll)
+		cs.scrollTimer = time.AfterFunc(scrollCoalesceInterval, cs.flushScroll)
 	}
 	cs.pointerMu.Unlock()
 }
@@ -1601,6 +1256,9 @@ func (cs *controllerSession) updateSessionUI(fn func()) {
 	}
 	cs.markUIStateDirty()
 	if cs.app != nil {
+		if !cs.isActiveTab() {
+			cs.app.tabsVersion.Add(1)
+		}
 		if win := cs.app.sessionWin.Load(); win != nil {
 			win.Update(fn)
 			return
@@ -1821,42 +1479,13 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		if !ok || !inside {
 			return false
 		}
-		var deltaY, deltaX int32
 		cs.inputMu.Lock()
-		if ev.Precise {
-			cs.scrollRemY += float64(-ev.DY) * 2.5
-			cs.scrollRemX += float64(ev.DX) * 2.5
-			deltaY = int32(math.Trunc(cs.scrollRemY))
-			deltaX = int32(math.Trunc(cs.scrollRemX))
-			cs.scrollRemY -= float64(deltaY)
-			cs.scrollRemX -= float64(deltaX)
-		} else {
-			cs.scrollRemY = 0
-			cs.scrollRemX = 0
-			if ev.DY != 0 {
-				deltaY = int32(math.Round(float64(-ev.DY) * 40))
-				if deltaY == 0 {
-					if ev.DY > 0 {
-						deltaY = -120
-					} else {
-						deltaY = 120
-					}
-				}
-			}
-			if ev.DX != 0 {
-				deltaX = int32(math.Round(float64(ev.DX) * 40))
-				if deltaX == 0 {
-					if ev.DX > 0 {
-						deltaX = 120
-					} else {
-						deltaX = -120
-					}
-				}
-			}
-		}
+		deltaX, deltaY, nextRemX, nextRemY := scaleInputScrollDelta(
+			runtime.GOOS, ev.Precise, float64(ev.DX), float64(ev.DY), cs.scrollRemX, cs.scrollRemY,
+		)
+		cs.scrollRemX = nextRemX
+		cs.scrollRemY = nextRemY
 		cs.inputMu.Unlock()
-		deltaY = clampScrollDelta(deltaY)
-		deltaX = clampScrollDelta(deltaX)
 		if deltaY == 0 && deltaX == 0 {
 			return false
 		}
@@ -1879,16 +1508,6 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		return cs.handleEditCommand(ev.Text)
 	}
 	return false
-}
-
-func clampScrollDelta(delta int32) int32 {
-	if delta > 12000 {
-		return 12000
-	}
-	if delta < -12000 {
-		return -12000
-	}
-	return delta
 }
 
 func hasNonASCII(text string) bool {
@@ -1995,6 +1614,9 @@ func (cs *controllerSession) tryHandleShortcutKeyEvent(ev ui.InputEvent) bool {
 	}
 	if ev.Kind != ui.InputKeyDown || cs.app == nil || cs.isIMEComposing() {
 		return false
+	}
+	if cs.tryHandleTabNavigationKeyEvent(ev) {
+		return true
 	}
 	if actionID, matched := matchShortcutAction(cs.app.shortcutPrefs(), ev); matched {
 		cs.suppressShortcutCode(code)
@@ -2187,16 +1809,11 @@ func (cs *controllerSession) setPermissions(permissions protocol.Permissions) {
 	cs.permissionsMu.Unlock()
 	if !permissions.AudioSystem {
 		cs.audioSystemOn.Store(false)
-		if cs.systemPlayer != nil {
-			cs.systemPlayer.SetMuted(true)
-		}
 	}
 	if !permissions.AudioMic {
 		cs.audioMicOn.Store(false)
-		if cs.micPlayer != nil {
-			cs.micPlayer.SetMuted(true)
-		}
 	}
+	cs.applyEffectiveAudioMute()
 	if !permissions.Clipboard {
 		cs.clipboardSyncEnabled.Store(false)
 		cs.cancelClipboardFiles()
@@ -2220,6 +1837,12 @@ func (cs *controllerSession) normalizedBounds(c *ui.Context, localX, localY floa
 	if bounds.W <= 0 || bounds.H <= 0 || w <= 0 || h <= 0 {
 		return 0, 0, false, false
 	}
+	if cs.fitMode == sessionFitFill {
+		inside := localX >= 0 && localY >= 0 && localX <= bounds.W && localY <= bounds.H
+		nx := min(max(float64(localX/bounds.W), 0), 1)
+		ny := min(max(float64(localY/bounds.H), 0), 1)
+		return nx, ny, inside, true
+	}
 	scale := bounds.W / float32(w)
 	if bounds.H/float32(h) < scale {
 		scale = bounds.H / float32(h)
@@ -2237,28 +1860,14 @@ func (cs *controllerSession) normalizedBounds(c *ui.Context, localX, localY floa
 }
 
 func (a *app) closeSession() {
-	cancelledStart := a.cancelPendingStart()
-	cs := a.session
-	if cs == nil {
-		if window := a.sessionWin.Swap(nil); window != nil {
-			window.Close()
-		}
-		if cancelledStart {
-			a.busy = false
-			a.status = "Disconnected"
-			if a.user.ID != "" {
-				a.startAccountSync()
-			}
-		}
+	if a == nil {
 		return
 	}
-	a.session = nil
-	cs.close()
-	if window := a.sessionWin.Swap(nil); window != nil {
-		window.Close()
+	if a.session != nil {
+		a.closeSessionTab(a.session.id)
+		return
 	}
-	a.status = "Disconnected"
-	a.startAccountSync()
+	a.closeAllSessions()
 }
 
 const (
@@ -2437,18 +2046,49 @@ func (cs *controllerSession) getUnattendedPIN() string {
 	return cs.unattendedPIN
 }
 
+func (cs *controllerSession) getLocalID() string {
+	if cs == nil {
+		return ""
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return cs.localID
+}
+
 func (cs *controllerSession) closeSignalingSync(timeout time.Duration) {
-	if cs == nil || cs.ws == nil {
+	if cs == nil {
+		return
+	}
+	cs.mu.Lock()
+	shared := cs.useSharedSignal
+	localID := cs.localID
+	ws := cs.ws
+	cs.mu.Unlock()
+	if shared {
+		cs.wsCloseOnce.Do(func() {
+			end, err := protocol.NewEnvelope(protocol.TypeSessionEnd, cs.id, localID, cs.targetID, protocol.SessionEndPayload{Reason: "controller closed"})
+			if err == nil && cs.app != nil && cs.app.signalMux != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
+				_ = cs.app.signalMux.Send(ctx, end)
+				cancel()
+			}
+			if cs.app != nil && cs.app.signalMux != nil {
+				cs.app.signalMux.Unregister(cs.id)
+			}
+		})
+		return
+	}
+	if ws == nil {
 		return
 	}
 	cs.wsCloseOnce.Do(func() {
-		end, err := protocol.NewEnvelope(protocol.TypeSessionEnd, cs.id, cs.localID, cs.targetID, protocol.SessionEndPayload{Reason: "controller closed"})
+		end, err := protocol.NewEnvelope(protocol.TypeSessionEnd, cs.id, localID, cs.targetID, protocol.SessionEndPayload{Reason: "controller closed"})
 		if err == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
-			_ = cs.ws.Send(ctx, end)
+			_ = ws.Send(ctx, end)
 			cancel()
 		}
-		_ = cs.ws.Close()
+		_ = ws.Close()
 	})
 }
 
@@ -2488,23 +2128,46 @@ func (cs *controllerSession) trySilentP2PRetry(reason string) bool {
 	retryUnattended := retryPIN != ""
 	retryKind := cs.sessionKind()
 	retryShellID := cs.activeShellID()
+	retryGuestMode := cs.guestMode
+	retryGuestLocalID := cs.getLocalID()
+	retryGuestClient := cs.guestClient
+	retryTargetDev := client.Device{
+		ID:        cs.targetID,
+		Name:      cs.targetName,
+		Platform:  cs.targetPlatform,
+		PublicKey: cs.targetPublicKey,
+		Online:    true,
+	}
 	log.Printf("session %s P2P failed (%s); auto-retrying P2P once", cs.id, reason)
 	if natprobe.Default().Cached().Type == natprobe.TypeUnknown {
 		natprobe.Default().Invalidate()
 	}
 	cs.closeSignalingSync(400 * time.Millisecond)
 	cs.app.update(func() {
-		if cs.app.session != cs {
+		if !cs.app.hasSession(cs) {
 			return
 		}
-		cs.app.session = nil
-		cs.close()
 		cs.app.busy = false
 		cs.app.err = ""
 		cs.app.pendingShellID = retryShellID
 		retryStatus := tr("P2P direct connection blocked; retrying once automatically…")
 		cs.app.status = retryStatus
-		cs.app.startSessionWithAttempt(1, retryTargetID, retryPIN, retryStatus, retryUnattended, retryKind)
+		params := sessionStartParams{
+			attempt:       1,
+			targetID:      retryTargetID,
+			pinOverride:   retryPIN,
+			initialStatus: retryStatus,
+			unattended:    retryUnattended,
+			sessionKind:   retryKind,
+			replaceTabID:  cs.id,
+		}
+		if retryGuestMode {
+			params.forceGuestMode = true
+			params.targetOverride = &retryTargetDev
+			params.guestLocalID = retryGuestLocalID
+			params.guestClient = retryGuestClient
+		}
+		cs.app.startSessionInTab(params)
 	})
 	return true
 }
@@ -2514,17 +2177,8 @@ func (cs *controllerSession) endActiveSessionWithNotice(errMsg, appStatus, csSta
 		return
 	}
 	cs.app.update(func() {
-		if cs.app.session == cs && !cs.closed.Load() {
-			if csStatus != "" {
-				cs.status = csStatus
-			}
-			cs.app.closeSession()
-			if appStatus != "" {
-				cs.app.status = appStatus
-			}
-			if errMsg != "" {
-				cs.app.err = errMsg
-			}
+		if cs.app.hasSession(cs) && !cs.closed.Load() {
+			cs.app.markSessionTabEnded(cs, errMsg, appStatus, csStatus, false)
 		}
 	})
 }
@@ -2534,11 +2188,8 @@ func (cs *controllerSession) failActiveSession(reason, appStatus string) {
 		return
 	}
 	cs.app.update(func() {
-		if cs.app.session == cs {
-			cs.status = reason
-			cs.app.closeSession()
-			cs.app.status = appStatus
-			cs.app.err = reason
+		if cs.app.hasSession(cs) {
+			cs.app.markSessionTabEnded(cs, reason, appStatus, reason, !cs.forceRelay)
 		}
 	})
 }
@@ -2579,7 +2230,7 @@ func (cs *controllerSession) handleSignalAnswer(env protocol.Envelope) error {
 	}
 	if cs.app != nil {
 		cs.updateSessionUI(func() {
-			if cs.app.session == cs && !cs.mediaConnected.Load() {
+			if cs.app.hasSession(cs) && !cs.mediaConnected.Load() {
 				cs.status = "Exchanging ICE candidates…"
 			}
 		})
@@ -2592,128 +2243,177 @@ func (cs *controllerSession) receiveLoop() {
 	for {
 		env, err := cs.ws.Receive(context.Background())
 		if err != nil {
-			if !cs.closed.Load() && !cs.mediaConnected.Load() {
-				cs.failActiveSession(tr("Signaling connection lost before media connected."), "Session failed")
-				return
-			}
-			cs.app.update(func() {
-				if cs.app.session == cs {
-					cs.status = "Signal lost; media may continue"
-					cs.app.status = "Control plane signal lost"
-				}
-			})
+			cs.handleSignalConnectionDropped()
 			return
 		}
-		switch env.Type {
-		case protocol.TypeSignalAnswer, protocol.TypeSignalICE, protocol.TypeSessionAccept, protocol.TypeSessionReject, protocol.TypeSessionEnd:
-			if env.SessionID != cs.id {
-				continue
-			}
-		case protocol.TypeError:
-			if env.SessionID != "" && env.SessionID != cs.id {
-				continue
-			}
+		if !cs.handleSignalEnvelope(env) {
+			return
 		}
-		switch env.Type {
-		case protocol.TypeSignalAnswer:
-			if err := cs.handleSignalAnswer(env); err != nil {
-				log.Printf("session %s set answer failed: %v", cs.id, err)
-				cs.failActiveSession(formatSessionAnswerError(err), "Session failed")
-				return
-			}
-		case protocol.TypeSignalICE:
-			var payload protocol.ICEPayload
-			if err := env.DecodePayload(&payload); err != nil {
-				continue
-			}
-			cs.handleRemoteICECandidate(payload)
-		case protocol.TypeSessionAccept:
-			var payload protocol.SessionAcceptPayload
-			_ = env.DecodePayload(&payload)
-			if payload.NATType != "" || payload.NATPortStep != 0 {
-				log.Printf("session %s peer NAT hint: type=%s step=%d", cs.id, payload.NATType, payload.NATPortStep)
-				cs.mu.Lock()
-				cs.peerNATType = payload.NATType
-				cs.peerNATStep = payload.NATPortStep
-				cs.mu.Unlock()
-				cs.peer.SetPeerNAT(payload.NATType, payload.NATPortStep)
-			}
-			log.Printf("session %s accepted after %s (headless=%v kind=%s)", cs.id, time.Since(cs.startedAt), payload.Headless, payload.SessionKind)
-			if !cs.applySessionAcceptPayload(payload) {
-				return
-			}
-			cs.applyAndroidAcceptMetadata(payload)
-			cs.stopRequestTimeout()
-			cs.startNegotiationTimeout(sessionNegotiationTimeout)
-			cs.beginOffer(payload.VideoCodecs)
-			cs.updateSessionUI(func() {
-				if cs.app.session == cs && !cs.mediaConnected.Load() {
-					cs.status = "Accepted"
-				}
-			})
-		case protocol.TypeSessionReject:
-			var payload protocol.SessionAcceptPayload
-			if err := env.DecodePayload(&payload); err != nil {
-				continue
-			}
-			reason := payload.Reason
-			if reason == "" {
-				reason = tr("The remote device declined the session.")
-			} else {
-				reason = formatSignalingError(reason)
-			}
-			cs.app.update(func() {
-				if cs.app.session == cs {
-					cs.status = tr("Declined: ") + reason
-					cs.app.closeSession()
-					cs.app.err = reason
-					cs.app.status = "Session declined"
-				}
-			})
+	}
+}
+
+func (cs *controllerSession) receiveMuxLoop(inbox <-chan protocol.Envelope, dropCh <-chan struct{}) {
+	for {
+		select {
+		case <-cs.done:
 			return
-		case protocol.TypeSessionEnd:
-			var payload protocol.SessionEndPayload
-			_ = env.DecodePayload(&payload)
-			reason := strings.TrimSpace(payload.Reason)
-			notice := tr("The remote device ended the session.")
-			if reason != "" {
-				notice = trf("Remote session ended: %s", formatSignalingError(reason))
-			}
-			log.Printf("session %s ended by peer: reason=%q", cs.id, reason)
-			cs.endActiveSessionWithNotice(notice, "Closed by peer", "Closed by peer")
-			return
-		case protocol.TypeError:
-			var payload protocol.ErrorPayload
-			_ = env.DecodePayload(&payload)
-			msg := formatSignalingError(payload.Message)
-			if msg == "" {
-				msg = tr("The remote device reported an error.")
-			}
-			if !cs.mediaConnected.Load() {
-				log.Printf("session %s signaling error before connect: %s", cs.id, msg)
-				cs.failActiveSession(msg, "Session failed")
+		case <-dropCh:
+			if cs.handleSignalConnectionDropped() {
 				return
 			}
-			cs.updateSessionUI(func() {
-				cs.status = tr("Error: ") + msg
-			})
-		case protocol.TypePreferencesUpdate, protocol.TypePresenceUpdate:
-			if cs.app != nil {
-				cs.app.handleAccountSyncEnvelope(env)
+		case env, ok := <-inbox:
+			if !ok {
+				return
+			}
+			if !cs.handleSignalEnvelope(env) {
+				return
 			}
 		}
 	}
 }
 
-func (cs *controllerSession) sendSignal(messageType protocol.Type, payload any) error {
-	if cs.ws == nil {
-		return errors.New("signal connection is not ready")
+func (cs *controllerSession) handleSignalConnectionDropped() bool {
+	if !cs.closed.Load() && !cs.mediaConnected.Load() {
+		cs.failActiveSession(tr("Signaling connection lost before media connected."), "Session failed")
+		return true
 	}
-	env, err := protocol.NewEnvelope(messageType, cs.id, cs.localID, cs.targetID, payload)
+	cs.app.update(func() {
+		if cs.app.hasSession(cs) {
+			cs.status = "Signal lost; media may continue"
+			if cs.app.session == cs {
+				cs.app.status = "Control plane signal lost"
+			}
+		}
+	})
+	return !cs.useSharedSignal
+}
+
+func (cs *controllerSession) handleSignalEnvelope(env protocol.Envelope) bool {
+	switch env.Type {
+	case protocol.TypeSignalAnswer, protocol.TypeSignalICE, protocol.TypeSessionAccept, protocol.TypeSessionReject, protocol.TypeSessionEnd:
+		if env.SessionID != cs.id {
+			return true
+		}
+	case protocol.TypeError:
+		if env.SessionID != "" && env.SessionID != cs.id {
+			return true
+		}
+	}
+	switch env.Type {
+	case protocol.TypeSignalAnswer:
+		if err := cs.handleSignalAnswer(env); err != nil {
+			log.Printf("session %s set answer failed: %v", cs.id, err)
+			cs.failActiveSession(formatSessionAnswerError(err), "Session failed")
+			return false
+		}
+	case protocol.TypeSignalICE:
+		var payload protocol.ICEPayload
+		if err := env.DecodePayload(&payload); err != nil {
+			return true
+		}
+		cs.handleRemoteICECandidate(payload)
+	case protocol.TypeSessionAccept:
+		var payload protocol.SessionAcceptPayload
+		_ = env.DecodePayload(&payload)
+		if len(payload.Capabilities) > 0 {
+			cs.peerMultiSession.Store(protocol.HasCapability(payload.Capabilities, protocol.CapabilityMultiSession))
+			cs.peerVideoPause.Store(protocol.HasCapability(payload.Capabilities, protocol.CapabilityVideoPause))
+			if cs.app != nil {
+				cs.app.recordPeerCapabilities(cs.targetID, payload.Capabilities)
+			}
+		}
+		if payload.NATType != "" || payload.NATPortStep != 0 {
+			log.Printf("session %s peer NAT hint: type=%s step=%d", cs.id, payload.NATType, payload.NATPortStep)
+			cs.mu.Lock()
+			cs.peerNATType = payload.NATType
+			cs.peerNATStep = payload.NATPortStep
+			cs.mu.Unlock()
+			cs.peer.SetPeerNAT(payload.NATType, payload.NATPortStep)
+		}
+		log.Printf("session %s accepted after %s (headless=%v kind=%s caps=%v)", cs.id, time.Since(cs.startedAt), payload.Headless, payload.SessionKind, payload.Capabilities)
+		if !cs.applySessionAcceptPayload(payload) {
+			return false
+		}
+		cs.applyAndroidAcceptMetadata(payload)
+		cs.stopRequestTimeout()
+		cs.startNegotiationTimeout(sessionNegotiationTimeout)
+		cs.beginOffer(payload.VideoCodecs)
+		cs.updateSessionUI(func() {
+			if cs.app.hasSession(cs) && !cs.mediaConnected.Load() {
+				cs.status = "Accepted"
+			}
+		})
+	case protocol.TypeSessionReject:
+		var payload protocol.SessionAcceptPayload
+		if err := env.DecodePayload(&payload); err != nil {
+			return true
+		}
+		reason := payload.Reason
+		if reason == "" {
+			reason = tr("The remote device declined the session.")
+		} else {
+			reason = formatSignalingError(reason)
+		}
+		cs.app.update(func() {
+			if cs.app.hasSession(cs) {
+				cs.app.markSessionTabEnded(cs, reason, "Session declined", tr("Declined: ")+reason, false)
+			}
+		})
+		return false
+	case protocol.TypeSessionEnd:
+		var payload protocol.SessionEndPayload
+		_ = env.DecodePayload(&payload)
+		reason := strings.TrimSpace(payload.Reason)
+		notice := tr("The remote device ended the session.")
+		if reason != "" {
+			notice = trf("Remote session ended: %s", formatSignalingError(reason))
+		}
+		log.Printf("session %s ended by peer: reason=%q", cs.id, reason)
+		cs.endActiveSessionWithNotice(notice, "Closed by peer", "Closed by peer")
+		return false
+	case protocol.TypeError:
+		var payload protocol.ErrorPayload
+		_ = env.DecodePayload(&payload)
+		msg := formatSignalingError(payload.Message)
+		if msg == "" {
+			msg = tr("The remote device reported an error.")
+		}
+		if !cs.mediaConnected.Load() {
+			log.Printf("session %s signaling error before connect: %s", cs.id, msg)
+			cs.failActiveSession(msg, "Session failed")
+			return false
+		}
+		cs.updateSessionUI(func() {
+			cs.status = tr("Error: ") + msg
+		})
+	case protocol.TypePreferencesUpdate, protocol.TypePresenceUpdate:
+		if cs.app != nil {
+			cs.app.handleAccountSyncEnvelope(env)
+		}
+	}
+	return true
+}
+
+func (cs *controllerSession) sendSignal(messageType protocol.Type, payload any) error {
+	cs.mu.Lock()
+	localID := cs.localID
+	shared := cs.useSharedSignal
+	ws := cs.ws
+	cs.mu.Unlock()
+	env, err := protocol.NewEnvelope(messageType, cs.id, localID, cs.targetID, payload)
 	if err != nil {
 		return err
 	}
-	return cs.ws.Send(context.Background(), env)
+	if shared {
+		if cs.app == nil || cs.app.signalMux == nil {
+			return errors.New("signal connection is not ready")
+		}
+		return cs.app.signalMux.Send(context.Background(), env)
+	}
+	if ws == nil {
+		return errors.New("signal connection is not ready")
+	}
+	return ws.Send(context.Background(), env)
 }
 
 func (cs *controllerSession) beginOffer(agentCodecs []protocol.VideoCodec) {
@@ -2779,6 +2479,8 @@ func (cs *controllerSession) close() {
 	cs.pointerReady = false
 	cs.unattendedPIN = ""
 	decoderCancel := cs.videoDecoderCancel
+	peer := cs.peer
+	cs.peer = nil
 	cs.mu.Unlock()
 	cs.clearVideoPresentFrames()
 	if decoderCancel != nil {
@@ -2788,6 +2490,12 @@ func (cs *controllerSession) close() {
 	cs.cancelPendingScroll()
 	cs.stopRequestTimeout()
 	cs.stopNegotiationTimeout()
+	cs.bgPauseMu.Lock()
+	if cs.bgPauseTimer != nil {
+		cs.bgPauseTimer.Stop()
+		cs.bgPauseTimer = nil
+	}
+	cs.bgPauseMu.Unlock()
 	cs.closeAgentPTY()
 	cs.closeRemoteTerminal()
 	cs.cleanupAgentTimers()
@@ -2804,8 +2512,8 @@ func (cs *controllerSession) close() {
 			_ = cs.micPlayer.Close()
 		}
 		cs.closeSignalingSync(time.Second)
-		if cs.peer != nil {
-			_ = cs.peer.Close()
+		if peer != nil {
+			_ = peer.Close()
 		}
 	}()
 }

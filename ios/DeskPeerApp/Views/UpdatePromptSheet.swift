@@ -60,11 +60,42 @@ struct UpdatePromptSheet: View {
                 Spacer().frame(height: 8)
 
                 ScrollView {
-                    Text(release.releaseNotes.isEmpty ? L10n.t("此版本暂无更新说明。") : release.releaseNotes)
-                        .font(.subheadline)
-                        .foregroundStyle(release.releaseNotes.isEmpty ? p.textMuted : p.textPrimary)
+                    if release.releaseNotes.isEmpty {
+                        Text(L10n.t("此版本暂无更新说明。"))
+                            .font(.subheadline)
+                            .foregroundStyle(p.textMuted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            let lines = release.releaseNotes
+                                .components(separatedBy: "\n")
+                                .map { $0.trimmingCharacters(in: .whitespaces) }
+                                .filter { !$0.isEmpty }
+                            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                                if line.hasPrefix("• ") {
+                                    let body = String(line.dropFirst(2))
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Circle()
+                                            .fill(p.accent)
+                                            .frame(width: 5, height: 5)
+                                            .padding(.top, 7)
+                                        Text(body)
+                                            .font(.subheadline)
+                                            .foregroundStyle(p.textPrimary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                } else {
+                                    Text(line)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(p.textPrimary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(14)
+                    }
                 }
                 .frame(minHeight: 88, maxHeight: activeErrorGuide == nil ? 240 : 150)
                 .background(p.surfaceAlt)

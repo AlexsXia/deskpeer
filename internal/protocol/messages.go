@@ -29,6 +29,9 @@ const (
 	CapabilityAgentCLI        = "agent_cli"
 	CapabilityShell           = "shell"
 	CapabilityFiles           = "files"
+	CapabilityMultiSession    = "multi_session"
+	CapabilityVideoPause      = "video_pause"
+	CapabilityWoLRelay        = "wol_relay"
 	CapabilityMobileNav       = "mobile_nav"
 	CapabilityPrivilegedInput = "privileged_input"
 	CapabilityScreenOff       = "screen_off"
@@ -41,9 +44,22 @@ const (
 	HostModeRootless   = "rootless"
 	HostModePrivileged = "privileged"
 
-	MaxCapabilities    = 32
-	MaxCapabilityLen   = 64
+	MaxCapabilities  = 32
+	MaxCapabilityLen = 64
 )
+
+func HasCapability(caps []string, want string) bool {
+	want = strings.TrimSpace(want)
+	if want == "" {
+		return false
+	}
+	for _, c := range caps {
+		if strings.EqualFold(strings.TrimSpace(c), want) {
+			return true
+		}
+	}
+	return false
+}
 
 func NormalizeHostMode(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
@@ -145,6 +161,8 @@ const (
 	TypeSignalAnswer      Type = "signal.answer"
 	TypeSignalICE         Type = "signal.ice"
 	TypeSessionEnd        Type = "session.end"
+	TypeWoLRequest        Type = "wol.request"
+	TypeWoLResult         Type = "wol.result"
 	TypePing              Type = "ping"
 	TypePong              Type = "pong"
 	TypeError             Type = "error"
@@ -164,6 +182,8 @@ var validTypes = map[Type]struct{}{
 	TypeSignalAnswer:      {},
 	TypeSignalICE:         {},
 	TypeSessionEnd:        {},
+	TypeWoLRequest:        {},
+	TypeWoLResult:         {},
 	TypePing:              {},
 	TypePong:              {},
 	TypeError:             {},
@@ -348,6 +368,22 @@ type ICEPayload struct {
 
 type SessionEndPayload struct {
 	Reason string `json:"reason,omitempty"`
+}
+
+type WoLRequestPayload struct {
+	RequestID      string `json:"request_id"`
+	TargetDeviceID string `json:"target_device_id"`
+	TargetName     string `json:"target_name,omitempty"`
+	MACAddress     string `json:"mac_address"`
+	BroadcastAddr  string `json:"broadcast_addr,omitempty"`
+}
+
+type WoLResultPayload struct {
+	RequestID      string `json:"request_id"`
+	TargetDeviceID string `json:"target_device_id"`
+	OK             bool   `json:"ok"`
+	Method         string `json:"method,omitempty"`
+	Error          string `json:"error,omitempty"`
 }
 
 func NewID() string {

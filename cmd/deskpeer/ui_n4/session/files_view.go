@@ -13,12 +13,7 @@ import (
 )
 
 func renderFilesTopBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {
-	bar := c.TitleBar()
-	h := max(bar.Height+10, float32(50))
-	padLeft := max(bar.Left+12, float32(14))
-	padRight := max(bar.Right+12, float32(14))
-
-	ui.Row(c).WidthPercent(100).Height(h).Padding(0, padRight, 0, padLeft).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+	ui.Row(c).WidthPercent(100).Height(44).Padding(0, 14, 0, 14).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).DragWindow().Children(func() {
 			mark := ui.Column(c).Width(28).Height(28).Radius(styles.RadiusXS).Center()
 			styles.ApplySurface(mark, tok, styles.SurfacePrimary, false, false).Children(func() {
@@ -158,34 +153,39 @@ func renderFileTransferQueueBar(c *ui.Context, tok styles.Tokens, fm uibridge.Fi
 func renderFileQueueTaskRow(c *ui.Context, tok styles.Tokens, t uibridge.FileTransferTaskState, act uibridge.SessionActions, reduceMotion bool) {
 	taskID := t.ID
 	localPath := t.LocalPath
-	dirLabel := act.Translate("Upload")
-	dirIc := icons.ArrowRight
+	dirLabel, dirTone := act.Translate("↑ Upload"), styles.ToneAccent
 	if t.Direction == "download" {
-		dirLabel = act.Translate("Download")
-		dirIc = icons.ArrowLeft
+		dirLabel, dirTone = act.Translate("↓ Download"), styles.ToneSuccess
 	}
-	kit.Groove(c, tok, 8, 10, 6, styles.RadiusSM, func() {
+	kit.Groove(c, tok, 7, 10, 6, styles.RadiusSM, func() {
 		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-			kit.StatusPill(c, tok, dirLabel, mapToastTone(t.Tone), t.Status == "active")
-			ui.Icon(c, icons.SVG(dirIc)).Size(12, 12).TextColor(tok.ColorTextMuted).Shrink(0)
+			kit.StatusPill(c, tok, dirLabel, dirTone, false)
 			ui.Text(c, t.Name).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
-			ui.Text(c, t.Detail).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).Shrink(0).SingleLine()
+			if t.Status == "active" || t.Status == "queued" {
+				ui.Box(c).Width(132).Shrink(0).Children(func() {
+					kit.ProgressBar(c, tok, t.Progress, styles.ToneAccent)
+				})
+			} else if t.Status == "done" {
+				ui.Icon(c, icons.SVG(icons.Check)).Size(13, 13).TextColor(styles.ResolveTone(tok, styles.ToneSuccess).FG).Shrink(0)
+			}
+			detailCol := tok.ColorTextSecondary
+			if t.Status == "done" {
+				detailCol = styles.ResolveTone(tok, styles.ToneSuccess).FG
+			} else if t.Status == "failed" {
+				detailCol = styles.ResolveTone(tok, styles.ToneDanger).FG
+			}
+			ui.Text(c, t.Detail).FontSize(styles.TextXS).TextColor(detailCol).Shrink(0).SingleLine()
 			if t.CanOpenDir {
 				kit.KeycapButton(c, tok, act.Translate("Open folder"), kit.ButtonOpts{
-					Icon:         icons.Folder,
 					Height:       24,
 					ReduceMotion: reduceMotion,
 				}, func() { act.Files.OpenLocalPath(localPath) })
 			}
 			if t.CanCancel {
-				kit.DangerButton(c, tok, act.Translate("Cancel"), false, kit.ButtonOpts{
-					Height:       24,
-					ReduceMotion: reduceMotion,
-				}, func() { act.Files.CancelTask(taskID) })
+				kit.IconKeycap(c, tok, icons.Close, act.Translate("Cancel"), 24, true, false, reduceMotion, func() {
+					act.Files.CancelTask(taskID)
+				})
 			}
 		})
-		if t.Status == "active" || t.Status == "queued" {
-			kit.ProgressBar(c, tok, t.Progress, mapToastTone(t.Tone))
-		}
 	})
 }

@@ -9,11 +9,11 @@ import (
 )
 
 func (a *app) isGuestConnectCurrent(seq uint64, guestAPI *client.Client) bool {
-	return !a.quitting.Load() && seq == a.guestConnectSeq && a.guestClient == guestAPI && a.session == nil
+	return !a.quitting.Load() && seq == a.guestConnectSeq && a.guestClient == guestAPI
 }
 
 func (a *app) connectGuestCode() {
-	if a.busy || a.session != nil {
+	if a.busy {
 		return
 	}
 	code := guestCodeDigits(a.guestCodeInput)

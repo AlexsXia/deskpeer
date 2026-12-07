@@ -72,11 +72,13 @@ fun N4HomeScreen(
     onSetDefaultPointerMode: (String) -> Unit,
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit,
     onShowNotice: (String) -> Unit,
+    onWakeDevice: (Device) -> Unit = {},
     onConnect: (Device, String?, String) -> Unit,
     applyBottomInsets: Boolean = false,
 ) {
     val n4 = LocalN4Palette.current
     val unsupportedMobileNotice = stringResource(R.string.mobile_remote_control_unsupported)
+    val wolGatewayNotice = stringResource(R.string.wol_gateway_notice)
     var selectedDevice by remember { mutableStateOf<Device?>(null) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var filterTab by rememberSaveable { mutableIntStateOf(0) }
@@ -139,7 +141,7 @@ fun N4HomeScreen(
                 )
             }
             item {
-                val onlineCount = uiState.devices.count { it.online }
+                val onlineCount = uiState.devices.count { !it.isWoLRelay && it.online }
                 val favCount = uiState.devices.count { it.favorite }
                 N4SegmentedRow(
                     items = listOf(
@@ -193,7 +195,9 @@ fun N4HomeScreen(
                         device = device,
                         onToggleFavorite = { onToggleFavorite(device) },
                         onSelect = {
-                            if (!device.isRemoteControllable) {
+                            if (device.isWoLRelay) {
+                                onShowNotice(wolGatewayNotice)
+                            } else if (!device.isRemoteControllable) {
                                 onShowNotice(unsupportedMobileNotice)
                             } else {
                                 selectedDevice = device
@@ -213,6 +217,10 @@ fun N4HomeScreen(
             onSetForceTurn = onSetForceTurn,
             onSetDefaultPointerMode = onSetDefaultPointerMode,
             onDismiss = { selectedDevice = null },
+            onWake = {
+                selectedDevice = null
+                onWakeDevice(device)
+            },
             onConnect = { pin, sessionKind ->
                 selectedDevice = null
                 onConnect(device, pin, sessionKind)
@@ -316,13 +324,18 @@ private fun N4DeviceRowCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                val code = RemoteCodeFormatter.format(device.deviceCode).ifBlank { device.platform.uppercase() }
+                val formattedCode = RemoteCodeFormatter.format(device.deviceCode)
+                val subtitle = when {
+                    device.isWoLRelay -> "${device.platform.uppercase()} · ${stringResource(R.string.wol_gateway_label)}"
+                    formattedCode.isNotBlank() -> "${device.platform.uppercase()} · $formattedCode"
+                    else -> device.platform.uppercase()
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = "${device.platform.uppercase()} · $code",
+                        text = subtitle,
                         color = n4.textMuted,
                         fontSize = N4TokensGen.TextXs,
                         fontFamily = FontFamily.Monospace,
@@ -345,10 +358,28 @@ private fun N4DeviceRowCard(
                     tint = if (device.favorite) n4.warning else n4.textMuted,
                 )
             }
+            val pillText = when {
+                device.isWoLRelay -> stringResource(R.string.wol_gateway_label)
+                !device.isRemoteControllable -> stringResource(if (device.online) R.string.device_online else R.string.device_offline)
+                device.online -> stringResource(R.string.action_connect)
+                device.macAddress.isNotBlank() -> stringResource(R.string.action_wake)
+                else -> stringResource(R.string.device_offline)
+            }
+            val pillActive = device.isRemoteControllable && (device.online || device.macAddress.isNotBlank())
+            val passiveOnline = !device.isRemoteControllable && device.online
             N4StatusPill(
-                text = stringResource(if (device.online) R.string.action_connect else R.string.device_offline),
-                fg = if (device.online) n4.textOnPrimary else n4.textMuted,
-                bg = if (device.online) n4.primaryStart else n4.grooveStart,
+                text = pillText,
+                fg = when {
+                    pillActive -> n4.textOnPrimary
+                    passiveOnline -> n4.success
+                    else -> n4.textMuted
+                },
+                bg = when {
+                    pillActive -> n4.primaryStart
+                    passiveOnline -> n4.successSoft
+                    else -> n4.grooveStart
+                },
+                dotColor = if (passiveOnline) n4.successIndicator else null,
             )
         }
     }

@@ -208,7 +208,7 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		}
 	}
 	vp9At30 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP9, "libvpx-vp9", 2_400_000, 30), " ")
-	for _, want := range []string{"-g 150", "-qmin 10", "-qmax 63", "-undershoot-pct 15", "-overshoot-pct 5", "-max-intra-rate 150", "-aq-mode 3", "-minrate 2400000", "-bufsize 300000"} {
+	for _, want := range []string{"-g 150", "-qmin 10", "-qmax 60", "-undershoot-pct 50", "-overshoot-pct 5", "-max-intra-rate 200", "-aq-mode 3", "-minrate 2400000", "-bufsize 300000"} {
 		if !strings.Contains(vp9At30, want) {
 			t.Fatalf("VP9 30fps TURN encoder args missing %q: %s", want, vp9At30)
 		}
@@ -770,35 +770,35 @@ func TestDetectRelayTransportRefreshesTURNNodeBitrateCap(t *testing.T) {
 
 func TestVideoQualityCeilingSeparatesSoftwareHardwareAndSharpText444(t *testing.T) {
 	// Software encoders (libvpx-vp9, libvpx, libsvtav1, libaom-av1) cap desktop
-	// quality ceiling at 0.15 bpp (1080p60 = 18.66M, 1440p60 = 33.18M) even when
+	// quality ceiling at 0.20 bpp (1080p60 = 24.88M, 1440p60 = 44.24M) even when
 	// user bitrate_cap_mbps is 100 Mbps.
 	for _, enc := range []string{"libvpx-vp9", "libvpx", "libsvtav1", "libaom-av1"} {
-		if got := effectiveVideoBitrateForEncoderWithRelayCap(1920, 1080, 60, enc, false, false, false, 100, 100_000, 0); got != 18_662_400 {
-			t.Errorf("%s 1080p60 100M cap = %d, want 18662400 (0.15 bpp)", enc, got)
+		if got := effectiveVideoBitrateForEncoderWithRelayCap(1920, 1080, 60, enc, false, false, false, 100, 100_000, 0); got != 24_883_200 {
+			t.Errorf("%s 1080p60 100M cap = %d, want 24883200 (0.20 bpp)", enc, got)
 		}
-		if got := effectiveVideoBitrateForEncoderWithRelayCap(2560, 1440, 60, enc, false, false, false, 100, 100_000, 0); got != 33_177_600 {
-			t.Errorf("%s 1440p60 100M cap = %d, want 33177600 (0.15 bpp)", enc, got)
+		if got := effectiveVideoBitrateForEncoderWithRelayCap(2560, 1440, 60, enc, false, false, false, 100, 100_000, 0); got != 44_236_800 {
+			t.Errorf("%s 1440p60 100M cap = %d, want 44236800 (0.20 bpp)", enc, got)
 		}
 	}
 
-	// CPU libvpx-vp9 SharpText 4:4:4 caps at <= 16 Mbps (1080p60) and <= 24 Mbps
-	// (1440p60), scaling proportionally with FPS so 100M cap never creates a
-	// 66.4 Mbps CPU cliff.
+	// CPU libvpx-vp9 SharpText 4:4:4 caps at <= 24 Mbps (1080p60) and <= 32 Mbps
+	// (1440p60), scaling proportionally with FPS so 100M cap stays crisp without
+	// creating a 66.4 Mbps CPU cliff.
 	cases444 := []struct {
-		name         string
-		w, h, fps    int
-		maxKbps      int
-		wantBitrate  int
+		name        string
+		w, h, fps   int
+		maxKbps     int
+		wantBitrate int
 	}{
-		{"1080p60 100M", 1920, 1080, 60, 100_000, 16_000_000},
-		{"1080p30 100M", 1920, 1080, 30, 100_000, 8_000_000},
-		{"1080p120 100M", 1920, 1080, 120, 100_000, 32_000_000},
-		{"1440p60 100M", 2560, 1440, 60, 100_000, 24_000_000},
-		{"1440p30 100M", 2560, 1440, 30, 100_000, 12_000_000},
-		{"1440p120 100M", 2560, 1440, 120, 100_000, 48_000_000},
-		{"720p60 100M", 1280, 720, 60, 100_000, 8_294_400},
+		{"1080p60 100M", 1920, 1080, 60, 100_000, 24_000_000},
+		{"1080p30 100M", 1920, 1080, 30, 100_000, 12_000_000},
+		{"1080p120 100M", 1920, 1080, 120, 100_000, 48_000_000},
+		{"1440p60 100M", 2560, 1440, 60, 100_000, 32_000_000},
+		{"1440p30 100M", 2560, 1440, 30, 100_000, 16_000_000},
+		{"1440p120 100M", 2560, 1440, 120, 100_000, 64_000_000},
+		{"720p60 100M", 1280, 720, 60, 100_000, 11_059_200},
 		{"1440p60 auto", 2560, 1440, 60, 0, 16_000_000},
-		{"1440p30 auto", 2560, 1440, 30, 0, 12_000_000},
+		{"1440p30 auto", 2560, 1440, 30, 0, 16_000_000},
 	}
 	for _, tc := range cases444 {
 		if got := effectiveVideoBitrateForEncoderWithRelayCap(tc.w, tc.h, tc.fps, "libvpx-vp9", true, false, false, 100, tc.maxKbps, 0); got != tc.wantBitrate {

@@ -149,6 +149,7 @@
 "固定设备码：%@" = "Permanent device code: %@";
 "在浏览器打开下载页" = "Open download page in browser";
 "在电脑端安装并登录同一个 DeskPeer 账号后，设备会自动出现在此处。" = "Install DeskPeer on your PC and sign in with the same account. It will appear here automatically.";
+"在线" = "Online";
 "在线 (%ld)" = "Online (%ld)";
 "均衡" = "Balanced";
 "复制" = "Copy";
@@ -671,6 +672,14 @@
 "已恢复为跟随系统代理。" = "Reset to follow system proxy.";
 "更新服务器连通正常 · %d ms" = "Update server reachable · %d ms";
 "代理测试失败：%@" = "Proxy test failed: %@";
+"唤醒" = "Wake";
+"远程唤醒电脑" = "Wake PC Remotely";
+"WoL 网关" = "WoL Gateway";
+"唤醒中继节点 · 仅用于跨公网唤醒局域网设备" = "Wake-on-LAN relay node for waking LAN PCs remotely";
+"已通过中继节点发送唤醒包（%@）" = "Wake-on-LAN sent via relay (%@)";
+"当前账号下没有在线的局域网唤醒节点" = "No online Wake-on-LAN relay node under this account";
+"中继节点唤醒失败：%@" = "Wake-on-LAN relay failed: %@";
+"目标电脑当前处于离线状态，可通过已绑定的局域网唤醒网关远程开机。" = "This PC is currently offline. Wake it remotely through your linked Wake-on-LAN gateway.";
 "iOS 设备暂不支持被远程控制" = "iOS devices cannot be remotely controlled yet";
 "该设备仅作为控制端，不支持被远程控制" = "This device is controller-only and cannot be remotely controlled";
 "特权模式" = "Privileged";

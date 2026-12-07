@@ -144,9 +144,32 @@ struct DeskPeerCoreVerify {
         expect(decodedReqMeta.controllerName == "iPhone 16" && decodedReqMeta.controllerOS == "iOS" && decodedReqMeta.controllerEmail == "user@example.com", "SessionRequestPayload round-trips controller metadata")
 
         let iosCtrlDevice = Device(id: "ios-1", name: "iPhone", platform: "ios", role: "controller", online: true)
+        let androidOldCtrl = Device(id: "and-old", name: "OPPO PME110 (controller)", platform: "android", role: "controller", lastSeenAt: "2026-11-30T17:11:00Z", online: false)
+        let androidOfflineCtrl = Device(id: "and-off", name: "OPPO PME110 (controller)", platform: "android", role: "controller", lastSeenAt: "2026-12-07T15:18:00Z", online: false)
+        let desktopCtrl = Device(id: "desk-ctrl", name: "Mac (controller)", platform: "darwin", role: "controller", online: true)
         let winTargetDevice = Device(id: "win-1", name: "Workstation", platform: "windows", role: "target", online: true, deviceCode: "482910374")
+        let wolRelayDevice = Device(id: "router-1", name: "iStoreOS", platform: "linux", role: "wol_relay", online: true)
         expect(iosCtrlDevice.isMobilePlatform && !iosCtrlDevice.isRemoteControllable, "iOS controller is mobile & not controllable")
+        expect(androidOfflineCtrl.isVisibleInDeviceList(selfControllerId: "self-1"), "offline Android controller stays visible in device list")
+        expect(!iosCtrlDevice.isVisibleInDeviceList(selfControllerId: "ios-1"), "self controller device is excluded from device list")
+        expect(!desktopCtrl.isVisibleInDeviceList(selfControllerId: "self-1"), "desktop controller device stays hidden")
+        let dedupedMobile: [Device] = Device.filterVisibleDevices([iosCtrlDevice, androidOldCtrl, androidOfflineCtrl, desktopCtrl, winTargetDevice], selfControllerId: "ios-1")
+        let dedupedMobileIDs: [String] = dedupedMobile.map { (d: Device) -> String in d.id }
+        let dedupedFirstName: String = dedupedMobile.first?.name ?? ""
+        expect(dedupedMobileIDs == ["and-off", "win-1"] && dedupedFirstName == "OPPO PME110", "duplicate mobile controllers collapse to freshest record with clean name")
         expect(!winTargetDevice.isMobilePlatform && winTargetDevice.isRemoteControllable && winTargetDevice.deviceCode == "482910374", "Windows target is controllable with deviceCode")
+        expect(wolRelayDevice.isWoLRelay && !wolRelayDevice.isRemoteControllable, "wol_relay device is identified and not remote controllable")
+
+        let decodedWakeFull = try Wire.decoder.decode(
+            WakeDeviceResponse.self,
+            from: Data(#"{"target_device_id":"win-1","mac_address":"AA:BB:CC:DD:EE:FF","relays_tried":1,"relays_succeeded":1,"results":[{"relay_device_id":"router-1","relay_device_name":"iStoreOS","ok":true,"method":"l2+udp"}]}"#.utf8)
+        )
+        let decodedWakeMinimal = try Wire.decoder.decode(
+            WakeDeviceResponse.self,
+            from: Data(#"{"target_device_id":"win-1","mac_address":"AA:BB:CC:DD:EE:FF"}"#.utf8)
+        )
+        expect(decodedWakeFull.relaysSucceeded == 1 && decodedWakeFull.results.first?.relayDeviceName == "iStoreOS" && decodedWakeFull.results.first?.ok == true, "WakeDeviceResponse decodes relay ACK")
+        expect(decodedWakeMinimal.relaysTried == 0 && decodedWakeMinimal.results.isEmpty, "WakeDeviceResponse tolerates Go omitempty zero fields")
 
         let decodedDeviceWithCode = try Wire.decoder.decode(
             Device.self,
@@ -561,6 +584,33 @@ struct DeskPeerCoreVerify {
         expect(AppUpdateChecker.formatReleaseNotes(bilingualBody, locale: "en-US") == "• Fix asymmetric presence.", "formatReleaseNotes selects English section and strips Downloads")
         expect(AppUpdateChecker.formatReleaseNotes("### 中文\n\n- 仅中文", locale: "en") == "• 仅中文", "formatReleaseNotes falls back to Chinese when English missing")
         expect(AppUpdateChecker.formatReleaseNotes("### English\n\n- English only", locale: "zh-Hans") == "• English only", "formatReleaseNotes falls back to English when Chinese missing")
+        let verboseNotes = """
+        ### 中文
+
+        - 优化远程画面流畅度：
+          - 内部收紧 `rawFramePacer` 为 `cap = 3`。
+        - 新增跨公网远程开机。
+
+        #### 技术细节
+        - 新增 `internal/wol/l2_linux.go`。
+
+        ### English
+
+        - Improved frame smoothness:
+          - Tightened `rawFramePacer` to `cap = 3`.
+        - Added cross-network Wake-on-LAN.
+
+        #### Technical Details
+        - Added `internal/wol/l2_linux.go`.
+        """
+        expect(
+            AppUpdateChecker.formatReleaseNotes(verboseNotes, locale: "zh-Hans") == "• 优化远程画面流畅度\n• 新增跨公网远程开机。",
+            "formatReleaseNotes strips Chinese developer sub-bullets and technical details"
+        )
+        expect(
+            AppUpdateChecker.formatReleaseNotes(verboseNotes, locale: "en-US") == "• Improved frame smoothness\n• Added cross-network Wake-on-LAN.",
+            "formatReleaseNotes strips English developer sub-bullets and technical details"
+        )
         let mockSums = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef *deskpeer-ios-0.0.44-unsigned.ipa\n"
         expect(
             AppUpdateChecker.parseSha256Sums(mockSums, assetName: "deskpeer-ios-0.0.44-unsigned.ipa") == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",

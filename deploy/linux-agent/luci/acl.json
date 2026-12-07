@@ -1,0 +1,25 @@
+{
+	"luci-app-deskpeer-wol": {
+		"description": "Grant access to DeskPeer Wake-on-LAN gateway management",
+		"read": {
+			"ubus": {
+				"luci.deskpeer_wol": [
+					"status",
+					"logs",
+					"interfaces"
+				]
+			}
+		},
+		"write": {
+			"ubus": {
+				"luci.deskpeer_wol": [
+					"save_config",
+					"login",
+					"logout",
+					"service",
+					"test_wake"
+				]
+			}
+		}
+	}
+}

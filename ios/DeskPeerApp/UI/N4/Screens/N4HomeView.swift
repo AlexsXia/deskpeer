@@ -42,7 +42,7 @@ struct N4HomeView: View {
                             .focused($searchFocused)
                     }
                 }
-                let onlineCount = vm.devices.filter(\.online).count
+                let onlineCount = vm.devices.filter { !$0.isWoLRelay && $0.online }.count
                 let favCount = vm.devices.filter(\.favorite).count
                 N4SegmentedRow(
                     items: [L10n.f("全部 (%ld)", vm.devices.count), L10n.f("在线 (%ld)", onlineCount), L10n.f("常用 (%ld)", favCount)],
@@ -72,12 +72,19 @@ struct N4HomeView: View {
             }
         }
         .sheet(item: $selectedDevice) { device in
-            N4ConnectionPrepSheet(device: device) { pin, forceTurn, sessionKind in
-                selectedDevice = nil
-                Task {
-                    await vm.connectToDevice(device, pin: pin, forceTurn: forceTurn, sessionKind: sessionKind)
+            N4ConnectionPrepSheet(
+                device: device,
+                onWake: {
+                    selectedDevice = nil
+                    Task { await vm.wakeDevice(device) }
+                },
+                onConnect: { pin, forceTurn, sessionKind in
+                    selectedDevice = nil
+                    Task {
+                        await vm.connectToDevice(device, pin: pin, forceTurn: forceTurn, sessionKind: sessionKind)
+                    }
                 }
-            }
+            )
             .presentationDetents([.medium, .large])
         }
     }
@@ -144,7 +151,8 @@ struct N4HomeView: View {
         N4RaisedCard(padding: N4TokensGen.spaceS4) {
             HStack(spacing: N4TokensGen.spaceS3) {
                 let badgeShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
-                Image(systemName: device.isMobilePlatform ? "iphone" : "desktopcomputer")
+                let iconName = device.isWoLRelay ? "network" : (device.isMobilePlatform ? "iphone" : "desktopcomputer")
+                Image(systemName: iconName)
                     .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(device.online ? n4.textPrimary : n4.textMuted)
                     .frame(width: 40, height: 40)
@@ -186,19 +194,26 @@ struct N4HomeView: View {
                 }
                 .buttonStyle(.plain)
 
-                let pillText = !device.isRemoteControllable
-                    ? L10n.t("不可用")
-                    : (device.online ? L10n.t("连接") : L10n.t("离线"))
-                let canConnect = device.isRemoteControllable && device.online
+                let canWake = !device.online && device.isRemoteControllable && !device.macAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let pillTitle = device.isWoLRelay
+                    ? L10n.t("WoL 网关")
+                    : (!device.isRemoteControllable
+                        ? (device.online ? L10n.t("在线") : L10n.t("离线"))
+                        : (device.online ? L10n.t("连接") : (canWake ? L10n.t("唤醒") : L10n.t("离线"))))
+                let pillActive = device.isRemoteControllable && (device.online || canWake)
+                let passiveOnline = !device.isRemoteControllable && device.online
                 N4StatusPill(
-                    text: pillText,
-                    fg: canConnect ? n4.textOnPrimary : n4.textMuted,
-                    bg: canConnect ? n4.primaryStart : n4.grooveStart
+                    text: pillTitle,
+                    fg: pillActive ? n4.textOnPrimary : (passiveOnline ? n4.success : n4.textMuted),
+                    bg: pillActive ? n4.primaryStart : (passiveOnline ? n4.successSoft : n4.grooveStart),
+                    dotColor: passiveOnline ? n4.successIndicator : nil
                 )
             }
             .contentShape(Rectangle())
             .onTapGesture {
-                if !device.isRemoteControllable {
+                if device.isWoLRelay {
+                    vm.showToast(L10n.t("唤醒中继节点 · 仅用于跨公网唤醒局域网设备"))
+                } else if !device.isRemoteControllable {
                     vm.showToast(
                         device.isIOSPlatform
                             ? L10n.t("iOS 设备暂不支持被远程控制")
@@ -216,6 +231,7 @@ private struct N4ConnectionPrepSheet: View {
     @EnvironmentObject private var vm: AppViewModel
     @Environment(\.n4Palette) private var n4
     let device: Device
+    let onWake: () -> Void
     let onConnect: (_ pin: String?, _ forceTurn: Bool, _ sessionKind: SessionKind) -> Void
 
     @State private var sessionKind: SessionKind = .desktop
@@ -245,6 +261,26 @@ private struct N4ConnectionPrepSheet: View {
                         .foregroundStyle(n4.textSecondary)
                 }
 
+                let canWakeOffline = !device.online && !device.macAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if canWakeOffline {
+                    N4RaisedCard(padding: N4TokensGen.spaceS4) {
+                        VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
+                            Text(L10n.t("目标电脑当前处于离线状态，可通过已绑定的局域网唤醒网关远程开机。"))
+                                .font(.system(size: N4TokensGen.textSm))
+                                .foregroundStyle(n4.textSecondary)
+                            Text("MAC · \(device.macAddress)")
+                                .font(.system(size: N4TokensGen.textXs, design: .monospaced))
+                                .foregroundStyle(n4.textMuted)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    N4PrimaryButton(
+                        title: L10n.t("远程唤醒电脑"),
+                        icon: "power",
+                        disabled: false,
+                        action: onWake
+                    )
+                } else {
                 N4SectionLabel(text: L10n.t("会话模式"))
                 N4SessionKindPicker(selection: $sessionKind, availableKinds: device.supportedSessionKinds)
 
@@ -323,6 +359,7 @@ private struct N4ConnectionPrepSheet: View {
                         onConnect(pin.isEmpty ? nil : pin, forceTurn, sessionKind)
                     }
                 }
+                }
             }
             .padding(N4TokensGen.spaceS5)
         }
@@ -331,6 +368,11 @@ private struct N4ConnectionPrepSheet: View {
             forceTurn = vm.defaultTurn
             if !device.supportedSessionKinds.contains(sessionKind) {
                 sessionKind = .desktop
+            }
+        }
+        .onChange(of: forceTurn) { newValue in
+            if newValue != vm.defaultTurn {
+                Task { await vm.setDefaultTurn(newValue) }
             }
         }
     }

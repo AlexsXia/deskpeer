@@ -44,6 +44,7 @@ import (
 	"syngnat.top/deskpeer/internal/unattended"
 	"syngnat.top/deskpeer/internal/videostream"
 	"syngnat.top/deskpeer/internal/winlock"
+	"syngnat.top/deskpeer/internal/wol"
 )
 
 const defaultServerURL = "https://43.139.148.5"
@@ -98,9 +99,14 @@ type agent struct {
 	guestCodeMu        sync.Mutex
 	guestCodePath      string
 	unattendedSem      chan struct{}
+	wolIface           string
+	wolLimiter         wolRelayRateLimiter
+	detectMACFn        func() string
+	wakeFn             func(wol.WakeOptions) (wol.WakeResult, error)
 
-	mu      sync.Mutex
-	current *liveSession
+	mu       sync.Mutex
+	current  *liveSession
+	sessions map[string]*liveSession
 }
 
 func (a *agent) signalConn() *client.SignalConn {
@@ -229,8 +235,11 @@ type liveSession struct {
 	cancel           context.CancelFunc
 	videoMu          sync.Mutex
 	videoCancel      context.CancelFunc
+	videoDone        chan struct{}
 	videoCodecMu     sync.Mutex
 	videoStopped     atomic.Bool
+	videoPaused      atomic.Bool
+	videoEverStarted atomic.Bool
 	cancelOnce       sync.Once
 	doneOnce         sync.Once
 	startOnce        sync.Once
@@ -383,6 +392,19 @@ func main() {
 		fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
 		os.Exit(2)
 	}
+	var cliWoLRelay bool
+	var cliWoLIface string
+	args, cliWoLRelay, cliWoLIface, err = extractWoLFlags(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
+		os.Exit(2)
+	}
+	if cliWoLRelay {
+		_ = os.Setenv("DESKPEER_WOL_RELAY", "1")
+	}
+	if cliWoLIface != "" {
+		_ = os.Setenv("DESKPEER_WOL_IFACE", cliWoLIface)
+	}
 	if len(args) > 0 && args[0] == "lock-screen" {
 		if err := screenlock.LockCurrentUser(); err != nil {
 			fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
@@ -437,6 +459,13 @@ func main() {
 	}
 	if len(args) > 0 && args[0] == "doctor" {
 		if err := runDoctor(args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(args) > 0 && args[0] == "rpcd" {
+		if err := runRPCDCommand(args[1:], os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
 			os.Exit(1)
 		}
@@ -570,10 +599,13 @@ func run() error {
 		return err
 	}
 	defer releaseLock()
-	logger.Info("starting agent", "url", baseURL, "session", savedSession.RefreshToken != "", "is_system", winlock.IsRunningAsSystem(), "host_policy", hostsession.PolicyPath(), "unlock_cred", winlock.CredentialPath())
-	go natmap.Default().WarmUp(context.Background())
-	go warmVideoCodecSupport(logger)
-	writeStartupPermissionReport(logger)
+	wolOnly := isWoLRelayMode()
+	logger.Info("starting agent", "url", baseURL, "session", savedSession.RefreshToken != "", "wol_relay", wolOnly, "wol_iface", agentWoLInterface(), "is_system", winlock.IsRunningAsSystem(), "host_policy", hostsession.PolicyPath(), "unlock_cred", winlock.CredentialPath())
+	if !wolOnly {
+		go natmap.Default().WarmUp(context.Background())
+		go warmVideoCodecSupport(logger)
+		writeStartupPermissionReport(logger)
+	}
 
 	id, recovered, err := identity.LoadOrRecover(identityPath())
 	if err != nil {
@@ -599,18 +631,22 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	logger.Info("device ready", "device_id", deviceID, "name", deviceName())
-	a.warmUpNATProbeAsync()
+	logger.Info("device ready", "device_id", deviceID, "name", deviceName(), "role", a.desiredDeviceRole())
+	if !wolOnly {
+		a.warmUpNATProbeAsync()
+	}
 
 	guestCtx, guestCancel := context.WithCancel(context.Background())
 	defer guestCancel()
 	guestRefresh := make(chan struct{}, 1)
-	go a.runGuestCodeLoop(guestCtx, deviceID, func(ctx context.Context) (client.GuestCode, error) {
-		if err := ensureAuth(ctx); err != nil {
-			return client.GuestCode{}, err
-		}
-		return a.client.CreateGuestCode(ctx, deviceID)
-	}, guestRefresh)
+	if !wolOnly {
+		go a.runGuestCodeLoop(guestCtx, deviceID, func(ctx context.Context) (client.GuestCode, error) {
+			if err := ensureAuth(ctx); err != nil {
+				return client.GuestCode{}, err
+			}
+			return a.client.CreateGuestCode(ctx, deviceID)
+		}, guestRefresh)
+	}
 
 	wsCtx, wsCancel := context.WithCancel(context.Background())
 	defer wsCancel()
@@ -645,7 +681,9 @@ func run() error {
 		}
 		return wsCtx.Err()
 	}
-	go a.watchHostCommands(wsCtx)
+	if !wolOnly {
+		go a.watchHostCommands(wsCtx)
+	}
 	backoff := time.Second
 	for {
 		if wsCtx.Err() != nil {
@@ -692,15 +730,7 @@ func run() error {
 			continue
 		}
 		a.setSignalConn(ws)
-		helloCaps := []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic"}
-		if isHeadlessAgentMode() {
-			if hostSupportsRemoteShell() {
-				helloCaps = []string{"terminal", "files", "clipboard"}
-			} else {
-				helloCaps = []string{"files", "clipboard"}
-			}
-		}
-		helloCaps = a.agentHelloCapabilities(helloCaps)
+		helloCaps := a.helloCapabilitiesForRun()
 		hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", deviceID, "", protocol.ClientHelloPayload{
 			Platform: runtime.GOOS, DeviceName: deviceName(), Capabilities: helloCaps,
 		})
@@ -733,16 +763,20 @@ func run() error {
 			continue
 		}
 		connectedAt := time.Now()
+		writeAgentRuntimeStatus(true, deviceID)
 		logger.Info("agent online", "device_id", deviceID)
 		select {
 		case guestRefresh <- struct{}{}:
 		default:
 		}
 		connCtx, connCancel := context.WithCancel(wsCtx)
-		a.warmUpNATProbeAsync()
-		go a.keepNATProbeWarm(connCtx)
+		if !wolOnly {
+			a.warmUpNATProbeAsync()
+			go a.keepNATProbeWarm(connCtx)
+		}
 		go a.keepSignalAlive(connCtx, connCancel, ws)
 		err = a.listen(connCtx, ws)
+		writeAgentRuntimeStatus(false, deviceID)
 		a.setSignalConn(nil)
 		connCancel()
 		_ = ws.Close()
@@ -856,6 +890,8 @@ func (a *agent) listen(ctx context.Context, ws *client.SignalConn) error {
 			if err := a.handleICE(env); err != nil {
 				a.log.Debug("handle ICE", "err", err)
 			}
+		case protocol.TypeWoLRequest:
+			go a.handleWoLRequest(env)
 		}
 	}
 }
@@ -920,23 +956,43 @@ func (a *agent) ensureDevice(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("list devices: %w", err)
 	}
+	wantRole := a.desiredDeviceRole()
+	roleMatches := func(role string) bool {
+		r := strings.ToLower(strings.TrimSpace(role))
+		if wantRole == "target" {
+			return r == "" || r == "target"
+		}
+		return r == wantRole
+	}
+	syncDeviceName := func(dev client.Device) {
+		explicitName := strings.TrimSpace(os.Getenv("DESKPEER_DEVICE_NAME"))
+		if explicitName != "" && explicitName != dev.Name {
+			if _, uerr := a.client.UpdateDevice(ctx, dev.ID, client.DevicePatch{Name: &explicitName}); uerr != nil && a.log != nil {
+				a.log.Warn("sync device name failed", "device_id", dev.ID, "name", explicitName, "err", uerr)
+			}
+		}
+	}
 	if a.identity.DeviceID != "" {
 		for _, device := range devices {
-			if device.ID == a.identity.DeviceID {
+			if device.ID == a.identity.DeviceID && roleMatches(device.Role) {
+				syncDeviceName(device)
+				a.maybeAutoReportMAC(ctx, device)
 				return device.ID, nil
 			}
 		}
 	}
 	for _, device := range devices {
-		if (device.Role == "" || device.Role == "target") && device.PublicKey == publicKey && publicKey != "" {
+		if roleMatches(device.Role) && device.PublicKey == publicKey && publicKey != "" {
 			a.identity.DeviceID = device.ID
 			if saveErr := a.identity.Save(identityPath()); saveErr != nil {
 				return "", saveErr
 			}
+			syncDeviceName(device)
+			a.maybeAutoReportMAC(ctx, device)
 			return device.ID, nil
 		}
 	}
-	device, err := a.client.CreateDevice(ctx, deviceName(), runtime.GOOS, publicKey, "target")
+	device, err := a.client.CreateDevice(ctx, deviceName(), runtime.GOOS, publicKey, wantRole)
 	if err != nil {
 		return "", fmt.Errorf("create device: %w", err)
 	}
@@ -944,6 +1000,7 @@ func (a *agent) ensureDevice(ctx context.Context) (string, error) {
 	if err := a.identity.Save(identityPath()); err != nil {
 		return "", err
 	}
+	a.maybeAutoReportMAC(ctx, device)
 	return device.ID, nil
 }
 
@@ -985,6 +1042,10 @@ func (a *agent) keepNATProbeWarm(ctx context.Context) {
 }
 
 func (a *agent) handleRequest(env protocol.Envelope) error {
+	if isWoLRelayMode() {
+		a.sendReject(env, "This device is configured as a Wake-on-LAN relay only.")
+		return errors.New("wol relay mode rejects remote control sessions")
+	}
 	var payload protocol.SessionRequestPayload
 	if err := env.DecodePayload(&payload); err != nil {
 		a.sendReject(env, "invalid session request")
@@ -1247,7 +1308,10 @@ func agentAuthInvalid(err error) bool {
 
 func offerFailureReason(err error) string {
 	if err == nil {
-		return "Remote device could not initialize the WebRTC media session."
+		if errors.Is(err, errTooManyHostSessions) {
+		return "Remote device reached its maximum concurrent session limit."
+	}
+	return "Remote device could not initialize the WebRTC media session."
 	}
 	if strings.Contains(err.Error(), "DTLS fingerprint") {
 		return "Session security verification failed (DTLS fingerprint mismatch)."
@@ -1258,14 +1322,14 @@ func offerFailureReason(err error) string {
 	if strings.Contains(err.Error(), "ICE credentials") {
 		return "Remote device could not obtain ICE credentials."
 	}
+	if errors.Is(err, errTooManyHostSessions) {
+		return "Remote device reached its maximum concurrent session limit."
+	}
 	return "Remote device could not initialize the WebRTC media session."
 }
 
 func (a *agent) handleOfferLocked(env protocol.Envelope) error {
-	a.mu.Lock()
-	current := a.current
-	a.mu.Unlock()
-	if current != nil && current.id == env.SessionID {
+	if a.hasSessionID(env.SessionID) {
 		return nil
 	}
 	if err := a.gate.Consume(env.SessionID, env.DeviceID); err != nil {
@@ -1278,11 +1342,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	failOffer := func(ls *liveSession, err error) error {
 		if ls != nil {
 			ls.close()
-			a.mu.Lock()
-			if a.current == ls {
-				a.current = nil
-			}
-			a.mu.Unlock()
+			a.unregisterLiveSession(ls)
 		}
 		a.sendReject(env, offerFailureReason(err))
 		return err
@@ -1534,12 +1594,12 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if err != nil {
 		return failOffer(ls, err)
 	}
-	a.mu.Lock()
-	old := a.current
-	a.current = ls
-	a.mu.Unlock()
-	if old != nil {
-		old.close()
+	replaced, regErr := a.registerLiveSession(ls)
+	if regErr != nil {
+		return failOffer(ls, regErr)
+	}
+	if replaced != nil {
+		replaced.close()
 	}
 	pendingICE, _ := a.takePendingForOffer(env.SessionID, env.DeviceID)
 	ls.markRemoteOfferReady(pendingICE)
@@ -1556,33 +1616,25 @@ func (a *agent) handleICE(env protocol.Envelope) error {
 	if err := env.DecodePayload(&payload); err != nil {
 		return err
 	}
-	a.mu.Lock()
-	current := a.current
-	a.mu.Unlock()
-	if current == nil || current.peer == nil || current.id != env.SessionID {
+	target := a.sessionByID(env.SessionID)
+	if target == nil || target.peer == nil {
 		a.holdICEForApproval(env)
 		return nil
 	}
-	return current.addRemoteICE(decodeICECandidate(payload))
+	return target.addRemoteICE(decodeICECandidate(payload))
 }
 
 func (a *agent) endSession(sessionID string) {
 	a.cancelApproval(sessionID)
 	a.discardICEPrefetch(sessionID)
 	a.clearSessionTransport(sessionID)
-	if sessionID != "" {
+	if sessionID != "" && a.gate != nil {
 		a.gate.Revoke(sessionID)
 	}
-	a.mu.Lock()
-	current := a.current
-	if current != nil && (sessionID == "" || current.id == sessionID) {
-		a.current = nil
+	targets := a.takeSessionsToEnd(sessionID)
+	for _, s := range targets {
+		s.close()
 	}
-	a.mu.Unlock()
-	if current == nil || (sessionID != "" && current.id != sessionID) {
-		return
-	}
-	current.close()
 }
 
 func (s *liveSession) controlChannel() *webrtc.DataChannel {
@@ -2016,6 +2068,10 @@ func (s *liveSession) handleControl(data []byte) {
 			s.agent.log.Info("controller stopped video stream", "reason", message.Message)
 		}
 		s.stopVideo()
+	case protocol.ControlVideoPause:
+		if message.Enabled != nil {
+			s.setVideoPaused(*message.Enabled)
+		}
 	case protocol.ControlFileProgress:
 		s.agent.log.Debug("controller file status", "file_id", message.FileID, "name", message.FileName, "sent", message.Sent, "total", message.Total)
 	case protocol.ControlSystemAction:
@@ -2502,23 +2558,50 @@ func (s *liveSession) startVideo() {
 	if s.headless || s.agentOnly || s.shellOnly || s.filesOnly {
 		return
 	}
+	s.videoEverStarted.Store(true)
 	if len(s.videoTracks) == 0 || !s.videoRTP.Load() {
 		s.reportVideoFailure(errors.New("no RTP video track is available"))
 		return
 	}
-	s.videoMu.Lock()
-	if (s.ctx != nil && s.ctx.Err() != nil) || s.videoStopped.Load() || s.videoCancel != nil {
+	for {
+		s.videoMu.Lock()
+		if (s.ctx != nil && s.ctx.Err() != nil) || s.videoStopped.Load() || s.videoPaused.Load() || s.videoCancel != nil {
+			s.videoMu.Unlock()
+			return
+		}
+		prevDone := s.videoDone
+		if prevDone == nil {
+			parent := s.ctx
+			if parent == nil {
+				parent = context.Background()
+			}
+			ctx, cancel := context.WithCancel(parent)
+			done := make(chan struct{})
+			s.videoCancel = cancel
+			s.videoDone = done
+			s.videoMu.Unlock()
+			go func() {
+				defer func() {
+					s.videoMu.Lock()
+					if s.videoDone == done {
+						s.videoDone = nil
+						s.videoCancel = nil
+					}
+					s.videoMu.Unlock()
+					close(done)
+				}()
+				s.videoLoop(ctx)
+			}()
+			return
+		}
 		s.videoMu.Unlock()
-		return
+		// Wait for any previous videoLoop teardown to finish so two encoders/packetizers never overlap.
+		select {
+		case <-prevDone:
+		case <-time.After(2 * time.Second):
+			return
+		}
 	}
-	parent := s.ctx
-	if parent == nil {
-		parent = context.Background()
-	}
-	ctx, cancel := context.WithCancel(parent)
-	s.videoCancel = cancel
-	s.videoMu.Unlock()
-	go s.videoLoop(ctx)
 }
 
 func (s *liveSession) stopVideo() {
@@ -2560,6 +2643,9 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 		return protocol.VideoSettings{}
 	}
 	previous := s.videoSettings.Load()
+	relay := s.relayTransport.Load()
+	relayCapKbps := int(s.relayMaxBitrateKbps.Load())
+	av1Encoder, _ := s.selectVideoEncoder(protocol.VideoCodecAV1)
 	s.videoCodecMu.Lock()
 	prevCodec := s.currentVideoCodec()
 	normalized := protocol.NormalizeVideoSettings(settings, monitor.CaptureWidth(), monitor.CaptureHeight(), monitor.RefreshRate)
@@ -2567,17 +2653,20 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 		active := prevCodec
 		requested := normalized.Codec
 		if normalized.ChromaSubsampling == protocol.ChromaSubsampling444 &&
-			(!s.relayTransport.Load() || effectiveRelayCapBps(int(s.relayMaxBitrateKbps.Load())) >= 12_000_000) &&
+			(!relay || effectiveRelayCapBps(relayCapKbps) >= 12_000_000) &&
 			protocol.VideoCodecSupported(protocol.VideoCodecVP9, s.videoCodecs) {
 			requested = protocol.VideoCodecVP9
 		}
+		effW, effH := videoFrameSizeForCodecWithRelayCap(normalized, relay, protocol.VideoCodecAV1, relayCapKbps)
+		effFPS := effectiveVideoFPSWithRelayCap(protocol.VideoCodecAV1, normalized.FPS, effW, effH, relay, monitor.RefreshRate, relayCapKbps)
+		autoCodec := autoVideoCodecForHost(s.videoCodecs, av1Encoder, effW, effH, effFPS, runtime.NumCPU(), runtime.GOARCH)
 		switch {
 		case requested == protocol.VideoCodecAuto:
-			active = protocol.AutoVideoCodec(s.videoCodecs)
+			active = autoCodec
 		case protocol.VideoCodecSupported(requested, s.videoCodecs):
 			active = requested
 		case !protocol.VideoCodecSupported(active, s.videoCodecs):
-			active = protocol.AutoVideoCodec(s.videoCodecs)
+			active = autoCodec
 		}
 		if active != prevCodec {
 			s.setVideoCodec(active)
@@ -2803,6 +2892,70 @@ func resolvedAgentLogPath() string {
 	return defaultServiceAgentLogPath()
 }
 
+const maxAgentLogBytes = 512 << 10
+
+type boundedLogWriter struct {
+	mu      sync.Mutex
+	path    string
+	file    *os.File
+	written int64
+	limit   int64
+}
+
+func newBoundedLogWriter(path string, limit int64) (*boundedLogWriter, error) {
+	w := &boundedLogWriter{path: path, limit: limit}
+	if err := w.openOrRotateLocked(); err != nil {
+		return nil, err
+	}
+	return w, nil
+}
+
+func (w *boundedLogWriter) openOrRotateLocked() error {
+	if w.file != nil {
+		_ = w.file.Close()
+		w.file = nil
+	}
+	if info, err := os.Stat(w.path); err == nil && info.Size() >= w.limit {
+		_ = os.Truncate(w.path, 0)
+	}
+	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	var size int64
+	if info, err := f.Stat(); err == nil {
+		size = info.Size()
+	}
+	w.file = f
+	w.written = size
+	return nil
+}
+
+func (w *boundedLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.written+int64(len(p)) > w.limit {
+		_ = w.openOrRotateLocked()
+	}
+	if w.file == nil {
+		return len(p), nil
+	}
+	n, err := w.file.Write(p)
+	w.written += int64(n)
+	return n, err
+}
+
+func (w *boundedLogWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file != nil {
+		err := w.file.Close()
+		w.file = nil
+		return err
+	}
+	return nil
+}
+
 func newAgentLogger() (*slog.Logger, func(), error) {
 	path := resolvedAgentLogPath()
 	if path == "" {
@@ -2811,12 +2964,12 @@ func newAgentLogger() (*slog.Logger, func(), error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, nil, err
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	writer, err := newBoundedLogWriter(path, maxAgentLogBytes)
 	if err != nil {
 		return nil, nil, err
 	}
 	finalizeServiceAgentLogFile(path)
-	return slog.New(slog.NewTextHandler(file, &slog.HandlerOptions{Level: slog.LevelInfo})), func() { _ = file.Close() }, nil
+	return slog.New(slog.NewTextHandler(writer, &slog.HandlerOptions{Level: slog.LevelInfo})), func() { _ = writer.Close() }, nil
 }
 
 func envFlag(name string) bool {

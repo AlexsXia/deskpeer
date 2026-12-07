@@ -138,6 +138,8 @@ func (s *Server) handleWSMessage(ctx context.Context, c *client, env protocol.En
 		return err
 	case protocol.TypePresenceUpdate:
 		return s.forwardPresence(ctx, c, env)
+	case protocol.TypeWoLResult:
+		return s.handleWoLResult(ctx, c, env)
 	case protocol.TypeAuthResume:
 		return nil
 	default:
@@ -170,6 +172,8 @@ func (s *Server) handleHello(ctx context.Context, c *client, env protocol.Envelo
 		}
 	}
 	c.deviceID = device.ID
+	c.deviceName = device.Name
+	c.deviceRole = device.Role
 	c.setRuntimeMeta(payload.Capabilities, payload.HostMode)
 	caps, hostMode := c.runtimeMeta()
 	if old := s.hub.add(c); old != nil && old != c {

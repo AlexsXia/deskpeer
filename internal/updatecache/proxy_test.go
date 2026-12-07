@@ -104,7 +104,9 @@ func TestResumableSourceManualProxyLiveSwitchAndRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TestProxy via manual HTTP proxy failed: %v", err)
 	}
-	if rtt <= 0 || proxyHits.Load() < 1 || originHits.Load() < 1 {
+	// On Windows, fast loopback round-trips can complete within a single
+	// system timer tick and report rtt == 0; only reject negative durations.
+	if rtt < 0 || proxyHits.Load() < 1 || originHits.Load() < 1 {
 		t.Fatalf("expected proxy & origin hits, got rtt=%v proxyHits=%d originHits=%d", rtt, proxyHits.Load(), originHits.Load())
 	}
 

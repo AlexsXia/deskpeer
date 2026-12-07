@@ -49,8 +49,9 @@ DeskPeer 覆盖 **Windows / macOS / Linux（桌面 & 纯 CLI 服务器）/ Andro
 - 为无显卡/无显示器的 Linux 云主机与 ARM64 设备提供独立 `deskpeer-agent` 包（`linux/amd64`、`linux/arm64`），免 GUI 直接 `deskpeer-agent login` 登录注册并获取永久设备码。
 - 检测到无 `DISPLAY`/`WAYLAND_DISPLAY` 时自动跳过视频采集，零 CGO 纯 Go PTY 桥接 WebRTC `terminal` DataChannel，支持桌面端、Android、iOS 直接打开交互式终端与传输文件；如需虚拟图形桌面亦可用内置 `deskpeer-xvfb.sh` 一键启动。
 
-### 5. 本地安全边界、隐私黑屏与 Windows 锁屏控制
-- **三种授权边界**：9 位临时远控码（需本地弹窗同意）、永久 9 位固定设备码 + 6 位无人值守 PIN、同账号可信直连 + 局域网唤醒（WOL）。
+### 5. 本地安全边界、隐私黑屏、Windows 锁屏控制与跨公网唤醒（WoL）
+- **三种授权边界**：9 位临时远控码（需本地弹窗同意）、永久 9 位固定设备码 + 6 位无人值守 PIN、同账号可信直连。
+- **本地 + 跨公网代理唤醒（Wake-on-LAN）**：被控端上线自动上报物理有线网卡 MAC（绝不覆盖手动修改）；桌面端（12T / N4）、Android 与 iOS 均支持一键唤醒离线电脑，在家里 OpenWrt / iStoreOS 软路由部署轻量 `--wol-relay` 网关即可在外网/5G 远程开机（仅出站连信令、无需公网 IP 或端口映射）。
 - **跨端隐私黑屏**：Windows（Win10 2004+ 按物理屏独立 `WDA_EXCLUDEFROMCAPTURE` 黑屏窗 + 回读校验，防多屏误黑远控）、macOS（CoreGraphics Gamma LUT）、Linux X11（XRandR Gamma LUT），紧急快捷键 `Ctrl+Alt+P` / `Control+Option+P` 随时恢复。
 - **Windows 服务态全链路**：`DeskPeerService`（`LocalSystem`）支持 `Winlogon` 安全桌面 DXGI 采集、非致命 `desktop_unavailable` 瞬态恢复、`SendSAS`（`Ctrl+Alt+Del`）、DPAPI 加密自动解锁（支持 Windows Hello PIN）与断开自动锁屏。
 
@@ -66,6 +67,7 @@ DeskPeer 覆盖 **Windows / macOS / Linux（桌面 & 纯 CLI 服务器）/ Andro
 | **macOS 13+** | 控制端 & 被控端 | `arm64` / `amd64` `.dmg` | 拖入「应用程序」；首次在「隐私与安全性」点「仍要打开」并授予屏幕录制与辅助功能权限 |
 | **Linux 桌面版** | 控制端 & 被控端 | `amd64` `.deb` / `.rpm` | 支持 X11（`xcbgrab`/XRandR）与 Wayland（Portal/PipeWire） |
 | **Linux 无桌面版** | 被控端（CLI + 文件） | `amd64` / `arm64` `deskpeer-agent-*.tar.gz` | 无需桌面环境；解压 `sudo bash install.sh` 后执行 `deskpeer-agent login` 与 `deskpeer-agent`（详见 [Agent 指南](docs/agent.md)） |
+| **OpenWrt / iStoreOS** | 跨公网 WoL 唤醒网关 | `amd64` / `arm64` `deskpeer-agent-*.tar.gz` | 静态编译（`CGO_ENABLED=0`）兼容 musl libc；`sh install-openwrt.sh` 自动跳过 FFmpeg 省 ~30 MB 闪存，配合 `procd` 守护自启 |
 | **Android 8.0+** | 控制端 | `arm64-v8a`（推荐）/ `universal` `.apk` | 硬件加速渲染，允许「安装未知应用」后直接安装 |
 | **iOS 16.0+** | 控制端 | `arm64` 未签名 `.ipa` | SwiftUI + Metal，通过 AltStore / SideStore / TrollStore 安装 |
 | **服务端** | 信令与中继 | `ghcr.io/syngnat/deskpeer-server:latest`（`amd64`/`arm64`）与各平台 `.zip` | 含 `docker-compose.yml` 与 `docker-compose.turn-only.yml` |
@@ -78,6 +80,37 @@ sudo bash install.sh
 deskpeer-agent login --email you@example.com   # 登录注册并打印永久设备码（密码无回显）
 deskpeer-agent autostart install               # 安装并启动用户级后台服务（或直接前台运行 deskpeer-agent）
 ```
+
+### OpenWrt / iStoreOS 软路由跨公网内网唤醒（1 条命令一键部署 + LuCI 网页管理）
+
+无需公网 IP 或入站端口映射。在 OpenWrt / iStoreOS 软路由 SSH 中执行下方 **1 条命令**，脚本会自动识别 `amd64`/`arm64` 架构、下载校验最新静态二进制（自动跳过 FFmpeg 省 ~30 MB 闪存）、自动安装 **LuCI 可视化管理页**（刷新后台即在 **「服务 → DeskPeer 唤醒网关」** 出现）、引导登录并配置 `procd` 开机自启（以 `--wol-relay` 模式常驻，**拒绝所有远控/Shell/文件会话**）：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Syngnat/deskpeer/main/deploy/linux-agent/install-openwrt.sh | sh
+```
+
+常用参数与卸载：
+
+```sh
+# 只安装插件与服务、稍后在 iStoreOS 网页后台「服务 → DeskPeer 唤醒网关」可视化登录配置：
+curl -fsSL https://raw.githubusercontent.com/Syngnat/deskpeer/main/deploy/linux-agent/install-openwrt.sh | sh -s -- --no-login
+
+# 如国内访问 GitHub 较慢，可加 --gh-proxy 镜像前缀（或通过 --url 指定自建信令、--iface 指定网口）
+curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/Syngnat/deskpeer/main/deploy/linux-agent/install-openwrt.sh | \
+  sh -s -- --gh-proxy https://ghfast.top/
+
+# 升级：直接再次执行同一条一键命令即可保留登录自动升级
+# 卸载（同时清理 LuCI 页面与后台服务）：
+curl -fsSL https://raw.githubusercontent.com/Syngnat/deskpeer/main/deploy/linux-agent/install-openwrt.sh | sh -s -- --uninstall
+```
+
+#### 可视化管理页（LuCI）使用流程
+
+<p align="center">
+  <img src="docs/assets/openwrt-wol-flow-zh.png" alt="OpenWrt / iStoreOS 跨公网唤醒使用流程" width="100%" />
+</p>
+
+> **使用要点**：① 网页管理页「**服务 → DeskPeer 唤醒网关**」支持每 5 秒自动刷新在线状态、启停/自启控制、切换账号、修改网口与设备名、**一键局域网唤醒测试**及查看实时日志（默认隐藏官方信令地址）；② 被控电脑需连接有线网并在主板 BIOS + 系统网卡电源管理中开启 Wake-on-LAN；③ 被控端在线后会自动上报物理有线网卡 MAC（也可在桌面端「我的设备 → 右侧属性 → 网络唤醒 MAC 地址」手动填写），详见 [Agent 指南](docs/agent.md#openwrt--istoreos-软路由轻量级跨公网唤醒中继--wol-relay)。
 
 ---
 

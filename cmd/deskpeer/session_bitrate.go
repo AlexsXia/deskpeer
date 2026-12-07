@@ -140,6 +140,7 @@ func (cs *controllerSession) applyBitrateCapMbps(mbps int) {
 	a := cs.app
 	relayCapKbps := cs.activeTURNBitrateCapKbps()
 	minMbps, maxMbps, autoMbps := sessionBitrateRange(relayCapKbps, a.effectiveMaxBitrateMbps(), a.effectiveAutoBitrateMbps())
+	cs.bitrateSliderDirty = false
 	a.bitrateSliderDirty = false
 	lowBWRelay := relayCapKbps > 0 && relayCapKbps <= desktopBitrateMinMbps*1000
 	if mbps <= 0 {
@@ -193,18 +194,18 @@ func (cs *controllerSession) bitrateDisplaySnapshot() (curMbps, minMbps, maxMbps
 	if relayCapKbps > 0 {
 		lowBWRelay := relayCapKbps <= desktopBitrateMinMbps*1000
 		if lowBWRelay {
-			isAuto = cs.relayBitrateCapMbps <= 0 && !a.bitrateSliderDirty
-			if a.bitrateSliderDirty {
-				curMbps = clampInt(a.settingsBitrateMbps, minMbps, maxMbps)
+			isAuto = cs.relayBitrateCapMbps <= 0 && !cs.bitrateSliderDirty
+			if cs.bitrateSliderDirty {
+				curMbps = clampInt(cs.bitrateSliderDraftMbps, minMbps, maxMbps)
 			} else if cs.relayBitrateCapMbps > 0 {
 				curMbps = clampInt(cs.relayBitrateCapMbps, minMbps, maxMbps)
 			} else {
 				curMbps = midMbps
 			}
 		} else {
-			isAuto = a.accountPrefs.BitrateCapMbps <= 0 && !a.bitrateSliderDirty
-			if a.bitrateSliderDirty {
-				curMbps = clampInt(a.settingsBitrateMbps, minMbps, maxMbps)
+			isAuto = a.accountPrefs.BitrateCapMbps <= 0 && !cs.bitrateSliderDirty
+			if cs.bitrateSliderDirty {
+				curMbps = clampInt(cs.bitrateSliderDraftMbps, minMbps, maxMbps)
 			} else if a.accountPrefs.BitrateCapMbps <= 0 {
 				curMbps = midMbps
 			} else {
@@ -215,11 +216,11 @@ func (cs *controllerSession) bitrateDisplaySnapshot() (curMbps, minMbps, maxMbps
 		return
 	}
 
-	isAuto = a.accountPrefs.BitrateCapMbps <= 0 && !a.bitrateSliderDirty
-	if !a.bitrateSliderDirty {
+	isAuto = a.accountPrefs.BitrateCapMbps <= 0 && !cs.bitrateSliderDirty
+	if !cs.bitrateSliderDirty {
 		curMbps = a.effectiveBitrateForPref(a.accountPrefs.BitrateCapMbps)
 	} else {
-		curMbps = clampInt(a.settingsBitrateMbps, minMbps, maxMbps)
+		curMbps = clampInt(cs.bitrateSliderDraftMbps, minMbps, maxMbps)
 	}
 	linkLabel = trf("Link %s", netlink.FormatSpeed(detectedLinkMbps))
 	if strings.TrimSpace(linkInfo.Interface) != "" {
@@ -235,24 +236,24 @@ func (cs *controllerSession) renderSessionBitrateSection(c *ui.Context, p palett
 	a := cs.app
 	curMbps, minMbps, maxSliderMbps, autoBitrateMbps, isAuto, linkText := cs.bitrateDisplaySnapshot()
 	ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
-		ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-			tText(c, "Bitrate Cap").FontSize(11).FontWeight(600).TextColor(p.TextMuted)
-			ui.Box(c).Padding(2, 6).Radius(999).Background(p.NeutralBadgeBG).Border(1, p.NeutralBadgeBorder).Children(func() {
+		ui.Row(c).WidthPercent(100).Gap(5).AlignItems(ui.Center).Children(func() {
+			tText(c, "Bitrate Cap").FontSize(11).FontWeight(600).TextColor(p.TextMuted).SingleLine().Shrink(0)
+			ui.Box(c).Padding(2, 6).Radius(999).Background(p.NeutralBadgeBG).Border(1, p.NeutralBadgeBorder).Shrink(1).MinWidth(0).Children(func() {
 				ui.Text(c, linkText).FontSize(9.5).FontWeight(600).TextColor(p.TextMuted).SingleLine()
 			})
 			headerIconButton(c, p, refreshSVG, "Re-detect link bandwidth", a.refreshLocalLinkSpeedAsync)
 			ui.Box(c).Grow(1)
-			ui.Text(c, fmt.Sprintf("%d Mbps", curMbps)).FontSize(11.5).FontWeight(700).TextColor(p.Accent).SingleLine()
+			ui.Text(c, fmt.Sprintf("%d Mbps", curMbps)).FontSize(11.5).FontWeight(700).TextColor(p.Accent).SingleLine().Shrink(0)
 			if isAuto {
-				ui.Box(c).Padding(2, 5).Radius(999).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).Children(func() {
-					tText(c, "Auto").FontSize(9).FontWeight(650).TextColor(p.AccentOnSurface)
+				ui.Box(c).Padding(2, 5).Radius(999).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).Shrink(0).Children(func() {
+					tText(c, "Auto").FontSize(9.5).FontWeight(600).TextColor(p.AccentOnSurface).SingleLine()
 				})
 			}
 		})
 
 		sliderVal := float64(curMbps)
 		sliderEl := ui.SliderBase(c, &sliderVal, float64(minMbps), float64(maxSliderMbps)).
-			Step(1).WidthPercent(100).Height(26).PaddingX(8).Label(tr("Bitrate Cap"))
+			Step(1).WidthPercent(100).Height(22).PaddingX(8).Label(tr("Bitrate Cap"))
 		sliderEl.Draw(func(painter *ui.Painter, rect ui.Rect) {
 			trackX := rect.X + 8
 			trackW := max(rect.W-16, 1)
@@ -276,11 +277,12 @@ func (cs *controllerSession) renderSessionBitrateSection(c *ui.Context, p palett
 			painter.Stroke(ui.Rect{X: thumbX - 7, Y: rect.Y + rect.H*0.5 - 7, W: 14, H: 14}, p.Accent, 7, 2)
 		})
 		if sliderEl.Changed() {
-			a.settingsBitrateMbps = clampInt(int(math.Round(sliderVal)), minMbps, maxSliderMbps)
-			a.bitrateSliderDirty = true
+			draft := clampInt(int(math.Round(sliderVal)), minMbps, maxSliderMbps)
+			cs.bitrateSliderDraftMbps = draft
+			cs.bitrateSliderDirty = true
 		}
-		if a.bitrateSliderDirty && !sliderEl.Pressed() {
-			cs.applyBitrateCapMbps(a.settingsBitrateMbps)
+		if cs.bitrateSliderDirty && !sliderEl.Pressed() {
+			cs.applyBitrateCapMbps(cs.bitrateSliderDraftMbps)
 		}
 
 		type bitratePreset struct {
@@ -288,29 +290,34 @@ func (cs *controllerSession) renderSessionBitrateSection(c *ui.Context, p palett
 			label string
 			auto  bool
 		}
-		rawPresets := []bitratePreset{{mbps: 0, label: tr("Auto"), auto: true}}
+		presets := []bitratePreset{{mbps: 0, label: tr("Auto"), auto: true}}
+		seen := map[int]bool{}
 		for _, step := range bitratePresetSteps(minMbps, maxSliderMbps) {
-			rawPresets = append(rawPresets, bitratePreset{mbps: step, label: fmt.Sprintf("%dM", step)})
-		}
-		ui.Row(c).WidthPercent(100).Gap(5).Children(func() {
-			seen := map[int]bool{}
-			for _, item := range rawPresets {
-				if !item.auto && seen[item.mbps] {
-					continue
-				}
-				if !item.auto {
-					seen[item.mbps] = true
-				}
-				presetItem := item
-				selected := (presetItem.auto && isAuto) || (!presetItem.auto && !isAuto && curMbps == presetItem.mbps)
-				filterChip(c, p, presetItem.label, selected, func() {
-					if presetItem.auto {
-						cs.applyBitrateCapMbps(0)
-					} else {
-						cs.applyBitrateCapMbps(presetItem.mbps)
-					}
-				}).Grow(1).Padding(0, 4)
+			if seen[step] {
+				continue
 			}
+			seen[step] = true
+			presets = append(presets, bitratePreset{mbps: step, label: fmt.Sprintf("%dM", step)})
+		}
+		labels := make([]string, len(presets))
+		selectedIdx := -1
+		for idx, item := range presets {
+			labels[idx] = item.label
+			if (item.auto && isAuto) || (!item.auto && !isAuto && curMbps == item.mbps) {
+				selectedIdx = idx
+			}
+		}
+		ui.Row(c).WidthPercent(100).Children(func() {
+			sessionChoiceBar(c, p, labels, selectedIdx, "", func(idx int) {
+				if idx < 0 || idx >= len(presets) {
+					return
+				}
+				if presets[idx].auto {
+					cs.applyBitrateCapMbps(0)
+				} else {
+					cs.applyBitrateCapMbps(presets[idx].mbps)
+				}
+			})
 		})
 	})
 }

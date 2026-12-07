@@ -77,7 +77,7 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedMonitor(t *testing.T) {
 		t.Fatalf("cross-resolution gdigrab args missing bicubic scale: %s", scaled)
 	}
 	sharp444 := strings.Join(videoCaptureArgsWithChroma(protocol.VideoCodecVP9, "libvpx-vp9", monitor, 1920, 1080, 60, false, false, 100, 100_000, true, false), " ")
-	for _, want := range []string{"scale=flags=bilinear:out_color_matrix=bt709,format=yuv444p", "-minrate 16000000"} {
+	for _, want := range []string{"scale=flags=bilinear:out_color_matrix=bt709,format=yuv444p", "-minrate 24000000"} {
 		if !strings.Contains(sharp444, want) {
 			t.Fatalf("1:1 4:4:4 gdigrab args missing %q: %s", want, sharp444)
 		}

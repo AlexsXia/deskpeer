@@ -35,7 +35,9 @@ func renderCarouselView(c *ui.Context, tok styles.Tokens, st uibridge.AppState, 
 func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState, dev uibridge.DeviceSummary, act uibridge.Actions, reduceMotion bool) {
 	kit.HeroCard(c, tok, 16, 16, 12, func() {
 		statusLbl := act.Translate("Offline")
-		if dev.Online {
+		if dev.ActiveSessionCount > 0 {
+			statusLbl = fmt.Sprintf("%s (%d)", act.Translate("Live"), dev.ActiveSessionCount)
+		} else if dev.Online {
 			statusLbl = act.Translate("Online")
 			if st.Signal.RTTMs > 0 {
 				statusLbl = fmt.Sprintf("%s · %dms", statusLbl, st.Signal.RTTMs)
@@ -53,15 +55,23 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 		})
 
 		// Recessed 3-column telemetry strip (P2P / TURN status lives once in the global TopBar)
-		codecLbl := strings.ToUpper(strings.TrimSpace(dev.PreferredCodec))
-		if codecLbl == "" {
-			codecLbl = "AUTO"
+		if dev.IsWoLRelay {
+			kit.TelemetryStrip(c, tok, []kit.KVItem{
+				{Label: act.Translate("Platform"), Value: displayPlatform(dev.Platform)},
+				{Label: act.Translate("Role"), Value: act.Translate("WoL Gateway")},
+				{Label: act.Translate("Group"), Value: nonEmpty(dev.Group, act.Translate("Default"))},
+			})
+		} else {
+			codecLbl := strings.ToUpper(strings.TrimSpace(dev.PreferredCodec))
+			if codecLbl == "" {
+				codecLbl = "AUTO"
+			}
+			kit.TelemetryStrip(c, tok, []kit.KVItem{
+				{Label: act.Translate("Platform"), Value: displayPlatform(dev.Platform)},
+				{Label: act.Translate("Codec"), Value: codecLbl},
+				{Label: act.Translate("Policy"), Value: displayAuthPolicy(dev.AuthPolicy, act)},
+			})
 		}
-		kit.TelemetryStrip(c, tok, []kit.KVItem{
-			{Label: act.Translate("Platform"), Value: displayPlatform(dev.Platform)},
-			{Label: act.Translate("Codec"), Value: codecLbl},
-			{Label: act.Translate("Policy"), Value: displayAuthPolicy(dev.AuthPolicy, act)},
-		})
 
 		// Identity & favorite / code header
 		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -70,6 +80,8 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 					ui.Text(c, dev.Name).FontSize(styles.TextLG).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine().TruncateMiddle()
 					if dev.IsLocal {
 						kit.StatusPill(c, tok, act.Translate("This PC"), styles.ToneAccent, false)
+					} else if dev.IsWoLRelay {
+						kit.StatusPill(c, tok, act.Translate("WoL Gateway"), styles.ToneAccent, false)
 					} else if dev.Group != "" {
 						kit.StatusPill(c, tok, dev.Group, styles.ToneNeutral, false)
 					}
@@ -91,7 +103,7 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 			kit.IconKeycap(c, tok, favIc, act.Translate("Favorite"), 32, false, dev.Favorite, reduceMotion, func() {
 				act.ToggleFavoriteDevice(dev.ID)
 			})
-			if !dev.Online && dev.WakeMAC != "" {
+			if dev.Controllable && !dev.Online && dev.WakeMAC != "" {
 				kit.IconKeycap(c, tok, icons.Power, act.Translate("Wake-on-LAN"), 32, false, false, reduceMotion, func() {
 					act.WakeDevice(dev.ID)
 				})
@@ -103,6 +115,14 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 
 		if !dev.IsLocal && dev.Controllable {
 			renderDeviceSessionModeGroove(c, tok, dev, st.Connect.SessionKind, act, reduceMotion)
+		}
+
+		if dev.IsWoLRelay {
+			kit.Groove(c, tok, 10, 12, 4, styles.RadiusMD, func() {
+				ui.Text(c, act.Translate("Wake-on-LAN relay node for remote LAN wake")).
+					FontSize(styles.TextSM).TextColor(tok.ColorTextSecondary).LineHeight(1.45)
+			})
+			return
 		}
 
 		// Bottom Action Row: Transport (P2P / TURN) + Primary Obsidian CTA.
@@ -174,6 +194,9 @@ func renderWingCard(c *ui.Context, tok styles.Tokens, dev uibridge.DeviceSummary
 					if dev.Online {
 						tone = styles.ToneSuccess
 						lbl = act.Translate("Ready")
+						if !dev.Controllable {
+							lbl = act.Translate("Online")
+						}
 					}
 					kit.StatusPill(c, tok, lbl, tone, true)
 				})

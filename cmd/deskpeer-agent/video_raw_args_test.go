@@ -64,14 +64,14 @@ func TestVideoRawStdinArgsBuildPipeCommand(t *testing.T) {
 	}
 
 	raw444 := strings.Join(videoRawStdinArgsWithChroma("bgra", 2560, 1440, protocol.VideoCodecVP9, "libvpx-vp9", 1920, 1080, 60, false, false, 100, 50_000, true), " ")
-	for _, want := range []string{"scale=1920:1080:flags=bicubic:out_color_matrix=bt709,format=yuv444p", "-profile:v 1", "-pix_fmt yuv444p", "-qmin 8", "-qmax 34", "-minrate 16000000"} {
+	for _, want := range []string{"scale=1920:1080:flags=bicubic:out_color_matrix=bt709,format=yuv444p", "-profile:v 1", "-pix_fmt yuv444p", "-qmin 6", "-qmax 32", "-minrate 24000000"} {
 		if !strings.Contains(raw444, want) {
 			t.Fatalf("raw 444 stdin args missing %q: %s", want, raw444)
 		}
 	}
 
 	raw444Native1440 := strings.Join(videoRawStdinArgsWithChroma("bgra", 2560, 1440, protocol.VideoCodecVP9, "libvpx-vp9", 2560, 1440, 60, false, false, 100, 100_000, true), " ")
-	for _, want := range []string{"scale=flags=bilinear:out_color_matrix=bt709,format=yuv444p", "-profile:v 1", "-pix_fmt yuv444p", "-qmin 6", "-qmax 32", "-minrate 24000000"} {
+	for _, want := range []string{"scale=flags=bilinear:out_color_matrix=bt709,format=yuv444p", "-profile:v 1", "-pix_fmt yuv444p", "-qmin 6", "-qmax 32", "-minrate 32000000"} {
 		if !strings.Contains(raw444Native1440, want) {
 			t.Fatalf("raw 1440p 444 stdin args missing %q: %s", want, raw444Native1440)
 		}

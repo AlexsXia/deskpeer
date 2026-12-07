@@ -49,7 +49,7 @@ func renderPhaseBody(c *ui.Context, tok styles.Tokens, st uibridge.UpdateState, 
 
 	case uibridge.UpdatePhaseAvailable:
 		kit.StatusPill(c, tok, fmt.Sprintf("v%s %s", st.AvailableVersion, act.Translate("Available")), styles.ToneSuccess, true)
-		renderNotesBox(c, tok, st.ReleaseNotes, act.Translate("A signed update package is ready to download."))
+		renderNotesBox(c, tok, st, act, reduceMotion, act.Translate("A signed update package is ready to download."))
 
 	case uibridge.UpdatePhaseDownloading:
 		pct := int(st.Progress * 100)
@@ -62,10 +62,13 @@ func renderPhaseBody(c *ui.Context, tok styles.Tokens, st uibridge.UpdateState, 
 				ui.Text(c, st.ProgressDetail).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
 			}
 		})
+		if len(st.ReleaseItems) > 0 || strings.TrimSpace(st.ReleaseNotes) != "" {
+			renderNotesBox(c, tok, st, act, reduceMotion, "")
+		}
 
 	case uibridge.UpdatePhaseReady:
 		kit.StatusPill(c, tok, act.Translate("Verified · Ready to install"), styles.ToneSuccess, true)
-		renderNotesBox(c, tok, st.ReleaseNotes, act.Translate("Signature verified. Restart DeskPeer to apply the new release."))
+		renderNotesBox(c, tok, st, act, reduceMotion, act.Translate("Signature verified. Restart DeskPeer to apply the new release."))
 
 	case uibridge.UpdatePhaseError:
 		renderErrorPhaseBody(c, tok, st, act, reduceMotion)
@@ -133,14 +136,93 @@ func renderErrorPhaseBody(c *ui.Context, tok styles.Tokens, st uibridge.UpdateSt
 	}
 }
 
-func renderNotesBox(c *ui.Context, tok styles.Tokens, notes, fallback string) {
-	body := strings.TrimSpace(notes)
-	if body == "" {
-		body = fallback
-	}
-	kit.Groove(c, tok, 14, 14, 6, styles.RadiusMD, func() {
-		ui.Text(c, body).FontSize(styles.TextSM).TextColor(tok.ColorTextSecondary).LineHeight(1.45)
+func renderNotesBox(c *ui.Context, tok styles.Tokens, st uibridge.UpdateState, act uibridge.Actions, reduceMotion bool, fallback string) {
+	items := st.ReleaseItems
+	body := strings.TrimSpace(st.ReleaseNotes)
+	tech := strings.TrimSpace(st.ReleaseTechnicalNotes)
+	kit.Groove(c, tok, 14, 14, 10, styles.RadiusMD, func() {
+		ui.Text(c, act.Translate("What's new")).FontSize(styles.TextXS).FontWeight(700).TextColor(tok.ColorTextMuted)
+		if len(items) > 0 {
+			ui.Column(c).WidthPercent(100).Gap(10).Children(func() {
+				for _, item := range items {
+					it := item
+					label, tone := releaseNoteCategoryMeta(it.Category, act)
+					ui.Row(c).WidthPercent(100).AlignItems(ui.Start).Gap(8).Children(func() {
+						kit.StatusPill(c, tok, label, tone, false)
+						ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+							if it.Title != "" {
+								ui.Text(c, it.Title).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).LineHeight(1.45).Selectable()
+							}
+							if it.Body != "" {
+								bodyColor := tok.ColorTextPrimary
+								if it.Title != "" {
+									bodyColor = tok.ColorTextSecondary
+								}
+								if len(it.BodySpans) > 0 {
+									spans := make([]ui.Span, 0, len(it.BodySpans))
+									for _, sp := range it.BodySpans {
+										s := ui.Span{Text: sp.Text, Color: bodyColor}
+										if sp.Bold {
+											s.Weight = 650
+											s.Color = tok.ColorTextPrimary
+										}
+										if sp.Code {
+											s.Font = styles.FontMono
+											s.Color = tok.ColorTextPrimary
+											s.Background = tok.ColorCanvasBG
+											s.Radius = 4
+											s.PaddingX = 4
+										}
+										spans = append(spans, s)
+									}
+									ui.RichText(c, spans...).FontSize(styles.TextSM).TextColor(bodyColor).LineHeight(1.45)
+								} else {
+									ui.Text(c, it.Body).FontSize(styles.TextSM).TextColor(bodyColor).LineHeight(1.45).Selectable()
+								}
+							}
+						})
+					})
+				}
+			})
+		} else {
+			if body == "" {
+				body = fallback
+			}
+			ui.Text(c, body).FontSize(styles.TextSM).TextColor(tok.ColorTextSecondary).LineHeight(1.5).Selectable()
+		}
+
+		if tech != "" {
+			kit.Divider(c, tok)
+			toggleLabel := act.Translate("Show technical details")
+			if st.ShowTechnicalNotes {
+				toggleLabel = act.Translate("Hide technical details")
+			}
+			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+				kit.KeycapButton(c, tok, toggleLabel, kit.ButtonOpts{
+					Height:       26,
+					ReduceMotion: reduceMotion,
+				}, act.Update.ToggleTechnicalNotes)
+			})
+			if st.ShowTechnicalNotes {
+				ui.Text(c, tech).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).LineHeight(1.45).Selectable()
+			}
+		}
 	})
+}
+
+func releaseNoteCategoryMeta(cat uibridge.ReleaseNoteCategory, act uibridge.Actions) (string, styles.Tone) {
+	switch cat {
+	case uibridge.ReleaseNoteFeature:
+		return act.Translate("Added"), styles.ToneAccent
+	case uibridge.ReleaseNoteImprove:
+		return act.Translate("Improved"), styles.ToneSuccess
+	case uibridge.ReleaseNoteFix:
+		return act.Translate("Fixed"), styles.ToneWarning
+	case uibridge.ReleaseNoteSecurity:
+		return act.Translate("Security"), styles.ToneDanger
+	default:
+		return act.Translate("Updated"), styles.ToneNeutral
+	}
 }
 
 func renderPhaseFooter(c *ui.Context, tok styles.Tokens, st uibridge.UpdateState, act uibridge.Actions, reduceMotion bool) {

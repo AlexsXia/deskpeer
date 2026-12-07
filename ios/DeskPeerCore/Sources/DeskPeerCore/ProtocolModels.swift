@@ -399,8 +399,12 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         isAndroidPlatform || isIOSPlatform
     }
 
+    public var isWoLRelay: Bool {
+        role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "wol_relay"
+    }
+
     public var isRemoteControllable: Bool {
-        role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "controller" && !isIOSPlatform
+        role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "controller" && !isWoLRelay && !isIOSPlatform
     }
 
     public var normalizedHostMode: String {
@@ -430,6 +434,69 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
             kinds.append(.shell)
         }
         return kinds
+    }
+
+    public func isVisibleInDeviceList(selfControllerId: String?) -> Bool {
+        if let selfControllerId, !selfControllerId.isEmpty, id == selfControllerId {
+            return false
+        }
+        if role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "controller" {
+            return isMobilePlatform
+        }
+        return true
+    }
+
+    public static func stripControllerSuffix(_ name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let suffix = " (controller)"
+        if trimmed.count > suffix.count && trimmed.lowercased().hasSuffix(suffix) {
+            return String(trimmed.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return trimmed
+    }
+
+    public static func filterVisibleDevices(_ list: [Device], selfControllerId: String?) -> [Device] {
+        var out: [Device] = []
+        var mobileIdx: [String: Int] = [:]
+        for raw in list {
+            guard raw.isVisibleInDeviceList(selfControllerId: selfControllerId) else { continue }
+            if raw.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "controller" && raw.isMobilePlatform {
+                var dev = raw
+                let clean = stripControllerSuffix(raw.name)
+                if !clean.isEmpty {
+                    dev.name = clean
+                }
+                let key = "\(dev.platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()):\(dev.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+                if let prevIdx = mobileIdx[key] {
+                    let cur = out[prevIdx]
+                    let devSeen = dev.lastSeenAt ?? ""
+                    let curSeen = cur.lastSeenAt ?? ""
+                    let devCreated = dev.createdAt ?? ""
+                    let curCreated = cur.createdAt ?? ""
+                    let devPub = dev.publicKey ?? ""
+                    let curPub = cur.publicKey ?? ""
+                    let prefer: Bool
+                    if dev.online != cur.online {
+                        prefer = dev.online
+                    } else if devSeen != curSeen {
+                        prefer = devSeen > curSeen
+                    } else if devCreated != curCreated {
+                        prefer = devCreated > curCreated
+                    } else {
+                        prefer = !devPub.isEmpty && curPub.isEmpty
+                    }
+                    if prefer {
+                        out[prevIdx] = dev
+                    }
+                    continue
+                }
+                mobileIdx[key] = out.count
+                out.append(dev)
+            } else {
+                out.append(raw)
+            }
+        }
+        return out
     }
 }
 
@@ -551,6 +618,90 @@ public struct DevicePatch: Codable, Sendable {
         self.lastIp = lastIp
         self.preferredCodec = preferredCodec
         self.tags = tags
+    }
+}
+
+public struct WakeDeviceRequest: Codable, Sendable {
+    public var macAddress: String?
+    public var broadcastAddr: String?
+    public var relayDeviceId: String?
+
+    enum CodingKeys: String, CodingKey {
+        case macAddress = "mac_address"
+        case broadcastAddr = "broadcast_addr"
+        case relayDeviceId = "relay_device_id"
+    }
+
+    public init(macAddress: String? = nil, broadcastAddr: String? = nil, relayDeviceId: String? = nil) {
+        self.macAddress = macAddress
+        self.broadcastAddr = broadcastAddr
+        self.relayDeviceId = relayDeviceId
+    }
+}
+
+public struct WakeRelayResult: Codable, Equatable, Sendable {
+    public var relayDeviceId: String
+    public var relayDeviceName: String
+    public var ok: Bool
+    public var method: String
+    public var error: String
+
+    enum CodingKeys: String, CodingKey {
+        case relayDeviceId = "relay_device_id"
+        case relayDeviceName = "relay_device_name"
+        case ok
+        case method
+        case error
+    }
+
+    public init(relayDeviceId: String = "", relayDeviceName: String = "", ok: Bool = false, method: String = "", error: String = "") {
+        self.relayDeviceId = relayDeviceId
+        self.relayDeviceName = relayDeviceName
+        self.ok = ok
+        self.method = method
+        self.error = error
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        relayDeviceId = try c.decodeIfPresent(String.self, forKey: .relayDeviceId) ?? ""
+        relayDeviceName = try c.decodeIfPresent(String.self, forKey: .relayDeviceName) ?? ""
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        method = try c.decodeIfPresent(String.self, forKey: .method) ?? ""
+        error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
+    }
+}
+
+public struct WakeDeviceResponse: Codable, Equatable, Sendable {
+    public var targetDeviceId: String
+    public var macAddress: String
+    public var relaysTried: Int
+    public var relaysSucceeded: Int
+    public var results: [WakeRelayResult]
+
+    enum CodingKeys: String, CodingKey {
+        case targetDeviceId = "target_device_id"
+        case macAddress = "mac_address"
+        case relaysTried = "relays_tried"
+        case relaysSucceeded = "relays_succeeded"
+        case results
+    }
+
+    public init(targetDeviceId: String = "", macAddress: String = "", relaysTried: Int = 0, relaysSucceeded: Int = 0, results: [WakeRelayResult] = []) {
+        self.targetDeviceId = targetDeviceId
+        self.macAddress = macAddress
+        self.relaysTried = relaysTried
+        self.relaysSucceeded = relaysSucceeded
+        self.results = results
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        targetDeviceId = try c.decodeIfPresent(String.self, forKey: .targetDeviceId) ?? ""
+        macAddress = try c.decodeIfPresent(String.self, forKey: .macAddress) ?? ""
+        relaysTried = try c.decodeIfPresent(Int.self, forKey: .relaysTried) ?? 0
+        relaysSucceeded = try c.decodeIfPresent(Int.self, forKey: .relaysSucceeded) ?? 0
+        results = try c.decodeIfPresent([WakeRelayResult].self, forKey: .results) ?? []
     }
 }
 

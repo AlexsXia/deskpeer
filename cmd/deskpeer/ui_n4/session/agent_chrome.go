@@ -78,12 +78,8 @@ func activeAgentOption(ag uibridge.AgentSessionState) (uibridge.AgentOption, boo
 func renderAgentTopBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {
 	ag := st.Agent
 	aAct := act.Agent
-	bar := c.TitleBar()
-	h := max(bar.Height+12, float32(54))
-	padLeft := max(bar.Left+12, float32(14))
-	padRight := max(bar.Right+12, float32(14))
 
-	ui.Row(c).WidthPercent(100).Height(h).Padding(0, padRight, 0, padLeft).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+	ui.Row(c).WidthPercent(100).Height(46).Padding(0, 14, 0, 14).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).DragWindow().Children(func() {
 			mark := ui.Column(c).Width(28).Height(28).Radius(styles.RadiusXS).Center()
 			styles.ApplySurface(mark, tok, styles.SurfacePrimary, false, false).Children(func() {

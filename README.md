@@ -49,8 +49,9 @@ DeskPeer spans **Windows, macOS, Linux (Desktop & Headless CLI), Android, and iO
 - Standalone `deskpeer-agent` packages (`linux/amd64` & `linux/arm64`) with `deskpeer-agent login` and `deskpeer-agent status` for servers without a display.
 - Automatically skips video capture when no `DISPLAY`/`WAYLAND_DISPLAY` is present, bridging a zero-CGO pure-Go PTY over the WebRTC `terminal` DataChannel (plus `files` transfer) across Desktop, Android, and iOS — or launches an on-demand virtual X11 desktop via `deskpeer-xvfb.sh`.
 
-### 5. Privacy Curtain, Trust Boundaries & Windows Lock-Screen Control
-- **Three trust models**: Temporary 9-digit Remote Code (local approval required), permanent 9-digit Device Code + 6-digit unattended PIN, or same-account trusted access + Wake-on-LAN.
+### 5. Privacy Curtain, Trust Boundaries, Windows Lock-Screen Control & Remote Wake-on-LAN
+- **Three trust models**: Temporary 9-digit Remote Code (local approval required), permanent 9-digit Device Code + 6-digit unattended PIN, or same-account trusted access.
+- **Local + Cross-Network Relay Wake-on-LAN**: Target agents auto-report their physical wired NIC MAC address (never overwriting manual overrides). Run the ultra-lightweight `--wol-relay` gateway on an **OpenWrt / iStoreOS** router (outbound encrypted signaling only — no public IP or port forwarding) to wake sleeping/powered-off home PCs remotely from Desktop, Android, or iOS over 5G.
 - **Local privacy curtain**: Per-monitor `WDA_EXCLUDEFROMCAPTURE` overlay with read-back verification on Windows 10 2004+ (dual-GPU/multi-monitor safe), CoreGraphics Gamma LUT on macOS, and XRandR Gamma LUT on Linux X11 (emergency restore `Ctrl+Alt+P` / `Control+Option+P`).
 - **Windows `DeskPeerService` (`LocalSystem`)**: Desktop-attached DXGI capture across `Winlogon` ↔ `Default`, non-fatal `desktop_unavailable` recovery, `SendSAS` (`Ctrl+Alt+Del`), DPAPI-encrypted auto-unlock (Windows Hello PIN compatible), and native `LockWorkStation` on disconnect.
 
@@ -66,6 +67,7 @@ Get unified releases from **[GitHub Releases](https://github.com/Syngnat/deskpee
 | **macOS 13+** | Controller & Target | `arm64`, `amd64` `.dmg` | Drag to Applications; allow in **Privacy & Security → Open Anyway**, then grant Screen Recording & Accessibility |
 | **Linux Desktop** | Controller & Target | `amd64` `.deb`, `.rpm` | X11 (`xcbgrab`/XRandR) & Wayland (Portal/PipeWire) |
 | **Linux Headless** | Target (CLI + Files) | `amd64`, `arm64` `deskpeer-agent-*.tar.gz` | No GUI required; `sudo bash install.sh` → `deskpeer-agent login` → `deskpeer-agent` (see [Agent Guide](docs/agent.en.md)) |
+| **OpenWrt / iStoreOS** | Cross-Network WoL Gateway | `amd64`, `arm64` `deskpeer-agent-*.tar.gz` | Static `CGO_ENABLED=0` binary (musl-compatible); `sh install-openwrt.sh` skips FFmpeg (~30 MB saved) and installs a `procd` daemon |
 | **Android 8.0+** | Controller | `arm64-v8a` (recommended), `universal` `.apk` | Hardware-accelerated renderer; allow installing unknown apps |
 | **iOS 16.0+** | Controller | `arm64` unsigned `.ipa` | SwiftUI + Metal; sideload with AltStore, SideStore, or TrollStore |
 | **Server** | Self-Hosted Control Plane | `ghcr.io/syngnat/deskpeer-server:latest` (`amd64`/`arm64`) & `.zip` | Ships with `docker-compose.yml` & `docker-compose.turn-only.yml` |
@@ -78,6 +80,34 @@ sudo bash install.sh
 deskpeer-agent login --email you@example.com   # Enrolls host & prints permanent Device Code (no-echo password)
 deskpeer-agent autostart install               # Installs systemd user service (or run `deskpeer-agent` directly)
 ```
+
+### OpenWrt / iStoreOS Router Cross-Network Wake-on-LAN (1-Line Install + LuCI Web UI)
+
+No public IP or inbound port forwarding required. Run this single command over SSH on your OpenWrt / iStoreOS router — it auto-detects `amd64`/`arm64`, downloads and SHA-256 verifies the static binary (skipping FFmpeg to save ~30 MB of flash), installs a native **LuCI web management page** under **Services → DeskPeer 唤醒网关**, walks through login, and enables the `procd` service in lightweight `--wol-relay` mode (**rejects all desktop/shell/file sessions**):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Syngnat/deskpeer/main/deploy/linux-agent/install-openwrt.sh | sh
+```
+
+Common flags & uninstall:
+
+```sh
+# Install only and sign in visually from the OpenWrt / iStoreOS LuCI page:
+curl -fsSL https://raw.githubusercontent.com/Syngnat/deskpeer/main/deploy/linux-agent/install-openwrt.sh | sh -s -- --no-login
+
+# Optional flags: --url <self-hosted-signal> --iface br-lan --name iStoreOS --gh-proxy <mirror-prefix>
+# Re-run the same command anytime to upgrade in place while keeping your saved session.
+# Uninstall (also removes the LuCI page and rpcd plugin):
+curl -fsSL https://raw.githubusercontent.com/Syngnat/deskpeer/main/deploy/linux-agent/install-openwrt.sh | sh -s -- --uninstall
+```
+
+#### LuCI Web Management Workflow
+
+<p align="center">
+  <img src="docs/assets/openwrt-wol-flow-en.png" alt="OpenWrt / iStoreOS Remote Wake-on-LAN Flow" width="100%" />
+</p>
+
+> **Notes**: (1) **Services → DeskPeer 唤醒网关** auto-refreshes status every 5s and provides start/stop/autostart controls, web sign-in, interface selection, **one-click LAN test wake**, and redacted live logs (default signaling URL hidden); (2) enable Wake-on-LAN in the target PC's BIOS/UEFI and wired NIC power settings; (3) target agents auto-report their physical Ethernet MAC when unset (or edit it in Desktop **My devices → Inspector → Wake-on-LAN MAC**; see [Agent Guide](docs/agent.en.md#openwrt--istoreos-lightweight-cross-network-wake-on-lan-relay---wol-relay)).
 
 ---
 

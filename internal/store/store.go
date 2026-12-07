@@ -23,6 +23,7 @@ const (
 	TokenRefresh         = "refresh"
 	DeviceRoleTarget     = "target"
 	DeviceRoleController = "controller"
+	DeviceRoleWoLRelay   = "wol_relay"
 )
 
 var (
@@ -255,6 +256,9 @@ func (s *Store) initialize(ctx context.Context, path string) error {
 		return err
 	}
 	if err := s.ensureUserPreferencesColumns(ctx); err != nil {
+		return err
+	}
+	if err := s.deduplicateMobileControllers(ctx); err != nil {
 		return err
 	}
 	return nil
@@ -954,6 +958,136 @@ func (s *Store) DeleteDevice(ctx context.Context, userID, deviceID string) error
 		return ErrNotFound
 	}
 	return nil
+}
+
+func isMobileDevicePlatform(platform string) bool {
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case "android", "ios":
+		return true
+	default:
+		return false
+	}
+}
+
+func stripControllerSuffix(name string) string {
+	trimmed := strings.TrimSpace(name)
+	const suffix = " (controller)"
+	if len(trimmed) > len(suffix) && strings.EqualFold(trimmed[len(trimmed)-len(suffix):], suffix) {
+		return strings.TrimSpace(trimmed[:len(trimmed)-len(suffix)])
+	}
+	return trimmed
+}
+
+func (s *Store) deduplicateMobileControllers(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, user_id, name, platform
+		FROM devices
+		WHERE role = ? AND LOWER(TRIM(platform)) IN ('android', 'ios')
+		ORDER BY COALESCE(last_seen_at, 0) DESC, created_at DESC`, DeviceRoleController)
+	if err != nil {
+		return fmt.Errorf("list mobile controllers for dedupe: %w", err)
+	}
+	seen := make(map[string]struct{})
+	var staleIDs []string
+	for rows.Next() {
+		var id, userID, name, platform string
+		if err := rows.Scan(&id, &userID, &name, &platform); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan mobile controller: %w", err)
+		}
+		key := userID + "\x00" + strings.ToLower(strings.TrimSpace(platform)) + "\x00" + strings.ToLower(stripControllerSuffix(name))
+		if _, exists := seen[key]; exists {
+			staleIDs = append(staleIDs, id)
+		} else {
+			seen[key] = struct{}{}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate mobile controllers: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close mobile controller rows: %w", err)
+	}
+	for _, id := range staleIDs {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM devices WHERE id = ?`, id); err != nil {
+			return fmt.Errorf("delete duplicate mobile controller %s: %w", id, err)
+		}
+	}
+	return nil
+}
+
+// FindAndRefreshControllerDevice reuses an existing controller device for the same user
+// when either (platform, publicKey) matches or—for mobile controllers—(platform, normalized name) matches,
+// preventing duplicate rows across re-logins and app reinstalls.
+func (s *Store) FindAndRefreshControllerDevice(ctx context.Context, userID, name, platform, publicKey string) (Device, bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+deviceSelectColumns+`
+		FROM devices WHERE user_id = ? AND role = ?
+		ORDER BY COALESCE(last_seen_at, 0) DESC, created_at DESC`, userID, DeviceRoleController)
+	if err != nil {
+		return Device{}, false, fmt.Errorf("query controller devices: %w", err)
+	}
+	var controllers []Device
+	for rows.Next() {
+		d, scanErr := scanDevice(rows)
+		if scanErr != nil {
+			_ = rows.Close()
+			return Device{}, false, fmt.Errorf("scan controller device: %w", scanErr)
+		}
+		controllers = append(controllers, d)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return Device{}, false, fmt.Errorf("iterate controller devices: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return Device{}, false, fmt.Errorf("close controller devices: %w", err)
+	}
+
+	normPlatform := strings.ToLower(strings.TrimSpace(platform))
+	normName := strings.ToLower(stripControllerSuffix(name))
+	trimmedKey := strings.TrimSpace(publicKey)
+	trimmedName := strings.TrimSpace(name)
+
+	var matched *Device
+	if trimmedKey != "" {
+		for i := range controllers {
+			if strings.EqualFold(strings.TrimSpace(controllers[i].Platform), normPlatform) &&
+				strings.TrimSpace(controllers[i].PublicKey) == trimmedKey {
+				matched = &controllers[i]
+				break
+			}
+		}
+	}
+	if matched == nil && isMobileDevicePlatform(normPlatform) && normName != "" {
+		for i := range controllers {
+			if strings.EqualFold(strings.TrimSpace(controllers[i].Platform), normPlatform) &&
+				strings.EqualFold(stripControllerSuffix(controllers[i].Name), normName) {
+				matched = &controllers[i]
+				break
+			}
+		}
+	}
+	if matched == nil {
+		return Device{}, false, nil
+	}
+
+	now := time.Now().UTC()
+	nextName := matched.Name
+	if trimmedName != "" {
+		nextName = trimmedName
+	}
+	nextKey := matched.PublicKey
+	if trimmedKey != "" {
+		nextKey = trimmedKey
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE devices SET name = ?, public_key = ?, last_seen_at = ? WHERE id = ? AND user_id = ?`,
+		nextName, nextKey, now.Unix(), matched.ID, userID); err != nil {
+		return Device{}, false, fmt.Errorf("refresh controller device: %w", err)
+	}
+	matched.Name = nextName
+	matched.PublicKey = nextKey
+	matched.LastSeenAt = &now
+	return *matched, true, nil
 }
 
 func (s *Store) DeleteOldestControllerDevice(ctx context.Context, userID string, excludeOnline func(string) bool) (string, error) {

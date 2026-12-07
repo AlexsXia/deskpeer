@@ -89,6 +89,11 @@ func hostSupportsRemoteShell() bool {
 func (a *agent) agentHelloCapabilities(base []string) []string {
 	caps := append([]string(nil), base...)
 	caps = appendCapabilityUnique(caps, protocol.CapabilityFiles)
+	caps = appendCapabilityUnique(caps, protocol.CapabilityMultiSession)
+	caps = appendCapabilityUnique(caps, protocol.CapabilityVideoPause)
+	if wolRelayEnabled() {
+		caps = appendCapabilityUnique(caps, protocol.CapabilityWoLRelay)
+	}
 	if hostSupportsRemoteShell() {
 		caps = appendCapabilityUnique(caps, protocol.CapabilityShell)
 	}
@@ -101,6 +106,8 @@ func (a *agent) agentHelloCapabilities(base []string) []string {
 
 func (a *agent) agentHelloCapabilitiesForShare(base []string) []string {
 	caps := append([]string(nil), base...)
+	caps = appendCapabilityUnique(caps, protocol.CapabilityMultiSession)
+	caps = appendCapabilityUnique(caps, protocol.CapabilityVideoPause)
 	guestPolicy := a.currentGuestPolicy()
 	if guestPolicy.DefaultPermissions.Files {
 		caps = appendCapabilityUnique(caps, protocol.CapabilityFiles)

@@ -808,15 +808,7 @@ final class AppViewModel: ObservableObject {
     }
 
     private func filterVisibleDevices(_ list: [Device], controllerId: String?) -> [Device] {
-        list.filter { d in
-            if let controllerId, !controllerId.isEmpty, d.id == controllerId {
-                return false
-            }
-            if d.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "controller" {
-                return d.online && d.isMobilePlatform
-            }
-            return true
-        }
+        Device.filterVisibleDevices(list, selfControllerId: controllerId)
     }
 
     func refreshDevicesAndPreferences() async {
@@ -846,6 +838,27 @@ final class AppViewModel: ObservableObject {
             }
         } catch {
             errorMessage = friendlyError(error)
+        }
+    }
+
+    func wakeDevice(_ device: Device) async {
+        do {
+            let resp = try await api.wakeDevice(id: device.id)
+            if resp.relaysSucceeded > 0 {
+                let names = resp.results.filter(\.ok).map { r -> String in
+                    let trimmed = r.relayDeviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return trimmed.isEmpty ? String(r.relayDeviceId.prefix(8)) : trimmed
+                }
+                let via = names.isEmpty ? "\(resp.relaysSucceeded)" : names.joined(separator: ", ")
+                showToast(L10n.f("已通过中继节点发送唤醒包（%@）", via))
+            } else if resp.relaysTried == 0 {
+                showToast(L10n.t("当前账号下没有在线的局域网唤醒节点"))
+            } else {
+                let detail = resp.results.first(where: { !$0.error.isEmpty })?.error ?? "timeout"
+                showToast(L10n.f("中继节点唤醒失败：%@", detail))
+            }
+        } catch {
+            showToast(friendlyError(error))
         }
     }
 
@@ -1230,6 +1243,10 @@ final class AppViewModel: ObservableObject {
     }
 
     func connectToDevice(_ target: Device, pin: String?, forceTurn: Bool? = nil, permissions: Permissions? = nil, sessionKind: SessionKind = .desktop, initialAgentState: AgentSessionState? = nil, initialShellId: String? = nil, isAutoRetry: Bool = false, initialStatusDetail: String? = nil) async {
+        if target.isWoLRelay {
+            showToast(L10n.t("唤醒中继节点 · 仅用于跨公网唤醒局域网设备"))
+            return
+        }
         guard target.isRemoteControllable else {
             showToast(target.isIOSPlatform ? L10n.t("iOS 设备暂不支持被远程控制") : L10n.t("该设备仅作为控制端，不支持被远程控制"))
             return
@@ -1633,6 +1650,26 @@ final class AppViewModel: ObservableObject {
                     throw error
                 }
                 registeredControllerId = nil
+            }
+        }
+        if let existing = try? await api.listDevices() {
+            let reusable = existing
+                .filter {
+                    $0.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "controller"
+                        && $0.platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "ios"
+                        && $0.publicKey == pub
+                }
+                .max { lhs, rhs in
+                    let lSeen = lhs.lastSeenAt ?? ""
+                    let rSeen = rhs.lastSeenAt ?? ""
+                    let lk = lSeen.isEmpty ? (lhs.createdAt ?? "") : lSeen
+                    let rk = rSeen.isEmpty ? (rhs.createdAt ?? "") : rSeen
+                    return lk < rk
+                }
+            if let reusable {
+                await api.saveControllerId(reusable.id)
+                registeredControllerId = reusable.id
+                return
             }
         }
         let device = try await api.createControllerDevice(

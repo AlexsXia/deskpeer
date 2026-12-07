@@ -195,11 +195,47 @@ private fun N4UpdateDialogBody(
                 .verticalScroll(rememberScrollState())
                 .padding(N4TokensGen.SpaceS3),
         ) {
-            Text(
-                text = releaseNotes.ifBlank { stringResource(R.string.update_release_notes_empty) },
-                color = if (releaseNotes.isBlank()) n4.textMuted else n4.textPrimary,
-                fontSize = N4TokensGen.TextSm,
-            )
+            if (releaseNotes.isBlank()) {
+                Text(
+                    text = stringResource(R.string.update_release_notes_empty),
+                    color = n4.textMuted,
+                    fontSize = N4TokensGen.TextSm,
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
+                    releaseNotes.lines()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .forEach { line ->
+                            if (line.startsWith("• ")) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = 7.dp)
+                                            .size(5.dp)
+                                            .clip(RoundedCornerShape(N4TokensGen.RadiusPill))
+                                            .background(n4.focusRing),
+                                    )
+                                    Text(
+                                        text = line.removePrefix("• ").trim(),
+                                        color = n4.textPrimary,
+                                        fontSize = N4TokensGen.TextSm,
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = line,
+                                    color = n4.textPrimary,
+                                    fontSize = N4TokensGen.TextSm,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                }
+            }
         }
 
         if (state.downloading) {

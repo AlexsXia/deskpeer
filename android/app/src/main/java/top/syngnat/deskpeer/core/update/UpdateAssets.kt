@@ -25,6 +25,9 @@ private fun versionParts(value: String): List<Int> =
 private val MARKDOWN_LINK_REGEX = Regex("\\[([^\\]]+)]\\(([^)]+)\\)")
 private val MARKDOWN_HEADING_REGEX = Regex("^#{1,6}\\s+")
 private val MARKDOWN_BULLET_REGEX = Regex("^[-*]\\s+")
+private val RELEASE_NOTE_CODE_TOKEN_REGEX = Regex(
+    "\\b(?:[A-Z]{2,}_[A-Z0-9_]{2,}|[a-z]+_[a-z]+_[a-z]+|[a-zA-Z0-9_-]+\\.(?:go|kt|swift|sh|yml|json|exe|dll|inf|cat)|(?:internal|cmd|android|ios|deploy)/[a-zA-Z0-9_./-]+)\\b",
+)
 
 private fun parseMarkdownHeading(trimmedLine: String): String? {
     if (!trimmedLine.startsWith("##")) return null
@@ -43,20 +46,23 @@ private fun classifyReleaseNotesHeading(title: String): String {
     }
 }
 
-private fun isDownloadsHeading(title: String): Boolean {
+private fun isExcludedReleaseHeading(title: String): Boolean {
     return when (title.trim().lowercase(Locale.ROOT)) {
-        "downloads", "download", "下载", "安装包下载" -> true
+        "downloads", "download", "下载", "安装包下载",
+        "技术细节", "开发者说明", "内部改动", "完整提交记录",
+        "technical details", "developer notes", "engineering details",
+        "internal changes", "full changelog" -> true
         else -> false
     }
 }
 
-private fun stripDownloadsSection(normalized: String): String {
+private fun stripNonUserSections(normalized: String): String {
     val kept = mutableListOf<String>()
     var skipping = false
     for (raw in normalized.split('\n')) {
         val heading = parseMarkdownHeading(raw.trim())
         if (heading != null) {
-            if (isDownloadsHeading(heading)) {
+            if (isExcludedReleaseHeading(heading)) {
                 skipping = true
                 continue
             }
@@ -67,6 +73,18 @@ private fun stripDownloadsSection(normalized: String): String {
         }
     }
     return kept.joinToString("\n").trim()
+}
+
+private fun isTechnicalSubBullet(rawTrimmedBullet: String): Boolean {
+    if (rawTrimmedBullet.contains('`')) return true
+    if (RELEASE_NOTE_CODE_TOKEN_REGEX.containsMatchIn(rawTrimmedBullet)) return true
+    val cleaned = rawTrimmedBullet
+        .replace(MARKDOWN_BULLET_REGEX, "")
+        .replace(MARKDOWN_LINK_REGEX, "$1")
+        .replace("**", "")
+        .replace("__", "")
+        .trim()
+    return cleaned.length > 90
 }
 
 internal fun selectLocalizedReleaseNotes(raw: String, localeTag: String = Locale.getDefault().toLanguageTag()): String {
@@ -102,7 +120,7 @@ internal fun selectLocalizedReleaseNotes(raw: String, localeTag: String = Locale
     }
 
     if (!hasZh && !hasEn) {
-        return stripDownloadsSection(normalized)
+        return stripNonUserSections(normalized)
     }
 
     val zhBody = zhLines.joinToString("\n").trim()
@@ -129,10 +147,16 @@ internal fun formatReleaseNotes(
 ): String {
     val localized = selectLocalizedReleaseNotes(raw, localeTag)
     if (localized.isEmpty()) return ""
-    val cleanedLines = localized.lines().map { line ->
-        var text = line.trimEnd()
+    val rawLines = localized.lines()
+    val cleanedLines = mutableListOf<String>()
+    for ((index, line) in rawLines.withIndex()) {
+        val text = line.trimEnd()
         val trimmedStart = text.trimStart()
         val indent = text.length - trimmedStart.length
+        val isBullet = MARKDOWN_BULLET_REGEX.containsMatchIn(trimmedStart)
+        if (indent > 0 && isBullet && isTechnicalSubBullet(trimmedStart)) {
+            continue
+        }
         var content = trimmedStart
             .replace(MARKDOWN_HEADING_REGEX, "")
             .replace(MARKDOWN_BULLET_REGEX, "• ")
@@ -141,7 +165,10 @@ internal fun formatReleaseNotes(
             .replace("**", "")
             .replace("__", "")
             .replace("`", "")
-        if (indent > 0 && content.isNotBlank()) "  $content" else content
+        if (indent == 0 && isBullet && nextNonBlankLineIsTechnicalSubBullet(rawLines, index + 1)) {
+            content = content.trimEnd().trimEnd('：', ':').trimEnd()
+        }
+        cleanedLines += if (indent > 0 && content.isNotBlank()) "  $content" else content
     }
     val collapsed = mutableListOf<String>()
     var blankRun = 0
@@ -155,4 +182,15 @@ internal fun formatReleaseNotes(
         }
     }
     return collapsed.joinToString("\n").trim()
+}
+
+private fun nextNonBlankLineIsTechnicalSubBullet(lines: List<String>, start: Int): Boolean {
+    for (i in start until lines.size) {
+        val text = lines[i].trimEnd()
+        val trimmedStart = text.trimStart()
+        if (trimmedStart.isEmpty()) continue
+        val indent = text.length - trimmedStart.length
+        return indent > 0 && MARKDOWN_BULLET_REGEX.containsMatchIn(trimmedStart) && isTechnicalSubBullet(trimmedStart)
+    }
+    return false
 }

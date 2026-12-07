@@ -631,8 +631,15 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	role := strings.ToLower(strings.TrimSpace(req.Role))
-	if role != store.DeviceRoleController {
+	if role != store.DeviceRoleController && role != store.DeviceRoleWoLRelay {
 		role = store.DeviceRoleTarget
+	}
+	if role == store.DeviceRoleController {
+		if reused, ok, err := s.store.FindAndRefreshControllerDevice(r.Context(), user.ID, name, platform, publicKey); err == nil && ok {
+			s.audit(r, user.ID, reused.ID, "device.reused", "{}")
+			writeJSON(w, http.StatusCreated, toDeviceJSON(reused))
+			return
+		}
 	}
 	if existing, err := s.store.ListDevices(r.Context(), user.ID); err == nil && len(existing) >= maxDevicesPerUser {
 		if role == store.DeviceRoleController {

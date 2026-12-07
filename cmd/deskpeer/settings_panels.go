@@ -76,9 +76,11 @@ func (a *app) settingsMediaPanel(c *ui.Context, p palette) {
 		compactToggleRow(c, p, "Sharp Text (4:4:4)", "Full-chroma VP9 for crisp text on P2P.", &sharp444, func(v bool) {
 			a.localPrefs.SharpText444 = v
 			_ = saveLocalPrefs(a.localPrefs)
-			if a.session != nil && a.session.sharpText444 != v {
-				a.session.sharpText444 = v
-				go a.session.sendVideoSettings()
+			for _, s := range a.activeSessionList() {
+				if s != nil && !s.isNonDesktopMode() && s.sharpText444 != v {
+					s.sharpText444 = v
+					go s.sendVideoSettings()
+				}
 			}
 		})
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)

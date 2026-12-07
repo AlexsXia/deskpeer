@@ -18,6 +18,8 @@ import (
 
 const waylandScreenCacheTTL = 5 * time.Second
 
+var waylandRunYdotool = runYdotool
+
 type waylandInjector struct {
 	mu          sync.Mutex
 	width       int
@@ -46,7 +48,7 @@ func (i *waylandInjector) Inject(event Event) error {
 	case "key":
 		return i.injectKey(event)
 	case "text":
-		return runYdotool("type", "--", event.Text)
+		return waylandRunYdotool("type", "--", event.Text)
 	default:
 		return ErrUnsupported
 	}
@@ -55,6 +57,7 @@ func (i *waylandInjector) Inject(event Event) error {
 func (i *waylandInjector) injectMouse(event Event, width, height int) error {
 	if event.Action == "wheel" {
 		i.mu.Lock()
+		i.lastX, i.lastY = clamp01(event.X), clamp01(event.Y)
 		i.wheelAccY += event.Delta
 		ticksY := int(i.wheelAccY / 120)
 		i.wheelAccY -= int32(ticksY) * 120
@@ -62,12 +65,16 @@ func (i *waylandInjector) injectMouse(event Event, width, height int) error {
 		ticksX := int(i.wheelAccX / 120)
 		i.wheelAccX -= int32(ticksX) * 120
 		i.mu.Unlock()
+		x, y := waylandAbsoluteCoords(event.X, event.Y, width, height)
+		if err := waylandRunYdotool("mousemove", "--absolute", "-x", strconv.Itoa(x), "-y", strconv.Itoa(y)); err != nil {
+			return err
+		}
 		if ticksY == 0 && ticksX == 0 {
 			return nil
 		}
 		ticksY = min(max(ticksY, -20), 20)
 		ticksX = min(max(ticksX, -20), 20)
-		return runYdotool("mousemove", "--wheel", "-x", strconv.Itoa(ticksX), "-y", strconv.Itoa(ticksY))
+		return waylandRunYdotool("mousemove", "--wheel", "-x", strconv.Itoa(ticksX), "-y", strconv.Itoa(ticksY))
 	}
 	i.mu.Lock()
 	i.lastX, i.lastY = clamp01(event.X), clamp01(event.Y)
@@ -169,9 +176,9 @@ func (i *waylandInjector) screen() (int, int, error) {
 	return i.width, i.height, nil
 }
 
-func injectWaylandMouse(event Event, width, height int) error {
-	x := int(event.X * float64(width))
-	y := int(event.Y * float64(height))
+func waylandAbsoluteCoords(nx, ny float64, width, height int) (int, int) {
+	x := int(clamp01(nx) * float64(width))
+	y := int(clamp01(ny) * float64(height))
 	if x < 0 {
 		x = 0
 	} else if x >= width {
@@ -182,23 +189,12 @@ func injectWaylandMouse(event Event, width, height int) error {
 	} else if y >= height {
 		y = height - 1
 	}
-	if event.Action == "wheel" {
-		lines := int(event.Delta / 120)
-		if lines == 0 {
-			if event.Delta < 0 {
-				lines = -1
-			} else {
-				lines = 1
-			}
-		}
-		if lines > 20 {
-			lines = 20
-		} else if lines < -20 {
-			lines = -20
-		}
-		return runYdotool("mousemove", "--wheel", "-x", "0", "-y", strconv.Itoa(lines))
-	}
-	if err := runYdotool("mousemove", "--absolute", "-x", strconv.Itoa(x), "-y", strconv.Itoa(y)); err != nil {
+	return x, y
+}
+
+func injectWaylandMouse(event Event, width, height int) error {
+	x, y := waylandAbsoluteCoords(event.X, event.Y, width, height)
+	if err := waylandRunYdotool("mousemove", "--absolute", "-x", strconv.Itoa(x), "-y", strconv.Itoa(y)); err != nil {
 		return err
 	}
 	if event.Action == "move" {
@@ -212,7 +208,7 @@ func injectWaylandMouse(event Event, width, height int) error {
 	if event.Action == "up" {
 		mask = 0x80
 	}
-	return runYdotool("click", fmt.Sprintf("0x%02x", mask|button))
+	return waylandRunYdotool("click", fmt.Sprintf("0x%02x", mask|button))
 }
 
 func injectWaylandKey(event Event) error {
@@ -230,7 +226,7 @@ func injectWaylandKey(event Event) error {
 	if event.Action == "up" {
 		state = 0
 	}
-	return runYdotool("key", "-d", "1", fmt.Sprintf("%d:%d", code, state))
+	return waylandRunYdotool("key", "-d", "1", fmt.Sprintf("%d:%d", code, state))
 }
 
 func waylandButton(button string) (int, error) {

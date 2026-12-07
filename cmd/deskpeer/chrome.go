@@ -80,6 +80,7 @@ func windowTitleBar(c *ui.Context, a *app, p palette, contextLabel string, right
 			return
 		}
 
+		a.render12TActiveSessionsPill(c, p)
 		if a.hasUpdateBadge() {
 			a.updateBadge(c, p)
 		}
@@ -89,8 +90,13 @@ func windowTitleBar(c *ui.Context, a *app, p palette, contextLabel string, right
 // bottomTelemetryBar renders the 26px 12T status telemetry bar.
 func (a *app) bottomTelemetryBar(c *ui.Context, p palette) {
 	remote, _ := splitRemoteAndLocal(a.visibleDevices(), a.isLocalDevice)
+	totalCnt := 0
 	onlineCnt := 0
 	for _, d := range remote {
+		if isWoLRelayDevice(d) {
+			continue
+		}
+		totalCnt++
 		if d.Online {
 			onlineCnt++
 		}
@@ -107,7 +113,7 @@ func (a *app) bottomTelemetryBar(c *ui.Context, p palette) {
 					dot = p.Success
 				}
 				ui.Box(c).Width(5).Height(5).Radius(3).Background(dot)
-				ui.Text(c, trf("%d devices (%d online)", len(remote), onlineCnt)).FontSize(10).TextColor(p.TextMuted)
+				ui.Text(c, trf("%d devices (%d online)", totalCnt, onlineCnt)).FontSize(10).TextColor(p.TextMuted)
 			})
 			ui.Box(c).Width(1).Height(11).Background(p.Border)
 		}

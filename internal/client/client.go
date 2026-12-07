@@ -487,6 +487,38 @@ func (c *Client) UpdateDevice(ctx context.Context, id string, patch DevicePatch)
 	return dev, err
 }
 
+type WakeDeviceRequest struct {
+	MACAddress    string `json:"mac_address,omitempty"`
+	BroadcastAddr string `json:"broadcast_addr,omitempty"`
+	RelayDeviceID string `json:"relay_device_id,omitempty"`
+}
+
+type WakeRelayResult struct {
+	RelayDeviceID   string `json:"relay_device_id"`
+	RelayDeviceName string `json:"relay_device_name,omitempty"`
+	OK              bool   `json:"ok"`
+	Method          string `json:"method,omitempty"`
+	Error           string `json:"error,omitempty"`
+}
+
+type WakeDeviceResponse struct {
+	TargetDeviceID  string            `json:"target_device_id"`
+	MACAddress      string            `json:"mac_address"`
+	RelaysTried     int               `json:"relays_tried"`
+	RelaysSucceeded int               `json:"relays_succeeded"`
+	Results         []WakeRelayResult `json:"results"`
+}
+
+func (c *Client) WakeDevice(ctx context.Context, id string, req WakeDeviceRequest) (WakeDeviceResponse, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return WakeDeviceResponse{}, errors.New("device id is required")
+	}
+	var resp WakeDeviceResponse
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/devices/"+url.PathEscape(id)+"/wake", c.AccessToken(), req, &resp)
+	return resp, err
+}
+
 func (c *Client) GetPreferences(ctx context.Context) (PreferencesResponse, error) {
 	var resp PreferencesResponse
 	err := c.doJSON(ctx, http.MethodGet, "/api/v1/account/preferences", c.AccessToken(), nil, &resp)

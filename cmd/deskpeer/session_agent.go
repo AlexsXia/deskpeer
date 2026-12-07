@@ -324,7 +324,7 @@ func (cs *controllerSession) applySessionAcceptPayload(payload protocol.SessionA
 }
 
 func (cs *controllerSession) applyConnectedStatus() {
-	if cs == nil || cs.app == nil || cs.app.session != cs {
+	if cs == nil || cs.app == nil || !cs.app.hasSession(cs) {
 		return
 	}
 	if cs.isAgentMode() {

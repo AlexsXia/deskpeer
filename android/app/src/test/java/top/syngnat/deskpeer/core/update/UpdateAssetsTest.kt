@@ -127,4 +127,45 @@ class UpdateAssetsTest {
         """.trimIndent()
         assertEquals("What's Changed\n• Fixed crash", formatReleaseNotes(legacyWithDownloads, "zh-CN"))
     }
+
+    @Test
+    fun formatReleaseNotesHidesDeveloperSubBulletsAndTechnicalSections() {
+        val raw = """
+            ### 中文
+
+            - 优化远程画面流畅度与清晰度：
+              - **被控端零拷贝**：`rawFramePacer` 队列收紧为 `cap = 3` 并减少锁争用。
+            - 新增多标签远控功能。
+
+            #### 技术细节
+            - 重构 `internal/wol/l2_linux.go` 与 `AF_PACKET`。
+
+            ### English
+
+            - Improved remote desktop smoothness:
+              - Tightened `rawFramePacer` queue to `cap = 3`.
+            - Added multi-tab remote control.
+
+            #### Technical Details
+            - Refactored `internal/wol/l2_linux.go`.
+        """.trimIndent()
+
+        assertEquals(
+            "• 优化远程画面流畅度与清晰度\n• 新增多标签远控功能。",
+            formatReleaseNotes(raw, "zh-CN"),
+        )
+        assertEquals(
+            "• Improved remote desktop smoothness\n• Added multi-tab remote control.",
+            formatReleaseNotes(raw, "en-US"),
+        )
+
+        val singleLangWithTech = """
+            ## 更新亮点
+            - 提升连接速度
+
+            ### 技术细节
+            - 内部优化 `rtpSendQueue`
+        """.trimIndent()
+        assertEquals("更新亮点\n• 提升连接速度", formatReleaseNotes(singleLangWithTech, "zh-CN"))
+    }
 }

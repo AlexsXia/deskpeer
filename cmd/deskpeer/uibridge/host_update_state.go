@@ -121,36 +121,63 @@ const (
 	UpdatePhaseDisabled
 )
 
+type ReleaseNoteCategory string
+
+const (
+	ReleaseNoteFeature  ReleaseNoteCategory = "feature"
+	ReleaseNoteImprove  ReleaseNoteCategory = "improve"
+	ReleaseNoteFix      ReleaseNoteCategory = "fix"
+	ReleaseNoteSecurity ReleaseNoteCategory = "security"
+	ReleaseNoteGeneral  ReleaseNoteCategory = "general"
+)
+
+type ReleaseNoteSpan struct {
+	Text string
+	Bold bool
+	Code bool
+}
+
+type ReleaseNoteItem struct {
+	Category  ReleaseNoteCategory
+	Title     string
+	Body      string
+	BodySpans []ReleaseNoteSpan
+}
+
 type UpdateState struct {
-	Open             bool
-	HasUpdate        bool
-	Phase            UpdatePhase
-	CurrentVersion   string
-	AvailableVersion string
-	ReleaseNotes     string
-	Progress         float64
-	ProgressDetail   string
-	ErrorText        string
-	ErrorTitle       string
-	ErrorSummary     string
-	ErrorSteps       []string
-	ErrorDetail      string
-	ErrorCanResume   bool
-	DisabledReason   string
-	Channel          string
+	Open                  bool
+	HasUpdate             bool
+	Phase                 UpdatePhase
+	CurrentVersion        string
+	AvailableVersion      string
+	ReleaseNotes          string
+	ReleaseItems          []ReleaseNoteItem
+	ReleaseTechnicalNotes string
+	ShowTechnicalNotes    bool
+	Progress              float64
+	ProgressDetail        string
+	ErrorText             string
+	ErrorTitle            string
+	ErrorSummary          string
+	ErrorSteps            []string
+	ErrorDetail           string
+	ErrorCanResume        bool
+	DisabledReason        string
+	Channel               string
 }
 
 type UpdateActions struct {
-	Open            func()
-	Close           func()
-	CheckNow        func()
-	Download        func()
-	Retry           func()
-	Cancel          func()
-	Install         func()
-	OpenURL         func()
-	CopyErrorDetail func()
-	SetChannel      func(string)
+	Open                 func()
+	Close                func()
+	CheckNow             func()
+	Download             func()
+	Retry                func()
+	Cancel               func()
+	Install              func()
+	OpenURL              func()
+	CopyErrorDetail      func()
+	ToggleTechnicalNotes func()
+	SetChannel           func(string)
 }
 
 func (a UpdateActions) safe() UpdateActions {
@@ -181,6 +208,9 @@ func (a UpdateActions) safe() UpdateActions {
 	}
 	if out.CopyErrorDetail == nil {
 		out.CopyErrorDetail = func() {}
+	}
+	if out.ToggleTechnicalNotes == nil {
+		out.ToggleTechnicalNotes = func() {}
 	}
 	if out.SetChannel == nil {
 		out.SetChannel = func(string) {}

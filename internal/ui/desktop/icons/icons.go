@@ -2,6 +2,8 @@ package icons
 
 import (
 	"fmt"
+	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/egoist/mygo/ui"
@@ -80,6 +82,12 @@ const (
 	HardDrive
 	FolderPlus
 	Edit
+	FolderFilled
+	FileArchive
+	FileText
+	FileImage
+	FileMedia
+	FileCode
 	maxIconSentinel
 )
 
@@ -149,6 +157,48 @@ var registry = map[Name]*ui.SVG{
 	HardDrive:     wrapStrokeSVG(`<line x1="3.5" y1="12" x2="20.5" y2="12"/><path d="M5.4 5.5 3.5 12v6a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-6l-1.9-6.5A2 2 0 0 0 16.7 4H7.3a2 2 0 0 0-1.9 1.5z"/><circle cx="7.5" cy="16" r="0.8" fill="currentColor" stroke="none"/><circle cx="11" cy="16" r="0.8" fill="currentColor" stroke="none"/>`),
 	FolderPlus:    wrapStrokeSVG(`<path d="M3.5 6.5a2 2 0 0 1 2-2h4.2l2 2.2h6.8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V6.5z"/><path d="M12 10.5v5"/><path d="M9.5 13h5"/>`),
 	Edit:          wrapStrokeSVG(`<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>`),
+	FolderFilled:  ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M3.5 6.5A2.5 2.5 0 0 1 6 4h3.6a2 2 0 0 1 1.5.68L12.5 6.3H18a2.5 2.5 0 0 1 2.5 2.5V17.5A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5v-11z"/></svg>`)),
+	FileArchive:   wrapStrokeSVG(`<path d="M14 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5L14 3.5z"/><polyline points="14 3.5 14 8.5 19 8.5"/><path d="M10 11h1.5M10 14h1.5M10 17h1.5"/>`),
+	FileText:      wrapStrokeSVG(`<path d="M14 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5L14 3.5z"/><polyline points="14 3.5 14 8.5 19 8.5"/><line x1="8.5" y1="12.5" x2="15.5" y2="12.5"/><line x1="8.5" y1="16" x2="13.5" y2="16"/>`),
+	FileImage:     wrapStrokeSVG(`<rect x="3.5" y="4.5" width="17" height="15" rx="2.2"/><circle cx="9" cy="9.5" r="1.4"/><path d="m20.5 15.5-4.5-4.5-6.5 6.5"/>`),
+	FileMedia:     wrapStrokeSVG(`<rect x="3.5" y="4.5" width="17" height="15" rx="2.2"/><polygon points="10 9 16 12 10 15 10 9"/>`),
+	FileCode:      wrapStrokeSVG(`<rect x="3.5" y="4.5" width="17" height="15" rx="2.2"/><polyline points="8 10 11 12.5 8 15"/><line x1="13" y1="15" x2="16.5" y2="15"/>`),
+}
+
+type FileCategory uint8
+
+const (
+	FileCatGeneric FileCategory = iota
+	FileCatFolder
+	FileCatArchive
+	FileCatDoc
+	FileCatImage
+	FileCatMedia
+	FileCatCode
+)
+
+// ClassifyFile picks a crisp vector icon and semantic category for a filename.
+func ClassifyFile(name string, isDir bool) (Name, FileCategory) {
+	if isDir {
+		return FolderFilled, FileCatFolder
+	}
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(name)))
+	switch ext {
+	case ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".dmg", ".iso", ".pkg", ".deb", ".rpm":
+		return FileArchive, FileCatArchive
+	case ".pdf", ".md", ".markdown", ".txt", ".rtf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".csv", ".log":
+		return FileText, FileCatDoc
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico", ".heic", ".avif", ".tiff":
+		return FileImage, FileCatImage
+	case ".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg":
+		return FileMedia, FileCatMedia
+	case ".go", ".rs", ".py", ".js", ".ts", ".tsx", ".jsx", ".kt", ".kts", ".java", ".swift", ".c", ".h", ".cpp", ".cc",
+		".sh", ".zsh", ".bash", ".ps1", ".bat", ".cmd", ".exe", ".msi", ".app", ".dll", ".so", ".dylib",
+		".json", ".yaml", ".yml", ".toml", ".ini", ".conf", ".env", ".xml", ".html", ".css", ".sql", ".properties":
+		return FileCode, FileCatCode
+	default:
+		return File, FileCatGeneric
+	}
 }
 
 func SVG(name Name) *ui.SVG {

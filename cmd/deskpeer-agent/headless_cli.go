@@ -10,7 +10,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -24,6 +23,7 @@ import (
 	"syngnat.top/deskpeer/internal/sessionstore"
 	"syngnat.top/deskpeer/internal/unattended"
 	"syngnat.top/deskpeer/internal/winlock"
+	"syngnat.top/deskpeer/internal/wol"
 )
 
 func applyAgentConfigPath(configPath string, allowMissing bool) error {
@@ -117,16 +117,25 @@ type agentStatusReport struct {
 	UnattendedEnabled bool   `json:"unattended_enabled"`
 	AllowExternal     bool   `json:"allow_external"`
 	AgentCLIEnabled   bool   `json:"agent_cli_enabled"`
+	WoLRelay          bool   `json:"wol_relay"`
+	WoLInterface      string `json:"wol_interface,omitempty"`
+	DetectedMAC       string `json:"detected_mac,omitempty"`
 }
 
 func collectAgentStatus() agentStatusReport {
 	mode := detectDisplayMode()
+	wolOnly := isWoLRelayMode()
 	rep := agentStatusReport{
-		ServerURL:   resolveAgentServerURL(os.Getenv("DESKPEER_URL")),
-		Platform:    runtime.GOOS,
-		DisplayMode: mode,
-		Headless:    mode == "headless",
-		DeviceName:  deviceName(),
+		ServerURL:    resolveAgentServerURL(os.Getenv("DESKPEER_URL")),
+		Platform:     runtime.GOOS,
+		DisplayMode:  mode,
+		Headless:     mode == "headless" || wolOnly,
+		DeviceName:   deviceName(),
+		WoLRelay:     wolOnly,
+		WoLInterface: agentWoLInterface(),
+	}
+	if !wolOnly {
+		rep.DetectedMAC = wol.DetectPrimaryMAC()
 	}
 	if id, err := identity.Load(identityPath()); err == nil {
 		rep.DeviceID = id.DeviceID
@@ -171,7 +180,9 @@ func runStatusCommand(args []string, out io.Writer) error {
 		codeText = formatDeviceCodeDigits(rep.DeviceCode)
 	}
 	modeDesc := rep.DisplayMode
-	if rep.Headless {
+	if rep.WoLRelay {
+		modeDesc = "wol-relay (Wake-on-LAN relay only)"
+	} else if rep.Headless {
 		modeDesc = "headless (CLI terminal + file transfer)"
 	}
 	fmt.Fprintf(out, "Server:       %s\n", rep.ServerURL)
@@ -179,11 +190,21 @@ func runStatusCommand(args []string, out io.Writer) error {
 	if rep.DeviceID != "" {
 		fmt.Fprintf(out, "Device ID:    %s\n", rep.DeviceID)
 	}
-	fmt.Fprintf(out, "Device Code:  %s\n", codeText)
+	if !rep.WoLRelay {
+		fmt.Fprintf(out, "Device Code:  %s\n", codeText)
+	}
 	fmt.Fprintf(out, "Session:      %s\n", boolLabel(rep.SessionSaved, "signed in (saved)", "not signed in"))
-	fmt.Fprintf(out, "Unattended:   %s (allow_external=%t)\n", boolLabel(rep.UnattendedEnabled, "enabled", "disabled"), rep.AllowExternal)
-	fmt.Fprintf(out, "Agent CLI:    %s\n", boolLabel(rep.AgentCLIEnabled, "enabled", "disabled"))
+	if !rep.WoLRelay {
+		fmt.Fprintf(out, "Unattended:   %s (allow_external=%t)\n", boolLabel(rep.UnattendedEnabled, "enabled", "disabled"), rep.AllowExternal)
+		fmt.Fprintf(out, "Agent CLI:    %s\n", boolLabel(rep.AgentCLIEnabled, "enabled", "disabled"))
+	}
 	fmt.Fprintf(out, "Display Mode: %s\n", modeDesc)
+	if rep.WoLInterface != "" {
+		fmt.Fprintf(out, "WoL Iface:    %s\n", rep.WoLInterface)
+	}
+	if rep.DetectedMAC != "" {
+		fmt.Fprintf(out, "Detected MAC: %s\n", rep.DetectedMAC)
+	}
 	return nil
 }
 
@@ -294,7 +315,7 @@ func runLoginCommand(args []string, configPath string, stdin io.Reader, stdout, 
 			}
 		}
 	}
-	if deviceCode != "" {
+	if deviceCode != "" && !isWoLRelayMode() {
 		codePath := guestcode.Path()
 		st, _ := guestcode.Load(codePath)
 		st.DeviceCode = deviceCode
@@ -316,13 +337,24 @@ func runLoginCommand(args []string, configPath string, stdin io.Reader, stdout, 
 	}
 
 	fmt.Fprintf(stdout, "Signed in as: %s\n", user.Email)
-	fmt.Fprintf(stdout, "Server:       %s\n", resolvedURL)
+	if isOfficialOrLegacyDefaultURL(resolvedURL) {
+		fmt.Fprintf(stdout, "Server:       official default\n")
+	} else {
+		fmt.Fprintf(stdout, "Server:       %s\n", resolvedURL)
+	}
 	fmt.Fprintf(stdout, "Device Name:  %s\n", deviceName())
 	fmt.Fprintf(stdout, "Device ID:    %s\n", deviceID)
-	if deviceCode != "" {
+	if deviceCode != "" && !isWoLRelayMode() {
 		fmt.Fprintf(stdout, "Device Code:  %s\n", formatDeviceCodeDigits(deviceCode))
 	}
-	fmt.Fprintf(stdout, "Display Mode: %s\n", detectDisplayMode())
+	if isWoLRelayMode() {
+		fmt.Fprintf(stdout, "Mode:         wol-relay\n")
+		if iface := agentWoLInterface(); iface != "" {
+			fmt.Fprintf(stdout, "WoL Iface:    %s\n", iface)
+		}
+	} else {
+		fmt.Fprintf(stdout, "Display Mode: %s\n", detectDisplayMode())
+	}
 	if cfgTarget != "" {
 		fmt.Fprintf(stdout, "Config saved: %s\n", cfgTarget)
 	}
@@ -330,23 +362,32 @@ func runLoginCommand(args []string, configPath string, stdin io.Reader, stdout, 
 }
 
 func writeNonSecretAgentConfig(path, serverURL, devName string) error {
+	persistedURL := strings.TrimSpace(serverURL)
+	if isOfficialOrLegacyDefaultURL(persistedURL) {
+		persistedURL = ""
+	}
 	cfg := agentcfg.Config{
-		URL:        strings.TrimSpace(serverURL),
-		DeviceName: strings.TrimSpace(devName),
+		URL:          persistedURL,
+		DeviceName:   strings.TrimSpace(devName),
+		WoLRelay:     isWoLRelayMode(),
+		WoLInterface: agentWoLInterface(),
 	}
 	if existing, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(existing, &cfg)
-		cfg.URL = strings.TrimSpace(serverURL)
+		cfg.URL = persistedURL
 		if strings.TrimSpace(devName) != "" {
 			cfg.DeviceName = strings.TrimSpace(devName)
 		}
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+		if isWoLRelayMode() {
+			cfg.WoLRelay = true
+		}
+		if iface := agentWoLInterface(); iface != "" {
+			cfg.WoLInterface = iface
+		}
 	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(data, '\n'), 0o600)
+	return writeFileAtomic(path, append(data, '\n'), 0o600)
 }

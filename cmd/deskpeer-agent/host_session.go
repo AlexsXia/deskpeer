@@ -88,20 +88,16 @@ func (a *agent) resolvedHostPolicyPath() string {
 }
 
 func (a *agent) sendFileFromHost(sessionID, path string) {
-	a.mu.Lock()
-	current := a.current
-	a.mu.Unlock()
-	if current == nil || current.id != sessionID || current.agentOnly || current.shellOnly {
+	current := a.sessionByID(sessionID)
+	if current == nil || current.agentOnly || current.shellOnly {
 		return
 	}
 	go current.sendFileToController(path)
 }
 
 func (a *agent) disconnectFromHost(sessionID string) {
-	a.mu.Lock()
-	current := a.current
-	a.mu.Unlock()
-	if current == nil || current.id != sessionID {
+	current := a.sessionByID(sessionID)
+	if current == nil {
 		return
 	}
 	a.log.Info("local user disconnected remote session", "session_id", sessionID)
@@ -196,10 +192,8 @@ func (s *liveSession) runHostPresenceLoop() {
 }
 
 func (a *agent) setHostInputPaused(sessionID string, paused bool) {
-	a.mu.Lock()
-	current := a.current
-	a.mu.Unlock()
-	if current == nil || current.id != sessionID || current.agentOnly || current.shellOnly || current.filesOnly {
+	current := a.sessionByID(sessionID)
+	if current == nil || current.agentOnly || current.shellOnly || current.filesOnly {
 		return
 	}
 	current.paused.Store(paused)
@@ -212,10 +206,8 @@ func (a *agent) setHostInputPaused(sessionID string, paused bool) {
 }
 
 func (a *agent) setHostPrivacyCurtain(sessionID string, enabled bool) {
-	a.mu.Lock()
-	current := a.current
-	a.mu.Unlock()
-	if current == nil || current.id != sessionID || current.agentOnly || current.shellOnly || current.filesOnly {
+	current := a.sessionByID(sessionID)
+	if current == nil || current.agentOnly || current.shellOnly || current.filesOnly {
 		return
 	}
 	a.applyPrivacyCurtain(current, enabled, false)
@@ -401,20 +393,15 @@ func (a *agent) isLiveSessionActive(s *liveSession) bool {
 		default:
 		}
 	}
-	a.mu.Lock()
-	active := a.current == s
-	a.mu.Unlock()
-	return active
+	return a.sessionByID(s.id) == s
 }
 
 func (a *agent) handleLocalPrivacyCurtainEscape(sessionID string) {
 	if a == nil {
 		return
 	}
-	a.mu.Lock()
-	current := a.current
-	a.mu.Unlock()
-	if current == nil || current.id != sessionID || current.agentOnly || current.shellOnly || current.filesOnly {
+	current := a.sessionByID(sessionID)
+	if current == nil || current.agentOnly || current.shellOnly || current.filesOnly {
 		return
 	}
 	current.privacyCurtain.Store(false)
@@ -451,10 +438,8 @@ func (a *agent) closePrivacyCurtain() {
 }
 
 func (a *agent) setHostLocalPriority(sessionID string, enabled bool) {
-	a.mu.Lock()
-	current := a.current
-	a.mu.Unlock()
-	if current == nil || current.id != sessionID || current.agentOnly || current.shellOnly || current.filesOnly {
+	current := a.sessionByID(sessionID)
+	if current == nil || current.agentOnly || current.shellOnly || current.filesOnly {
 		return
 	}
 	current.localPriority.Store(enabled)
@@ -467,10 +452,8 @@ func (a *agent) setHostLocalPriority(sessionID string, enabled bool) {
 }
 
 func (a *agent) updateHostPermissions(sessionID string, perms protocol.Permissions) {
-	a.mu.Lock()
-	current := a.current
-	a.mu.Unlock()
-	if current == nil || current.id != sessionID || current.agentOnly || current.shellOnly || current.filesOnly {
+	current := a.sessionByID(sessionID)
+	if current == nil || current.agentOnly || current.shellOnly || current.filesOnly {
 		return
 	}
 	normalized := sanitizeClipboardFilesPermission(perms.Normalized())
@@ -580,13 +563,8 @@ func (a *agent) sessionClosed(s *liveSession) {
 		return
 	}
 	wasStarted := s.hostStartedAt.Load() > 0
-	a.mu.Lock()
-	if a.current == s {
-		a.current = nil
-	}
-	hasActive := a.current != nil
-	a.mu.Unlock()
-	if !hasActive {
+	remainingDesktop, remainingAny, nextPrimary := a.unregisterLiveSession(s)
+	if !remainingDesktop && (isDesktopLiveSession(s) || !remainingAny) {
 		a.disablePrivacyCurtain()
 	}
 	if a.hostStatePath != "" {
@@ -598,8 +576,11 @@ func (a *agent) sessionClosed(s *liveSession) {
 			}
 		}
 		a.hostStateMu.Unlock()
+		if nextPrimary != nil {
+			nextPrimary.publishHostPresence()
+		}
 	}
-	if !hasActive && wasStarted && (s == nil || (!s.agentOnly && !s.shellOnly && !s.filesOnly)) && a.effectiveHostPolicyPath() != "" {
+	if !remainingDesktop && wasStarted && isDesktopLiveSession(s) && a.effectiveHostPolicyPath() != "" {
 		a.maybeAutoLockOnDisconnect(s.id)
 	}
 }

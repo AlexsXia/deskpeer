@@ -195,7 +195,7 @@ try {
     $smokeRgba = Join-Path $buildDir 'smoke.rgba'
     & $ffmpeg -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i $smokeIvf -vf "scale=320:180:flags=fast_bilinear,format=nv12" -f rawvideo -pix_fmt nv12 $smokeNv12
     if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $smokeNv12).Length -ne (320 * 180 * 3 / 2 * 2)) { throw 'rawvideo nv12 smoke decode failed' }
-    & $ffmpeg -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i $smokeIvf -vf "scale=320:180:flags=fast_bilinear:out_color_matrix=bt709,format=rgba" -f rawvideo -pix_fmt rgba $smokeRgba
+    & $ffmpeg -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i $smokeIvf -vf "scale=320:180:flags=bilinear:in_color_matrix=bt709,format=rgba" -f rawvideo -pix_fmt rgba $smokeRgba
     if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $smokeRgba).Length -ne (320 * 180 * 4 * 2)) { throw 'rawvideo rgba smoke decode failed' }
 } finally {
     $env:PATH = $origPath

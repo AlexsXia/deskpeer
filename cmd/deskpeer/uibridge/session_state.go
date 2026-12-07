@@ -67,6 +67,7 @@ type SessionState struct {
 	ReduceMotion      bool
 	DeviceName        string
 	StatusText        string
+	StatusDetail      string
 	CompactMeta       string
 	Connected         bool
 	HasVideoFrame     bool
@@ -75,7 +76,7 @@ type SessionState struct {
 	KeyboardAllowed   bool
 	UIPIWarningText   string
 	ForceRelay        bool
-	FitMode           int // 0=fit, 1=original
+	FitMode           int // 0=fit, 1=fill
 	QualityPreset     int // legacy alias for SelectedResolutionIdx
 	SelectedFPSIdx    int // 0=30, 1=60, 2=90, 3=120
 	Resolutions       []string
@@ -120,6 +121,8 @@ type SessionState struct {
 	Android           AndroidSessionState
 	ToastText         string
 	ToastTone         ToastTone
+	Tabs              SessionTabsState
+	EndOverlay        SessionEndOverlayState
 }
 
 type SessionActions struct {
@@ -128,6 +131,7 @@ type SessionActions struct {
 	ClosePopovers       func()
 	SelectMonitor       func(index int)
 	SetFitMode          func(mode int)
+	SnapWindowToAspect  func()
 	SetQualityPreset    func(preset int)
 	SetFPSIdx           func(index int)
 	SetResolutionIdx    func(index int)
@@ -161,6 +165,7 @@ type SessionActions struct {
 	Files               FileManagerActions
 	Terminal            TerminalActions
 	Agent               AgentSessionActions
+	Tabs                SessionTabActions
 	Android             AndroidSessionActions
 }
 
@@ -187,6 +192,9 @@ func (a SessionActions) Safe() SessionActions {
 	}
 	if out.SetFitMode == nil {
 		out.SetFitMode = func(int) {}
+	}
+	if out.SnapWindowToAspect == nil {
+		out.SnapWindowToAspect = func() {}
 	}
 	if out.SetQualityPreset == nil {
 		out.SetQualityPreset = func(int) {}
@@ -281,6 +289,7 @@ func (a SessionActions) Safe() SessionActions {
 	out.Files = out.Files.Safe()
 	out.Terminal = out.Terminal.Safe()
 	out.Agent = out.Agent.Safe()
+	out.Tabs = out.Tabs.Safe()
 	out.Android = out.Android.Safe()
 	return out
 }

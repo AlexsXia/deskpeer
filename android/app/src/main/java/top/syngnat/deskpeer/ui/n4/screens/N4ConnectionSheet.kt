@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -32,6 +34,7 @@ import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
+import top.syngnat.deskpeer.ui.n4.kit.N4RaisedCard
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4TextField
 import top.syngnat.deskpeer.ui.n4.kit.N4ToggleRow
@@ -47,6 +50,7 @@ fun N4ConnectionPrepSheet(
     onSetForceTurn: (Boolean) -> Unit,
     onSetDefaultPointerMode: (String) -> Unit,
     onDismiss: () -> Unit,
+    onWake: () -> Unit = {},
     onConnect: (pin: String?, sessionKind: String) -> Unit,
 ) {
     val n4 = LocalN4Palette.current
@@ -70,6 +74,7 @@ fun N4ConnectionPrepSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = N4TokensGen.SpaceS5, vertical = N4TokensGen.SpaceS3),
             verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS3),
         ) {
@@ -86,6 +91,34 @@ fun N4ConnectionPrepSheet(
                     fontSize = N4TokensGen.TextSm,
                     fontFamily = FontFamily.Monospace,
                 )
+            }
+
+            if (!device.online && device.macAddress.isNotBlank()) {
+                N4RaisedCard(padding = N4TokensGen.SpaceS4) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.wol_offline_wake_hint),
+                            color = n4.textSecondary,
+                            fontSize = N4TokensGen.TextSm,
+                        )
+                        Text(
+                            text = "MAC · ${device.macAddress}",
+                            color = n4.textMuted,
+                            fontSize = N4TokensGen.TextXs,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                }
+                N4PrimaryButton(
+                    text = stringResource(R.string.action_wake_pc),
+                    enabled = true,
+                    onClick = onWake,
+                )
+                Spacer(Modifier.height(N4TokensGen.SpaceS4))
+                return@Column
             }
 
             Text(
