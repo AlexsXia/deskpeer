@@ -539,7 +539,12 @@ func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error 
 			cancel()
 		}
 	}
-	payload := protocol.SessionAcceptPayload{Accepted: true, Headless: headless, VideoCodecs: codecs}
+	payload := protocol.SessionAcceptPayload{
+		Accepted:     true,
+		Headless:     headless,
+		VideoCodecs:  codecs,
+		Capabilities: a.sessionAcceptCapabilities(),
+	}
 	if agentOnly {
 		payload.SessionKind = protocol.SessionKindAgent
 	} else if shellOnly {

@@ -20,11 +20,8 @@ func (a *agent) installShutdownCleanupForSignals(sigs ...os.Signal) func() {
 			if a.log != nil {
 				a.log.Info("shutdown signal received, restoring privacy curtain", "signal", sig.String())
 			}
-			a.mu.Lock()
-			current := a.current
-			a.mu.Unlock()
-			if current != nil {
-				current.close()
+			for _, s := range a.allLiveSessionsSnapshot() {
+				s.close()
 			}
 			a.closePrivacyCurtain()
 			os.Exit(0)

@@ -28,6 +28,7 @@ const (
 	ControlVideoStatus    ControlType = "video.status"
 	ControlVideoFallback  ControlType = "video.fallback"
 	ControlVideoStop      ControlType = "video.stop"
+	ControlVideoPause     ControlType = "video.pause"
 	ControlCursor         ControlType = "cursor.shape"
 	ControlFileProgress   ControlType = "file.progress"
 	ControlSystemAction   ControlType = "system.action"

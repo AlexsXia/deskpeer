@@ -48,6 +48,40 @@ deskpeer-agent
 # 如确需无显示器图形桌面：deskpeer-xvfb.sh
 ```
 
+### OpenWrt / iStoreOS 软路由轻量级跨公网唤醒中继（`--wol-relay`）
+
+<p align="center">
+  <img src="assets/openwrt-wol-flow-zh.png" alt="OpenWrt / iStoreOS 跨公网唤醒使用流程" width="100%" />
+</p>
+
+Linux 独立包（`deskpeer-agent-<ver>-linux-amd64.tar.gz` / `linux-arm64.tar.gz`）中的 `deskpeer-agent` 为静态编译（`CGO_ENABLED=0`，直接兼容 OpenWrt / iStoreOS 的 musl libc），并内置 `install-openwrt.sh` 与 `openwrt-init.sh`（`procd` 服务脚本，安装时跳过 FFmpeg 节省约 30 MB 闪存）。
+
+**在线一键安装 / 升级**（SSH 登录软路由执行 1 条命令，自动检测架构、`br-lan`、SHA-256 校验、安装 LuCI 网页管理页「服务 → DeskPeer 唤醒网关」、引导登录并配置开机自启）：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Syngnat/deskpeer/main/deploy/linux-agent/install-openwrt.sh | sh
+
+# 跳过 SSH 登录、改在 iStoreOS 网页「服务 → DeskPeer 唤醒网关」可视化登录：
+curl -fsSL https://raw.githubusercontent.com/Syngnat/deskpeer/main/deploy/linux-agent/install-openwrt.sh | sh -s -- --no-login
+
+# 可选参数：--url <自建信令> --iface br-lan --name iStoreOS --gh-proxy https://ghfast.top/
+# 卸载（同步清理 LuCI 网页与 rpcd 插件）：
+curl -fsSL https://raw.githubusercontent.com/Syngnat/deskpeer/main/deploy/linux-agent/install-openwrt.sh | sh -s -- --uninstall
+```
+
+**离线手动安装**（已下载独立压缩包时，`sh install-openwrt.sh` 会自动复用同目录二进制，不再联网下载）：
+
+```sh
+tar -xzf deskpeer-agent-<ver>-linux-amd64.tar.gz
+cd deskpeer-agent-<ver>-linux-amd64
+sh install-openwrt.sh
+```
+
+特点与安全边界：
+- 仅保持与控制面的出站加密 WebSocket 长连接，在收到同账号控制端经 `POST /api/v1/devices/{id}/wake` 转发的 `wol.request` 后，向指定局域网口（如 `br-lan`）同时发送二层以太网 `0x0842` 魔术帧与 UDP 9 广播包。
+- 以 `role=wol_relay` 注册，在桌面与移动端「我的设备」中显示为 **WoL 唤醒网关**，拒绝所有桌面/Shell/Agent/文件会话请求，不分配 9 位设备码，也不加载 FFmpeg 或 NAT 探测。
+- 常规被控端 `deskpeer-agent` 上线时若控制面尚未记录 MAC 地址，会自动检测本机物理有线网卡 MAC 并上报（绝不覆盖用户手动填写的 MAC）。
+
 连接方式：
 - **同账号直连**：在桌面端、Android 或 iOS 登录同一账号，在「我的设备」中点击该主机即可直接进入交互式 CLI 终端并支持双向文件传输（P2P 优先，受阻可走 TURN）。
 - **跨账号 / 免登录连接**：在任意控制端输入 `deskpeer-agent status` 输出的 **9 位固定设备码 + 6 位无人值守 PIN** 即可直连。
@@ -117,6 +151,10 @@ deskpeer-agent doctor --nat
 | `DESKPEER_PARENT_PID` | 托管模式的父进程 PID；父进程消失后自动退出。 |
 | `DESKPEER_DOWNLOAD_DIR` | 文件接收目录，默认 `Downloads/DeskPeer`。 |
 | `DESKPEER_UNATTENDED_PATH` | 无人值守状态文件（含 PIN 哈希与 `allow_external`）；托管 Agent 与 Windows 服务配置文件（`unattended_path` 与 `env`）均由桌面端自动透传，确保读写同一文件。 |
+| `DESKPEER_WOL_RELAY=1` | 仅运行轻量级跨公网 Wake-on-LAN 唤醒中继模式（`--wol-relay`），跳过音视频/NAT 探测并拒绝远程桌面/Shell/文件会话，适合 OpenWrt / iStoreOS 软路由。 |
+| `DESKPEER_WOL_IFACE` | 指定发送 Wake-on-LAN 魔术包的局域网网口（如 OpenWrt / iStoreOS 的 `br-lan`，对应 `--wol-iface`）。 |
+| `DESKPEER_WOL_MAC` | 显式覆盖本机自动上报给控制面的物理网卡 MAC 地址（默认仅在服务端 MAC 为空时自动检测上报，不覆盖手动配置）。 |
+| `DESKPEER_DISABLE_WOL_RELAY=1` | 禁止本机作为同账号跨公网 Wake-on-LAN 唤醒中继节点。 |
 | `DESKPEER_FORCE_TURN=1` | 强制仅走 TURN relay，供网络诊断使用。 |
 | `DESKPEER_TURN_IP` | 在本地 DNS / Fake-IP（如 `198.18.0.0/15`）干扰时覆盖 TURN 服务器 IP。 |
 | `DESKPEER_RELAY_ACCEPTANCE_MS` | 自动回落时允许选中 relay 候选的最短等待（默认 `1000` 毫秒；设为 `2000` 恢复 Pion 原默认）。 |

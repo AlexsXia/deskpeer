@@ -1488,3 +1488,59 @@ func TestPrepareAndValidateSessionRequestPreservesUnknownFieldsAndStripsSpoofedC
 		t.Fatalf("guest payload dropped fields: %s", guestEnv.Payload)
 	}
 }
+
+func TestCreateControllerDeviceDeduplicatesReLoginAndReinstall(t *testing.T) {
+	env := newTestEnv(t)
+	tok, _, err := env.store.CreateAuthToken(context.Background(), env.user.ID, store.TokenAccess, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status1, body1 := env.request(http.MethodPost, "/api/v1/devices", tok, createDeviceRequest{
+		Name: "OPPO PME110 (controller)", Platform: "android", PublicKey: "pk-v1", Role: store.DeviceRoleController,
+	})
+	if status1 != http.StatusCreated {
+		t.Fatalf("first create = %d %s", status1, body1)
+	}
+	var d1 deviceJSON
+	if err := json.Unmarshal(body1, &d1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Same key re-login reuses the exact same device ID.
+	status2, body2 := env.request(http.MethodPost, "/api/v1/devices", tok, createDeviceRequest{
+		Name: "OPPO PME110", Platform: "android", PublicKey: "pk-v1", Role: store.DeviceRoleController,
+	})
+	if status2 != http.StatusCreated {
+		t.Fatalf("second create = %d %s", status2, body2)
+	}
+	var d2 deviceJSON
+	if err := json.Unmarshal(body2, &d2); err != nil {
+		t.Fatal(err)
+	}
+	if d2.ID != d1.ID {
+		t.Fatalf("expected re-login to reuse %s, got %s", d1.ID, d2.ID)
+	}
+
+	// Reinstall (new key, same mobile platform+name) also reuses and refreshes public key.
+	status3, body3 := env.request(http.MethodPost, "/api/v1/devices", tok, createDeviceRequest{
+		Name: "OPPO PME110", Platform: "android", PublicKey: "pk-v2", Role: store.DeviceRoleController,
+	})
+	if status3 != http.StatusCreated {
+		t.Fatalf("third create = %d %s", status3, body3)
+	}
+	var d3 deviceJSON
+	if err := json.Unmarshal(body3, &d3); err != nil {
+		t.Fatal(err)
+	}
+	if d3.ID != d1.ID || d3.PublicKey != "pk-v2" {
+		t.Fatalf("expected reinstall to reuse %s with pk-v2, got %+v", d1.ID, d3)
+	}
+
+	devices, err := env.store.ListDevices(context.Background(), env.user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devices) != 1 {
+		t.Fatalf("expected 1 deduplicated mobile controller in store, got %d", len(devices))
+	}
+}

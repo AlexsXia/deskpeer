@@ -1,0 +1,13 @@
+{
+	"admin/services/deskpeer-wol": {
+		"title": "DeskPeer 唤醒网关",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "deskpeer-wol/overview"
+		},
+		"depends": {
+			"acl": [ "luci-app-deskpeer-wol" ]
+		}
+	}
+}

@@ -216,6 +216,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 - `GET /share/ice`（匿名分享令牌）
 - `GET /devices`
 - `POST /devices/enroll`
+- `POST /devices/{id}/wake`（同账号跨公网 Wake-on-LAN 中继唤醒，由服务端向同账号在线 `wol_relay` 能力节点转发 `wol.request` 并聚合 `wol.result` 回执）
 - `POST /devices/{id}/rotate-token`
 - `POST /sessions`
 - `POST /sessions/{id}/end`
@@ -253,6 +254,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 - `signal.answer`
 - `signal.ice`
 - `session.end`
+- `wol.request` / `wol.result`（服务端发起的跨公网 Wake-on-LAN 中继唤醒请求与节点回执）
 - `ping` / `pong`
 - `error`
 

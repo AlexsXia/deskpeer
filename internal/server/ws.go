@@ -138,6 +138,8 @@ func (s *Server) handleWSMessage(ctx context.Context, c *client, env protocol.En
 		return err
 	case protocol.TypePresenceUpdate:
 		return s.forwardPresence(ctx, c, env)
+	case protocol.TypeWoLResult:
+		return s.handleWoLResult(ctx, c, env)
 	case protocol.TypeAuthResume:
 		return nil
 	default:
@@ -170,6 +172,13 @@ func (s *Server) handleHello(ctx context.Context, c *client, env protocol.Envelo
 		}
 	}
 	c.deviceID = device.ID
+	c.deviceName = device.Name
+	c.deviceRole = device.Role
+	if len(payload.Capabilities) > 0 {
+		caps := make([]string, len(payload.Capabilities))
+		copy(caps, payload.Capabilities)
+		c.capabilities = caps
+	}
 	if old := s.hub.add(c); old != nil && old != c {
 		s.log.Warn("device connection replaced", "device_id", device.ID, "platform", payload.Platform, "user_id", c.user.ID)
 		old.close(websocket.StatusPolicyViolation, "device connected elsewhere")

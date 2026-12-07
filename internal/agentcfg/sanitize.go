@@ -35,6 +35,9 @@ var systemSafeEnvAllowlist = map[string]struct{}{
 	"DESKPEER_SHARE_ONLY":                 {},
 	"DESKPEER_FORCE_TURN":                 {},
 	"DESKPEER_TURN_IP":                    {},
+	"DESKPEER_WOL_IFACE":                  {},
+	"DESKPEER_WOL_MAC":                    {},
+	"DESKPEER_DISABLE_WOL_RELAY":          {},
 }
 
 // IsSystemSafeEnvKey reports whether name is permitted in a LocalSystem agent
@@ -72,6 +75,7 @@ func SanitizeSystemEnv(env map[string]string) map[string]string {
 // non-allowlisted Env entries from cfg before applying under LocalSystem.
 func SanitizeSystemConfig(cfg Config) Config {
 	cfg.LogFile = ""
+	cfg.WoLRelay = false
 	cfg.Env = SanitizeSystemEnv(cfg.Env)
 	return cfg
 }
@@ -112,6 +116,8 @@ func applySystemSafeConfig(cfg Config, base string) {
 	setEnvPath("DESKPEER_UNATTENDED_PATH", safe.UnattendedPath, base)
 	setEnvPath("DESKPEER_IDENTITY_PATH", safe.IdentityPath, base)
 	setEnv("DESKPEER_TURN_IP", safe.TurnIP)
+	setEnv("DESKPEER_WOL_IFACE", safe.WoLInterface)
+	setEnv("DESKPEER_WOL_MAC", safe.WoLMAC)
 	if safe.ForceTurn {
 		setEnv("DESKPEER_FORCE_TURN", "1")
 	}
