@@ -30,6 +30,37 @@ type SessionDiagnosticsState struct {
 	RTTHistory   []float64
 }
 
+type AndroidSessionState struct {
+	Active             bool
+	HostMode           string // "privileged", "rootless", ""
+	PowerToggleAvail   bool
+	RotateAvail        bool
+	ScreenOffSupported bool
+	ScreenOffActive    bool
+	RightClickBack     bool
+	ControlsAllowed    bool
+}
+
+type AndroidSessionActions struct {
+	SendAction           func(action string)
+	ToggleScreenOff      func(enabled bool)
+	ToggleRightClickBack func(enabled bool)
+}
+
+func (a AndroidSessionActions) Safe() AndroidSessionActions {
+	out := a
+	if out.SendAction == nil {
+		out.SendAction = func(string) {}
+	}
+	if out.ToggleScreenOff == nil {
+		out.ToggleScreenOff = func(bool) {}
+	}
+	if out.ToggleRightClickBack == nil {
+		out.ToggleRightClickBack = func(bool) {}
+	}
+	return out
+}
+
 type SessionState struct {
 	Dark              bool
 	HighContrast      bool
@@ -86,6 +117,7 @@ type SessionState struct {
 	Files             FileManagerState
 	Terminal          TerminalSessionState
 	Agent             AgentSessionState
+	Android           AndroidSessionState
 	ToastText         string
 	ToastTone         ToastTone
 }
@@ -129,6 +161,7 @@ type SessionActions struct {
 	Files               FileManagerActions
 	Terminal            TerminalActions
 	Agent               AgentSessionActions
+	Android             AndroidSessionActions
 }
 
 func (a SessionActions) Translate(key string) string {
@@ -248,5 +281,6 @@ func (a SessionActions) Safe() SessionActions {
 	out.Files = out.Files.Safe()
 	out.Terminal = out.Terminal.Safe()
 	out.Agent = out.Agent.Safe()
+	out.Android = out.Android.Safe()
 	return out
 }

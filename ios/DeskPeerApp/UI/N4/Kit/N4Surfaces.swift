@@ -292,14 +292,17 @@ struct N4SessionKindPicker: View {
     @Environment(\.n4Palette) private var n4
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @Binding var selection: SessionKind
+    var availableKinds: [SessionKind] = [.desktop, .files, .agent, .shell]
 
     private var modes: [(kind: SessionKind, title: String, icon: String)] {
-        [
+        let all: [(kind: SessionKind, title: String, icon: String)] = [
             (.desktop, L10n.t("远程桌面"), "desktopcomputer"),
             (.files, L10n.t("文件管理"), "folder.badge.gearshape"),
             (.agent, "Agent CLI", "sparkles"),
             (.shell, L10n.t("远程 Shell"), "terminal"),
         ]
+        let filtered = all.filter { availableKinds.contains($0.kind) }
+        return filtered.isEmpty ? [all[0]] : filtered
     }
 
     var body: some View {

@@ -301,6 +301,7 @@ fun HomeScreen(
                 onSelect = { tab ->
                     when (tab) {
                         MobileTab.GUEST -> onOpenGuest()
+                        MobileTab.HOST -> Unit
                         MobileTab.SETTINGS -> onOpenSettings()
                         MobileTab.PRIMARY -> Unit
                     }
@@ -455,6 +456,19 @@ private fun DeviceRow(device: Device, onToggleFavorite: () -> Unit, onClick: () 
                             .padding(horizontal = 6.dp, vertical = 1.dp),
                     )
                 }
+                if (device.isAndroidHost && (device.isPrivilegedHost || device.isRootlessHost)) {
+                    Spacer(Modifier.size(6.dp))
+                    Text(
+                        stringResource(if (device.isPrivilegedHost) R.string.host_mode_privileged else R.string.host_mode_rootless),
+                        color = if (device.isPrivilegedHost) p.success else p.textSecondary,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (device.isPrivilegedHost) p.accentSoft else p.surfaceAlt)
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    )
+                }
             }
             Spacer(Modifier.height(3.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -504,7 +518,11 @@ private fun ConnectionSheet(
     onConnect: (Device, String?, String) -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
+    val availableKinds = remember(device) { device.supportedSessionKinds() }
     var sessionKind by rememberSaveable(device.id) { mutableStateOf(SessionKind.DESKTOP) }
+    if (sessionKind !in availableKinds) {
+        sessionKind = availableKinds.firstOrNull() ?: SessionKind.DESKTOP
+    }
     val isDesktop = sessionKind == SessionKind.DESKTOP
     val isFiles = sessionKind == SessionKind.FILES
     val isAgentCli = sessionKind == SessionKind.AGENT
@@ -545,35 +563,25 @@ private fun ConnectionSheet(
             Spacer(Modifier.height(12.dp))
             SectionLabel(stringResource(R.string.session_kind_label), Modifier.padding(bottom = 6.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SessionKindChip(
-                        label = stringResource(R.string.session_kind_desktop),
-                        selected = isDesktop,
-                        modifier = Modifier.weight(1f),
-                    ) { sessionKind = SessionKind.DESKTOP }
-                    SessionKindChip(
-                        label = stringResource(R.string.session_kind_files),
-                        selected = isFiles,
-                        modifier = Modifier.weight(1f),
-                    ) { sessionKind = SessionKind.FILES }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SessionKindChip(
-                        label = stringResource(R.string.session_kind_agent),
-                        selected = isAgentCli,
-                        modifier = Modifier.weight(1f),
-                    ) { sessionKind = SessionKind.AGENT }
-                    SessionKindChip(
-                        label = stringResource(R.string.session_kind_shell),
-                        selected = isRemoteShell,
-                        modifier = Modifier.weight(1f),
-                    ) { sessionKind = SessionKind.SHELL }
+                availableKinds.chunked(2).forEach { rowKinds ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rowKinds.forEach { kind ->
+                            val labelRes = when (kind) {
+                                SessionKind.FILES -> R.string.session_kind_files
+                                SessionKind.AGENT -> R.string.session_kind_agent
+                                SessionKind.SHELL -> R.string.session_kind_shell
+                                else -> R.string.session_kind_desktop
+                            }
+                            SessionKindChip(
+                                label = stringResource(labelRes),
+                                selected = sessionKind == kind,
+                                modifier = Modifier.weight(1f),
+                            ) { sessionKind = kind }
+                        }
+                    }
                 }
             }
             if (!isDesktop) {

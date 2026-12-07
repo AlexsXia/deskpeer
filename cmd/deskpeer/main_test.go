@@ -79,9 +79,11 @@ func TestIsRemoteControllableDevice(t *testing.T) {
 	}{
 		{name: "windows target", device: client.Device{Platform: "windows", Role: "target"}, want: true},
 		{name: "macos target", device: client.Device{Platform: "darwin", Role: "target"}, want: true},
+		{name: "android target", device: client.Device{Platform: "android", Role: "target", Online: true}, want: true},
+		{name: "android host default role", device: client.Device{Platform: "android", Online: true}, want: true},
 		{name: "android controller", device: client.Device{Platform: "android", Role: "controller", Online: true}, want: false},
 		{name: "ios controller", device: client.Device{Platform: "ios", Role: "controller", Online: true}, want: false},
-		{name: "mobile platform even if target role", device: client.Device{Platform: "ios", Role: "target", Online: true}, want: false},
+		{name: "ios target blocked", device: client.Device{Platform: "ios", Role: "target", Online: true}, want: false},
 	}
 	for _, tc := range cases {
 		if got := isRemoteControllableDevice(tc.device); got != tc.want {

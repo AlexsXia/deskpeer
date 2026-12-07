@@ -32,6 +32,9 @@ import top.syngnat.deskpeer.core.model.GuestJoinResponse
 import top.syngnat.deskpeer.core.model.IceCredentials
 import top.syngnat.deskpeer.core.model.PreferencesResponse
 import top.syngnat.deskpeer.core.model.QrApproveResponse
+import top.syngnat.deskpeer.core.model.ShareCodeResponse
+import top.syngnat.deskpeer.core.model.ShareRegisterRequest
+import top.syngnat.deskpeer.core.model.ShareRegisterResponse
 import top.syngnat.deskpeer.core.model.UpdatePreferencesRequest
 import top.syngnat.deskpeer.core.model.User
 import top.syngnat.deskpeer.core.model.Wire
@@ -131,9 +134,17 @@ class ApiClient(private val secureStore: SecureStore) {
 
     fun currentControllerId(): String? = secureStore.loadSession()?.controllerDeviceId
 
+    fun currentTargetId(): String? = secureStore.loadTargetDeviceId()
+
     suspend fun saveControllerId(deviceId: String) = withContext(Dispatchers.IO) {
         refreshMutex.withLock {
             secureStore.setControllerDeviceId(deviceId)
+        }
+    }
+
+    suspend fun saveTargetId(deviceId: String?) = withContext(Dispatchers.IO) {
+        refreshMutex.withLock {
+            secureStore.saveTargetDeviceId(deviceId)
         }
     }
 
@@ -212,6 +223,75 @@ class ApiClient(private val secureStore: SecureStore) {
             body = CreateDeviceRequest(name, platform, publicKey, "controller"),
             authenticated = true,
         )
+    }
+
+    suspend fun createTargetDevice(name: String, platform: String, publicKey: String): Device {
+        return request(
+            method = "POST",
+            path = "/api/v1/devices",
+            body = CreateDeviceRequest(name, platform, publicKey, "target"),
+            authenticated = true,
+        )
+    }
+
+    suspend fun createGuestCodeForTarget(deviceId: String): ShareCodeResponse {
+        return request(
+            method = "POST",
+            path = "/api/v1/guest/codes",
+            body = mapOf("device_id" to deviceId.trim()),
+            authenticated = true,
+        )
+    }
+
+    suspend fun shareRegister(name: String, platform: String, publicKey: String): ShareRegisterResponse {
+        return request(
+            method = "POST",
+            path = "/api/v1/share/register",
+            body = ShareRegisterRequest(name = name, platform = platform, publicKey = publicKey),
+            authenticated = false,
+        )
+    }
+
+    suspend fun shareCreateCode(shareToken: String): ShareCodeResponse {
+        return request(
+            method = "POST",
+            path = "/api/v1/share/codes",
+            body = emptyMap<String, String>(),
+            authenticated = true,
+            allowRefresh = false,
+            explicitToken = shareToken,
+        )
+    }
+
+    suspend fun shareIce(shareToken: String): IceCredentials {
+        return request(
+            method = "GET",
+            path = "/api/v1/share/ice",
+            authenticated = true,
+            allowRefresh = false,
+            explicitToken = shareToken,
+        )
+    }
+
+    suspend fun accountIce(): IceCredentials {
+        return request(
+            method = "GET",
+            path = "/api/v1/ice",
+            authenticated = true,
+        )
+    }
+
+    fun hostSignalUrl(shareMode: Boolean): String {
+        val builder = baseUrl.toHttpUrl().newBuilder()
+        builder.encodedPath(if (shareMode) "/ws/share" else "/ws")
+        builder.query(null)
+        builder.fragment(null)
+        return builder.build().toString()
+    }
+
+    suspend fun accountSignalToken(): String {
+        ensureAccountAccess()
+        return accessToken ?: throw ApiException(401, "unauthorized", "missing access token")
     }
 
     suspend fun ice(): IceCredentials {
@@ -453,18 +533,20 @@ class ApiClient(private val secureStore: SecureStore) {
         authenticated: Boolean,
         allowRefresh: Boolean = true,
         useGuest: Boolean = false,
+        explicitToken: String? = null,
     ): T = withContext(Dispatchers.IO) {
         var refreshed = false
         while (true) {
-            val guest = if (useGuest) guestSession else null
-            if (authenticated && guest == null) ensureAccountAccess()
+            val guest = if (useGuest && explicitToken == null) guestSession else null
+            if (authenticated && explicitToken == null && guest == null) ensureAccountAccess()
             val token = when {
                 !authenticated -> null
+                explicitToken != null -> explicitToken
                 guest != null -> guest.token
                 else -> accessToken
             }
             val response = executeRaw(method, path, body, token)
-            if (response.code == 401 && authenticated && guest == null && allowRefresh && !refreshed) {
+            if (response.code == 401 && authenticated && explicitToken == null && guest == null && allowRefresh && !refreshed) {
                 response.close()
                 refreshed = true
                 refreshMutex.withLock {
@@ -516,6 +598,7 @@ class ApiClient(private val secureStore: SecureStore) {
 
     private fun serializeBody(body: Any): String = when (body) {
         is CreateDeviceRequest -> json.encodeToString(CreateDeviceRequest.serializer(), body)
+        is ShareRegisterRequest -> json.encodeToString(ShareRegisterRequest.serializer(), body)
         is CustomIceRequest -> json.encodeToString(CustomIceRequest.serializer(), body)
         is AccountPreferences -> json.encodeToString(AccountPreferences.serializer(), body)
         is UpdatePreferencesRequest -> json.encodeToString(UpdatePreferencesRequest.serializer(), body)

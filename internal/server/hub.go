@@ -21,13 +21,55 @@ type sessionPeers struct {
 }
 
 type client struct {
-	hub      *hub
-	conn     *websocket.Conn
-	user     store.User
-	guest    *guestMember
-	share    *shareTarget
-	deviceID string
-	writeMu  sync.Mutex
+	hub          *hub
+	conn         *websocket.Conn
+	user         store.User
+	guest        *guestMember
+	share        *shareTarget
+	deviceID     string
+	metaMu       sync.RWMutex
+	capabilities []string
+	hostMode     string
+	writeMu      sync.Mutex
+}
+
+func (c *client) setRuntimeMeta(capabilities []string, hostMode string) {
+	caps := protocol.NormalizeCapabilities(capabilities)
+	mode := protocol.NormalizeHostMode(hostMode)
+	c.metaMu.Lock()
+	c.capabilities = caps
+	c.hostMode = mode
+	c.metaMu.Unlock()
+}
+
+func (c *client) mergeRuntimeMeta(capabilities []string, hostMode string) ([]string, string) {
+	caps := protocol.NormalizeCapabilities(capabilities)
+	mode := protocol.NormalizeHostMode(hostMode)
+	c.metaMu.Lock()
+	defer c.metaMu.Unlock()
+	if len(caps) > 0 {
+		c.capabilities = caps
+	}
+	if mode != "" {
+		c.hostMode = mode
+	}
+	var mergedCaps []string
+	if len(c.capabilities) > 0 {
+		mergedCaps = make([]string, len(c.capabilities))
+		copy(mergedCaps, c.capabilities)
+	}
+	return mergedCaps, c.hostMode
+}
+
+func (c *client) runtimeMeta() ([]string, string) {
+	c.metaMu.RLock()
+	defer c.metaMu.RUnlock()
+	var caps []string
+	if len(c.capabilities) > 0 {
+		caps = make([]string, len(c.capabilities))
+		copy(caps, c.capabilities)
+	}
+	return caps, c.hostMode
 }
 
 type hub struct {

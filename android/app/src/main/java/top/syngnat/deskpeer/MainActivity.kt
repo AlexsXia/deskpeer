@@ -182,6 +182,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         (application as? DeskPeerApp)?.container?.update?.setAppInForeground(true)
+        viewModel.hostCoordinator.refreshEnvironment()
         viewModel.setAppInForeground(true)
         val state = viewModel.uiState.value
         if (!state.biometricLock || !viewModel.isLoggedInSnapshot()) {

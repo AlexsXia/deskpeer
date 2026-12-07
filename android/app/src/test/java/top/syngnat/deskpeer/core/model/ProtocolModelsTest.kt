@@ -570,4 +570,60 @@ class ProtocolModelsTest {
         assertEquals("Pixel 9 Pro", built.controllerName)
         assertEquals("android", built.controllerOs)
     }
+
+    @Test fun androidHostProtocolFieldsAndDeviceControllabilityMatchM1Contract() {
+        val hello = ClientHelloPayload(
+            platform = "android",
+            deviceName = "Pixel 9",
+            capabilities = listOf(Wire.CAPABILITY_MOBILE_NAV, Wire.CAPABILITY_SCREEN_OFF, Wire.CAPABILITY_MULTI_TOUCH),
+            hostMode = Wire.HOST_MODE_PRIVILEGED,
+            arch = "arm64-v8a",
+        )
+        val helloJson = Wire.json.encodeToString(ClientHelloPayload.serializer(), hello)
+        assertTrue(helloJson.contains("\"host_mode\":\"privileged\""))
+        assertTrue(helloJson.contains("\"arch\":\"arm64-v8a\""))
+        val helloDecoded = Wire.json.decodeFromString<ClientHelloPayload>(helloJson)
+        assertEquals(Wire.HOST_MODE_PRIVILEGED, helloDecoded.hostMode)
+        assertEquals("arm64-v8a", helloDecoded.arch)
+
+        val presence = Wire.json.decodeFromString<PresencePayload>(
+            """{"device_id":"d1","online":true,"capabilities":["mobile_nav","screen_off"],"host_mode":"privileged"}""",
+        )
+        assertEquals(listOf("mobile_nav", "screen_off"), presence.capabilities)
+        assertEquals("privileged", presence.hostMode)
+
+        val screenOffCtrl = ControlMessage(
+            type = Wire.CONTROL_SCREEN_OFF,
+            enabled = true,
+            screenOffSupported = true,
+            screenOffActive = true,
+        )
+        val ctrlJson = Wire.json.encodeToString(ControlMessage.serializer(), screenOffCtrl)
+        assertTrue(ctrlJson.contains("\"type\":\"screen.off\""))
+        assertTrue(ctrlJson.contains("\"screen_off_supported\":true"))
+        assertTrue(ctrlJson.contains("\"screen_off_active\":true"))
+
+        val touchEv = InputEvent(
+            type = "touch",
+            action = "move",
+            pointers = listOf(TouchPoint(0, 0.25, 0.5, 0.8), TouchPoint(1, 0.75, 0.5)),
+        )
+        val touchJson = Wire.json.encodeToString(InputEvent.serializer(), touchEv)
+        val touchDecoded = Wire.json.decodeFromString<InputEvent>(touchJson)
+        assertEquals(2, touchDecoded.pointers?.size)
+        assertEquals(0.8, touchDecoded.pointers?.first()?.pressure ?: 0.0, 0.001)
+
+        val mon = Wire.json.decodeFromString<MonitorInfo>(
+            """{"id":0,"name":"Phone","width":1080,"height":2400,"refresh_rate":60,"primary":true,"rotation":90}""",
+        )
+        assertEquals(90, mon.rotation)
+
+        val androidTarget = Device(id = "a1", name = "Pixel", platform = "android", role = "target", hostMode = "privileged")
+        val androidController = Device(id = "a2", name = "Pixel Ctrl", platform = "android", role = "controller")
+        val iosTarget = Device(id = "i1", name = "iPhone", platform = "ios", role = "target")
+        assertTrue(androidTarget.isAndroidHost)
+        assertTrue(androidTarget.isRemoteControllable)
+        assertFalse(androidController.isRemoteControllable)
+        assertFalse(iosTarget.isRemoteControllable)
+    }
 }

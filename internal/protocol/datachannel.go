@@ -31,6 +31,7 @@ const (
 	ControlCursor         ControlType = "cursor.shape"
 	ControlFileProgress   ControlType = "file.progress"
 	ControlSystemAction   ControlType = "system.action"
+	ControlScreenOff      ControlType = "screen.off"
 	ControlTerminalMode   ControlType = "terminal.mode"
 	ControlAgentMode      ControlType = "agent.mode"
 	ControlFilesMode      ControlType = "files.mode"
@@ -40,6 +41,21 @@ const (
 const (
 	SystemActionShowAllWindows = "show_all_windows"
 	SystemActionShowDesktop    = "show_desktop"
+
+	// Mobile host actions supported by both rootless and privileged hosts.
+	SystemActionNavBack          = "nav_back"
+	SystemActionNavHome          = "nav_home"
+	SystemActionNavRecents       = "nav_recents"
+	SystemActionNavNotifications = "nav_notifications"
+	SystemActionNavQuickSettings = "nav_quick_settings"
+	SystemActionScreenLock       = "screen_lock"
+	SystemActionVolumeUp         = "volume_up"
+	SystemActionVolumeDown       = "volume_down"
+
+	// Mobile host actions requiring privileged (Shizuku/Root/ADB) access.
+	SystemActionPowerToggle  = "power_toggle"
+	SystemActionScreenWake   = "screen_wake"
+	SystemActionRotateScreen = "rotate_screen"
 )
 
 func SupportedSystemActions() []string {
@@ -49,9 +65,42 @@ func SupportedSystemActions() []string {
 	}
 }
 
+func SupportedMobileSystemActions(privileged bool) []string {
+	actions := []string{
+		SystemActionNavBack,
+		SystemActionNavHome,
+		SystemActionNavRecents,
+		SystemActionNavNotifications,
+		SystemActionNavQuickSettings,
+		SystemActionScreenLock,
+		SystemActionVolumeUp,
+		SystemActionVolumeDown,
+	}
+	if privileged {
+		actions = append(actions,
+			SystemActionPowerToggle,
+			SystemActionScreenWake,
+			SystemActionRotateScreen,
+		)
+	}
+	return actions
+}
+
 func IsValidSystemAction(action string) bool {
 	switch action {
-	case SystemActionShowAllWindows, SystemActionShowDesktop:
+	case SystemActionShowAllWindows,
+		SystemActionShowDesktop,
+		SystemActionNavBack,
+		SystemActionNavHome,
+		SystemActionNavRecents,
+		SystemActionNavNotifications,
+		SystemActionNavQuickSettings,
+		SystemActionScreenLock,
+		SystemActionVolumeUp,
+		SystemActionVolumeDown,
+		SystemActionPowerToggle,
+		SystemActionScreenWake,
+		SystemActionRotateScreen:
 		return true
 	default:
 		return false
@@ -81,6 +130,7 @@ const (
 	// blackout refusal or safety auto-abort (for example Windows 10 < 2004,
 	// non-DXGI gdigrab capture fallback, or DWM/driver black-frame masking).
 	ErrorCodePrivacyCurtainUnsupported ErrorCode = "privacy_curtain_unsupported"
+	ErrorCodeScreenOffUnsupported      ErrorCode = "screen_off_unsupported"
 	ErrorCodeAudioCapture              ErrorCode = "audio_capture_failed"
 	ErrorCodeFileTransfer              ErrorCode = "file_transfer_failed"
 	ErrorCodeTerminal                  ErrorCode = "terminal_failed"
@@ -94,28 +144,31 @@ type MonitorInfo struct {
 	Height      int    `json:"height"`
 	RefreshRate int    `json:"refresh_rate,omitempty"`
 	Primary     bool   `json:"primary"`
+	Rotation    int    `json:"rotation,omitempty"`
 }
 
 type ControlMessage struct {
-	Type        ControlType    `json:"type"`
-	Monitors    []MonitorInfo  `json:"monitors,omitempty"`
-	MonitorID   int            `json:"monitor_id,omitempty"`
-	Enabled     *bool          `json:"enabled,omitempty"`
-	Video       *VideoSettings `json:"video,omitempty"`
-	Transport   string         `json:"transport,omitempty"`
-	Relay       bool           `json:"relay,omitempty"`
-	Codec       VideoCodec     `json:"codec,omitempty"`
-	Codecs      []VideoCodec   `json:"codecs,omitempty"`
-	Message     string         `json:"message,omitempty"`
-	Code        ErrorCode      `json:"code,omitempty"`
-	Cursor      string         `json:"cursor,omitempty"`
-	FileID      string         `json:"file_id,omitempty"`
-	FileName    string         `json:"file_name,omitempty"`
-	FilePath    string         `json:"file_path,omitempty"`
-	FileDone    bool           `json:"file_done,omitempty"`
-	Sent          int64          `json:"sent,omitempty"`
-	Total         int64          `json:"total,omitempty"`
-	Permissions   *Permissions   `json:"permissions,omitempty"`
-	Action        string         `json:"action,omitempty"`
-	SystemActions []string       `json:"system_actions,omitempty"`
+	Type               ControlType    `json:"type"`
+	Monitors           []MonitorInfo  `json:"monitors,omitempty"`
+	MonitorID          int            `json:"monitor_id,omitempty"`
+	Enabled            *bool          `json:"enabled,omitempty"`
+	Video              *VideoSettings `json:"video,omitempty"`
+	Transport          string         `json:"transport,omitempty"`
+	Relay              bool           `json:"relay,omitempty"`
+	Codec              VideoCodec     `json:"codec,omitempty"`
+	Codecs             []VideoCodec   `json:"codecs,omitempty"`
+	Message            string         `json:"message,omitempty"`
+	Code               ErrorCode      `json:"code,omitempty"`
+	Cursor             string         `json:"cursor,omitempty"`
+	FileID             string         `json:"file_id,omitempty"`
+	FileName           string         `json:"file_name,omitempty"`
+	FilePath           string         `json:"file_path,omitempty"`
+	FileDone           bool           `json:"file_done,omitempty"`
+	Sent               int64          `json:"sent,omitempty"`
+	Total              int64          `json:"total,omitempty"`
+	Permissions        *Permissions   `json:"permissions,omitempty"`
+	Action             string         `json:"action,omitempty"`
+	SystemActions      []string       `json:"system_actions,omitempty"`
+	ScreenOffSupported bool           `json:"screen_off_supported,omitempty"`
+	ScreenOffActive    bool           `json:"screen_off_active,omitempty"`
 }

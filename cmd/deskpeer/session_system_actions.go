@@ -3,11 +3,8 @@ package main
 import (
 	"strings"
 
-	"github.com/pion/webrtc/v4"
-
 	"syngnat.top/deskpeer/internal/input"
 	"syngnat.top/deskpeer/internal/protocol"
-	"syngnat.top/deskpeer/internal/session"
 )
 
 func remoteSystemActionHint(targetPlatform, action string) string {
@@ -70,20 +67,18 @@ func (cs *controllerSession) triggerRemoteSystemAction(action string) bool {
 	if cs == nil || !protocol.IsValidSystemAction(action) {
 		return false
 	}
+	if cs.isAndroidSession() && action != protocol.SystemActionShowAllWindows && action != protocol.SystemActionShowDesktop {
+		return cs.triggerAndroidSystemAction(action)
+	}
 	if !cs.permissionSnapshot().Keyboard {
 		return false
 	}
 	if cs.supportsRemoteSystemAction(action) {
-		cs.mu.Lock()
-		control := cs.channels.Control
-		cs.mu.Unlock()
-		if control != nil && control.ReadyState() == webrtc.DataChannelStateOpen {
-			if err := session.SendControl(control, protocol.ControlMessage{
-				Type:   protocol.ControlSystemAction,
-				Action: action,
-			}); err == nil {
-				return true
-			}
+		if err := cs.sendControlMessage(protocol.ControlMessage{
+			Type:   protocol.ControlSystemAction,
+			Action: action,
+		}); err == nil {
+			return true
 		}
 	}
 	seq, ok := input.SystemActionKeySequence(cs.targetPlatform, action)

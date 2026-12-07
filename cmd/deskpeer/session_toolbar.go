@@ -457,17 +457,19 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 			cs.renderSessionDecoderSection(c, p)
 			cs.renderSessionEncoderSpeedSection(c, p)
 			cs.renderSessionBitrateSection(c, p)
-			relaySharp := cs.sharpTextDisabledForRelay()
-			sharpSub := "Full-chroma VP9 for crisp text on P2P."
-			if relaySharp {
-				sharpSub = "Disabled on TURN relay"
+			if !cs.isAndroidSession() {
+				relaySharp := cs.sharpTextDisabledForRelay()
+				sharpSub := "Full-chroma VP9 for crisp text on P2P."
+				if relaySharp {
+					sharpSub = "Disabled on TURN relay"
+				}
+				sessionPopoverToggleRow(
+					c, p, "Sharp Text (4:4:4)", sharpSub,
+					"",
+					cs.sharpText444 && !relaySharp, relaySharp,
+					cs.toggleSharpText444,
+				)
 			}
-			sessionPopoverToggleRow(
-				c, p, "Sharp Text (4:4:4)", sharpSub,
-				"",
-				cs.sharpText444 && !relaySharp, relaySharp,
-				cs.toggleSharpText444,
-			)
 			if cs.app != nil {
 				cs.app.renderLegacyTURNNodeSelector(c, p, true)
 			}
@@ -506,6 +508,10 @@ func (cs *controllerSession) renderAudioPopoverContent(c *ui.Context, p palette,
 }
 
 func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palette, access protocol.Permissions, scPrefs ShortcutPrefs) {
+	if cs.isAndroidSession() {
+		cs.renderLegacyAndroidActionsPopover(c, p, access, scPrefs)
+		return
+	}
 	ui.Column(c).Width(340).Padding(14, 14).Gap(10).Children(func() {
 		tText(c, "Quick actions").FontSize(11).FontWeight(700).TextColor(p.TextMuted)
 		ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
@@ -560,7 +566,7 @@ func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palett
 			sessionPopoverToggleRow(
 				c, p, "Local cursor", "Show the local pointer over the remote screen when the remote cursor is hidden.",
 				shortcutHintLabel(scPrefs, shortcutToggleLocalCursor),
-				cs.showLocalCursor, false,
+				cs.showLocalCursor.Load(), false,
 				cs.toggleLocalCursor,
 			)
 			if runtime.GOOS == "darwin" || strings.EqualFold(cs.targetPlatform, "darwin") || cs.swapCmdCtrl {

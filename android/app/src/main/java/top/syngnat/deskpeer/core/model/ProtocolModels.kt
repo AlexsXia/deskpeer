@@ -52,6 +52,43 @@ object Wire {
     const val CAPABILITY_AGENT_CLI = "agent_cli"
     const val CAPABILITY_SHELL = "shell"
     const val CAPABILITY_FILES = "files"
+    const val CAPABILITY_MOBILE_NAV = "mobile_nav"
+    const val CAPABILITY_PRIVILEGED_INPUT = "privileged_input"
+    const val CAPABILITY_SCREEN_OFF = "screen_off"
+    const val CAPABILITY_MULTI_TOUCH = "multi_touch"
+    const val CAPABILITY_AUDIO = "audio"
+    const val CAPABILITY_CLIPBOARD = "clipboard"
+
+    const val HOST_MODE_ROOTLESS = "rootless"
+    const val HOST_MODE_PRIVILEGED = "privileged"
+
+    const val SYSTEM_ACTION_NAV_BACK = "nav_back"
+    const val SYSTEM_ACTION_NAV_HOME = "nav_home"
+    const val SYSTEM_ACTION_NAV_RECENTS = "nav_recents"
+    const val SYSTEM_ACTION_NAV_NOTIFICATIONS = "nav_notifications"
+    const val SYSTEM_ACTION_NAV_QUICK_SETTINGS = "nav_quick_settings"
+    const val SYSTEM_ACTION_SCREEN_LOCK = "screen_lock"
+    const val SYSTEM_ACTION_VOLUME_UP = "volume_up"
+    const val SYSTEM_ACTION_VOLUME_DOWN = "volume_down"
+    const val SYSTEM_ACTION_POWER_TOGGLE = "power_toggle"
+    const val SYSTEM_ACTION_SCREEN_WAKE = "screen_wake"
+    const val SYSTEM_ACTION_ROTATE_SCREEN = "rotate_screen"
+
+    fun supportedMobileSystemActions(privileged: Boolean): List<String> = buildList {
+        add(SYSTEM_ACTION_NAV_BACK)
+        add(SYSTEM_ACTION_NAV_HOME)
+        add(SYSTEM_ACTION_NAV_RECENTS)
+        add(SYSTEM_ACTION_NAV_NOTIFICATIONS)
+        add(SYSTEM_ACTION_NAV_QUICK_SETTINGS)
+        add(SYSTEM_ACTION_SCREEN_LOCK)
+        add(SYSTEM_ACTION_VOLUME_UP)
+        add(SYSTEM_ACTION_VOLUME_DOWN)
+        if (privileged) {
+            add(SYSTEM_ACTION_POWER_TOGGLE)
+            add(SYSTEM_ACTION_SCREEN_WAKE)
+            add(SYSTEM_ACTION_ROTATE_SCREEN)
+        }
+    }
 
     const val CHANNEL_CONTROL = "control"
     const val CHANNEL_INPUT = "input"
@@ -69,8 +106,10 @@ object Wire {
     const val CONTROL_AGENT_MODE = "agent.mode"
     const val CONTROL_FILES_MODE = "files.mode"
     const val CONTROL_FILE_PROGRESS = "file.progress"
+    const val CONTROL_SCREEN_OFF = "screen.off"
     const val ERROR_CODE_AGENT_CLI = "agent_cli_failed"
     const val ERROR_CODE_FILE_TRANSFER = "file_transfer_failed"
+    const val ERROR_CODE_SCREEN_OFF_UNSUPPORTED = "screen_off_unsupported"
 
     const val AGENT_MAX_MESSAGE_BYTES = 58 * 1024
     const val AGENT_MAX_PTY_CHUNK = 42 * 1024
@@ -178,6 +217,8 @@ data class Device(
     @SerialName("last_ip") val lastIp: String = "",
     @SerialName("preferred_codec") val preferredCodec: String = "auto",
     val tags: String = "",
+    val capabilities: List<String> = emptyList(),
+    @SerialName("host_mode") val hostMode: String = "",
 ) {
     fun fingerprintShort(): String {
         val raw = publicKey?.trim().orEmpty()
@@ -190,8 +231,28 @@ data class Device(
     val isMobilePlatform: Boolean
         get() = platform.trim().lowercase().let { it == "android" || it == "ios" }
 
+    val isAndroidHost: Boolean
+        get() = !role.trim().equals("controller", ignoreCase = true) && platform.trim().equals("android", ignoreCase = true)
+
+    val isPrivilegedHost: Boolean
+        get() = hostMode.trim().equals(Wire.HOST_MODE_PRIVILEGED, ignoreCase = true)
+
+    val isRootlessHost: Boolean
+        get() = hostMode.trim().equals(Wire.HOST_MODE_ROOTLESS, ignoreCase = true)
+
     val isRemoteControllable: Boolean
-        get() = !role.trim().equals("controller", ignoreCase = true) && !isMobilePlatform
+        get() = !role.trim().equals("controller", ignoreCase = true) && (!isMobilePlatform || isAndroidHost)
+
+    fun supportedSessionKinds(): List<String> = if (isAndroidHost) {
+        buildList {
+            add(SessionKind.DESKTOP)
+            add(SessionKind.FILES)
+            val hasShell = capabilities.any { it.trim().equals(Wire.CAPABILITY_SHELL, ignoreCase = true) } || isPrivilegedHost
+            if (hasShell) add(SessionKind.SHELL)
+        }
+    } else {
+        listOf(SessionKind.DESKTOP, SessionKind.FILES, SessionKind.AGENT, SessionKind.SHELL)
+    }
 }
 
 @Serializable
@@ -251,6 +312,8 @@ data class PreferencesResponse(
 data class PresencePayload(
     @SerialName("device_id") val deviceId: String = "",
     val online: Boolean = false,
+    val capabilities: List<String> = emptyList(),
+    @SerialName("host_mode") val hostMode: String = "",
 )
 
 @Serializable
@@ -366,6 +429,28 @@ data class GuestJoinResponse(
 )
 
 @Serializable
+data class ShareRegisterRequest(
+    val name: String,
+    val platform: String,
+    @SerialName("public_key") val publicKey: String,
+)
+
+@Serializable
+data class ShareRegisterResponse(
+    @SerialName("device_id") val deviceId: String,
+    val token: String,
+    @SerialName("expires_at") val expiresAt: Long,
+    val target: Device,
+)
+
+@Serializable
+data class ShareCodeResponse(
+    val code: String,
+    @SerialName("expires_at") val expiresAt: Long,
+    val target: Device,
+)
+
+@Serializable
 data class CreateDeviceRequest(
     val name: String,
     val platform: String,
@@ -378,6 +463,8 @@ data class ClientHelloPayload(
     val platform: String,
     @SerialName("device_name") val deviceName: String,
     val capabilities: List<String>,
+    @SerialName("host_mode") val hostMode: String? = null,
+    val arch: String? = null,
 )
 
 @Serializable
@@ -385,7 +472,7 @@ data class SessionRequestPayload(
     val mode: String,
     @SerialName("session_kind") val sessionKind: String? = null,
     val unattended: String? = null,
-    val capabilities: List<String>,
+    val capabilities: List<String> = emptyList(),
     @SerialName("video_codecs") val videoCodecs: List<String>? = null,
     @SerialName("video_codec") val videoCodec: String? = null,
     val transport: String? = null,
@@ -393,8 +480,11 @@ data class SessionRequestPayload(
     @SerialName("nat_type") val natType: String? = null,
     @SerialName("nat_port_step") val natPortStep: Int? = null,
     @SerialName("requested_permissions") val requestedPermissions: Permissions? = null,
+    @SerialName("monitor_index") val monitorIndex: Int? = null,
     @SerialName("controller_name") val controllerName: String? = null,
     @SerialName("controller_os") val controllerOs: String? = null,
+    @SerialName("controller_email") val controllerEmail: String? = null,
+    @SerialName("controller_public_key") val controllerPublicKey: String? = null,
 )
 
 @Serializable
@@ -407,6 +497,8 @@ data class SessionAcceptPayload(
     @SerialName("video_codec") val videoCodec: String? = null,
     @SerialName("nat_type") val natType: String? = null,
     @SerialName("nat_port_step") val natPortStep: Int? = null,
+    val capabilities: List<String> = emptyList(),
+    @SerialName("host_mode") val hostMode: String? = null,
 ) {
     val isShellSession: Boolean
         get() = SessionKind.normalize(sessionKind) == SessionKind.SHELL
@@ -460,6 +552,7 @@ data class MonitorInfo(
     val height: Int,
     @SerialName("refresh_rate") val refreshRate: Int = 0,
     val primary: Boolean = false,
+    val rotation: Int = 0,
 )
 
 @Serializable
@@ -708,6 +801,7 @@ data class ControlMessage(
     val enabled: Boolean? = null,
     val video: VideoSettings? = null,
     val transport: String? = null,
+    val relay: Boolean? = null,
     val codec: String? = null,
     val codecs: List<String>? = null,
     val message: String? = null,
@@ -715,12 +809,22 @@ data class ControlMessage(
     val permissions: Permissions? = null,
     val action: String? = null,
     @SerialName("system_actions") val systemActions: List<String>? = null,
+    @SerialName("screen_off_supported") val screenOffSupported: Boolean? = null,
+    @SerialName("screen_off_active") val screenOffActive: Boolean? = null,
     @SerialName("file_id") val fileId: String? = null,
     @SerialName("file_name") val fileName: String? = null,
     @SerialName("file_path") val filePath: String? = null,
     @SerialName("file_done") val fileDone: Boolean? = null,
     val sent: Long? = null,
     val total: Long? = null,
+)
+
+@Serializable
+data class TouchPoint(
+    val id: Int,
+    val x: Double,
+    val y: Double,
+    val pressure: Double? = null,
 )
 
 @Serializable
@@ -736,6 +840,7 @@ data class InputEvent(
     val delta: Int? = null,
     @SerialName("delta_x") val deltaX: Int? = null,
     val seq: Long? = null,
+    val pointers: List<TouchPoint>? = null,
 )
 
 fun protocolEnvelope(
