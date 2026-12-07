@@ -31,6 +31,7 @@ fun RemoteGestureLayer(
     sensitivity: Float = 1.0f,
     hapticEnabled: Boolean = true,
     leftDragLocked: Boolean = false,
+    externalMouseButtonHeld: Boolean = false,
     onReleaseDragLock: () -> Unit = {},
     onToggleControls: () -> Unit = {},
     onOpenKeyboard: () -> Unit = {},
@@ -43,6 +44,7 @@ fun RemoteGestureLayer(
     val currentRemoteWidth by rememberUpdatedState(remoteWidth)
     val currentRemoteHeight by rememberUpdatedState(remoteHeight)
     val currentLeftDragLocked by rememberUpdatedState(leftDragLocked)
+    val currentExternalMouseHeld by rememberUpdatedState(externalMouseButtonHeld)
     val currentOnReleaseDragLock by rememberUpdatedState(onReleaseDragLock)
     val currentOnToggleControls by rememberUpdatedState(onToggleControls)
     val currentOnOpenKeyboard by rememberUpdatedState(onOpenKeyboard)
@@ -104,6 +106,12 @@ fun RemoteGestureLayer(
                     )
                 }
 
+                if (currentExternalMouseHeld && !currentTrackpad) {
+                    normalize(start)?.let { pt ->
+                        engine.movePointerAbsolute(pt.x, pt.y)
+                    }
+                }
+
                 fun releaseHeldButtons() {
                     if (directButtonDown) {
                         engine.mouseUp()
@@ -118,6 +126,7 @@ fun RemoteGestureLayer(
                 try {
                     while (true) {
                         val awaitLongPress = !currentTrackpad &&
+                            !currentExternalMouseHeld &&
                             !moved &&
                             maxPointers == 1 &&
                             !longPressTriggered &&
@@ -303,7 +312,7 @@ fun RemoteGestureLayer(
 
                         if (currentTrackpad) {
                             if (moved) {
-                                if (dragPending && !trackpadDragging && !currentLeftDragLocked) {
+                                if (dragPending && !trackpadDragging && !currentLeftDragLocked && !currentExternalMouseHeld) {
                                     engine.mouseDown("left")
                                     trackpadDragging = true
                                 }
@@ -350,29 +359,35 @@ fun RemoteGestureLayer(
                                 }
                             }
                         } else if (moved) {
-                            val zoomPanActive = liveZoom > TouchGestureMath.ZOOM_SNAP_THRESHOLD && !doubleTapCandidate
-                            if (zoomPanActive) {
-                                val (clampedX, clampedY) = TouchGestureMath.clampViewportPan(
-                                    zoom = liveZoom,
-                                    panX = livePan.x + delta.x,
-                                    panY = livePan.y + delta.y,
-                                    viewWidth = size.width.toFloat(),
-                                    viewHeight = size.height.toFloat(),
-                                )
-                                livePan = Offset(clampedX, clampedY)
-                                viewport.updateTransform(liveZoom, livePan)
-                            } else {
-                                if (!directButtonDown) {
-                                    val mappedStart = normalize(start)
-                                    if (mappedStart != null) {
-                                        engine.movePointerAbsolute(mappedStart.x, mappedStart.y)
-                                        engine.mouseDown()
-                                        directButtonDown = true
-                                    }
+                            if (currentExternalMouseHeld) {
+                                normalize(change.position)?.let {
+                                    engine.movePointerAbsolute(it.x, it.y)
                                 }
-                                if (directButtonDown) {
-                                    normalize(change.position)?.let {
-                                        engine.movePointerAbsolute(it.x, it.y)
+                            } else {
+                                val zoomPanActive = liveZoom > TouchGestureMath.ZOOM_SNAP_THRESHOLD && !doubleTapCandidate
+                                if (zoomPanActive) {
+                                    val (clampedX, clampedY) = TouchGestureMath.clampViewportPan(
+                                        zoom = liveZoom,
+                                        panX = livePan.x + delta.x,
+                                        panY = livePan.y + delta.y,
+                                        viewWidth = size.width.toFloat(),
+                                        viewHeight = size.height.toFloat(),
+                                    )
+                                    livePan = Offset(clampedX, clampedY)
+                                    viewport.updateTransform(liveZoom, livePan)
+                                } else {
+                                    if (!directButtonDown) {
+                                        val mappedStart = normalize(start)
+                                        if (mappedStart != null) {
+                                            engine.movePointerAbsolute(mappedStart.x, mappedStart.y)
+                                            engine.mouseDown()
+                                            directButtonDown = true
+                                        }
+                                    }
+                                    if (directButtonDown) {
+                                        normalize(change.position)?.let {
+                                            engine.movePointerAbsolute(it.x, it.y)
+                                        }
                                     }
                                 }
                             }
@@ -384,7 +399,7 @@ fun RemoteGestureLayer(
                 }
 
                 val duration = lastUptime - down.uptimeMillis
-                if (!longPressTriggered && !threeFingerActionFired) {
+                if (!longPressTriggered && !threeFingerActionFired && !currentExternalMouseHeld) {
                     if (maxPointers == 1 && !moved) {
                         if (currentTrackpad) {
                             if (currentLeftDragLocked) {

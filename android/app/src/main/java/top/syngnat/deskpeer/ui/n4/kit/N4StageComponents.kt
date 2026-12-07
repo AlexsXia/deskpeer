@@ -91,7 +91,7 @@ fun N4StageAdaptiveDrawer(
         Box(
             Modifier
                 .fillMaxSize()
-                .background(n4.stageBg.copy(alpha = 0.56f))
+                .background(n4.videoCanvasBg.copy(alpha = 0.56f))
                 .clickable(onClick = onDismiss),
         )
     }

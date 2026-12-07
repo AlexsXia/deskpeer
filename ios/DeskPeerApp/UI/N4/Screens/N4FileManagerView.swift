@@ -46,7 +46,7 @@ struct N4FileManagerView: View {
                 connectedBody(chrome: snapshot)
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(n4.dark ? .dark : .light)
         .onAppear {
             fileStore.prepare()
             if presentation.isStandalone {

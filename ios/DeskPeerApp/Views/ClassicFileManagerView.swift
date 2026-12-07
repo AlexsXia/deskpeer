@@ -36,7 +36,7 @@ struct ClassicFileManagerView: View {
                 connectedBody(chrome: snapshot)
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(p.dark ? .dark : .light)
         .onAppear {
             fileStore.prepare()
             if presentation.isStandalone {
@@ -76,7 +76,7 @@ struct ClassicFileManagerView: View {
                         activeSheet = nil
                     }
                 )
-                .environment(\.n4Palette, N4Palette.resolve(dark: true))
+                .environment(\.n4Palette, N4Palette.resolve(dark: p.dark))
                 .presentationDetents([.height(260), .medium])
             case .share(let item):
                 ActivityShareView(fileURL: item.fileURL)

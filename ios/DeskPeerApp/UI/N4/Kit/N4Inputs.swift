@@ -55,7 +55,9 @@ struct N4ToggleSwitch: View {
         let offFill = onStage ? n4.stageRaised : n4.grooveStart
         let offBorder = onStage ? n4.stageBorder : n4.divider
         let onBorder = onStage ? n4.stageAccent : (n4.chamferPrimary.first ?? n4.divider)
-        let knobFill = onStage ? n4.stageText : (isOn ? n4.textOnPrimary : n4.thumbStart)
+        let knobFill = onStage
+            ? (isOn ? n4.stageAccentText : (n4.dark ? n4.stageText : n4.thumbStart))
+            : (isOn ? n4.textOnPrimary : n4.thumbStart)
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             withAnimation(N4Motion.snappy(reduced: reducedMotion)) {
@@ -68,7 +70,7 @@ struct N4ToggleSwitch: View {
                     .overlay(Capsule().stroke(isOn ? onBorder : offBorder, lineWidth: 1))
                 Circle()
                     .fill(knobFill)
-                    .overlay(Circle().stroke((isOn || onStage) ? Color.clear : n4.divider, lineWidth: 1))
+                    .overlay(Circle().stroke((isOn || (onStage && n4.dark)) ? Color.clear : n4.divider, lineWidth: 1))
                     .shadow(color: n4.thumbDrop, radius: 2, x: 0, y: 1)
                     .frame(width: 20, height: 20)
                     .padding(3)
@@ -129,7 +131,7 @@ struct N4Slider: View {
         let trackBg = onStage ? n4.stageRaised : n4.grooveStart
         let trackBorder = onStage ? n4.stageBorder : n4.divider
         let activeFill = onStage ? n4.stageAccent : n4.primaryStart
-        let thumbFill = onStage ? n4.stageText : n4.thumbStart
+        let thumbFill = (onStage && n4.dark) ? n4.stageText : n4.thumbStart
         let haloColor = onStage ? n4.stageAccent : n4.focusRing
 
         GeometryReader { geo in

@@ -200,7 +200,7 @@ private fun N4AgentModeToggle(
         Text(
             text = stringResource(R.string.agent_tab_chat),
             color = when {
-                chatSelected -> n4.stageBg
+                chatSelected -> n4.stageAccentText
                 supportsStream -> n4.stageText
                 else -> n4.stageMuted.copy(alpha = 0.45f)
             },
@@ -217,7 +217,7 @@ private fun N4AgentModeToggle(
         Text(
             text = stringResource(R.string.agent_tab_terminal),
             color = when {
-                ptySelected -> n4.stageBg
+                ptySelected -> n4.stageAccentText
                 ptyAvailable -> n4.stageText
                 else -> n4.stageMuted.copy(alpha = 0.45f)
             },

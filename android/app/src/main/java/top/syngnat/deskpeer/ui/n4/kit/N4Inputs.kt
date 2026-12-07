@@ -175,7 +175,8 @@ fun N4ToggleSwitch(
         label = "n4_sw_bg",
     )
     val knobTarget = when {
-        onStage -> n4.stageText
+        onStage && checked -> n4.stageAccentText
+        onStage -> if (n4.dark) n4.stageText else n4.thumbStart
         checked -> n4.textOnPrimary
         else -> n4.thumbStart
     }
@@ -220,7 +221,7 @@ fun N4ToggleSwitch(
                 .n4DropShadow(10.dp, n4.thumbDrop, 1.dp, 3.dp)
                 .clip(CircleShape)
                 .background(knobColor, CircleShape)
-                .border(1.dp, if (checked || onStage) Color.Transparent else n4.divider, CircleShape),
+                .border(1.dp, if (checked || (onStage && n4.dark)) Color.Transparent else n4.divider, CircleShape),
         )
     }
 }
@@ -287,7 +288,7 @@ fun N4Slider(
         val trackBorder = if (onStage) n4.stageBorder else n4.divider
         val activeFill = if (onStage) n4.stageAccent else n4.primaryStart
         val notchColor = if (onStage) n4.stageMuted else n4.textMuted
-        val thumbFill = if (onStage) n4.stageText else n4.thumbStart
+        val thumbFill = if (onStage && n4.dark) n4.stageText else n4.thumbStart
         val haloColor = if (onStage) n4.stageAccent else n4.focusRing
         Canvas(modifier = Modifier.fillMaxWidth().height(32.dp)) {
             val padX = 12.dp.toPx()

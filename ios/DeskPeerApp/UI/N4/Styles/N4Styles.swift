@@ -17,6 +17,7 @@ struct N4Palette: Sendable {
     let danger: Color
     let dangerSoft: Color
 
+    let videoCanvasBg: Color
     let stageBg: Color
     let stageSurface: Color
     let stageRaised: Color
@@ -95,19 +96,20 @@ struct N4Palette: Sendable {
         warningSoft: N4TokensGen.lightWarningSoft,
         danger: N4TokensGen.lightDanger,
         dangerSoft: N4TokensGen.lightDangerSoft,
-        stageBg: N4TokensGen.lightStageBg,
-        stageSurface: N4TokensGen.lightStageSurface,
-        stageRaised: N4TokensGen.lightStageRaised,
-        stageBorder: N4TokensGen.lightStageBorder,
-        stageText: N4TokensGen.lightStageText,
-        stageMuted: N4TokensGen.lightStageMuted,
-        stageAccent: N4TokensGen.lightStageAccent,
-        stageAccentText: N4TokensGen.darkStageBg,
-        stageDanger: N4TokensGen.darkDanger,
-        stageDangerSoft: N4TokensGen.darkDangerSoft,
-        stageWarning: N4TokensGen.darkWarning,
-        stageWarningSoft: N4TokensGen.darkWarningSoft,
-        stageSuccess: N4TokensGen.darkSuccess,
+        videoCanvasBg: N4TokensGen.darkStageBg,
+        stageBg: N4TokensGen.lightCanvasBg,
+        stageSurface: N4TokensGen.surfaceHeroCardLightStart,
+        stageRaised: N4TokensGen.surfaceGrooveRecessedLightStart,
+        stageBorder: N4TokensGen.lightDivider,
+        stageText: N4TokensGen.lightTextPrimary,
+        stageMuted: N4TokensGen.lightTextSecondary,
+        stageAccent: N4TokensGen.lightFocusRingSolid,
+        stageAccentText: N4TokensGen.lightTextOnPrimary,
+        stageDanger: N4TokensGen.lightDanger,
+        stageDangerSoft: N4TokensGen.lightDangerSoft,
+        stageWarning: N4TokensGen.lightWarning,
+        stageWarningSoft: N4TokensGen.lightWarningSoft,
+        stageSuccess: N4TokensGen.lightSuccess,
         heroStart: N4TokensGen.surfaceHeroCardLightStart,
         heroEnd: N4TokensGen.surfaceHeroCardLightEnd,
         raisedStart: N4TokensGen.surfaceRaisedCardLightStart,
@@ -126,7 +128,7 @@ struct N4Palette: Sendable {
         chamferKeycap: [N4TokensGen.chamferKeycapLightStart, N4TokensGen.chamferKeycapLightMid, N4TokensGen.chamferKeycapLightEnd],
         chamferThumb: [N4TokensGen.chamferActiveThumbLightStart, N4TokensGen.chamferActiveThumbLightMid, N4TokensGen.chamferActiveThumbLightEnd],
         chamferPrimary: [N4TokensGen.chamferDarkMetallicLightStart, N4TokensGen.chamferDarkMetallicLightMid, N4TokensGen.chamferDarkMetallicLightEnd],
-        chamferStage: [N4TokensGen.chamferStageRimLightStart, N4TokensGen.chamferStageRimLightMid, N4TokensGen.chamferStageRimLightEnd],
+        chamferStage: [N4TokensGen.chamferRaisedCardLightStart, N4TokensGen.chamferRaisedCardLightMid, N4TokensGen.chamferRaisedCardLightEnd],
         chamferFocus: [N4TokensGen.chamferFocusRingLightStart, N4TokensGen.chamferFocusRingLightMid, N4TokensGen.chamferFocusRingLightEnd],
         rimWidth: N4TokensGen.chamferRaisedCardWidth,
         focusWidth: N4TokensGen.chamferFocusRingWidth,
@@ -159,6 +161,7 @@ struct N4Palette: Sendable {
         warningSoft: N4TokensGen.darkWarningSoft,
         danger: N4TokensGen.darkDanger,
         dangerSoft: N4TokensGen.darkDangerSoft,
+        videoCanvasBg: N4TokensGen.darkStageBg,
         stageBg: N4TokensGen.darkStageBg,
         stageSurface: N4TokensGen.darkStageSurface,
         stageRaised: N4TokensGen.darkStageRaised,

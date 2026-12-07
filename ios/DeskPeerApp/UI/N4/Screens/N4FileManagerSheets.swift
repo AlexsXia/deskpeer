@@ -199,7 +199,7 @@ struct N4FileManagerNameSheet: View {
         .padding(N4TokensGen.spaceS5)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(n4.stageSurface.ignoresSafeArea())
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(n4.dark ? .dark : .light)
         .onAppear {
             fieldFocused = true
         }

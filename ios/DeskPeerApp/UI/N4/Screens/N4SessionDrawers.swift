@@ -24,6 +24,7 @@ struct N4SessionDrawerHost: View {
     let telemetry: SessionTelemetryStore
     @Binding var pointerMode: PointerControlMode
     @Binding var showMouseButtons: Bool
+    @Binding var showEdgeMouseButtons: Bool
     @Binding var portraitSplitDeck: Bool
     @Binding var sensitivity: Double
     @Binding var hapticEnabled: Bool
@@ -67,6 +68,7 @@ struct N4SessionDrawerHost: View {
                 N4GesturesDrawerContent(
                     pointerMode: $pointerMode,
                     showMouseButtons: $showMouseButtons,
+                    showEdgeMouseButtons: $showEdgeMouseButtons,
                     portraitSplitDeck: $portraitSplitDeck,
                     sensitivity: $sensitivity,
                     hapticEnabled: $hapticEnabled,
@@ -154,6 +156,7 @@ struct N4GesturesDrawerContent: View {
     @Environment(\.n4Palette) private var n4
     @Binding var pointerMode: PointerControlMode
     @Binding var showMouseButtons: Bool
+    @Binding var showEdgeMouseButtons: Bool
     @Binding var portraitSplitDeck: Bool
     @Binding var sensitivity: Double
     @Binding var hapticEnabled: Bool
@@ -171,6 +174,11 @@ struct N4GesturesDrawerContent: View {
             }
 
             stageToggleRow(L10n.t("显示悬浮虚拟鼠标按键"), isOn: $showMouseButtons)
+            stageToggleRow(
+                L10n.t("侧边黑边左右键"),
+                subtitle: L10n.t("横屏时在左侧黑边显示按住左键与按住右键，方便双手按住拖拽、框选与旋转视角"),
+                isOn: $showEdgeMouseButtons
+            )
             stageToggleRow(L10n.t("竖屏单手分屏触控舱"), isOn: $portraitSplitDeck)
             stageToggleRow(L10n.t("触感振动反馈"), isOn: $hapticEnabled)
                 .onChange(of: hapticEnabled) { onHapticsChange($0) }
@@ -194,11 +202,18 @@ struct N4GesturesDrawerContent: View {
         }
     }
 
-    private func stageToggleRow(_ title: String, isOn: Binding<Bool>) -> some View {
+    private func stageToggleRow(_ title: String, subtitle: String? = nil, isOn: Binding<Bool>) -> some View {
         HStack(spacing: N4TokensGen.spaceS3) {
-            Text(title)
-                .font(.system(size: N4TokensGen.textSm, weight: .medium))
-                .foregroundStyle(n4.stageText)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: N4TokensGen.textSm, weight: .medium))
+                    .foregroundStyle(n4.stageText)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: N4TokensGen.textXs))
+                        .foregroundStyle(n4.stageMuted)
+                }
+            }
             Spacer()
             N4ToggleSwitch(isOn: isOn, onStage: true)
         }

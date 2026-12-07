@@ -107,7 +107,7 @@ struct N4AgentSessionView: View {
                 )
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(n4.dark ? .dark : .light)
         .sheet(isPresented: $showWorkspaceSheet) {
             N4AgentWorkspaceSheet(agentStore: agentStore)
                 .presentationDetents([.medium, .large])

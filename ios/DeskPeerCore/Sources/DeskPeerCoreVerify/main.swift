@@ -413,6 +413,27 @@ struct DeskPeerCoreVerify {
             insetLeft: 20, insetTop: 10, insetRight: 20, insetBottom: 10, margin: 12
         )
         expect(abs(rightPos.x - 718.0) < 0.01 && abs(rightPos.y - 270.0) < 0.01, "dock anchorToOffset respects safe insets")
+        expect(
+            FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                isLandscape: true, canControlMouse: true, keyboardOpen: false,
+                showEdgeMouseButtons: true, portraitSplitDeckVisible: false,
+                stageWidth: 852, stageHeight: 393
+            ),
+            "edge mouse hold bar shows in landscape with mouse permission"
+        )
+        expect(
+            !FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                isLandscape: false, canControlMouse: true, keyboardOpen: false,
+                showEdgeMouseButtons: true, portraitSplitDeckVisible: false,
+                stageWidth: 393, stageHeight: 852
+            ),
+            "edge mouse hold bar hides in portrait"
+        )
+        expect(
+            FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight: true) &&
+                !FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight: false),
+            "edge mouse hold bar stays on left edge when menu dock is right and mirrors when dock moves left"
+        )
 
         let memStore = InMemorySecureStore()
         expect(memStore.themePreset(defaultPreset: "12t") == "12t" && memStore.trackpadSensitivity() == 1.0 && memStore.hapticFeedback(), "default 12T store values")

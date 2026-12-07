@@ -45,6 +45,7 @@ import kotlinx.coroutines.delay
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.DockAnchor
+import top.syngnat.deskpeer.core.session.FloatingDockMath
 import top.syngnat.deskpeer.core.session.InputMappings
 import top.syngnat.deskpeer.core.session.PointerControlMode
 import top.syngnat.deskpeer.core.session.SessionOrientation
@@ -88,9 +89,12 @@ fun N4SessionScreen(
     var controlsVisible by rememberSaveable { mutableStateOf(false) }
     var pointerMode by rememberSaveable { mutableStateOf(initialPointer) }
     var showMouseButtons by rememberSaveable { mutableStateOf(true) }
+    var showEdgeMouseButtons by rememberSaveable { mutableStateOf(true) }
     var portraitSplitDeck by rememberSaveable { mutableStateOf(true) }
     var leftDragLocked by remember { mutableStateOf(false) }
     var leftPadHeld by remember { mutableStateOf(false) }
+    var leftEdgeHeld by remember { mutableStateOf(false) }
+    var rightEdgeHeld by remember { mutableStateOf(false) }
     var orientation by rememberSaveable { mutableStateOf(SessionOrientation.DEFAULT) }
     var showKeyboard by rememberSaveable { mutableStateOf(false) }
     var showFileManager by rememberSaveable { mutableStateOf(false) }
@@ -161,7 +165,7 @@ fun N4SessionScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().background(n4.stageBg)) {
+    Column(modifier = Modifier.fillMaxSize().background(n4.videoCanvasBg)) {
         Box(modifier = Modifier.fillMaxWidth().weight(1f).onSizeChanged { stageSize = it }) {
             if (engine != null && state.phase == SessionPhase.CONNECTED) {
                 N4VideoSurface(engine = engine, viewport = viewport)
@@ -174,6 +178,7 @@ fun N4SessionScreen(
                     sensitivity = appUiState.trackpadSensitivity,
                     hapticEnabled = appUiState.hapticFeedback,
                     leftDragLocked = leftDragLocked,
+                    externalMouseButtonHeld = leftEdgeHeld || rightEdgeHeld,
                     onReleaseDragLock = {
                         if (leftDragLocked) {
                             leftDragLocked = false
@@ -203,7 +208,7 @@ fun N4SessionScreen(
                         stageSize = stageSize,
                         remoteWidth = remoteW,
                         remoteHeight = remoteH,
-                        leftPressed = leftPadHeld || leftDragLocked,
+                        leftPressed = leftPadHeld || leftDragLocked || leftEdgeHeld,
                     )
                 }
 
@@ -234,6 +239,16 @@ fun N4SessionScreen(
                     bottomPadding = if (controlsVisible) 128 else 14,
                     modifier = Modifier.align(Alignment.BottomEnd),
                 )
+
+                if (FloatingDockMath.shouldShowEdgeMouseHoldBar(orientation.isLandscape, state.permissions.mouse, showKeyboard, showEdgeMouseButtons, showPortraitDeckNow, stageSize.width, stageSize.height)) {
+                    val holdOnLeft = FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight)
+                    N4EdgeMouseHoldBar(
+                        onLeftEdge = holdOnLeft, leftHeld = leftEdgeHeld, rightHeld = rightEdgeHeld, hapticEnabled = appUiState.hapticFeedback,
+                        onLeftPressChanged = { pressed -> if (pressed != leftEdgeHeld) { leftEdgeHeld = pressed; if (!leftDragLocked) { if (pressed) engine.mouseDown("left") else engine.mouseUp("left") } } },
+                        onRightPressChanged = { pressed -> if (pressed != rightEdgeHeld) { rightEdgeHeld = pressed; if (pressed) engine.mouseDown("right") else engine.mouseUp("right") } },
+                        modifier = Modifier.align(if (holdOnLeft) Alignment.CenterStart else Alignment.CenterEnd),
+                    )
+                }
 
                 if (!showKeyboard && stageSize.width > 0 && stageSize.height > 0) {
                     N4FloatingDock(
@@ -347,22 +362,12 @@ fun N4SessionScreen(
     }
 
     N4SessionDrawerHost(
-        activeDrawer = activeDrawer,
-        landscape = orientation.isLandscape,
-        state = state,
-        engine = engine,
-        viewModel = viewModel,
-        pointerMode = pointerMode,
-        showMouseButtons = showMouseButtons,
-        portraitSplitDeck = portraitSplitDeck,
-        onPointerModeChange = { pointerMode = it },
-        onShowMouseButtonsChange = { showMouseButtons = it },
+        activeDrawer = activeDrawer, landscape = orientation.isLandscape, state = state, engine = engine, viewModel = viewModel,
+        pointerMode = pointerMode, showMouseButtons = showMouseButtons, showEdgeMouseButtons = showEdgeMouseButtons,
+        portraitSplitDeck = portraitSplitDeck, onPointerModeChange = { pointerMode = it },
+        onShowMouseButtonsChange = { showMouseButtons = it }, onShowEdgeMouseButtonsChange = { showEdgeMouseButtons = it },
         onPortraitSplitDeckChange = { portraitSplitDeck = it },
-        onMonitorSelected = { id ->
-            engine?.selectMonitor(id)
-            viewport.resetZoom()
-            activeDrawer = N4SessionDrawer.NONE
-        },
+        onMonitorSelected = { id -> engine?.selectMonitor(id); viewport.resetZoom(); activeDrawer = N4SessionDrawer.NONE },
         onDismiss = { activeDrawer = N4SessionDrawer.NONE },
     )
     if (showFileManager && engine != null && state.phase == SessionPhase.CONNECTED) {
