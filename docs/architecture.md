@@ -485,8 +485,6 @@ Cloudflare DNS：
 
 ### 10.3 端口
 
-旧 ONIE 部署的 Portspoof 白名单只作为历史兼容保留；广州与 Google HK 节点不再依赖 Portspoof。
-
 在 UFW 和供应商防火墙同时放行：
 
 - `8443/tcp`：DeskPeer 控制面
@@ -497,8 +495,6 @@ Cloudflare DNS：
 保留：
 
 - `22/tcp`：SSH
-- `443/tcp`：旧 ONIE 节点的 sing-box AnyTLS（新节点不使用）
-- `4444/tcp`：旧 ONIE 节点的 portspoof（新节点不使用）
 
 ### 10.4 coturn 关键配置
 
