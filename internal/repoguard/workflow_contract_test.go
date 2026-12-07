@@ -49,6 +49,8 @@ func TestWorkflowGateContracts(t *testing.T) {
 				"name: Verify CI Gate",
 				"allow_missing_ci",
 				`select(.name == "CI Gate")`,
+				"completed_at",
+				"actions/runs/",
 				"needs: verify_ci",
 				"*.tar.gz|update-*.json|install.ps1|install.sh)",
 				"deploy-server:",
