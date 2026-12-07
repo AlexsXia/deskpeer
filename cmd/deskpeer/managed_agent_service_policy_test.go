@@ -2,11 +2,13 @@ package main
 
 import (
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/sessionstore"
 	"syngnat.top/deskpeer/internal/winlock"
 )
@@ -154,5 +156,78 @@ func TestWriteFileIfChangedSkipsIdenticalBytes(t *testing.T) {
 	}
 	if string(got) != string(updated) {
 		t.Fatalf("content = %q, want %q", got, updated)
+	}
+}
+
+func TestShouldOverwriteServiceSessionProtectsIndependentSession(t *testing.T) {
+	now := time.Now().UTC()
+	existingIndep := sessionstore.Session{
+		AccessToken:     "svc-at",
+		RefreshToken:    "svc-rt",
+		AccessExpiresAt: now.Add(5 * time.Minute),
+		Independent:     true,
+	}
+	sharedNewer := sessionstore.Session{
+		AccessToken:     "desk-at",
+		RefreshToken:    "desk-rt",
+		AccessExpiresAt: now.Add(30 * time.Minute),
+		Independent:     false,
+	}
+	if shouldOverwriteServiceSession(sharedNewer, existingIndep, true) {
+		t.Fatal("non-independent desktop candidate must not overwrite an existing independent service session")
+	}
+
+	nextIndep := sessionstore.Session{
+		AccessToken:     "svc-at-2",
+		RefreshToken:    "svc-rt-2",
+		AccessExpiresAt: now.Add(15 * time.Minute),
+		Independent:     true,
+	}
+	if !shouldOverwriteServiceSession(nextIndep, existingIndep, true) {
+		t.Fatal("freshly minted independent service session should replace prior independent session")
+	}
+	if shouldOverwriteServiceSession(existingIndep, existingIndep, true) {
+		t.Fatal("identical independent session should not overwrite redundantly")
+	}
+	if !shouldOverwriteServiceSession(sharedNewer, sessionstore.Session{}, false) {
+		t.Fatal("missing service session should be initialized")
+	}
+}
+
+func TestServiceSessionNeedsSyncDetectsMissingSharedExpiredAndForce(t *testing.T) {
+	now := time.Now().UTC()
+	desk := sessionstore.Session{AccessToken: "d-at", RefreshToken: "d-rt", AccessExpiresAt: now.Add(15 * time.Minute)}
+	indep := sessionstore.Session{AccessToken: "s-at", RefreshToken: "s-rt", AccessExpiresAt: now.Add(10 * time.Minute), Independent: true}
+	shared := sessionstore.Session{AccessToken: "d-at", RefreshToken: "d-rt", AccessExpiresAt: now.Add(15 * time.Minute), Independent: false}
+
+	if !serviceSessionNeedsSync(sessionstore.Session{}, false, desk, false, false) {
+		t.Fatal("missing service-session.json must need sync")
+	}
+	if !serviceSessionNeedsSync(shared, true, desk, false, false) {
+		t.Fatal("legacy non-independent shared service session must need sync upgrade")
+	}
+	if !serviceSessionNeedsSync(indep, true, desk, true, false) {
+		t.Fatal("authExpired independent service session must need re-sync")
+	}
+	if !serviceSessionNeedsSync(indep, true, desk, false, true) {
+		t.Fatal("force=true must trigger sync even on healthy independent service session")
+	}
+	if serviceSessionNeedsSync(indep, true, desk, false, false) {
+		t.Fatal("healthy independent service session without auth expiry or force must NOT trigger routine overwrite")
+	}
+}
+
+func TestIsAgentSessionEndpointUnsupported(t *testing.T) {
+	if !isAgentSessionEndpointUnsupported(&client.HTTPError{Status: http.StatusNotFound}) {
+		t.Fatal("404 must be treated as unsupported older server")
+	}
+	if !isAgentSessionEndpointUnsupported(&client.HTTPError{Status: http.StatusMethodNotAllowed}) {
+		t.Fatal("405 must be treated as unsupported older server")
+	}
+	if isAgentSessionEndpointUnsupported(&client.HTTPError{Status: http.StatusUnauthorized}) {
+		t.Fatal("401 must not fall back silently as unsupported")
+	}
+	if isAgentSessionEndpointUnsupported(errors.New("dial tcp: refused")) {
+		t.Fatal("network error must not fall back silently as unsupported")
 	}
 }

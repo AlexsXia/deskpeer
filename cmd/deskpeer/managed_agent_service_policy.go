@@ -3,12 +3,15 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"syngnat.top/deskpeer/internal/agentcfg"
+	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/sessionstore"
 	"syngnat.top/deskpeer/internal/winlock"
 )
@@ -30,13 +33,20 @@ func shouldPreserveExistingServiceSession(shareOnly, hasValidServiceSession bool
 
 // shouldOverwriteServiceSession reports whether candidate (from user session.json
 // or the live API client) should overwrite an existing service-session.json.
-// When DeskPeerService has already rotated service-session.json to a strictly
-// newer AccessExpiresAt, we must not regress it with an older user-side token.
+// Independent service sessions issued via /api/v1/auth/agent-session are never
+// overwritten by a user-side session, and when sharing tokens on legacy servers,
+// a strictly newer service-rotated AccessExpiresAt must not be regressed.
 func shouldOverwriteServiceSession(candidate, existing sessionstore.Session, hasExisting bool) bool {
 	if candidate.RefreshToken == "" {
 		return false
 	}
 	if !hasExisting || existing.RefreshToken == "" {
+		return true
+	}
+	if existing.Independent && !candidate.Independent {
+		return false
+	}
+	if candidate.Independent && !existing.Independent {
 		return true
 	}
 	if candidate.RefreshToken == existing.RefreshToken && !candidate.AccessExpiresAt.After(existing.AccessExpiresAt) {
@@ -46,6 +56,29 @@ func shouldOverwriteServiceSession(candidate, existing sessionstore.Session, has
 		return false
 	}
 	return true
+}
+
+// serviceSessionNeedsSync reports whether service-session.json should be
+// issued or updated from desktopSaved.
+func serviceSessionNeedsSync(existing sessionstore.Session, hasExisting bool, desktopSaved sessionstore.Session, authExpired, force bool) bool {
+	if desktopSaved.RefreshToken == "" {
+		return false
+	}
+	if force || !hasExisting || existing.RefreshToken == "" || authExpired {
+		return true
+	}
+	if existing.Independent {
+		return existing.RefreshToken == desktopSaved.RefreshToken
+	}
+	if existing.RefreshToken == desktopSaved.RefreshToken {
+		return true
+	}
+	return !existing.AccessExpiresAt.After(desktopSaved.AccessExpiresAt)
+}
+
+func isAgentSessionEndpointUnsupported(err error) bool {
+	var httpErr *client.HTTPError
+	return errors.As(err, &httpErr) && (httpErr.Status == http.StatusNotFound || httpErr.Status == http.StatusMethodNotAllowed)
 }
 
 // selectNewerSession picks the fresher non-empty session between a and b.

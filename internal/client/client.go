@@ -418,6 +418,45 @@ func (c *Client) Refresh(ctx context.Context) error {
 	return nil
 }
 
+// AgentSession represents an independent access/refresh token pair issued for
+// a background host agent without rotating or revoking the desktop session.
+type AgentSession struct {
+	AccessToken     string    `json:"access_token"`
+	RefreshToken    string    `json:"refresh_token"`
+	TokenType       string    `json:"token_type,omitempty"`
+	ExpiresIn       int64     `json:"expires_in,omitempty"`
+	AccessExpiresAt time.Time `json:"access_expires_at,omitempty"`
+	User            User      `json:"user,omitempty"`
+}
+
+// IssueAgentSession requests a separate, independently rotating session chain
+// for the background host agent using the caller's current Bearer access token.
+// It does not mutate this Client's in-memory tokens.
+func (c *Client) IssueAgentSession(ctx context.Context) (AgentSession, error) {
+	return c.IssueAgentSessionWithToken(ctx, c.AccessToken())
+}
+
+// IssueAgentSessionWithToken requests an independent agent session using an
+// explicit Bearer access token without reading or mutating this Client's
+// in-memory tokens.
+func (c *Client) IssueAgentSessionWithToken(ctx context.Context, accessToken string) (AgentSession, error) {
+	var resp AgentSession
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/agent-session", accessToken, map[string]string{}, &resp)
+	if err != nil {
+		return AgentSession{}, err
+	}
+	if resp.AccessExpiresAt.IsZero() && resp.ExpiresIn > 0 {
+		resp.AccessExpiresAt = time.Now().UTC().Add(time.Duration(resp.ExpiresIn) * time.Second)
+	}
+	return resp, nil
+}
+
+// RevokeSessionTokens revokes an explicit access/refresh token pair on the
+// server without altering this Client's in-memory tokens.
+func (c *Client) RevokeSessionTokens(ctx context.Context, access, refresh string) error {
+	return c.logoutRequest(ctx, access, refresh)
+}
+
 func (c *Client) Logout(ctx context.Context) error {
 	access, refresh := c.Tokens()
 	c.SetTokens("", "")

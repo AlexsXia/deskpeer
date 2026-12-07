@@ -9,7 +9,10 @@ import (
 	"time"
 )
 
-const agentExitCodeAlreadyRunning = 3
+const (
+	agentExitCodeAlreadyRunning = 3
+	agentExitCodeAuthExpired    = 4
+)
 
 type sessionSource interface {
 	ActiveSession() (uint32, bool, error)
@@ -36,20 +39,23 @@ type processLauncher interface {
 }
 
 type sessionRunner struct {
-	source              sessionSource
-	launcher            processLauncher
-	log                 *slog.Logger
-	pollInterval        time.Duration
-	restartDelay        time.Duration
-	yieldBackoff        time.Duration
-	configPath          string
-	agentPath           string
-	servicePath         string
-	onActiveSession     func(uint32)
-	onSessionChanged    func()
-	canSelfRestart      func() bool
-	isHostSessionActive func() bool
-	onSelfBinaryChanged func()
+	source                sessionSource
+	launcher              processLauncher
+	log                   *slog.Logger
+	pollInterval          time.Duration
+	restartDelay          time.Duration
+	yieldBackoff          time.Duration
+	authExpiredBackoff    time.Duration
+	authExpiredMaxBackoff time.Duration
+	configPath            string
+	sessionPath           string
+	agentPath             string
+	servicePath           string
+	onActiveSession       func(uint32)
+	onSessionChanged      func()
+	canSelfRestart        func() bool
+	isHostSessionActive   func() bool
+	onSelfBinaryChanged   func()
 }
 
 func fileFingerprint(path string) string {
@@ -65,7 +71,7 @@ func fileFingerprint(path string) string {
 
 func (r *sessionRunner) Run(ctx context.Context) {
 	if r.pollInterval <= 0 {
-		r.pollInterval = 3 * time.Second
+		r.pollInterval = 750 * time.Millisecond
 	}
 	if r.restartDelay <= 0 {
 		r.restartDelay = 5 * time.Second
@@ -77,12 +83,29 @@ func (r *sessionRunner) Run(ctx context.Context) {
 			yieldBackoff = 6 * r.restartDelay
 		}
 	}
+	authBackoff := r.authExpiredBackoff
+	if authBackoff <= 0 {
+		authBackoff = 60 * time.Second
+		if r.restartDelay < time.Second {
+			authBackoff = 12 * r.restartDelay
+		}
+	}
+	authMaxBackoff := r.authExpiredMaxBackoff
+	if authMaxBackoff <= 0 {
+		authMaxBackoff = 5 * time.Minute
+		if r.restartDelay < time.Second {
+			authMaxBackoff = 60 * r.restartDelay
+		}
+	}
+	if authMaxBackoff < authBackoff {
+		authMaxBackoff = authBackoff
+	}
 	logger := r.log
 	if logger == nil {
 		logger = slog.Default()
 	}
-	sessionPath := ""
-	if r.configPath != "" {
+	sessionPath := r.sessionPath
+	if sessionPath == "" && r.configPath != "" {
 		sessionPath = filepath.Join(filepath.Dir(r.configPath), "service-session.json")
 	}
 	var child childProcess
@@ -90,9 +113,11 @@ func (r *sessionRunner) Run(ctx context.Context) {
 	var retryAt time.Time
 	var launchedAt time.Time
 	var rapidFailures int
+	var authExpiredFailures int
 	lastConfigFP := ""
 	lastAgentFP := ""
 	lastSessionFP := ""
+	launchedSessionFP := ""
 	lastServiceFP := ""
 	selfRestartUnavailableLogged := false
 	stopChild := func() {
@@ -147,9 +172,32 @@ func (r *sessionRunner) Run(ctx context.Context) {
 				if code, hasCode := childExitCode(exited); hasCode && code == agentExitCodeAlreadyRunning {
 					logger.Info("agent exited (yielded or already running); backing off", "exit_code", code, "backoff", yieldBackoff)
 					rapidFailures = 0
+					authExpiredFailures = 0
 					retryAt = now.Add(yieldBackoff)
+				} else if hasCode && code == agentExitCodeAuthExpired {
+					rapidFailures = 0
+					curSessionFP := fileFingerprint(sessionPath)
+					if curSessionFP != "" && curSessionFP != launchedSessionFP {
+						logger.Info("agent exited due to expired auth, but newer service session is already on disk; retrying promptly", "exit_code", code)
+						authExpiredFailures = 0
+						retryAt = time.Time{}
+					} else {
+						shift := min(authExpiredFailures, 4)
+						authExpiredFailures++
+						backoff := authBackoff << shift
+						if backoff > authMaxBackoff {
+							backoff = authMaxBackoff
+						}
+						if r.onSessionChanged != nil {
+							r.onSessionChanged()
+						}
+						logger.Warn("agent exited due to expired auth (401); waiting for updated service session",
+							"exit_code", code, "backoff", backoff, "failures", authExpiredFailures)
+						retryAt = now.Add(backoff)
+					}
 				} else {
 					logger.Warn("agent exited; restarting")
+					authExpiredFailures = 0
 					backoff := r.restartDelay
 					if !launchedAt.IsZero() && now.Sub(launchedAt) < rapidWindow {
 						shift := min(rapidFailures, 4)
@@ -177,6 +225,7 @@ func (r *sessionRunner) Run(ctx context.Context) {
 					logger.Info("service config changed; restarting agent")
 					stopChild()
 					rapidFailures = 0
+					authExpiredFailures = 0
 					retryAt = time.Time{}
 				}
 				lastConfigFP = fp
@@ -192,6 +241,7 @@ func (r *sessionRunner) Run(ctx context.Context) {
 					logger.Info("service agent binary changed; restarting agent")
 					stopChild()
 					rapidFailures = 0
+					authExpiredFailures = 0
 					retryAt = time.Time{}
 				}
 				lastAgentFP = agentFP
@@ -210,9 +260,10 @@ func (r *sessionRunner) Run(ctx context.Context) {
 				// Never hard-kill a running healthy agent when service-session.json is
 				// rewritten during routine ~15m token refreshes. Only wake a stopped/
 				// backed-off agent immediately when fresh session credentials arrive.
-				if child == nil && (wasSet || rapidFailures > 0 || !retryAt.IsZero()) {
+				if child == nil && (wasSet || rapidFailures > 0 || authExpiredFailures > 0 || !retryAt.IsZero()) {
 					logger.Info("service session changed; retrying agent")
 					rapidFailures = 0
+					authExpiredFailures = 0
 					retryAt = time.Time{}
 				}
 			}
@@ -229,6 +280,7 @@ func (r *sessionRunner) Run(ctx context.Context) {
 		if !ok {
 			stopChild()
 			rapidFailures = 0
+			authExpiredFailures = 0
 			retryAt = time.Time{}
 			return false
 		}
@@ -239,6 +291,7 @@ func (r *sessionRunner) Run(ctx context.Context) {
 			logger.Info("active session changed", "old", sessionID, "new", sid)
 			stopChild()
 			rapidFailures = 0
+			authExpiredFailures = 0
 			retryAt = time.Time{}
 		}
 		if child != nil {
@@ -255,6 +308,7 @@ func (r *sessionRunner) Run(ctx context.Context) {
 		}
 		child = next
 		launchedAt = now
+		launchedSessionFP = fileFingerprint(sessionPath)
 		sessionID = sid
 		logger.Info("agent launched", "session", sid)
 		return false

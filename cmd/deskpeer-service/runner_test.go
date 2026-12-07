@@ -745,3 +745,171 @@ func TestSessionRunnerHealsDACLOnAgentBinaryChange(t *testing.T) {
 		t.Fatalf("expected agent binary change to re-heal DACL (before=%d after=%d)", before, heals.Load())
 	}
 }
+
+func TestSessionRunnerAuthExpiredLongBackoffAndInstantWakeOnSessionUpdate(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "service-agent.json")
+	sessionPath := filepath.Join(dir, "service-session.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"url":"https://43.139.148.5"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sessionPath, []byte(`{"refresh_token":"expired-r1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	source := &fakeSessionSource{id: 1, ok: true}
+	launcher := &fakeLauncher{launches: make(chan uint32, 16)}
+	var heals atomic.Int32
+	r := &sessionRunner{
+		source:                source,
+		launcher:              launcher,
+		log:                   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		pollInterval:          5 * time.Millisecond,
+		restartDelay:          10 * time.Millisecond,
+		authExpiredBackoff:    160 * time.Millisecond,
+		authExpiredMaxBackoff: 640 * time.Millisecond,
+		configPath:            cfgPath,
+		onSessionChanged:      func() { heals.Add(1) },
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	go func() {
+		r.Run(ctx)
+		close(finished)
+	}()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+
+	// Launch #1 exits with agentExitCodeAuthExpired (4) -> enters 160ms backoff.
+	waitLaunch(t, launcher.launches, 1)
+	launcher.last().exitWithCode(agentExitCodeAuthExpired)
+
+	select {
+	case sid := <-launcher.launches:
+		t.Fatalf("unexpected early relaunch %d during auth-expired backoff", sid)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	// After 160ms backoff, launch #2 runs and exits with code 4 -> enters 320ms backoff.
+	waitLaunch(t, launcher.launches, 1)
+	launcher.last().exitWithCode(agentExitCodeAuthExpired)
+
+	select {
+	case sid := <-launcher.launches:
+		t.Fatalf("unexpected early relaunch %d during second auth-expired backoff", sid)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// Updating service-session.json must clear the 320ms backoff and wake immediately.
+	healsBefore := heals.Load()
+	writeTestFileAtomic(t, sessionPath, []byte(`{"refresh_token":"fresh-independent-r2"}`))
+	waitLaunch(t, launcher.launches, 1)
+	if heals.Load() <= healsBefore {
+		t.Fatalf("expected onSessionChanged to fire on session update (before=%d after=%d)", healsBefore, heals.Load())
+	}
+}
+
+func TestSessionRunnerAuthExpiredSkipsBackoffWhenSessionAlreadyUpdatedOnExit(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "service-agent.json")
+	sessionPath := filepath.Join(dir, "service-session.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"url":"https://43.139.148.5"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sessionPath, []byte(`{"refresh_token":"expired-r1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	source := &fakeSessionSource{id: 1, ok: true}
+	launcher := &fakeLauncher{launches: make(chan uint32, 8)}
+	r := &sessionRunner{
+		source:                source,
+		launcher:              launcher,
+		log:                   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		pollInterval:          5 * time.Millisecond,
+		restartDelay:          10 * time.Millisecond,
+		authExpiredBackoff:    5 * time.Second,
+		authExpiredMaxBackoff: 10 * time.Second,
+		configPath:            cfgPath,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	go func() {
+		r.Run(ctx)
+		close(finished)
+	}()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+
+	waitLaunch(t, launcher.launches, 1)
+	first := launcher.last()
+	// Desktop writes a fresh session while child #1 is still exiting with code 4.
+	writeTestFileAtomic(t, sessionPath, []byte(`{"refresh_token":"fresh-r2-already-on-disk"}`))
+	time.Sleep(20 * time.Millisecond)
+	first.exitWithCode(agentExitCodeAuthExpired)
+
+	// Must relaunch promptly instead of sleeping 5s.
+	select {
+	case sid := <-launcher.launches:
+		if sid != 1 {
+			t.Fatalf("session = %d, want 1", sid)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("runner slept for authExpiredBackoff despite newer service-session.json already on disk")
+	}
+}
+
+func TestSessionRunnerDefaultPollWakesWithinOneSecondOnSessionChange(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "service-agent.json")
+	sessionPath := filepath.Join(dir, "service-session.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"url":"https://43.139.148.5"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sessionPath, []byte(`{"refresh_token":"old"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	source := &fakeSessionSource{id: 1, ok: true}
+	launcher := &fakeLauncher{launches: make(chan uint32, 8)}
+	r := &sessionRunner{
+		source:                source,
+		launcher:              launcher,
+		log:                   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		authExpiredBackoff:    30 * time.Second,
+		authExpiredMaxBackoff: 5 * time.Minute,
+		configPath:            cfgPath,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	go func() {
+		r.Run(ctx)
+		close(finished)
+	}()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+
+	waitLaunch(t, launcher.launches, 1)
+	launcher.last().exitWithCode(agentExitCodeAuthExpired)
+	time.Sleep(50 * time.Millisecond)
+
+	start := time.Now()
+	writeTestFileAtomic(t, sessionPath, []byte(`{"refresh_token":"fresh-token-subsecond"}`))
+	select {
+	case sid := <-launcher.launches:
+		if sid != 1 {
+			t.Fatalf("session = %d, want 1", sid)
+		}
+	case <-time.After(1100 * time.Millisecond):
+		t.Fatalf("runner took too long (>1.1s) to wake after service-session.json update")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("wake latency = %v, want <= 1s", elapsed)
+	}
+}

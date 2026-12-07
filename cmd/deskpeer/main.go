@@ -226,6 +226,10 @@ type app struct {
 	winServiceStatus       winlock.ServiceStatus
 	winServiceBusy         bool
 	winServiceReconciling  atomic.Bool
+	winServiceSyncOpMu     sync.Mutex
+	winServiceSyncMu       sync.Mutex
+	winServiceSyncErr      string
+	winServiceAuthExpired  bool
 	devicesLoaded          bool
 	hostHealthSince        time.Time
 	hostHealthGuideOpen    bool
@@ -479,7 +483,7 @@ func (a *app) signIn() {
 			})
 			return
 		}
-		a.finishAuth(ctx, user)
+		a.finishInteractiveAuth(ctx, user)
 	}()
 }
 
@@ -525,7 +529,7 @@ func (a *app) signUp() {
 			})
 			return
 		}
-		a.finishAuth(ctx, user)
+		a.finishInteractiveAuth(ctx, user)
 	}()
 }
 
@@ -542,8 +546,16 @@ func validateRegistrationPassword(password string) string {
 }
 
 func (a *app) finishAuth(ctx context.Context, user client.User) {
+	a.finishAuthWithOptions(ctx, user, false)
+}
+
+func (a *app) finishInteractiveAuth(ctx context.Context, user client.User) {
+	a.finishAuthWithOptions(ctx, user, true)
+}
+
+func (a *app) finishAuthWithOptions(ctx context.Context, user client.User, forceServiceSync bool) {
 	a.stopManagedAgentAndWait()
-	a.persistSession()
+	a.persistSessionWithForce(forceServiceSync)
 	c := a.apiClient()
 	devices, err := c.ListDevices(ctx)
 	controllerID := a.currentIdentityDeviceID()
@@ -591,6 +603,7 @@ func (a *app) finishAuth(ctx context.Context, user client.User) {
 		go a.syncAccountPreferences(user.ID)
 		a.flushPendingDeviceRefresh()
 	})
+	a.refreshLocalHostHealthAsync()
 	a.preloadDevicePreviews(user.Email, visible)
 }
 
@@ -720,20 +733,29 @@ func (a *app) deleteDevice(id string) {
 
 func (a *app) signOut() {
 	a.cancelQRPolling()
-	_, refresh := a.apiClient().Tokens()
 	c := a.apiClient()
+	access, refresh, _ := c.Session()
+	svcSess, svcErr := sessionstore.LoadSession(serviceSessionPathFn())
+	hasSvcSess := svcErr == nil && (svcSess.AccessToken != "" || svcSess.RefreshToken != "")
 	c.SetTokens("", "")
 	a.clearLocalDeviceIdentity()
-	go func(api *client.Client, token string) {
+	go func(api *client.Client, desktopAccess, desktopRefresh string, svc sessionstore.Session, revokeSvc bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = api.LogoutWithToken(ctx, token)
-	}(c, refresh)
+		_ = api.RevokeSessionTokens(ctx, desktopAccess, desktopRefresh)
+		if revokeSvc && (svc.RefreshToken != desktopRefresh || svc.AccessToken != desktopAccess) {
+			_ = api.RevokeSessionTokens(ctx, svc.AccessToken, svc.RefreshToken)
+		}
+	}(c, access, refresh, svcSess, hasSvcSess)
 	a.user = client.User{}
 	a.closeAllSessions()
 	a.stopAccountSync()
 	a.stopManagedAgent()
 	a.clearSession()
+	_ = sessionstore.Clear(serviceSessionPathFn())
+	_ = winlock.ClearServiceAuthStatus(serviceAuthStatusPathFn())
+	a.setWinServiceSyncErr(nil)
+	a.setWinServiceAuthExpired(false)
 	a.clearWindowsServiceSession()
 	a.pendingDeviceRefresh = false
 	a.localAgent = localAgentState{}

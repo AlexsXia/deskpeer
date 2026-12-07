@@ -21,9 +21,21 @@ func sessionPath() string {
 }
 
 func (a *app) persistSession() {
+	a.persistSessionWithForce(false)
+}
+
+func (a *app) persistSessionWithForce(forceServiceSync bool) {
+	saved, ok := a.persistLocalSessionOnly()
+	if !ok {
+		return
+	}
+	a.syncWindowsServiceSessionWithForce(saved, forceServiceSync)
+}
+
+func (a *app) persistLocalSessionOnly() (sessionstore.Session, bool) {
 	access, refresh, expiresAt := a.client.Session()
 	if refresh == "" {
-		return
+		return sessionstore.Session{}, false
 	}
 	saved := sessionstore.Session{RefreshToken: refresh}
 	if access != "" && expiresAt.After(time.Now().Add(sessionAccessMargin)) {
@@ -32,9 +44,9 @@ func (a *app) persistSession() {
 	}
 	if err := sessionstore.SaveSession(sessionPath(), saved); err != nil {
 		log.Printf("save session: %v", err)
-		return
+		return sessionstore.Session{}, false
 	}
-	a.syncWindowsServiceSession(saved)
+	return saved, true
 }
 
 func (a *app) clearSession() {
@@ -44,9 +56,17 @@ func (a *app) clearSession() {
 }
 
 func (a *app) refreshAccessToken(ctx context.Context) error {
+	return a.refreshAccessTokenWithForce(ctx, false)
+}
+
+func (a *app) forceRefreshAccessToken(ctx context.Context) error {
+	return a.refreshAccessTokenWithForce(ctx, true)
+}
+
+func (a *app) refreshAccessTokenWithForce(ctx context.Context, force bool) error {
 	a.refreshMu.Lock()
 	defer a.refreshMu.Unlock()
-	if a.client.AccessValid(time.Now(), sessionAccessMargin) {
+	if !force && a.client.AccessValid(time.Now(), sessionAccessMargin) {
 		return nil
 	}
 	_, refresh, _ := a.client.Session()
@@ -61,6 +81,10 @@ func (a *app) refreshAccessToken(ctx context.Context) error {
 }
 
 func (a *app) refreshStoredToken(ctx context.Context, refresh string) error {
+	return a.refreshStoredTokenWithForce(ctx, refresh, false)
+}
+
+func (a *app) refreshStoredTokenWithForce(ctx context.Context, refresh string, forceServiceSync bool) error {
 	if refresh == "" {
 		return errors.New("no refresh token")
 	}
@@ -68,7 +92,7 @@ func (a *app) refreshStoredToken(ctx context.Context, refresh string) error {
 	if err := a.client.Refresh(ctx); err != nil {
 		return err
 	}
-	a.persistSession()
+	a.persistSessionWithForce(forceServiceSync)
 	return nil
 }
 
@@ -105,7 +129,7 @@ func (a *app) refreshWithFallbackLocked(ctx context.Context, refresh string) err
 		}
 	}
 	var fallbackRefresh string
-	if sibling, ok := a.loadSiblingSession(); ok {
+	if sibling, ok := a.loadSiblingSession(); ok && !sibling.Independent {
 		if adopted, adoptErr := a.tryAdoptDiskSession(ctx, sibling, currentAccess); adoptErr != nil {
 			return adoptErr
 		} else if adopted {
@@ -140,6 +164,27 @@ func (a *app) refreshWithFallbackLocked(ctx context.Context, refresh string) err
 			candidates = append(candidates, sessionstore.Session{RefreshToken: fallbackRefresh})
 		}
 		for _, cand := range candidates {
+			if cand.Independent {
+				if cand.AccessToken != "" && !seen[cand.AccessToken] && cand.AccessExpiresAt.After(time.Now().Add(sessionAccessMargin)) {
+					seen[cand.AccessToken] = true
+					if minted, mintErr := a.tryMintSessionFromToken(ctx, cand.AccessToken); mintErr != nil {
+						return mintErr
+					} else if minted {
+						a.persistLocalSessionOnly()
+						return nil
+					}
+				}
+				if cand.RefreshToken == "" || seen[cand.RefreshToken] {
+					continue
+				}
+				seen[cand.RefreshToken] = true
+				if retryErr := a.refreshStoredTokenWithForce(ctx, cand.RefreshToken, true); retryErr == nil || !sessionInvalid(retryErr) {
+					return retryErr
+				} else {
+					err = retryErr
+				}
+				continue
+			}
 			if seen[cand.RefreshToken] {
 				continue
 			}
@@ -158,6 +203,27 @@ func (a *app) refreshWithFallbackLocked(ctx context.Context, refresh string) err
 		}
 	}
 	return err
+}
+
+func (a *app) tryMintSessionFromToken(ctx context.Context, accessToken string) (bool, error) {
+	c := a.apiClient()
+	if c == nil || accessToken == "" {
+		return false, nil
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	issued, err := c.IssueAgentSessionWithToken(reqCtx, accessToken)
+	cancel()
+	if err != nil {
+		if sessionInvalid(err) || isAgentSessionEndpointUnsupported(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if issued.RefreshToken == "" {
+		return false, nil
+	}
+	c.SetSession(issued.AccessToken, issued.RefreshToken, issued.AccessExpiresAt.UTC())
+	return true, nil
 }
 
 func (a *app) tryAdoptDiskSession(ctx context.Context, latest sessionstore.Session, skipAccess string) (bool, error) {
@@ -232,6 +298,9 @@ func (a *app) restoreSession() bool {
 }
 
 func (a *app) restoreSavedSession(ctx context.Context, saved sessionstore.Session) (client.User, error) {
+	if saved.Independent {
+		return a.recoverDesktopFromIndependentSibling(ctx, saved)
+	}
 	if saved.AccessToken != "" && saved.AccessExpiresAt.After(time.Now().Add(sessionAccessMargin)) {
 		a.client.SetSession(saved.AccessToken, saved.RefreshToken, saved.AccessExpiresAt)
 		user, err := a.client.Me(ctx)
@@ -243,6 +312,7 @@ func (a *app) restoreSavedSession(ctx context.Context, saved sessionstore.Sessio
 		}
 	}
 	if sibling, ok := a.loadSiblingSession(); ok &&
+		!sibling.Independent &&
 		sibling.AccessToken != "" &&
 		sibling.AccessToken != saved.AccessToken &&
 		sibling.AccessExpiresAt.After(time.Now().Add(sessionAccessMargin)) {
@@ -257,6 +327,26 @@ func (a *app) restoreSavedSession(ctx context.Context, saved sessionstore.Sessio
 		}
 	}
 	return a.restoreTokens(ctx, saved.RefreshToken)
+}
+
+func (a *app) recoverDesktopFromIndependentSibling(ctx context.Context, sibling sessionstore.Session) (client.User, error) {
+	if sibling.AccessToken != "" && sibling.AccessExpiresAt.After(time.Now().Add(sessionAccessMargin)) {
+		minted, err := a.tryMintSessionFromToken(ctx, sibling.AccessToken)
+		if err != nil {
+			return client.User{}, err
+		}
+		if minted {
+			a.persistLocalSessionOnly()
+			return a.client.Me(ctx)
+		}
+	}
+	a.refreshMu.Lock()
+	err := a.refreshStoredTokenWithForce(ctx, sibling.RefreshToken, true)
+	a.refreshMu.Unlock()
+	if err != nil {
+		return client.User{}, err
+	}
+	return a.client.Me(ctx)
 }
 
 func (a *app) restoreTokens(ctx context.Context, token string) (client.User, error) {

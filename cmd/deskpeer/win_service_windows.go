@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 
@@ -24,9 +26,9 @@ import (
 func (a *app) loadWindowsServiceSession() (sessionstore.Session, bool) {
 	// Read C:\ProgramData\DeskPeer\service-session.json even while DeskPeerService
 	// is START_PENDING, stopped, or mid-upgrade after an overwrite install: the
-	// service rotates the single-use refresh token every ~15 minutes, so this
-	// DPAPI-LocalMachine + owner-SID DACL file often holds the only valid token.
-	sess, err := sessionstore.LoadSession(winlock.ServiceSessionPath())
+	// service rotates its refresh token periodically; when it is independent,
+	// Desktop falls back to it only if Desktop's own session chain is lost/invalid.
+	sess, err := sessionstore.LoadSession(serviceSessionPathFn())
 	if err != nil || sess.RefreshToken == "" {
 		return sessionstore.Session{}, false
 	}
@@ -34,8 +36,9 @@ func (a *app) loadWindowsServiceSession() (sessionstore.Session, bool) {
 }
 
 func (a *app) clearWindowsServiceSession() {
-	_ = sessionstore.Clear(winlock.ServiceSessionPath())
-	if !a.isWindowsServiceRunning() {
+	_ = sessionstore.Clear(serviceSessionPathFn())
+	_ = winlock.ClearServiceAuthStatus(serviceAuthStatusPathFn())
+	if !isWindowsServiceProcessRunningFn(a) && !a.isWindowsServiceRunning() {
 		return
 	}
 	baseURL := ""
@@ -43,7 +46,7 @@ func (a *app) clearWindowsServiceSession() {
 		baseURL = c.BaseURL()
 	}
 	go func() {
-		if err := a.syncWindowsServiceConfig(baseURL, true); err != nil {
+		if err := a.syncWindowsServiceConfigWithoutSession(baseURL, true); err != nil {
 			log.Printf("clear windows service session config: %v", err)
 		}
 	}()
@@ -55,11 +58,23 @@ func windowsServiceConfigNeedsAccountSync(baseURL string) bool {
 }
 
 func (a *app) syncWindowsServiceSession(saved sessionstore.Session) {
-	if !a.isWindowsServiceRunning() || saved.RefreshToken == "" {
+	a.syncWindowsServiceSessionWithForce(saved, false)
+}
+
+func (a *app) syncWindowsServiceSessionWithForce(saved sessionstore.Session, force bool) {
+	if !isWindowsServiceProcessRunningFn(a) || saved.RefreshToken == "" {
 		return
 	}
+	// Do NOT block behind windowsServiceMatchesCurrentInstall(): even when an
+	// unprivileged GUI cannot query full SCM config or a parallel install path
+	// differs, the running service reads service-session.json and needs an
+	// independent session whenever one is missing or marked auth-expired.
+	// Callers holding a.refreshMu arrive here via persistSession(), so disable
+	// allowDesktopRefresh to preserve lock ordering.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 	fallbackNeeded := false
-	if err := sessionstore.SaveSessionMachine(winlock.ServiceSessionPath(), saved); err != nil {
+	if err := a.ensureWindowsServiceSession(ctx, saved, force, false); err != nil {
 		log.Printf("sync service session: %v", err)
 		fallbackNeeded = true
 	}
@@ -67,21 +82,23 @@ func (a *app) syncWindowsServiceSession(saved sessionstore.Session) {
 	if c := a.apiClient(); c != nil {
 		baseURL = c.BaseURL()
 	}
+	if !fallbackNeeded && windowsServiceConfigNeedsAccountSync(baseURL) {
+		if err := a.syncWindowsServiceConfigWithoutSession(baseURL, false); err != nil {
+			log.Printf("sync windows service config: %v", err)
+			a.setWinServiceSyncErr(err)
+			fallbackNeeded = true
+		}
+	}
+	matchedInstall := a.isWindowsServiceRunning()
 	a.update(func() {
 		if a.user.ID == "" {
 			return
-		}
-		if windowsServiceConfigNeedsAccountSync(baseURL) {
-			if err := a.syncWindowsServiceConfig(baseURL, false); err != nil {
-				log.Printf("sync windows service config: %v", err)
-				fallbackNeeded = true
-			}
 		}
 		if fallbackNeeded {
 			a.startManagedAgentWithReplaceMode("stale")
 			return
 		}
-		if !a.hostSessionActive && a.hasRunningUserManagedAgent() {
+		if matchedInstall && !a.hostSessionActive && a.hasRunningUserManagedAgent() {
 			a.stopUserManagedAgentForServiceDefer()
 		}
 	})
@@ -159,7 +176,7 @@ func windowsServiceExecutable() (string, error) {
 }
 
 func (a *app) syncWindowsServiceConfigIfRunning() {
-	if !a.isWindowsServiceRunning() {
+	if !isWindowsServiceProcessRunningFn(a) && !a.isWindowsServiceRunning() {
 		return
 	}
 	baseURL := ""
@@ -170,25 +187,56 @@ func (a *app) syncWindowsServiceConfigIfRunning() {
 	go func() {
 		if err := a.syncWindowsServiceConfig(baseURL, shareOnly); err != nil {
 			log.Printf("sync windows service config: %v", err)
+			if !shareOnly {
+				a.refreshLocalHostHealthAsync()
+			}
 			return
 		}
 		if !shareOnly {
+			matchedInstall := a.isWindowsServiceRunning()
 			a.update(func() {
-				if a.user.ID != "" && !a.hostSessionActive && a.hasRunningUserManagedAgent() {
+				if matchedInstall && a.user.ID != "" && !a.hostSessionActive && a.hasRunningUserManagedAgent() {
 					a.stopUserManagedAgentForServiceDefer()
 				}
 			})
+			a.refreshLocalHostHealthAsync()
 		}
 	}()
 }
 
 func (a *app) syncWindowsServiceConfig(baseURL string, shareOnly bool) error {
+	return a.syncWindowsServiceConfigWithForce(baseURL, shareOnly, false)
+}
+
+func (a *app) syncWindowsServiceConfigWithForce(baseURL string, shareOnly bool, force bool) error {
+	if !shareOnly {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		err := a.ensureWindowsServiceSession(ctx, sessionstore.Session{}, force, true)
+		cancel()
+		if err != nil {
+			return err
+		}
+	} else {
+		if existingSvcSess, err := sessionstore.LoadSession(serviceSessionPathFn()); shouldPreserveExistingServiceSession(shareOnly, err == nil && existingSvcSess.RefreshToken != "") {
+			return nil
+		}
+	}
+	if err := a.syncWindowsServiceConfigWithoutSession(baseURL, shareOnly); err != nil {
+		if !shareOnly {
+			a.setWinServiceSyncErr(err)
+		}
+		return err
+	}
+	return nil
+}
+
+func (a *app) syncWindowsServiceConfigWithoutSession(baseURL string, shareOnly bool) error {
 	baseURL = effectiveServerURL(baseURL)
 	downloadDir := sessionDownloadDir()
 	envMap := map[string]string{
 		"DESKPEER_URL":                        baseURL,
 		"DESKPEER_DPAPI_SCOPE":                "machine",
-		"DESKPEER_SESSION_PATH":               winlock.ServiceSessionPath(),
+		"DESKPEER_SESSION_PATH":               serviceSessionPathFn(),
 		"DESKPEER_IDENTITY_PATH":              managedAgentIdentityPath(),
 		"DESKPEER_GUEST_CODE_PATH":            managedAgentGuestCodePath(),
 		"DESKPEER_UNATTENDED_PATH":            unattendedStatePath(),
@@ -204,33 +252,10 @@ func (a *app) syncWindowsServiceConfig(baseURL string, shareOnly bool) error {
 		"DESKPEER_REPLACE_LOCK_MODE":          windowsServiceReplaceLockMode(shareOnly),
 	}
 	if shareOnly {
-		if existingSvcSess, err := sessionstore.LoadSession(winlock.ServiceSessionPath()); shouldPreserveExistingServiceSession(shareOnly, err == nil && existingSvcSess.RefreshToken != "") {
+		if existingSvcSess, err := sessionstore.LoadSession(serviceSessionPathFn()); shouldPreserveExistingServiceSession(shareOnly, err == nil && existingSvcSess.RefreshToken != "") {
 			return nil
 		}
 		envMap["DESKPEER_SHARE_ONLY"] = "1"
-	} else {
-		var diskSess sessionstore.Session
-		if loaded, err := sessionstore.LoadSession(sessionstore.DefaultPath()); err == nil {
-			diskSess = loaded
-		}
-		var liveSess sessionstore.Session
-		if c := a.apiClient(); c != nil {
-			access, refresh, expiresAt := c.Session()
-			if refresh != "" {
-				liveSess = sessionstore.Session{
-					AccessToken:     access,
-					RefreshToken:    refresh,
-					AccessExpiresAt: expiresAt.UTC(),
-				}
-			}
-		}
-		candidate := selectNewerSession(diskSess, liveSess)
-		existingSvcSess, svcErr := sessionstore.LoadSession(winlock.ServiceSessionPath())
-		if shouldOverwriteServiceSession(candidate, existingSvcSess, svcErr == nil) {
-			if saveErr := sessionstore.SaveSessionMachine(winlock.ServiceSessionPath(), candidate); saveErr != nil {
-				return fmt.Errorf("sync service session: %w", saveErr)
-			}
-		}
 	}
 
 	cfg := agentcfg.Config{
@@ -268,16 +293,22 @@ func (a *app) enableWindowsService() {
 		}
 		if err == nil {
 			a.stopManagedAgentAndWait()
-			_ = a.syncWindowsServiceConfig(baseURL, shareOnly)
+			preSyncErr := a.syncWindowsServiceConfigWithForce(baseURL, shareOnly, !shareOnly)
 			err = winlock.InstallServiceElevated(serviceExe, agentExe, winlock.ServiceConfigPath(), winlock.CurrentUserSIDString())
 			if err == nil {
 				// Always re-sync after InstallServiceElevated because healing
-				// ProgramData\DeskPeer DACLs can switch winlock.CredentialPath()
-				// from %AppData% to ProgramData; writeFileIfChanged is a no-op
-				// when nothing changed.
-				err = a.syncWindowsServiceConfig(baseURL, shareOnly)
+				// ProgramData\DeskPeer DACLs can allow writing service-session.json
+				// and switch winlock.CredentialPath() from %AppData% to ProgramData.
+				// Only force minting again if pre-install sync failed (e.g. DACL denied).
+				err = a.syncWindowsServiceConfigWithForce(baseURL, shareOnly, !shareOnly && preSyncErr != nil)
 			}
 		}
+		if err != nil && !shareOnly {
+			a.setWinServiceSyncErr(err)
+		} else if err == nil {
+			a.setWinServiceSyncErr(nil)
+		}
+		a.refreshWinServiceAuthStatusFromDisk()
 		status := winlock.QueryServiceStatus()
 		credOK := winlock.HasCredential(winlock.CredentialPath())
 		a.update(func() {
@@ -291,6 +322,54 @@ func (a *app) enableWindowsService() {
 			}
 			a.showToast(tr("DeskPeer System Service enabled (lock screen & UAC supported)"), badgeSuccess)
 		})
+		a.refreshLocalHostHealthAsync()
+	}()
+}
+
+func (a *app) repairWindowsServiceSession() {
+	if a.winServiceBusy {
+		return
+	}
+	a.winServiceBusy = true
+	baseURL := ""
+	if c := a.apiClient(); c != nil {
+		baseURL = c.BaseURL()
+	}
+	shareOnly := a.user.ID == ""
+	go func() {
+		var err error
+		if isWindowsServiceProcessRunningFn(a) {
+			err = a.syncWindowsServiceConfigWithForce(baseURL, shareOnly, !shareOnly)
+		} else {
+			err = errors.New("windows service is not running")
+		}
+		if err != nil && (!isWindowsServiceProcessRunningFn(a) || errors.Is(err, os.ErrPermission) || strings.Contains(strings.ToLower(err.Error()), "access is denied")) {
+			a.update(func() {
+				a.winServiceBusy = false
+				a.enableWindowsService()
+			})
+			return
+		}
+		if err != nil {
+			a.setWinServiceSyncErr(err)
+		} else {
+			a.setWinServiceSyncErr(nil)
+		}
+		a.refreshWinServiceAuthStatusFromDisk()
+		status := winlock.QueryServiceStatus()
+		credOK := winlock.HasCredential(winlock.CredentialPath())
+		a.update(func() {
+			a.winServiceBusy = false
+			a.winServiceStatus = status
+			a.unlockCredConfigured = credOK
+			if err != nil {
+				a.showToast(readableError(err), badgeDanger)
+				a.startManagedAgentWithReplaceMode("stale")
+			} else {
+				a.showToast(tr("Synced DeskPeer System Service credentials"), badgeSuccess)
+			}
+		})
+		a.refreshLocalHostHealthAsync()
 	}()
 }
 

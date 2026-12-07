@@ -301,7 +301,7 @@ func (a *app) startQRAuthFlow() {
 							a.cancelQRPolling()
 						})
 						authCtx, authCancel := context.WithTimeout(context.Background(), 20*time.Second)
-						a.finishAuth(authCtx, res.User)
+						a.finishInteractiveAuth(authCtx, res.User)
 						authCancel()
 					}
 					return

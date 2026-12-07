@@ -1544,3 +1544,127 @@ func TestCreateControllerDeviceDeduplicatesReLoginAndReinstall(t *testing.T) {
 		t.Fatalf("expected 1 deduplicated mobile controller in store, got %d", len(devices))
 	}
 }
+
+func TestIssueAgentSessionDecouplesDesktopAndServiceRefreshChains(t *testing.T) {
+	env := newTestEnv(t)
+
+	// Unauthenticated request must be rejected.
+	if status, _ := env.request(http.MethodPost, "/api/v1/auth/agent-session", "", nil); status != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated agent-session status = %d, want 401", status)
+	}
+
+	// Desktop logs in and gets D1.
+	status, body := env.request(http.MethodPost, "/api/v1/auth/login", "", loginRequest{
+		Email: "test@example.com", Password: "correct-horse-battery-staple",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("login status = %d body=%s", status, body)
+	}
+	var desktop1 struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(body, &desktop1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Desktop issues an independent agent session S1 (empty body also accepted).
+	status, body = env.request(http.MethodPost, "/api/v1/auth/agent-session", desktop1.AccessToken, nil)
+	if status != http.StatusOK {
+		t.Fatalf("agent-session status = %d body=%s", status, body)
+	}
+	var agent1 struct {
+		AccessToken     string    `json:"access_token"`
+		RefreshToken    string    `json:"refresh_token"`
+		TokenType       string    `json:"token_type"`
+		ExpiresIn       int64     `json:"expires_in"`
+		AccessExpiresAt time.Time `json:"access_expires_at"`
+		User            struct {
+			ID    string `json:"id"`
+			Email string `json:"email"`
+		} `json:"user"`
+	}
+	if err := json.Unmarshal(body, &agent1); err != nil {
+		t.Fatal(err)
+	}
+	if agent1.AccessToken == "" || agent1.RefreshToken == "" || agent1.AccessExpiresAt.IsZero() || agent1.ExpiresIn <= 0 {
+		t.Fatalf("incomplete agent-session response: %+v", agent1)
+	}
+	if agent1.AccessToken == desktop1.AccessToken || agent1.RefreshToken == desktop1.RefreshToken {
+		t.Fatal("agent-session reused desktop tokens instead of issuing independent tokens")
+	}
+	if agent1.User.ID != env.user.ID {
+		t.Fatalf("user.id = %q, want %q", agent1.User.ID, env.user.ID)
+	}
+
+	// Desktop's existing access token and refresh token remain valid.
+	if status, _ := env.request(http.MethodGet, "/api/v1/me", desktop1.AccessToken, nil); status != http.StatusOK {
+		t.Fatalf("desktop access token invalidated after agent-session: status=%d", status)
+	}
+	if status, _ := env.request(http.MethodGet, "/api/v1/me", agent1.AccessToken, nil); status != http.StatusOK {
+		t.Fatalf("agent access token invalid: status=%d", status)
+	}
+
+	// Desktop rotates D1 -> D2; agent's S1 refresh token MUST still succeed!
+	status, body = env.request(http.MethodPost, "/api/v1/auth/refresh", "", refreshRequest{RefreshToken: desktop1.RefreshToken})
+	if status != http.StatusOK {
+		t.Fatalf("desktop refresh status = %d body=%s", status, body)
+	}
+	var desktop2 struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(body, &desktop2); err != nil {
+		t.Fatal(err)
+	}
+
+	status, body = env.request(http.MethodPost, "/api/v1/auth/refresh", "", refreshRequest{RefreshToken: agent1.RefreshToken})
+	if status != http.StatusOK {
+		t.Fatalf("agent refresh after desktop rotation failed: status=%d body=%s", status, body)
+	}
+	var agent2 struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(body, &agent2); err != nil {
+		t.Fatal(err)
+	}
+
+	// Agent rotates S2 -> S3; desktop's D2 refresh token MUST still succeed!
+	status, _ = env.request(http.MethodPost, "/api/v1/auth/refresh", "", refreshRequest{RefreshToken: agent2.RefreshToken})
+	if status != http.StatusOK {
+		t.Fatalf("agent second refresh failed: status=%d", status)
+	}
+	status, _ = env.request(http.MethodPost, "/api/v1/auth/refresh", "", refreshRequest{RefreshToken: desktop2.RefreshToken})
+	if status != http.StatusOK {
+		t.Fatalf("desktop refresh after agent rotation failed: status=%d", status)
+	}
+
+	// Revoking one session chain does not revoke the other.
+	status, _ = env.request(http.MethodPost, "/api/v1/auth/logout", agent2.AccessToken, refreshRequest{RefreshToken: agent2.RefreshToken})
+	if status != http.StatusNoContent {
+		t.Fatalf("agent logout status = %d, want 204", status)
+	}
+	if status, _ := env.request(http.MethodGet, "/api/v1/me", desktop2.AccessToken, nil); status != http.StatusOK {
+		t.Fatalf("desktop access revoked when agent session logged out: status=%d", status)
+	}
+
+	// Concurrent agent-session issuance under -race must succeed without conflict.
+	var wg sync.WaitGroup
+	errs := make(chan int, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			st, _ := env.request(http.MethodPost, "/api/v1/auth/agent-session", desktop2.AccessToken, map[string]string{})
+			if st != http.StatusOK {
+				errs <- st
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for st := range errs {
+		t.Fatalf("concurrent agent-session status = %d", st)
+	}
+}

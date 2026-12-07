@@ -21,6 +21,8 @@ const (
 	unattendedIPAttemptLimit     = 10
 	unattendedTargetAttemptLimit = 15
 	unattendedAttemptWindow      = 5 * time.Minute
+	agentSessionAttemptLimit     = 30
+	agentSessionAttemptWindow    = 5 * time.Minute
 	maxLimiterEntries            = 10_000
 )
 
