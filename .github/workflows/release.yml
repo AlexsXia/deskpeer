@@ -40,19 +40,49 @@ jobs:
           deadline=$((SECONDS + 2700))
           while (( SECONDS < deadline )); do
             json="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${SHA}/check-runs?per_page=100")"
-            line="$(
-              jq -r '
+            latest="$(
+              jq -c '
                 [.check_runs[] | select(.name == "CI Gate")]
-                | sort_by(.started_at // "")
+                | sort_by(.started_at // "", .id // 0)
                 | last
-                | if . == null then "missing\t"
-                  else "\(.status)\t\(.conclusion // "")"
-                  end
               ' <<<"$json"
             )"
-            status="${line%%$'\t'*}"
-            conclusion="${line#*$'\t'}"
-            echo "CI Gate: status=${status} conclusion=${conclusion:-<empty>}"
+            if [[ -z "${latest}" || "${latest}" == "null" ]]; then
+              status="missing"
+              conclusion=""
+              completed_at=""
+              details_url=""
+            else
+              status="$(jq -r '.status // ""' <<<"$latest")"
+              conclusion="$(jq -r '.conclusion // ""' <<<"$latest")"
+              completed_at="$(jq -r '.completed_at // ""' <<<"$latest")"
+              details_url="$(jq -r '.details_url // ""' <<<"$latest")"
+            fi
+            echo "CI Gate: status=${status} conclusion=${conclusion:-<empty>} completed_at=${completed_at:-<empty>}"
+
+            if [[ "${status}" != "completed" && -n "${completed_at}" && -n "${conclusion}" ]]; then
+              # GitHub Actions occasionally leaves a fast-completing check-run stuck
+              # at status=in_progress even after completed_at and conclusion are set.
+              # Cross-verify against the parent workflow run before trusting it.
+              run_id="$(sed -n 's|.*/actions/runs/\([0-9][0-9]*\)/.*|\1|p' <<<"${details_url}")"
+              if [[ -n "${run_id}" ]]; then
+                run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" 2>/dev/null || true)"
+                if [[ -n "${run_json}" ]]; then
+                  run_status="$(jq -r '.status // ""' <<<"$run_json")"
+                  run_conclusion="$(jq -r '.conclusion // ""' <<<"$run_json")"
+                  run_sha="$(jq -r '.head_sha // ""' <<<"$run_json")"
+                  echo "CI Gate workflow run ${run_id}: status=${run_status:-<empty>} conclusion=${run_conclusion:-<empty>} sha=${run_sha:-<empty>}"
+                  if [[ "${run_status}" == "completed" && "${run_sha}" == "${SHA}" ]]; then
+                    if [[ "${conclusion}" == "success" && "${run_conclusion}" == "success" ]]; then
+                      echo "::warning::GitHub check-run reported stale status=${status} despite completed_at=${completed_at} and completed workflow run ${run_id}; accepting verified CI Gate pass."
+                      exit 0
+                    fi
+                    echo "::error::CI Gate concluded ${conclusion} (workflow run ${run_id}: ${run_conclusion}) for ${SHA}; refusing to release."
+                    exit 1
+                  fi
+                fi
+              fi
+            fi
 
             if [[ "${status}" == "completed" && "${conclusion}" == "success" ]]; then
               echo "CI Gate passed for ${SHA}."
