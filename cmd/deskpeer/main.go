@@ -226,6 +226,11 @@ type app struct {
 	winServiceStatus       winlock.ServiceStatus
 	winServiceBusy         bool
 	winServiceReconciling  atomic.Bool
+	devicesLoaded          bool
+	hostHealthSince        time.Time
+	hostHealthGuideOpen    bool
+	hostHealthDismissedFor localHostHealthReason
+	hostHealthBusy         bool
 	winVDDStatus           vdd.Status
 	winVDDBusy             bool
 	macInstallPromptOpen   bool
@@ -437,6 +442,7 @@ func (a *app) view(c *ui.Context) {
 		}
 		a.hostApprovalModal(c, p)
 		a.closeBehaviorPromptModal(c, p)
+		a.hostHealthGuideModal(c, p)
 		a.macInstallPromptModal(c, p)
 		a.updateDrawerView(c, p)
 		a.toastOverlay(c, p)
@@ -561,6 +567,10 @@ func (a *app) finishAuth(ctx context.Context, user client.User) {
 		a.confirmPassword = ""
 		a.authMode = authModeSignIn
 		a.devices = devices
+		a.devicesLoaded = err == nil
+		a.hostHealthSince = hostHealthNowFn()
+		a.hostHealthDismissedFor = ""
+		a.hostHealthGuideOpen = false
 		a.devicePreviews = nil
 		a.selected = a.preferredDeviceID(visible)
 		a.ensureNonLocalSelection()
@@ -636,6 +646,7 @@ func (a *app) refreshDevices() {
 			}
 			a.localAgent = mergeLocalAgentState(a.localAgent, localState)
 			a.devices = devices
+			a.devicesLoaded = true
 			a.preloadDevicePreviews(email, visible)
 			a.ensureNonLocalSelection()
 			a.err = ""
@@ -727,6 +738,10 @@ func (a *app) signOut() {
 	a.pendingDeviceRefresh = false
 	a.localAgent = localAgentState{}
 	a.devices = nil
+	a.devicesLoaded = false
+	a.hostHealthSince = time.Time{}
+	a.hostHealthDismissedFor = ""
+	a.hostHealthGuideOpen = false
 	a.devicePreviews = nil
 	a.selected = ""
 	a.clearGuestState()

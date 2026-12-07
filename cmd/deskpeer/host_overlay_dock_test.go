@@ -255,3 +255,57 @@ func TestHostOverlayDockViewsRenderAndEscapeCollapses(t *testing.T) {
 		t.Fatalf("expected Escape key to collapse expanded panel, got expanded=%v shield=%v", a.hostOverlayExpanded, a.hostShieldExpanded)
 	}
 }
+
+func TestHostOverlayCollapsedDockHoverDoesNotRenderClippedTooltip(t *testing.T) {
+	stubTestLocale(t, "zh")
+
+	a := &app{
+		hostSessionActive: true,
+		hostSession: hostsession.State{
+			SessionID:      "sess-hover",
+			ControllerName: "controller",
+			StartedAt:      time.Now().Unix(),
+			Permissions:    protocol.AllPermissions(),
+		},
+		hostDockAnchor:    hostOverlayAnchor{OnRight: true, YFraction: 0.42},
+		hostDockAnchorSet: true,
+	}
+
+	tt := ui.NewTester(a.hostSessionOverlayView, hostSessionDockWidth, hostSessionDockHeight)
+	baseTexts := append([]string(nil), tt.Texts()...)
+	brightPixelCount := func() int {
+		img := tt.Image()
+		b := img.Bounds()
+		bright := 0
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				px := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+				if px.R > 210 && px.G > 210 && px.B > 210 {
+					bright++
+				}
+			}
+		}
+		return bright
+	}
+	baseBright := brightPixelCount()
+
+	// Hover the drag grip at top of the 32x72 pill and wait past MyGo tooltip delay.
+	tt.Move(16, 10)
+	tt.Advance(2 * time.Second)
+	if got := tt.Texts(); len(got) != len(baseTexts) {
+		t.Fatalf("collapsed dock drag grip rendered unexpected tooltip text: base=%v got=%v", baseTexts, got)
+	}
+	if after := brightPixelCount(); after > baseBright+40 {
+		t.Fatalf("collapsed dock drag grip rendered bright tooltip overlay over obsidian pill: base=%d after=%d", baseBright, after)
+	}
+
+	// Hover the main dock button and wait past MyGo tooltip delay.
+	tt.Move(16, 38)
+	tt.Advance(2 * time.Second)
+	if got := tt.Texts(); len(got) != len(baseTexts) {
+		t.Fatalf("collapsed dock button rendered unexpected tooltip text: base=%v got=%v", baseTexts, got)
+	}
+	if after := brightPixelCount(); after > baseBright+40 {
+		t.Fatalf("collapsed dock button rendered bright tooltip overlay over obsidian pill: base=%d after=%d", baseBright, after)
+	}
+}

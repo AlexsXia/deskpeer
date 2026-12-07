@@ -303,6 +303,18 @@ func (a *app) trayMenu() *mygo.Menu {
 			mygo.Separator(),
 		)
 	}
+	if h := a.currentLocalHostHealth(); h.Offline {
+		items = append(items,
+			&mygo.MenuItem{
+				Label: tr("Host service offline — Fix…"),
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.showMainWindow()
+					a.update(a.openLocalHostGuide)
+				},
+			},
+			mygo.Separator(),
+		)
+	}
 	items = append(items,
 		&mygo.MenuItem{Label: tr("Open DeskPeer"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showMainWindow() }},
 		mygo.Separator(),

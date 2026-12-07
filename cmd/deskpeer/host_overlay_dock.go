@@ -324,7 +324,6 @@ func (a *app) hostSessionDockView(c *ui.Context, p palette, radius float32) {
 				Center().
 				Gap(2.5).
 				DragWindow().
-				Tooltip(tr("Drag to move")).
 				Children(func() {
 					for range 3 {
 						ui.Box(c).Width(2).Height(2).Radius(1).Background(gripDotColor)
@@ -333,7 +332,6 @@ func (a *app) hostSessionDockView(c *ui.Context, p palette, radius float32) {
 
 			btn := ui.ButtonBase(c).
 				Label(tr("Open remote session controls")).
-				Tooltip(tr("Open remote session controls")).
 				Width(26).
 				Height(44).
 				Radius(8).

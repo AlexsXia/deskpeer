@@ -670,3 +670,11 @@
 - **证据**：2026-12-07 本机 FFmpeg 9.1 逐帧刷新与画质实测：（1）`TestRawVideoDecoderFlushesEachFrameBeforeNextFrameArrives/{rawvideo_rgba_444,rawvideo_nv12_hw}` 实证输出 `-threads 1` 在 `stdin` 保持打开、下一帧未到达前立即冲出当前整帧；（2）窄带 TURN `3.2M`/`2.4M` VP9 `q60 u50/o5 i200` 较 `v0.0.66` `q63 u15/o5 i150` 清晰度提升 `+0.47–0.62 dB`（`Q <= 3`、`coturn 0.00%` 丢包），P2P `1080p60` VP9-444 `24M` 较 `16M` 提升 `+4.13 dB`、`1440p60` `32M` 提升 `+1.64 dB`；（3）新增可证伪回归测试：`cmd/deskpeer/session_scroll_test.go`（12 组跨 OS 滚轮与触控板校准）、`cmd/deskpeer/video_capabilities_test.go`（`TestResolveDesktopDecoderBackendSkipsDarwinVP9InAutoMode`）、`cmd/deskpeer/session_video_ivf_test.go`、`cmd/deskpeer-agent/video_stability_test.go`（`TestRawFramePacerEliminatesPreVSyncDUPResonance`）、`cmd/deskpeer-agent/video_encoder_speed_test.go`（`TestAutoVideoCodecForHostAvoidsSVTAV1M9AndHighPixelRateQueueing`、`TestEncoderThroughputTracker88PctThresholdCatches50FPSStutter`）与 `internal/input/input_linux_wayland_test.go`（`TestWaylandWheelMovesPointerBeforeScrolling`）。
 - **Seen**：1×（2026-12-07）
 - **正确做法**：所有 FFmpeg 实时解码管道必须做“不关 `stdin` 单帧即时吐出”测试而非仅跑离线整段批处理；跨 OS 输入事件换算必须先核对上游 GUI 框架（`mygo`）的原始单位（DIP vs detent）再写标定系数；采集节拍器在运动期必须给 VSync 抖动留出 `repeatGrace` 并向上取整等待毫秒数。
+
+### L-068 窄小无边框浮窗（如 `32×72` 贴边胶囊）严禁挂接 MyGo `.Tooltip(...)`，以免窗内 Tooltip 竖排折行遮挡整个浮窗
+
+- **规则**：MyGo 的 `.Tooltip(...)` 始终在**当前窗口视口内部**绘制并按窗宽换行。凡独立小型无边框悬浮窗（例如 `cmd/deskpeer/host_overlay_dock.go` 折叠态 `32×72` px 贴边胶囊）严禁给子控件挂接 `.Tooltip(...)`；保留 `.Label(...)` 维持无障碍与点击测试定位即可，操作说明应放在展开态宽面板（如 `320px`）中。
+- **原因**：在宽度仅 `32px` 的折叠浮窗中，鼠标悬停在顶部拖拽条或主按钮上触发 `.Tooltip(tr("Drag to move"))` / `.Tooltip(tr("Open remote session controls"))` 时，MyGo 将中文提示气泡强行塞进 `32×72` 窗口内，导致文字按单字竖排折行并裁切（`拖\n动\n...`、`展\n开\n远\n程\n...`），完全遮挡 Logo 与状态圆点。
+- **证据**：2026-12-07 用户实机截图反馈被控端折叠悬浮条悬停后出现竖排裁切文字遮挡；移除折叠胶囊两处 `.Tooltip(...)`（保留 `.Label(...)`）并新增无头悬停回归单测 `TestHostOverlayCollapsedDockHoverDoesNotRenderClippedTooltip`（`Move` + `Advance(2s)` 校验悬停不新增 Tooltip 文本、不叠加亮色气泡像素且点击展开不受影响）。
+- **Seen**：1×（2026-12-07）
+- **正确做法**：给任何独立子窗口加 `.Tooltip(...)` 前先核对窗口最小宽高；窄小浮窗/胶囊一律禁用窗内 Tooltip，只用图形反馈（hover 高亮）+ `.Label(...)`。

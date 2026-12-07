@@ -28,6 +28,7 @@ func RenderMainWindow(c *ui.Context, st uibridge.AppState, rawActions uibridge.A
 	ui.Column(c).Fill().Background(tok.ColorCanvasBG).Children(func() {
 		renderUnifiedTopBar(c, tok, st, act, reduceMotion)
 		host.RenderActiveBanner(c, tok, st.Host, act, reduceMotion)
+		host.RenderHealthBanner(c, tok, st.HostHealth, act, reduceMotion)
 
 		pageKey := fmt.Sprintf("tab-%d-%v", st.ActiveTab, st.SignedIn)
 		stage := ui.Column(c).WidthPercent(100).Grow(1).MinHeight(0)
@@ -50,6 +51,7 @@ func RenderMainWindow(c *ui.Context, st uibridge.AppState, rawActions uibridge.A
 	kit.OverlayHost(c, func() {
 		host.RenderApprovalModal(c, tok, st.Host, act, reduceMotion)
 		host.RenderClosePromptModal(c, tok, st.ClosePromptOpen, act, reduceMotion)
+		host.RenderHealthGuideModal(c, tok, st.HostHealth, act, reduceMotion)
 		updater.RenderMacInstallModal(c, tok, st.MacInstall, act, reduceMotion)
 		updater.RenderDrawer(c, tok, st.Update, act, reduceMotion)
 		if st.ToastText != "" {
@@ -128,6 +130,7 @@ func renderUnifiedTopBar(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 			act.SelectTab(uibridge.TopTab(idx))
 		},
 		RightSlot: func() {
+			host.RenderHealthTopPill(c, tok, st.HostHealth, act, reduceMotion)
 			if st.ActiveSessionsCount > 0 {
 				kit.PrimaryButton(c, tok, fmt.Sprintf("%s (%d)", act.Translate("Sessions"), st.ActiveSessionsCount), kit.ButtonOpts{
 					Icon:         icons.Monitor,
