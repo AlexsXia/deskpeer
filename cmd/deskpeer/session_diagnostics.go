@@ -185,6 +185,12 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 	b.WriteString(fmt.Sprintf("- **Active Codec**: `%s`\n", strings.ToUpper(string(activeCodec))))
 	b.WriteString(fmt.Sprintf("- **RTT / Jitter / Loss**: %.1f ms / %.2f ms / %.2f%%\n", snap.RTTMs, snap.JitterMs, lossPct))
 	b.WriteString(fmt.Sprintf("- **Inbound Video Bitrate**: %.2f Mbps\n", mbps))
+	if scalePct := int(cs.lastRenderScalePct.Load()); scalePct > 0 {
+		b.WriteString(fmt.Sprintf("- **Display Scale**: %d%%\n", scalePct))
+	}
+	if hint := cs.clarityDiagnosticHint(int(cs.lastRenderScalePct.Load())); hint != "" {
+		b.WriteString(fmt.Sprintf("- **Clarity Hint**: %s\n", hint))
+	}
 	if snap.LocalCandidate != "" || snap.RemoteCandidate != "" {
 		b.WriteString(fmt.Sprintf("- **Selected ICE Pair**: `%s` <-> `%s`\n", snap.LocalCandidate, snap.RemoteCandidate))
 	}
@@ -195,12 +201,78 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 	return b.String()
 }
 
+// renderScaleSnapshot computes the live viewport scale percentage and drawn
+// pixel dimensions for the active video frame.
+func (cs *controllerSession) renderScaleSnapshot(c *ui.Context) (pct, drawW, drawH int) {
+	if cs == nil || cs.bitmap == nil || c == nil {
+		return 0, 0, 0
+	}
+	bounds := cs.screen.Bounds(c)
+	w, h := cs.bitmap.Size()
+	if bounds.W <= 0 || bounds.H <= 0 || w <= 0 || h <= 0 {
+		return 0, 0, 0
+	}
+	scaleX := float64(bounds.W) / float64(w)
+	scaleY := float64(bounds.H) / float64(h)
+	scale := math.Min(scaleX, scaleY)
+	if cs.fitMode == sessionFitFill {
+		scale = math.Max(scaleX, scaleY)
+	}
+	pct = max(1, int(math.Round(scale*100)))
+	drawW = max(1, int(math.Round(float64(w)*scale)))
+	drawH = max(1, int(math.Round(float64(h)*scale)))
+	cs.lastRenderScalePct.Store(int32(pct))
+	return pct, drawW, drawH
+}
+
+func formatRenderScaleLabel(pct, drawW, drawH int) string {
+	if pct <= 0 {
+		return "—"
+	}
+	if drawW > 0 && drawH > 0 {
+		return fmt.Sprintf("%d%% (%dx%d)", pct, drawW, drawH)
+	}
+	return fmt.Sprintf("%d%%", pct)
+}
+
+func (cs *controllerSession) clarityDiagnosticHint(scalePct int) string {
+	if cs == nil {
+		return ""
+	}
+	narrowTURN := cs.sharpTextDisabledForRelay()
+	return clarityDiagnosticHintForState(narrowTURN, cs.activeTURNBitrateCapKbps(), scalePct)
+}
+
+func clarityDiagnosticHintForState(narrowTURN bool, relayCapKbps, scalePct int) string {
+	scaledDown := scalePct > 0 && scalePct < 95
+	if narrowTURN {
+		capMbps := float64(relayCapKbps) / 1000.0
+		if scaledDown {
+			if capMbps > 0 {
+				return fmt.Sprintf(tr("TURN relay (%.1f Mbps cap, 4:4:4 off) and %d%% window scale reduce text sharpness. Switch to P2P or maximize."), capMbps, scalePct)
+			}
+			return fmt.Sprintf(tr("TURN relay (4:4:4 off) and %d%% window scale reduce text sharpness. Switch to P2P or maximize."), scalePct)
+		}
+		if capMbps > 0 {
+			return fmt.Sprintf(tr("TURN relay caps bandwidth at %.1f Mbps and disables 4:4:4. Switch to P2P in Settings for sharper text."), capMbps)
+		}
+		return tr("TURN relay limits bandwidth and disables 4:4:4. Switch to P2P in Settings for sharper text.")
+	}
+	if scaledDown {
+		return fmt.Sprintf(tr("Window scaled to %d%% — maximize or enter fullscreen for 1:1 sharpness."), scalePct)
+	}
+	return ""
+}
+
 // diagnosticsDrawer renders D11: collapsible 368px live WebRTC telemetry, 60s RTT sparkline, fingerprint & export.
 func (cs *controllerSession) diagnosticsDrawer(c *ui.Context, p palette) {
 	if cs == nil || !cs.diagnosticsOpen.Load() {
 		return
 	}
 	snap, hist, mbps := cs.telemetrySnapshot()
+	scalePct, drawW, drawH := cs.renderScaleSnapshot(c)
+	scaleLabel := formatRenderScaleLabel(scalePct, drawW, drawH)
+	clarityHint := cs.clarityDiagnosticHint(scalePct)
 	lossPct := 0.0
 	if total := float64(snap.PacketsReceived) + float64(snap.PacketsLost); total > 0 {
 		lossPct = float64(snap.PacketsLost) * 100.0 / total
@@ -269,6 +341,8 @@ func (cs *controllerSession) diagnosticsDrawer(c *ui.Context, p palette) {
 					// Selected ICE Pair & Crypto Fingerprint
 					elevatedCard(c, p, 10, 12, 6, func() {
 						tText(c, "Security & ICE").FontSize(10.5).FontWeight(700).TextColor(p.TextMuted)
+						inspectorMeta(c, p, "Decoder", cs.decoderModeDiagnostic())
+						inspectorMeta(c, p, "Display scale", scaleLabel)
 						inspectorMeta(c, p, "Fingerprint", "Ed25519 "+fp)
 						if snap.LocalCandidate != "" {
 							inspectorMeta(c, p, "Local ICE", snap.LocalCandidate)
@@ -280,6 +354,12 @@ func (cs *controllerSession) diagnosticsDrawer(c *ui.Context, p palette) {
 							inspectorMeta(c, p, "TURN Bytes", fmt.Sprintf("%d B", snap.TURNRelayBytes))
 						}
 					})
+					if clarityHint != "" {
+						elevatedCard(c, p, 10, 12, 4, func() {
+							tText(c, "Clarity hint").FontSize(10.5).FontWeight(700).TextColor(p.Warning)
+							ui.Text(c, clarityHint).FontSize(11).LineHeight(1.4).TextColor(p.TextMuted)
+						})
+					}
 				})
 			})
 

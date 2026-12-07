@@ -1844,6 +1844,13 @@ var zhHansMessages = map[string]string{
 	"Log directory is unavailable":                                                         "无法定位日志目录",
 	"Could not open log folder":                                                            "无法打开日志目录",
 	"Opened host log folder":                                                               "已打开被控端日志目录",
+	"Display scale": "显示缩放",
+	"Clarity hint":  "清晰度提示",
+	"TURN relay (%.1f Mbps cap, 4:4:4 off) and %d%% window scale reduce text sharpness. Switch to P2P or maximize.": "当前走 TURN 中继（限速 %.1f Mbps 且关闭 4:4:4），且窗口缩放为 %d%%，会降低文字锐度；建议切回 P2P 或最大化窗口。",
+	"TURN relay (4:4:4 off) and %d%% window scale reduce text sharpness. Switch to P2P or maximize.":                 "当前走 TURN 中继（关闭 4:4:4），且窗口缩放为 %d%%，会降低文字锐度；建议切回 P2P 或最大化窗口。",
+	"TURN relay caps bandwidth at %.1f Mbps and disables 4:4:4. Switch to P2P in Settings for sharper text.":         "当前 TURN 中继限速 %.1f Mbps 且关闭 4:4:4 清晰文字；可在设置中切回 P2P 直连以显著提升清晰度。",
+	"TURN relay limits bandwidth and disables 4:4:4. Switch to P2P in Settings for sharper text.":                    "当前 TURN 中继带宽受限且关闭 4:4:4 清晰文字；可在设置中切回 P2P 直连以显著提升清晰度。",
+	"Window scaled to %d%% — maximize or enter fullscreen for 1:1 sharpness.":                                        "当前窗口缩放为 %d%% — 最大化或全屏显示可获得 1:1 锐利画质。",
 }
 
 var (

@@ -49,7 +49,7 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedMonitor(t *testing.T) {
 		"-maxrate 12000000",
 		"-bufsize 6000000",
 		"-threads",
-		"-g 300",
+		"-g 1200",
 		"scale=flags=fast_bilinear:out_color_matrix=bt709,format=yuv420p",
 		"-fps_mode vfr",
 		"-f ivf",
@@ -92,7 +92,7 @@ func TestAV1CaptureArgsUsePassthroughAndExplicitSVTAV1Rate(t *testing.T) {
 		"-fps_mode passthrough",
 		"-c:v libsvtav1",
 		"-preset 9",
-		"-svtav1-params rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=1000:buf-initial-sz=500:buf-optimal-sz=650:undershoot-pct=95:overshoot-pct=15:max-qp=46:max-intra-bitrate-pct=800:fps-num=30:fps-denom=1",
+		"-svtav1-params rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=1000:buf-initial-sz=500:buf-optimal-sz=650:undershoot-pct=95:overshoot-pct=15:max-qp=46:max-intra-bitrate-pct=800:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=30:fps-denom=1",
 		"-f ivf",
 		"pipe:1",
 	} {

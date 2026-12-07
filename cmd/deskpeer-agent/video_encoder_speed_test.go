@@ -85,7 +85,7 @@ func TestApplyEncoderSpeedRewritesEncoderKnobs(t *testing.T) {
 
 	// Hardware encoders are untouched.
 	nvenc := videoEncoderArgs(protocol.VideoCodecAV1, "av1_nvenc", 12_000_000, 60)
-	if got := strings.Join(applyEncoderSpeed(nvenc, "av1_nvenc", protocol.EncoderSpeedQuality), " "); !strings.Contains(got, "-preset p1") {
+	if got := strings.Join(applyEncoderSpeed(nvenc, "av1_nvenc", protocol.EncoderSpeedQuality), " "); !strings.Contains(got, "-preset p4") {
 		t.Fatalf("hardware encoder args altered: %s", got)
 	}
 }
@@ -331,5 +331,29 @@ func TestEncoderThroughputTracker88PctThresholdCatches50FPSStutter(t *testing.T)
 	// 55 fps (165 frames / 3s = 91.7% >= 88%) stays healthy.
 	if tr.observe(t0.Add(12*time.Second), 525) || tr.observe(t0.Add(15*time.Second), 690) {
 		t.Fatal("healthy 55fps stream should not trigger step-down")
+	}
+}
+
+func TestShouldSwitchSVTAV1ToVP9OnStepDownPreventsSCMOffPreset9(t *testing.T) {
+	both := []protocol.VideoCodec{protocol.VideoCodecAV1, protocol.VideoCodecVP9, protocol.VideoCodecVP8}
+	av1Only := []protocol.VideoCodec{protocol.VideoCodecAV1}
+
+	if !shouldSwitchSVTAV1ToVP9OnStepDown(protocol.VideoCodecAuto, "libsvtav1", protocol.EncoderSpeedBalanced, both) {
+		t.Fatal("auto libsvtav1 stepping down to preset 9 (SCM off) should switch to VP9")
+	}
+	if !shouldSwitchSVTAV1ToVP9OnStepDown("", "libsvtav1", protocol.EncoderSpeedFast, both) {
+		t.Fatal("empty (auto) libsvtav1 stepping down to preset 10 should switch to VP9")
+	}
+	if shouldSwitchSVTAV1ToVP9OnStepDown(protocol.VideoCodecAuto, "libsvtav1", protocol.EncoderSpeedQuality, both) {
+		t.Fatal("preset 8 (SCM on) should stay on libsvtav1")
+	}
+	if shouldSwitchSVTAV1ToVP9OnStepDown(protocol.VideoCodecAV1, "libsvtav1", protocol.EncoderSpeedBalanced, both) {
+		t.Fatal("explicit AV1 request should respect user codec choice")
+	}
+	if shouldSwitchSVTAV1ToVP9OnStepDown(protocol.VideoCodecAuto, "av1_nvenc", protocol.EncoderSpeedBalanced, both) {
+		t.Fatal("hardware AV1 should not switch to VP9")
+	}
+	if shouldSwitchSVTAV1ToVP9OnStepDown(protocol.VideoCodecAuto, "libsvtav1", protocol.EncoderSpeedBalanced, av1Only) {
+		t.Fatal("cannot switch when VP9 is not negotiated")
 	}
 }

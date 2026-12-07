@@ -133,6 +133,27 @@ func svtAV1PresetForSpeed(speed string) int {
 	return 8 + encoderSpeedIndex(speed)
 }
 
+// shouldSwitchSVTAV1ToVP9OnStepDown reports whether stepping libsvtav1 down to
+// nextSpeed would cross into preset >= 9 (which disables SVT-AV1 screen-content
+// tools, losing ~8 dB of desktop text clarity) and should instead fall back to
+// low-latency libvpx-vp9 when the controller requested auto codec selection.
+func shouldSwitchSVTAV1ToVP9OnStepDown(
+	requestedCodec protocol.VideoCodec,
+	encoder, nextSpeed string,
+	codecs []protocol.VideoCodec,
+) bool {
+	if requestedCodec != protocol.VideoCodecAuto && requestedCodec != "" {
+		return false
+	}
+	if encoder != "libsvtav1" {
+		return false
+	}
+	if svtAV1PresetForSpeed(nextSpeed) < 9 {
+		return false
+	}
+	return protocol.VideoCodecSupported(protocol.VideoCodecVP9, codecs)
+}
+
 // vp9CPUUsedForSpeed: FFmpeg's libvpx-vp9 accepts cpu-used -8..8 and the
 // balanced default is already the fastest realtime level, so "fast" == 8.
 func vp9CPUUsedForSpeed(speed string) int {

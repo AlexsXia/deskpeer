@@ -161,7 +161,11 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		"-minrate 16000000",
 		"-maxrate 16000000",
 		"-bufsize 8000000",
-		"-g 300",
+		"-color_primaries bt709",
+		"-color_trc bt709",
+		"-colorspace bt709",
+		"-color_range tv",
+		"-g 1200",
 	} {
 		if !strings.Contains(vp9, want) {
 			t.Fatalf("VP9 encoder args missing %q: %s", want, vp9)
@@ -189,7 +193,7 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		"-minrate 12000000",
 		"-maxrate 12000000",
 		"-bufsize 6000000",
-		"-g 300",
+		"-g 1200",
 	} {
 		if !strings.Contains(vp8, want) {
 			t.Fatalf("VP8 encoder args missing %q: %s", want, vp8)
@@ -202,13 +206,13 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 	}
 
 	vp8At30 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP8, "libvpx", 2_800_000, 30), " ")
-	for _, want := range []string{"-g 150", "-qmin 10", "-qmax 63", "-undershoot-pct 15", "-overshoot-pct 5", "-max-intra-rate 150", "-drop-threshold 20", "-minrate 2800000", "-bufsize 700000"} {
+	for _, want := range []string{"-g 600", "-qmin 10", "-qmax 63", "-undershoot-pct 15", "-overshoot-pct 5", "-max-intra-rate 150", "-drop-threshold 20", "-minrate 2800000", "-bufsize 700000"} {
 		if !strings.Contains(vp8At30, want) {
 			t.Fatalf("VP8 30fps TURN encoder args missing %q: %s", want, vp8At30)
 		}
 	}
 	vp9At30 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP9, "libvpx-vp9", 2_400_000, 30), " ")
-	for _, want := range []string{"-g 150", "-qmin 10", "-qmax 60", "-undershoot-pct 50", "-overshoot-pct 5", "-max-intra-rate 200", "-aq-mode 3", "-minrate 2400000", "-bufsize 300000"} {
+	for _, want := range []string{"-g 600", "-qmin 10", "-qmax 60", "-undershoot-pct 50", "-overshoot-pct 5", "-max-intra-rate 200", "-aq-mode 3", "-minrate 2400000", "-bufsize 300000", "-color_primaries bt709"} {
 		if !strings.Contains(vp9At30, want) {
 			t.Fatalf("VP9 30fps TURN encoder args missing %q: %s", want, vp9At30)
 		}
@@ -218,19 +222,19 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		t.Fatalf("VP9 mid-bitrate encoder args mismatch: %s", vp9Mid)
 	}
 	av1 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 30), " ")
-	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-g 150") || !strings.Contains(av1, "-preset 9") || !strings.Contains(av1, "-svtav1-params rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=1000:buf-initial-sz=500:buf-optimal-sz=650:undershoot-pct=95:overshoot-pct=15:max-qp=46:max-intra-bitrate-pct=800:fps-num=30:fps-denom=1") || strings.Contains(av1, "-maxrate") {
+	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-g 600") || !strings.Contains(av1, "-preset 9") || !strings.Contains(av1, "-svtav1-params rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=1000:buf-initial-sz=500:buf-optimal-sz=650:undershoot-pct=95:overshoot-pct=15:max-qp=46:max-intra-bitrate-pct=800:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=30:fps-denom=1") || strings.Contains(av1, "-maxrate") {
 		t.Fatalf("AV1 RTC CBR low-delay encoder args = %s", av1)
 	}
 	av1Narrow := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 2_400_000, 30), " ")
-	if !strings.Contains(av1Narrow, "scm=2:") || !strings.Contains(av1Narrow, "buf-sz=300:buf-initial-sz=150:buf-optimal-sz=200:undershoot-pct=95:overshoot-pct=5:max-qp=60:max-intra-bitrate-pct=300:fps-num=30:fps-denom=1") || !strings.Contains(av1Narrow, "-g 150") {
+	if !strings.Contains(av1Narrow, "scm=2:") || !strings.Contains(av1Narrow, "buf-sz=600:buf-initial-sz=300:buf-optimal-sz=400:undershoot-pct=95:overshoot-pct=5:max-qp=52:max-intra-bitrate-pct=800:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=30:fps-denom=1") || !strings.Contains(av1Narrow, "-g 600") {
 		t.Fatalf("AV1 narrow TURN encoder args = %s", av1Narrow)
 	}
 	vp9At120 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP9, "libvpx-vp9", 16_000_000, 120), " ")
-	if !strings.Contains(vp9At120, "-g 600") || !strings.Contains(vp9At120, "-keyint_min 600") {
-		t.Fatalf("VP9 120fps encoder args missing 5s keyframe interval (-g 600): %s", vp9At120)
+	if !strings.Contains(vp9At120, "-g 2400") || !strings.Contains(vp9At120, "-keyint_min 2400") {
+		t.Fatalf("VP9 120fps encoder args missing 20s keyframe interval (-g 2400): %s", vp9At120)
 	}
 	av1At120 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 120), " ")
-	if !strings.Contains(av1At120, "-g 600") || !strings.Contains(av1At120, "rtc=1:") || !strings.Contains(av1At120, "scm=2:") || !strings.Contains(av1At120, "buf-sz=1000:") || !strings.Contains(av1At120, "fps-num=120:fps-denom=1") {
+	if !strings.Contains(av1At120, "-g 2400") || !strings.Contains(av1At120, "rtc=1:") || !strings.Contains(av1At120, "scm=2:") || !strings.Contains(av1At120, "buf-sz=1000:") || !strings.Contains(av1At120, "fps-num=120:fps-denom=1") {
 		t.Fatalf("AV1 120fps encoder args mismatch: %s", av1At120)
 	}
 	av1Clamped := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 200_000_000, 60), " ")
@@ -238,13 +242,13 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		t.Fatalf("AV1 bitrate > 100 Mbps was not clamped to encoder max: %s", av1Clamped)
 	}
 	av1MF := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "av1_mf", 24_000_000, 60), " ")
-	for _, want := range []string{"-rate_control cbr", "-quality 90", "-b:v 24000000", "-maxrate 24000000", "-bufsize 12000000"} {
+	for _, want := range []string{"-rate_control cbr", "-quality 90", "-b:v 24000000", "-maxrate 24000000", "-bufsize 12000000", "-color_primaries bt709"} {
 		if !strings.Contains(av1MF, want) {
 			t.Fatalf("av1_mf encoder args missing %q: %s", want, av1MF)
 		}
 	}
 	nvenc := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "av1_nvenc", 20_000_000, 60), " ")
-	for _, want := range []string{"-preset p1", "-tune ull", "-rc cbr", "-zerolatency 1", "-b:v 20000000", "-minrate 20000000", "-maxrate 20000000", "-bufsize 10000000"} {
+	for _, want := range []string{"-preset p4", "-tune ll", "-rc cbr", "-spatial-aq 1", "-zerolatency 1", "-b:v 20000000", "-minrate 20000000", "-maxrate 20000000", "-bufsize 10000000", "-color_primaries bt709"} {
 		if !strings.Contains(nvenc, want) {
 			t.Fatalf("av1_nvenc encoder args missing %q: %s", want, nvenc)
 		}

@@ -363,6 +363,7 @@ type liveSession struct {
 	videoSenders        map[protocol.VideoCodec]*webrtc.RTPSender
 	videoPacketizers    map[protocol.VideoCodec]*videostream.Packetizer
 	videoCodec             atomic.Value
+	requestedVideoCodec    atomic.Value
 	videoCodecs            []protocol.VideoCodec
 	videoPolicyMu          sync.Mutex
 	activeCaptureBackend   atomic.Value
@@ -2652,6 +2653,7 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 	if len(s.videoCodecs) > 0 {
 		active := prevCodec
 		requested := normalized.Codec
+		s.requestedVideoCodec.Store(requested)
 		if normalized.ChromaSubsampling == protocol.ChromaSubsampling444 &&
 			(!relay || effectiveRelayCapBps(relayCapKbps) >= 12_000_000) &&
 			protocol.VideoCodecSupported(protocol.VideoCodecVP9, s.videoCodecs) {

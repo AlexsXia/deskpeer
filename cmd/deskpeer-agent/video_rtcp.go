@@ -304,8 +304,13 @@ func nextVideoBitrateScale(current int, fractionLost uint8) int {
 }
 
 const (
-	rtcpPLIStormWindow          = 10 * time.Second
-	rtcpPLIStormThreshold       = 5
+	// Coordinated with the 20-second periodic GOP: when unrecoverable packet
+	// loss puts a receiver into waitingForKeyframe, 3 sustained PLIs (~4s on
+	// desktop's 2s periodic PLI ticker, ~2-3s on mobile libwebrtc) trigger a
+	// clean keyframe recovery without waiting 20s, while recentLoss gating
+	// prevents spurious bitrate halving on isolated packet drops.
+	rtcpPLIStormWindow          = 8 * time.Second
+	rtcpPLIStormThreshold       = 3
 	rtcpPLIStormRecoveryBackoff = 8 * time.Second
 )
 
