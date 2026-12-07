@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.0.67
+
+### 中文
+
+- **新增**：桌面端支持多标签页同时远控多台电脑，可在同一窗口内自由切换、单独静音，后台标签自动暂停省资源。
+- **新增**：支持 OpenWrt / iStoreOS 远程唤醒网关，可在路由器一键部署并可视化管理，外出也能唤醒家中离线电脑。
+- **新增**：桌面端画面设置新增等比适应、铺满显示与贴合窗口选项，一键消除不同屏幕比例带来的多余黑边。
+- **优化**：大幅提升远控画面流畅度与滚轮手感，消除帧率共振导致的周期性卡顿，统一各平台鼠标滚轮与触控板滑动体验。
+- **优化**：重构双栏文件传输页面并全面适配浅色与深色主题，文件传输、远程终端与智能体对话拥有各自专属连接提示。
+- **优化**：重构画面与显示设置弹窗为分组卡片布局，清晰展示屏幕缩放、画质编解码、码率上限与中继节点测速切换。
+- **优化**：优化设备列表展示与去重，手机设备可清晰查看在线与离线状态，自动合并重复登录或重装产生的冗余记录。
+- **优化**：应用内更新日志自动按新增、优化与修复分组呈现，界面更清爽易读。
+- **修复**：修复重启客户端后默认连接模式回退为中继的问题，现默认优先点对点直连并自动记住你的切换偏好。
+
+### English
+
+- **New**: Control multiple remote computers in a single desktop window with multi-tab sessions, per-tab mute, and automatic background video pause.
+- **New**: Add an OpenWrt / iStoreOS Wake-on-LAN gateway with one-command router setup and management to wake offline home PCs over the internet.
+- **New**: Add Fit, Fill, and Fit-to-Window scaling modes in desktop display settings to eliminate unwanted black bars across mismatched screen ratios.
+- **Improved**: Significantly smoother video pacing and cross-platform mouse wheel and trackpad scrolling without periodic stutter or overscrolling.
+- **Improved**: Redesign dual-pane file transfer with full light and dark theme support and dedicated connection status prompts for Files, Shell, and Agent sessions.
+- **Improved**: Reorganize desktop display settings into clean grouped cards covering display scaling, codec quality, bitrate limits, and relay latency switching.
+- **Improved**: Show accurate online and offline status for mobile devices in the device list and automatically deduplicate repeated login entries.
+- **Improved**: Group in-app release notes cleanly into New, Improved, and Fixed sections for everyday readability.
+- **Fixed**: Preserve your P2P vs. relay preference across restarts and keep direct P2P as the default connection mode.
+
 ## 0.0.66
 
 ### 中文
