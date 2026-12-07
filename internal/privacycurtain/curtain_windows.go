@@ -602,13 +602,24 @@ func (c *windowsCurtain) syncMonitorsOnLoop() {
 func (c *windowsCurtain) runWindowLoop(ready chan<- error, done chan struct{}) {
 	defer close(done)
 	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
+	taintedGUIThread := false
+	defer func() {
+		// Once this OS thread touches Win32 window classes, HWNDs, or the
+		// Magnification API it becomes a GUI thread bound to the current
+		// desktop. Returning it to Go's shared thread pool can cause future
+		// SetThreadDesktop(Winlogon) calls on reused threads to fail with
+		// ERROR_BUSY (170). Leave it locked so Go destroys the OS thread.
+		if !taintedGUIThread {
+			runtime.UnlockOSThread()
+		}
+	}()
 
 	if !windowsSupportsExcludeFromCapture() {
 		ready <- fmt.Errorf("%w: Windows 10 version 2004 (build 19041) or newer is required for privacy blackout", ErrUnsupported)
 		return
 	}
 
+	taintedGUIThread = true
 	hInstance, err := registerCurtainClass()
 	if err != nil {
 		ready <- err

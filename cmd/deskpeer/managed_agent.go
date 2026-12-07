@@ -29,10 +29,11 @@ type managedAgentState struct {
 	guard     *managedProcessGuard
 	done      chan struct{}
 	prevDone  chan struct{}
-	wanted    bool
-	shareOnly bool
-	gen       uint64
-	err       string
+	wanted                  bool
+	shareOnly               bool
+	reconcileRetryScheduled bool
+	gen                     uint64
+	err                     string
 }
 
 func managedAgentIdentityPath() string {
@@ -237,6 +238,7 @@ var (
 		return a.syncWindowsServiceConfig(baseURL, shareOnly)
 	}
 	windowsServiceConfigNeedsAccountSyncFn = windowsServiceConfigNeedsAccountSync
+	windowsServiceReconcileRetryDelay      = 4 * time.Second
 	managedAgentRespawnDelay               = 2 * time.Second
 	managedAgentRespawnFn                  func(a *app, mode string)
 )
@@ -292,9 +294,37 @@ func (a *app) reconcileWindowsServiceAgentAsync() {
 					log.Printf("DeskPeerService is ready; handing off from user-mode managed agent")
 					a.stopUserManagedAgentForServiceDefer()
 					go a.watchManagedAgentIdentity(initialLocalID, initialLocalInList)
+				} else {
+					a.managed.mu.Lock()
+					a.managed.gen++
+					a.managed.mu.Unlock()
 				}
 			})
 		}()
+	})
+}
+
+func (a *app) scheduleFastWindowsServiceReconcile() {
+	if a == nil || a.quitting.Load() {
+		return
+	}
+	a.managed.mu.Lock()
+	if a.managed.reconcileRetryScheduled {
+		a.managed.mu.Unlock()
+		return
+	}
+	a.managed.reconcileRetryScheduled = true
+	a.managed.mu.Unlock()
+
+	delay := windowsServiceReconcileRetryDelay
+	if delay <= 0 {
+		delay = 4 * time.Second
+	}
+	time.AfterFunc(delay, func() {
+		a.managed.mu.Lock()
+		a.managed.reconcileRetryScheduled = false
+		a.managed.mu.Unlock()
+		a.reconcileWindowsServiceAgentAsync()
 	})
 }
 
@@ -348,6 +378,9 @@ func (a *app) startManagedAgentWithReplaceMode(replaceLockMode string) {
 			return
 		}
 		log.Printf("sync windows service config failed (%v); falling back to user-mode managed agent", syncErr)
+		if !shareOnly {
+			a.scheduleFastWindowsServiceReconcile()
+		}
 	}
 	a.managed.mu.Lock()
 	if a.managed.cmd != nil {

@@ -466,6 +466,7 @@ func writeAgentExitError(err error) {
 }
 
 func run() error {
+	healServiceDataDirIfSystem(nil)
 	baseURL := resolveAgentServerURL(os.Getenv("DESKPEER_URL"))
 	if envFlag("DESKPEER_SHARE_ONLY") {
 		return runShareOnly(baseURL)
@@ -512,6 +513,8 @@ func run() error {
 		}
 		if err := sessionstore.SaveSession(sessionstore.DefaultPath(), saved); err != nil {
 			logger.Warn("save agent session", "err", err)
+		} else {
+			healServiceDataDirIfSystem(logger)
 		}
 	}
 	var refreshMu sync.Mutex

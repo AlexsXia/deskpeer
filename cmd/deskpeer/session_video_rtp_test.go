@@ -3,6 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -419,6 +423,96 @@ func TestPeriodicPLIAndDecoderStallWatchdog(t *testing.T) {
 	}
 	if !isDecoderOutputStalled(true, videoDecoderStallMinFrames, videoDecoderStallTimeout) {
 		t.Fatal("isDecoderOutputStalled did not trigger at threshold")
+	}
+
+	// Startup stall watchdog catches hung/unsupported decoders before firstFrameReady.
+	if isDecoderStartupStalled(false, videoDecoderStallMinFrames-1, 10*time.Second, true) {
+		t.Fatal("isDecoderStartupStalled must not trigger before min frames are written")
+	}
+	if isDecoderStartupStalled(false, videoDecoderStallMinFrames, videoHardwareStartupStallTimeout-time.Millisecond, true) {
+		t.Fatal("isDecoderStartupStalled triggered before hardware startup stall timeout")
+	}
+	if !isDecoderStartupStalled(false, videoDecoderStallMinFrames, videoHardwareStartupStallTimeout, true) {
+		t.Fatal("isDecoderStartupStalled did not trigger for silent hardware decoder before firstFrameReady")
+	}
+	if isDecoderStartupStalled(false, videoDecoderStallMinFrames, videoSoftwareStartupStallTimeout-time.Millisecond, false) {
+		t.Fatal("isDecoderStartupStalled triggered before software startup stall timeout")
+	}
+	if !isDecoderStartupStalled(false, videoDecoderStallMinFrames, videoSoftwareStartupStallTimeout, false) {
+		t.Fatal("isDecoderStartupStalled did not trigger for silent software decoder before firstFrameReady")
+	}
+	if isDecoderStartupStalled(true, 10, 10*time.Second, true) {
+		t.Fatal("isDecoderStartupStalled must stay false after firstFrameReady")
+	}
+}
+
+func TestHelperSilentVideoDecoderProcess(t *testing.T) {
+	if os.Getenv("DESKPEER_TEST_SILENT_DECODER") != "1" {
+		return
+	}
+	// Simulates FFmpeg -c:v av1 -hwaccel d3d11va on a GPU without AV1 HW decode:
+	// drains stdin forever while writing 0 bytes to stdout and never exiting.
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	time.Sleep(10 * time.Second)
+}
+
+func TestSuperviseDecoderPipesUnblocksSilentDecoderOnFeedStall(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHelperSilentVideoDecoderProcess$")
+	cmd.Env = append(os.Environ(), "DESKPEER_TEST_SILENT_DECODER=1")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	})
+
+	stallErr := errors.New("video hardware decoder produced no output after 3 frames")
+	done := make(chan struct{})
+	var gotReadErr, gotFeedErr error
+	go func() {
+		defer close(done)
+		gotReadErr, gotFeedErr = superviseDecoderPipes(
+			ctx,
+			stdin,
+			func() {
+				if cmd.Process != nil {
+					_ = cmd.Process.Kill()
+				}
+			},
+			nil,
+			func() error {
+				time.Sleep(30 * time.Millisecond)
+				return stallErr
+			},
+			func() error {
+				buf := make([]byte, 64)
+				_, err := stdout.Read(buf)
+				return err
+			},
+		)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("superviseDecoderPipes deadlocked on silent decoder stdout after feed returned stall error")
+	}
+	if !errors.Is(gotFeedErr, stallErr) {
+		t.Fatalf("feedErr = %v, want %v (readErr=%v)", gotFeedErr, stallErr, gotReadErr)
 	}
 }
 

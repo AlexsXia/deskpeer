@@ -552,3 +552,196 @@ func TestSessionRunnerHealsDACLOnConfigChange(t *testing.T) {
 		t.Fatalf("expected config change to re-heal DACL (before=%d after=%d)", before, heals.Load())
 	}
 }
+
+func TestSessionRunnerSelfRestartsWhenServiceBinaryChangesAndIdle(t *testing.T) {
+	dir := t.TempDir()
+	svcPath := filepath.Join(dir, "deskpeer-service.exe")
+	if err := os.WriteFile(svcPath, []byte("service-v1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	source := &fakeSessionSource{id: 1, ok: true}
+	launcher := &fakeLauncher{launches: make(chan uint32, 4)}
+	var selfRestartCalls atomic.Int32
+	r := &sessionRunner{
+		source:              source,
+		launcher:            launcher,
+		log:                 slog.New(slog.NewTextHandler(io.Discard, nil)),
+		pollInterval:        5 * time.Millisecond,
+		restartDelay:        10 * time.Millisecond,
+		servicePath:         svcPath,
+		canSelfRestart:      func() bool { return true },
+		isHostSessionActive: func() bool { return false },
+		onSelfBinaryChanged: func() { selfRestartCalls.Add(1) },
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	finished := make(chan struct{})
+	go func() {
+		r.Run(ctx)
+		close(finished)
+	}()
+
+	waitLaunch(t, launcher.launches, 1)
+	child := launcher.last()
+
+	writeTestFileAtomic(t, svcPath, []byte("service-v2-updated"))
+
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("runner did not exit for SCM self-restart after service binary changed while idle")
+	}
+	waitKilled(t, child)
+	if got := selfRestartCalls.Load(); got != 1 {
+		t.Fatalf("onSelfBinaryChanged calls = %d, want 1", got)
+	}
+}
+
+func TestSessionRunnerDefersSelfRestartWhileHostSessionActive(t *testing.T) {
+	dir := t.TempDir()
+	svcPath := filepath.Join(dir, "deskpeer-service.exe")
+	if err := os.WriteFile(svcPath, []byte("service-v1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	source := &fakeSessionSource{id: 1, ok: true}
+	launcher := &fakeLauncher{launches: make(chan uint32, 4)}
+	var hostActive atomic.Bool
+	hostActive.Store(true)
+	var selfRestartCalls atomic.Int32
+	r := &sessionRunner{
+		source:              source,
+		launcher:            launcher,
+		log:                 slog.New(slog.NewTextHandler(io.Discard, nil)),
+		pollInterval:        5 * time.Millisecond,
+		restartDelay:        10 * time.Millisecond,
+		servicePath:         svcPath,
+		canSelfRestart:      func() bool { return true },
+		isHostSessionActive: func() bool { return hostActive.Load() },
+		onSelfBinaryChanged: func() { selfRestartCalls.Add(1) },
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	finished := make(chan struct{})
+	go func() {
+		r.Run(ctx)
+		close(finished)
+	}()
+
+	waitLaunch(t, launcher.launches, 1)
+	child := launcher.last()
+
+	writeTestFileAtomic(t, svcPath, []byte("service-v2-updated"))
+
+	select {
+	case <-finished:
+		t.Fatal("runner exited for self-restart while an incoming host session was active")
+	case <-time.After(60 * time.Millisecond):
+	}
+	if child.killed.Load() || selfRestartCalls.Load() != 0 {
+		t.Fatalf("active host session was disrupted: killed=%v calls=%d", child.killed.Load(), selfRestartCalls.Load())
+	}
+
+	hostActive.Store(false)
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("runner did not self-restart after active host session ended")
+	}
+	waitKilled(t, child)
+	if got := selfRestartCalls.Load(); got != 1 {
+		t.Fatalf("onSelfBinaryChanged calls = %d, want 1", got)
+	}
+}
+
+func TestSessionRunnerSkipsSelfRestartWhenRecoveryUnavailable(t *testing.T) {
+	dir := t.TempDir()
+	svcPath := filepath.Join(dir, "deskpeer-service.exe")
+	if err := os.WriteFile(svcPath, []byte("service-v1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	source := &fakeSessionSource{id: 1, ok: true}
+	launcher := &fakeLauncher{launches: make(chan uint32, 4)}
+	var selfRestartCalls atomic.Int32
+	r := &sessionRunner{
+		source:              source,
+		launcher:            launcher,
+		log:                 slog.New(slog.NewTextHandler(io.Discard, nil)),
+		pollInterval:        5 * time.Millisecond,
+		restartDelay:        10 * time.Millisecond,
+		servicePath:         svcPath,
+		canSelfRestart:      func() bool { return false },
+		isHostSessionActive: func() bool { return false },
+		onSelfBinaryChanged: func() { selfRestartCalls.Add(1) },
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	go func() {
+		r.Run(ctx)
+		close(finished)
+	}()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+
+	waitLaunch(t, launcher.launches, 1)
+	child := launcher.last()
+
+	writeTestFileAtomic(t, svcPath, []byte("service-v2-updated"))
+
+	select {
+	case <-finished:
+		t.Fatal("runner exited despite SCM recovery auto-restart being unavailable")
+	case <-time.After(60 * time.Millisecond):
+	}
+	if child.killed.Load() || selfRestartCalls.Load() != 0 {
+		t.Fatalf("unexpected restart without SCM recovery: killed=%v calls=%d", child.killed.Load(), selfRestartCalls.Load())
+	}
+}
+
+func TestSessionRunnerHealsDACLOnAgentBinaryChange(t *testing.T) {
+	dir := t.TempDir()
+	agentPath := filepath.Join(dir, "deskpeer-agent.exe")
+	if err := os.WriteFile(agentPath, []byte("agent-v1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	source := &fakeSessionSource{id: 1, ok: true}
+	launcher := &fakeLauncher{launches: make(chan uint32, 4)}
+	var heals atomic.Int32
+	r := &sessionRunner{
+		source:           source,
+		launcher:         launcher,
+		log:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+		pollInterval:     5 * time.Millisecond,
+		restartDelay:     10 * time.Millisecond,
+		agentPath:        agentPath,
+		onSessionChanged: func() { heals.Add(1) },
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	go func() {
+		r.Run(ctx)
+		close(finished)
+	}()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+
+	waitLaunch(t, launcher.launches, 1)
+	first := launcher.last()
+	before := heals.Load()
+	if before < 1 {
+		t.Fatalf("expected initial agent fingerprint observation to heal DACL, heals=%d", before)
+	}
+	writeTestFileAtomic(t, agentPath, []byte("agent-v2-longer"))
+	waitKilled(t, first)
+	waitLaunch(t, launcher.launches, 1)
+	if heals.Load() <= before {
+		t.Fatalf("expected agent binary change to re-heal DACL (before=%d after=%d)", before, heals.Load())
+	}
+}
