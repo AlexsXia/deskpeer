@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/mail"
@@ -273,6 +275,66 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		s.audit(r, auditUserID, "", "auth.logout", "{}")
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAgentSession(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "missing user")
+		return
+	}
+	if s.agentSessionLimiter != nil && !s.agentSessionLimiter.Allow(s.rateLimitIP(r)+"|"+user.ID) {
+		writeRateLimited(w, agentSessionAttemptWindow, "too many agent session requests; try again later")
+		return
+	}
+	if err := decodeOptionalEmptyJSON(w, r); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	accessExpiresAt := time.Now().UTC().Add(s.cfg.AccessTTL)
+	access, _, err := s.store.CreateAuthToken(r.Context(), user.ID, store.TokenAccess, s.cfg.AccessTTL)
+	if err != nil {
+		s.log.Error("issue agent access token", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not issue agent session")
+		return
+	}
+	refresh, _, err := s.store.CreateAuthToken(r.Context(), user.ID, store.TokenRefresh, s.cfg.RefreshTTL)
+	if err != nil {
+		_ = s.store.RevokeAuthToken(r.Context(), access)
+		s.log.Error("issue agent refresh token", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not issue agent session")
+		return
+	}
+	s.audit(r, user.ID, "", "auth.agent_session", "{}")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"access_token":      access,
+		"refresh_token":     refresh,
+		"token_type":        "Bearer",
+		"expires_in":        int64(s.cfg.AccessTTL.Seconds()),
+		"access_expires_at": accessExpiresAt.Format(time.RFC3339),
+		"user":              publicUser(user),
+	})
+}
+
+func decodeOptionalEmptyJSON(w http.ResponseWriter, r *http.Request) error {
+	if r.Body == nil {
+		return nil
+	}
+	if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(15 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	var empty struct{}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	return dec.Decode(&empty)
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {

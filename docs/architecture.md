@@ -207,6 +207,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 - `POST /auth/login`
 - `POST /auth/register`
 - `POST /auth/refresh`
+- `POST /auth/agent-session`（Bearer 鉴权，为同机 `DeskPeerService` 独立签发 `access_token` / `refresh_token`，避免与桌面端共享单次旋转刷新令牌）
 - `POST /auth/logout`
 - `POST /guest/codes`（目标设备账号认证）
 - `POST /guest/join`（匿名）
@@ -429,7 +430,7 @@ type Frame struct {
 - Access token：15 分钟 JWT。
 - Refresh token：30 天，轮换并只存哈希。
 - 设备令牌：随机 32 字节，服务端只存哈希，可单独吊销。
-- 托管 Agent：使用客户端同一份受保护刷新令牌；客户端退出时结束子进程，父进程消失时由看门狗回收。
+- 托管 Agent：同机桌面端通过 `POST /api/v1/auth/agent-session` 为 Windows `DeskPeerService`（`C:\ProgramData\DeskPeer\service-session.json`）签发独立刷新令牌链（标记 `independent: true`，仅旧版服务端不支持时平滑回退共享同步）；用户态随桌面端退出的子进程随客户端退出结束，父进程消失时由看门狗回收；当 `deskpeer-agent` 连续 3 次收到永久 `401` 且磁盘会话未变化时主动释放 `deskpeer-agent.lock` 并以退出码 `4` 退出，`deskpeer-service` 进入 `60s–5m` 退避并在 `service-session.json` 更新后 `<1s` 唤醒重启。
 - 访客令牌：随机 32 字节，服务端只存哈希，仅内存保存，默认 12 小时，绑定目标设备；访客远控码使用服务端随机密钥 HMAC-SHA256 保存，加入按 IP 限流。
 - 匿名分享令牌：随机 32 字节，服务端只存哈希，仅内存保存；绑定临时匿名 target，不写入账号设备表，默认 7 天后失效。
 - TURN：HMAC 短期凭证，默认 12 小时有效，必须覆盖整个会话。

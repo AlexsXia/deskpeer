@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -234,14 +235,19 @@ func (a *app) newManagedAgentCommandWithReplaceMode(executable, baseURL string, 
 
 var (
 	isWindowsServiceRunningFn  = func(a *app) bool { return a.isWindowsServiceRunning() }
-	syncWindowsServiceConfigFn = func(a *app, baseURL string, shareOnly bool) error {
-		return a.syncWindowsServiceConfig(baseURL, shareOnly)
-	}
+	syncWindowsServiceConfigFn func(a *app, baseURL string, shareOnly bool) error
 	windowsServiceConfigNeedsAccountSyncFn = windowsServiceConfigNeedsAccountSync
 	windowsServiceReconcileRetryDelay      = 4 * time.Second
 	managedAgentRespawnDelay               = 2 * time.Second
 	managedAgentRespawnFn                  func(a *app, mode string)
 )
+
+func callSyncWindowsServiceConfig(a *app, baseURL string, shareOnly bool) error {
+	if syncWindowsServiceConfigFn != nil {
+		return syncWindowsServiceConfigFn(a, baseURL, shareOnly)
+	}
+	return a.syncWindowsServiceConfig(baseURL, shareOnly)
+}
 
 func (a *app) hasRunningUserManagedAgent() bool {
 	a.managed.mu.Lock()
@@ -269,9 +275,9 @@ func (a *app) reconcileWindowsServiceAgentAsync() {
 		if c := a.apiClient(); c != nil {
 			baseURL = c.BaseURL()
 		}
-		if !a.hasRunningUserManagedAgent() && !windowsServiceConfigNeedsAccountSyncFn(baseURL) {
-			return
-		}
+		hasUserAgent := a.hasRunningUserManagedAgent()
+		needCfgSync := windowsServiceConfigNeedsAccountSyncFn(baseURL)
+		needMemSync := a.getWinServiceSyncErr() != "" || a.getWinServiceAuthExpired()
 		if !a.winServiceReconciling.CompareAndSwap(false, true) {
 			return
 		}
@@ -279,11 +285,19 @@ func (a *app) reconcileWindowsServiceAgentAsync() {
 		initialLocalInList := initialLocalID != "" && deviceIDIn(a.devices, initialLocalID)
 		go func() {
 			defer a.winServiceReconciling.Store(false)
-			if !isWindowsServiceRunningFn(a) {
+			runningProcess := isWindowsServiceProcessRunningFn(a)
+			matchedInstall := isWindowsServiceRunningFn(a)
+			if !runningProcess && !matchedInstall {
 				return
 			}
-			if err := syncWindowsServiceConfigFn(a, baseURL, false); err != nil {
+			a.refreshWinServiceAuthStatusFromDisk()
+			needSessSync := needMemSync || windowsServiceSessionNeedsSyncFn(a)
+			if !hasUserAgent && !needCfgSync && !needSessSync {
+				return
+			}
+			if err := callSyncWindowsServiceConfig(a, baseURL, false); err != nil {
 				log.Printf("reconcile windows service config: %v", err)
+				a.refreshLocalHostHealthAsync()
 				return
 			}
 			a.update(func() {
@@ -291,15 +305,18 @@ func (a *app) reconcileWindowsServiceAgentAsync() {
 					return
 				}
 				if a.hasRunningUserManagedAgent() {
-					log.Printf("DeskPeerService is ready; handing off from user-mode managed agent")
-					a.stopUserManagedAgentForServiceDefer()
-					go a.watchManagedAgentIdentity(initialLocalID, initialLocalInList)
+					if matchedInstall {
+						log.Printf("DeskPeerService is ready; handing off from user-mode managed agent")
+						a.stopUserManagedAgentForServiceDefer()
+						go a.watchManagedAgentIdentity(initialLocalID, initialLocalInList)
+					}
 				} else {
 					a.managed.mu.Lock()
 					a.managed.gen++
 					a.managed.mu.Unlock()
 				}
 			})
+			a.refreshLocalHostHealthAsync()
 		}()
 	})
 }
@@ -369,7 +386,7 @@ func (a *app) startManagedAgentWithReplaceMode(replaceLockMode string) {
 	initialLocalID := a.localDeviceID()
 	initialLocalInList := initialLocalID != "" && deviceIDIn(a.devices, initialLocalID)
 	if isWindowsServiceRunningFn(a) {
-		syncErr := syncWindowsServiceConfigFn(a, baseURL, shareOnly)
+		syncErr := callSyncWindowsServiceConfig(a, baseURL, shareOnly)
 		if shouldDeferToWindowsService(true, true, syncErr) {
 			a.stopUserManagedAgentForServiceDefer()
 			if !shareOnly {
@@ -381,6 +398,11 @@ func (a *app) startManagedAgentWithReplaceMode(replaceLockMode string) {
 		if !shareOnly {
 			a.scheduleFastWindowsServiceReconcile()
 		}
+	} else if !shareOnly && isWindowsServiceProcessRunningFn(a) {
+		go func() {
+			_ = callSyncWindowsServiceConfig(a, baseURL, false)
+			a.refreshLocalHostHealthAsync()
+		}()
 	}
 	a.managed.mu.Lock()
 	if a.managed.cmd != nil {
@@ -508,11 +530,22 @@ func (a *app) runManagedAgentStart(gen uint64, baseURL string, shareOnly bool, r
 	}
 }
 
-const managedAgentExitAlreadyRunning = 3
+const (
+	managedAgentExitAlreadyRunning = 3
+	managedAgentExitAuthExpired    = 4
+)
+
+func managedAgentExitCode(err error) (int, bool) {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode(), true
+	}
+	return 0, false
+}
 
 func shouldRespawnManagedAgent(err error) bool {
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == managedAgentExitAlreadyRunning {
+	code, ok := managedAgentExitCode(err)
+	if ok && (code == managedAgentExitAlreadyRunning || code == managedAgentExitAuthExpired) {
 		return false
 	}
 	return true
@@ -523,6 +556,7 @@ func (a *app) waitManagedAgent(cmd *exec.Cmd, guard *managedProcessGuard, done c
 	guard.Close()
 	close(done)
 	cleanupStagedAgentCommand(cmd)
+	code, hasExitCode := managedAgentExitCode(err)
 	respawn := shouldRespawnManagedAgent(err)
 	a.managed.mu.Lock()
 	current := a.managed.cmd == cmd
@@ -541,6 +575,13 @@ func (a *app) waitManagedAgent(cmd *exec.Cmd, guard *managedProcessGuard, done c
 	wanted := a.managed.wanted
 	a.managed.mu.Unlock()
 	if !respawn {
+		if hasExitCode && code == managedAgentExitAuthExpired {
+			log.Printf("managed agent exited due to expired auth (exit code %d); stopping blind respawn", code)
+			if current && !a.quitting.Load() {
+				go a.recoverManagedAgentAuthExpired()
+			}
+			return
+		}
 		log.Printf("managed agent already running in another DeskPeer instance; skipping respawn")
 		return
 	}
@@ -566,6 +607,46 @@ func (a *app) waitManagedAgent(cmd *exec.Cmd, guard *managedProcessGuard, done c
 		}
 		a.startManagedAgentWithReplaceMode("stale")
 	})
+}
+
+func (a *app) recoverManagedAgentAuthExpired() {
+	if a == nil || a.quitting.Load() {
+		return
+	}
+	signedIn := false
+	a.update(func() {
+		signedIn = a.user.ID != "" && !a.guestMode
+	})
+	if !signedIn {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	c := a.apiClient()
+	var err error
+	if c != nil && c.AccessValid(time.Now(), sessionAccessMargin) {
+		if _, meErr := c.Me(ctx); meErr == nil {
+			a.persistLocalSessionOnly()
+		} else if sessionInvalid(meErr) {
+			err = a.forceRefreshAccessToken(ctx)
+		} else {
+			err = meErr
+		}
+	} else {
+		err = a.forceRefreshAccessToken(ctx)
+	}
+	if err == nil {
+		a.update(func() {
+			if a.user.ID != "" && !a.guestMode && !a.quitting.Load() {
+				a.startManagedAgentWithReplaceMode("force")
+			}
+		})
+		return
+	}
+	a.managed.mu.Lock()
+	a.managed.err = readableError(err)
+	a.managed.mu.Unlock()
+	a.refreshLocalHostHealthAsync()
 }
 
 func (a *app) stopManagedAgent() {

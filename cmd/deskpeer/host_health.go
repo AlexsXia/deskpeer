@@ -17,36 +17,40 @@ import (
 type localHostHealthReason string
 
 const (
-	hostHealthOK                  localHostHealthReason = "ok"
-	hostHealthWinServiceStopped   localHostHealthReason = "win_service_stopped"
-	hostHealthWinServiceOffline   localHostHealthReason = "win_service_offline"
-	hostHealthManagedAgentError   localHostHealthReason = "managed_agent_error"
-	hostHealthManagedAgentOffline localHostHealthReason = "managed_agent_offline"
+	hostHealthOK                    localHostHealthReason = "ok"
+	hostHealthWinServiceStopped     localHostHealthReason = "win_service_stopped"
+	hostHealthWinServiceOffline     localHostHealthReason = "win_service_offline"
+	hostHealthWinServiceAuthExpired localHostHealthReason = "win_service_auth_expired"
+	hostHealthWinServiceSyncFailed  localHostHealthReason = "win_service_sync_failed"
+	hostHealthManagedAgentError     localHostHealthReason = "managed_agent_error"
+	hostHealthManagedAgentOffline   localHostHealthReason = "managed_agent_offline"
 
 	hostHealthGracePeriod = 12 * time.Second
 )
 
 type localHostHealthInput struct {
-	SignedIn            bool
-	GuestMode           bool
-	SignalOnline        bool
-	SignalPinged        bool
-	HostSessionActive   bool
-	DevicesLoaded       bool
-	LocalTargetFound    bool
-	LocalTargetOnline   bool
-	LocalTargetName     string
-	ManagedRunning      bool
-	ManagedErr          string
-	WinServiceStatus    winlock.ServiceStatus
-	WinServiceBusy      bool
-	HostHealthBusy      bool
-	GOOS                string
-	MacPerms            permission.Report
-	GraceElapsed        bool
-	LogPath             string
-	DismissedReason     localHostHealthReason
-	GuideOpen           bool
+	SignedIn              bool
+	GuestMode             bool
+	SignalOnline          bool
+	SignalPinged          bool
+	HostSessionActive     bool
+	DevicesLoaded         bool
+	LocalTargetFound      bool
+	LocalTargetOnline     bool
+	LocalTargetName       string
+	ManagedRunning        bool
+	ManagedErr            string
+	WinServiceStatus      winlock.ServiceStatus
+	WinServiceBusy        bool
+	WinServiceAuthExpired bool
+	WinServiceSyncErr     string
+	HostHealthBusy        bool
+	GOOS                  string
+	MacPerms              permission.Report
+	GraceElapsed          bool
+	LogPath               string
+	DismissedReason       localHostHealthReason
+	GuideOpen             bool
 }
 
 type localHostHealth struct {
@@ -84,7 +88,11 @@ func evaluateLocalHostHealth(in localHostHealthInput) localHostHealth {
 	if !in.GraceElapsed {
 		return localHostHealth{Reason: hostHealthOK, LogPath: in.LogPath}
 	}
-	if !in.DevicesLoaded && in.WinServiceStatus != winlock.ServiceStopped && strings.TrimSpace(in.ManagedErr) == "" {
+	if !in.DevicesLoaded &&
+		in.WinServiceStatus != winlock.ServiceStopped &&
+		!in.WinServiceAuthExpired &&
+		strings.TrimSpace(in.WinServiceSyncErr) == "" &&
+		strings.TrimSpace(in.ManagedErr) == "" {
 		return localHostHealth{Reason: hostHealthOK, LogPath: in.LogPath}
 	}
 
@@ -109,7 +117,16 @@ func classifyLocalHostOfflineReason(in localHostHealthInput) localHostHealthReas
 			return hostHealthWinServiceStopped
 		}
 		if in.WinServiceStatus == winlock.ServiceRunning && !in.LocalTargetOnline {
+			if in.WinServiceAuthExpired {
+				return hostHealthWinServiceAuthExpired
+			}
+			if strings.TrimSpace(in.WinServiceSyncErr) != "" {
+				return hostHealthWinServiceSyncFailed
+			}
 			return hostHealthWinServiceOffline
+		}
+		if !in.LocalTargetOnline && strings.TrimSpace(in.WinServiceSyncErr) != "" {
+			return hostHealthWinServiceSyncFailed
 		}
 	}
 	if strings.TrimSpace(in.ManagedErr) != "" {
@@ -148,6 +165,40 @@ func buildLocalHostHealthCopy(reason localHostHealthReason, in localHostHealthIn
 				"Click \"Restart Service\" to re-sync your account session and restart DeskPeerService.",
 				"Check antivirus or firewall rules to make sure deskpeer-agent.exe is allowed to connect outbound.",
 				"If it remains offline, click \"Open Log Folder\" and check service-agent.log for the exact error.",
+			},
+		}
+	case hostHealthWinServiceAuthExpired:
+		detail := strings.TrimSpace(in.WinServiceSyncErr)
+		if detail == "" {
+			detail = "DeskPeerService now uses an independent account session. Click Sync Service Session to issue a fresh credential without signing out this window."
+		}
+		return localHostHealth{
+			Title:                "Background service session expired",
+			Summary:              "DeskPeerService released its background lock because its saved session expired, so this PC appears offline to other devices.",
+			Detail:               detail,
+			PrimaryActionLabel:   "Sync Service Session",
+			SecondaryActionLabel: "Open Log Folder",
+			Steps: []string{
+				"Click \"Sync Service Session\" to issue a fresh independent credential for DeskPeerService.",
+				"If permission repair is needed, approve the Windows administrator prompt so ProgramData access can be restored.",
+				"If the PC stays offline after syncing, click \"Open Log Folder\" and inspect service-agent.log.",
+			},
+		}
+	case hostHealthWinServiceSyncFailed:
+		detail := strings.TrimSpace(in.WinServiceSyncErr)
+		if detail == "" {
+			detail = "Writing or refreshing C:\\ProgramData\\DeskPeer\\service-session.json failed."
+		}
+		return localHostHealth{
+			Title:                "Failed to sync service credentials",
+			Summary:              "DeskPeer could not update the Windows background service session file, so DeskPeerService cannot authenticate.",
+			Detail:               detail,
+			PrimaryActionLabel:   "Sync Service Session",
+			SecondaryActionLabel: "Open Log Folder",
+			Steps: []string{
+				"Click \"Sync Service Session\" to retry credential sync or repair ProgramData permissions.",
+				"Make sure antivirus software is not blocking access to ProgramData\\DeskPeer\\service-session.json.",
+				"If syncing keeps failing, click \"Open Log Folder\" and check managed-agent.log and service-agent.log.",
 			},
 		}
 	case hostHealthManagedAgentError:
@@ -243,9 +294,11 @@ func (a *app) currentLocalHostHealth() localHostHealth {
 		LocalTargetName:   name,
 		ManagedRunning:    managedRunning,
 		ManagedErr:        managedErr,
-		WinServiceStatus:  a.winServiceStatus,
-		WinServiceBusy:    a.winServiceBusy,
-		HostHealthBusy:    a.hostHealthBusy,
+		WinServiceStatus:      a.winServiceStatus,
+		WinServiceBusy:        a.winServiceBusy,
+		WinServiceAuthExpired: a.getWinServiceAuthExpired(),
+		WinServiceSyncErr:     a.getWinServiceSyncErr(),
+		HostHealthBusy:        a.hostHealthBusy,
 		GOOS:              runtime.GOOS,
 		MacPerms:          a.macPermissions,
 		GraceElapsed:      graceElapsed,
@@ -261,6 +314,7 @@ func (a *app) refreshLocalHostHealthAsync() {
 	}
 	go func() {
 		status := winlock.QueryServiceStatus()
+		a.refreshWinServiceAuthStatusFromDisk()
 		a.update(func() {
 			a.winServiceStatus = status
 		})
@@ -291,10 +345,19 @@ func (a *app) dismissLocalHostBanner() {
 func (a *app) repairLocalHostPrimary() {
 	h := a.currentLocalHostHealth()
 	switch h.Reason {
-	case hostHealthWinServiceStopped, hostHealthWinServiceOffline:
+	case hostHealthWinServiceStopped:
 		a.hostHealthGuideOpen = false
 		a.hostHealthSince = hostHealthNowFn()
 		a.enableWindowsService()
+		time.AfterFunc(4*time.Second, func() {
+			if !a.quitting.Load() {
+				a.update(a.requestDeviceRefresh)
+			}
+		})
+	case hostHealthWinServiceOffline, hostHealthWinServiceAuthExpired, hostHealthWinServiceSyncFailed:
+		a.hostHealthGuideOpen = false
+		a.hostHealthSince = hostHealthNowFn()
+		a.repairWindowsServiceSession()
 		time.AfterFunc(4*time.Second, func() {
 			if !a.quitting.Load() {
 				a.update(a.requestDeviceRefresh)

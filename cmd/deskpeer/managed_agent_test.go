@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -579,4 +580,79 @@ func envContains(env []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestReconcileWindowsServiceAgentSyncsWhenProcessRunningDespiteInstallMismatch(t *testing.T) {
+	prevMatched := isWindowsServiceRunningFn
+	prevProcRunning := isWindowsServiceProcessRunningFn
+	prevSync := syncWindowsServiceConfigFn
+	prevCfgNeeds := windowsServiceConfigNeedsAccountSyncFn
+	prevSessNeeds := windowsServiceSessionNeedsSyncFn
+	prevSvcSess := serviceSessionPathFn
+	prevAuthStat := serviceAuthStatusPathFn
+
+	dir := t.TempDir()
+	serviceSessionPathFn = func() string { return filepath.Join(dir, "service-session.json") }
+	serviceAuthStatusPathFn = func() string { return filepath.Join(dir, "service-auth-status.json") }
+	isWindowsServiceRunningFn = func(_ *app) bool { return false }
+	isWindowsServiceProcessRunningFn = func(_ *app) bool { return true }
+	windowsServiceConfigNeedsAccountSyncFn = func(_ string) bool { return false }
+	windowsServiceSessionNeedsSyncFn = func(_ *app) bool { return true }
+
+	syncedCh := make(chan bool, 1)
+	syncWindowsServiceConfigFn = func(_ *app, _ string, shareOnly bool) error {
+		syncedCh <- shareOnly
+		return nil
+	}
+	t.Cleanup(func() {
+		isWindowsServiceRunningFn = prevMatched
+		isWindowsServiceProcessRunningFn = prevProcRunning
+		syncWindowsServiceConfigFn = prevSync
+		windowsServiceConfigNeedsAccountSyncFn = prevCfgNeeds
+		windowsServiceSessionNeedsSyncFn = prevSessNeeds
+		serviceSessionPathFn = prevSvcSess
+		serviceAuthStatusPathFn = prevAuthStat
+	})
+
+	a := &app{
+		client: client.New("https://deskpeer.test"),
+		user:   client.User{ID: "u-1", Email: "owner@example.com"},
+	}
+	a.reconcileWindowsServiceAgentAsync()
+
+	select {
+	case shareOnly := <-syncedCh:
+		if shareOnly {
+			t.Fatal("expected account-mode sync (shareOnly=false)")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("reconcileWindowsServiceAgentAsync skipped sync when service process was running despite install match returning false")
+	}
+}
+
+func TestShouldRespawnManagedAgentStopsOnAuthExpiredExitCode(t *testing.T) {
+	runExitCode := func(code int) error {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestHelperExitCodeProcess$")
+		cmd.Env = append(os.Environ(), fmt.Sprintf("DESKPEER_TEST_EXIT_CODE=%d", code))
+		return cmd.Run()
+	}
+	if err := runExitCode(managedAgentExitAlreadyRunning); shouldRespawnManagedAgent(err) {
+		t.Fatal("exit code 3 (already running) must not respawn")
+	}
+	if err := runExitCode(managedAgentExitAuthExpired); shouldRespawnManagedAgent(err) {
+		t.Fatal("exit code 4 (auth expired) must not blindly respawn")
+	}
+	if err := runExitCode(1); !shouldRespawnManagedAgent(err) {
+		t.Fatal("generic crash exit code 1 should allow respawn")
+	}
+}
+
+func TestHelperExitCodeProcess(t *testing.T) {
+	raw := os.Getenv("DESKPEER_TEST_EXIT_CODE")
+	if raw == "" {
+		return
+	}
+	var code int
+	_, _ = fmt.Sscanf(raw, "%d", &code)
+	os.Exit(code)
 }

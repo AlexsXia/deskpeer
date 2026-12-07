@@ -186,3 +186,48 @@ func TestLocalHostHealthBannerGuideAndTrayIn12TAndN4(t *testing.T) {
 		})
 	}
 }
+
+func TestEvaluateLocalHostHealthWindowsAuthExpiredAndSyncError(t *testing.T) {
+	authExpired := evaluateLocalHostHealth(localHostHealthInput{
+		SignedIn:              true,
+		SignalOnline:          true,
+		SignalPinged:          true,
+		DevicesLoaded:         false,
+		WinServiceStatus:      winlock.ServiceRunning,
+		WinServiceAuthExpired: true,
+		GOOS:                  "windows",
+		GraceElapsed:          true,
+	})
+	if !authExpired.Offline || authExpired.Reason != hostHealthWinServiceAuthExpired {
+		t.Fatalf("expected hostHealthWinServiceAuthExpired, got %+v", authExpired)
+	}
+	if authExpired.PrimaryActionLabel != "Sync Service Session" {
+		t.Fatalf("PrimaryActionLabel = %q, want Sync Service Session", authExpired.PrimaryActionLabel)
+	}
+	if got := zhHansMessages[authExpired.Title]; got == "" {
+		t.Fatalf("missing zh-Hans translation for title %q", authExpired.Title)
+	}
+	if got := zhHansMessages[authExpired.PrimaryActionLabel]; got == "" {
+		t.Fatalf("missing zh-Hans translation for primary action %q", authExpired.PrimaryActionLabel)
+	}
+
+	syncErr := evaluateLocalHostHealth(localHostHealthInput{
+		SignedIn:          true,
+		SignalOnline:      true,
+		SignalPinged:      true,
+		DevicesLoaded:     true,
+		WinServiceStatus:  winlock.ServiceRunning,
+		WinServiceSyncErr: "sync service session: Access is denied",
+		GOOS:              "windows",
+		GraceElapsed:      true,
+	})
+	if !syncErr.Offline || syncErr.Reason != hostHealthWinServiceSyncFailed {
+		t.Fatalf("expected hostHealthWinServiceSyncFailed, got %+v", syncErr)
+	}
+	if syncErr.Detail != "sync service session: Access is denied" {
+		t.Fatalf("Detail = %q, want raw sync error", syncErr.Detail)
+	}
+	if got := zhHansMessages[syncErr.Title]; got == "" {
+		t.Fatalf("missing zh-Hans translation for title %q", syncErr.Title)
+	}
+}

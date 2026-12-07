@@ -10,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"syngnat.top/deskpeer/internal/winlock"
 )
 
 const agentExitAlreadyRunning = 3
@@ -65,7 +63,7 @@ func currentExecutableMeta() instanceLockMeta {
 	meta := instanceLockMeta{
 		PID:       os.Getpid(),
 		ShareOnly: envFlag("DESKPEER_SHARE_ONLY"),
-		IsSystem:  winlock.IsRunningAsSystem(),
+		IsSystem:  agentIsRunningAsSystemFn(),
 		ServerURL: normalizedAgentServerURL(),
 	}
 	if rawParent := strings.TrimSpace(os.Getenv("DESKPEER_PARENT_PID")); rawParent != "" {
