@@ -275,6 +275,7 @@ type controllerSession struct {
 	prevBytes        uint64
 	prevSampleAt     time.Time
 	diagnosticsOpen    atomic.Bool
+	lastRenderScalePct atomic.Int32
 	displayPopoverOpen bool
 	audioPopoverOpen   bool
 	actionsPopoverOpen bool

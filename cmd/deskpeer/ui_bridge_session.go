@@ -412,6 +412,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 		if total := float64(tel.PacketsReceived) + float64(tel.PacketsLost); total > 0 {
 			lossPct = float64(tel.PacketsLost) * 100.0 / total
 		}
+		scalePct, drawW, drawH := cs.renderScaleSnapshot(c)
 		st.Diagnostics = uibridge.SessionDiagnosticsState{
 			Open:        diagOpen,
 			RTTMs:       tel.RTTMs,
@@ -420,6 +421,8 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 			BitrateMbps: bitrate,
 			CodecLabel:  strings.ToUpper(string(cs.currentVideoCodecPreference())),
 			Resolution:  resLbl,
+			ScaleLabel:  formatRenderScaleLabel(scalePct, drawW, drawH),
+			ClarityHint: cs.clarityDiagnosticHint(scalePct),
 			PathLabel:   pathLbl,
 			DecodeMode:  cs.decoderModeDiagnostic(),
 			RTTHistory:  rttHist,

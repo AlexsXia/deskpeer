@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.68
+
+### 中文
+
+- **新增**：当本机后台被控服务停止或掉线时，桌面端将在顶部横幅、状态栏与系统托盘同步提醒，并提供分步排查指引与一键启动、重启及打开日志目录操作。
+- **新增**：桌面端实时诊断面板新增画面显示缩放比例与清晰度提示，遇到中继限速或窗口缩放影响文字锐度时可一眼定位并快速优化。
+- **优化**：大幅改善远控清晰度与画质稳定性，消除窄带中继下每数秒出现一次的周期性模糊波动，并同步提升点对点大画面传输与硬件编码清晰度。
+- **优化**：完善视频流标准色彩标签，并避免自动编码模式在电脑负载偏高时落入模糊档位，保持文字与界面边缘清晰锐利。
+- **修复**：修复被控端贴边悬浮条在鼠标悬停时弹出竖排裁切提示文字、遮挡浮窗图标与状态点的问题。
+
+### English
+
+- **New**: Desktop clients now alert you across the top banner, status bar, and system tray whenever this computer's background host service stops or goes offline, with step-by-step guidance and one-click recovery actions.
+- **New**: Live session diagnostics now show the current display scaling ratio and actionable clarity tips whenever relay bandwidth limits or window scaling reduce text sharpness.
+- **Improved**: Significantly sharper and steadier remote video quality, eliminating periodic blur pulses over relay connections while smoothing large direct peer-to-peer keyframes and hardware AV1 encoding.
+- **Improved**: Embed standard color metadata in outgoing streams and automatically switch away from low-clarity software presets under heavy host load to keep desktop text crisp.
+- **Fixed**: Prevent clipped vertical hover tooltips from covering the collapsed host floating dock on the screen edge.
+
 ## 0.0.67
 
 ### 中文

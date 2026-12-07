@@ -359,13 +359,17 @@ func svtAV1Params(bitrate, fps int) string {
 	maxQP := 46
 	maxIntraPct := 800
 	if bitrate <= narrowTurnEncoderBitrateCeiling {
-		bufSz, bufInit, bufOpt = 300, 150, 200
+		// 600ms VBV + max-qp=52 + max-intra-bitrate-pct=800 eliminates the 21 dB
+		// narrow-TURN keyframe collapse and 2-3s recovery tail while keeping
+		// 2.4M/3.2M coturn 20 KB token bucket drop rate at 0.00% and lower
+		// pacer latency than v0.0.67's 300ms/qp60/i300 profile.
+		bufSz, bufInit, bufOpt = 600, 300, 400
 		overshoot = 5
-		maxQP = 60
-		maxIntraPct = 300
+		maxQP = 52
+		maxIntraPct = 800
 	}
 	return fmt.Sprintf(
-		"rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=%d:buf-initial-sz=%d:buf-optimal-sz=%d:undershoot-pct=95:overshoot-pct=%d:max-qp=%d:max-intra-bitrate-pct=%d:fps-num=%d:fps-denom=1",
+		"rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=%d:buf-initial-sz=%d:buf-optimal-sz=%d:undershoot-pct=95:overshoot-pct=%d:max-qp=%d:max-intra-bitrate-pct=%d:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=%d:fps-denom=1",
 		bufSz, bufInit, bufOpt, overshoot, maxQP, maxIntraPct, max(fps, 1),
 	)
 }
@@ -465,10 +469,11 @@ func videoEncoderArgs(codec protocol.VideoCodec, encoder string, bitrate, fps in
 }
 
 func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, fps int, chroma444 bool) []string {
-	// 5-second periodic GOP (capped at 600 frames so 120 fps keeps a full 5s GOP)
-	// avoids visible 2-second keyframe QP blur pulses while 8192-packet NACK + PLI
-	// handle packet loss.
-	keyframe := min(max(fps*5, 150), 600)
+	// 20-second periodic GOP (600 frames at 30fps, 1200 at 60fps, 2400 at 120fps)
+	// eliminates 5-second periodic keyframe blur breathing on narrow TURN relays
+	// and cuts large P2P VP9 4:4:4 keyframe spikes by 4x; 8192-packet NACK +
+	// 3-PLI recovery (~4s) still recover unrecoverable packet loss cleanly.
+	keyframe := min(max(fps*20, 600), 2400)
 	threads := strconv.Itoa(encoderThreads())
 	args := []string{"-c:v", encoder}
 	strictCBR := false
@@ -563,9 +568,10 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 		strictCBR = true
 		args = append(args,
 			"-pix_fmt", "yuv420p",
-			"-preset", "p1",
-			"-tune", "ull",
+			"-preset", "p4",
+			"-tune", "ll",
 			"-rc", "cbr",
+			"-spatial-aq", "1",
 			"-zerolatency", "1",
 		)
 	case "av1_qsv":
@@ -614,6 +620,14 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 			"-b:v", rateStr,
 			"-maxrate", strconv.Itoa(maxRate),
 			"-bufsize", rateStr,
+		)
+	}
+	if encoder != "libvpx" {
+		args = append(args,
+			"-color_primaries", "bt709",
+			"-color_trc", "bt709",
+			"-colorspace", "bt709",
+			"-color_range", "tv",
 		)
 	}
 	args = append(args,

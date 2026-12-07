@@ -119,10 +119,11 @@ func TestRTPFrameSendOffsetsBoundsLatency(t *testing.T) {
 	if last := p[len(p)-1]; last <= 0 || last > 10*time.Millisecond {
 		t.Fatalf("P-frame send window = %s, want (0, 10ms]", last)
 	}
-	// A huge keyframe is spread but never beyond the per-fps window cap.
+	// A huge P2P keyframe spreads beyond the normal 90ms P-frame cap (up to 350ms)
+	// so 1+ MB VP9 4:4:4 keyframes do not blast unpaced into home uplinks.
 	k := rtpFrameSendOffsets(packetSizesForFrame(2_000_000, 1200), 12_000_000, 60, false)
-	if last := k[len(k)-1]; last < 50*time.Millisecond || last > rtpFrameSendWindowCap(60, false) {
-		t.Fatalf("keyframe send window = %s, want [50ms, %s]", last, rtpFrameSendWindowCap(60, false))
+	if last := k[len(k)-1]; last < 150*time.Millisecond || last > rtpRelayFrameSendWindowCap {
+		t.Fatalf("keyframe send window = %s, want [150ms, %s]", last, rtpRelayFrameSendWindowCap)
 	}
 	if got := rtpFrameSendWindowCap(30, false); got <= rtpFrameSendWindowCap(60, false) || got > 150*time.Millisecond {
 		t.Fatalf("30fps window cap = %s, want (%s, 150ms]", got, rtpFrameSendWindowCap(60, false))
@@ -454,5 +455,30 @@ func TestRTPStreamPacerWriteFrameStopsOnCancel(t *testing.T) {
 	}
 	if written >= len(packets) {
 		t.Fatalf("writeFrame kept writing after cancel: %d", written)
+	}
+}
+
+func TestRTPStreamPacerDoesNotClampLargeP2PKeyframeAt90ms(t *testing.T) {
+	// Simulate a 1080p60 P2P VP9 4:4:4 24 Mbps stream encountering a 1.05 MB
+	// keyframe + catch-up pair: pacing at 2x (48 Mbps) requires ~180ms and must
+	// not clamp debtEnd at 90ms and release the tail unpaced.
+	pacer := newRTPStreamPacer(24_000_000, 0, 60, false)
+	t0 := time.Unix(1_700_000_000, 0)
+	sizes := packetSizesForFrame(1_050_000, 1200)
+	pkts := make([]*rtp.Packet, len(sizes))
+	for i, sz := range sizes {
+		pkts[i] = &rtp.Packet{Payload: make([]byte, sz)}
+	}
+	rate := pacer.selectFrameRateBps(t0, pkts)
+	if rate != 48_000_000 {
+		t.Fatalf("large keyframe pacing rate = %d, want 48000000 (2x)", rate)
+	}
+	var lastSend time.Time
+	for _, sz := range sizes {
+		lastSend = pacer.schedulePacketAtRate(t0, sz+12+rtpWireOverheadBytes, rate)
+	}
+	span := lastSend.Sub(t0)
+	if span < 150*time.Millisecond {
+		t.Fatalf("1.05 MB P2P keyframe burst clamped at %s (want >= 150ms paced drain)", span)
 	}
 }

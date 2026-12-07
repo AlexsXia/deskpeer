@@ -294,6 +294,15 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 							s.encoderSpeedDowngrades.Store(maxEncoderSpeedDowngrades)
 						}
 						nextSpeed := s.activeEncoderSpeedWithChroma(encoder, settings, width, height, fps, chroma444)
+						reqCodec, _ := s.requestedVideoCodec.Load().(protocol.VideoCodec)
+						if shouldSwitchSVTAV1ToVP9OnStepDown(reqCodec, encoder, nextSpeed, s.videoCodecs) {
+							if s.fallbackVideo("libsvtav1 throughput fell below preset 8 (SCM disabled)", protocol.VideoCodecAuto) {
+								if logger := s.agent.loggerOrNil(); logger != nil {
+									logger.Warn("switching from libsvtav1 to vp9 instead of preset 9 (SCM off)", "from_speed", encoderSpeed, "target_fps", fps)
+								}
+								return
+							}
+						}
 						if logger := s.agent.loggerOrNil(); logger != nil {
 							logger.Warn("auto encoder speed stepped down due to low throughput", "encoder", encoder, "from", encoderSpeed, "to", nextSpeed, "target_fps", fps)
 						}

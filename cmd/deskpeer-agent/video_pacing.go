@@ -73,12 +73,13 @@ const (
 // pacing on <= 4-packet frames, and ignored SRTP/TURN/UDP/IP wire overhead),
 // rtpStreamPacer bounds continuous wire rate across consecutive frames.
 type rtpStreamPacer struct {
-	rateBps           int
-	largeFrameRateBps int
-	burstWindow       time.Duration
-	maxBacklog        time.Duration
-	debtEnd           time.Time
-	largeBurstActive  bool
+	rateBps              int
+	largeFrameRateBps    int
+	burstWindow          time.Duration
+	maxBacklog           time.Duration
+	largeFrameMaxBacklog time.Duration
+	debtEnd              time.Time
+	largeBurstActive     bool
 }
 
 func rtpStreamPacingRateBps(targetBps, relayNodeMaxKbps int, relay bool) int {
@@ -114,11 +115,13 @@ func newRTPStreamPacer(targetBps, relayNodeMaxKbps, fps int, relay bool) *rtpStr
 	}
 	burstBytes := burstPkts * (1200 + rtpWireOverheadBytes)
 	burstWindow := time.Duration(int64(burstBytes) * 8 * int64(time.Second) / int64(rateBps))
+	maxBacklog := rtpFrameSendWindowCap(fps, tightRelay)
 	return &rtpStreamPacer{
-		rateBps:           rateBps,
-		largeFrameRateBps: largeRateBps,
-		burstWindow:       burstWindow,
-		maxBacklog:        rtpFrameSendWindowCap(fps, tightRelay),
+		rateBps:              rateBps,
+		largeFrameRateBps:    largeRateBps,
+		burstWindow:          burstWindow,
+		maxBacklog:           maxBacklog,
+		largeFrameMaxBacklog: max(maxBacklog, rtpRelayFrameSendWindowCap),
 	}
 }
 
@@ -192,7 +195,11 @@ func (p *rtpStreamPacer) schedulePacketAtRate(now time.Time, wireBytes, rateBps 
 	if sendAt.Before(now) {
 		sendAt = now
 	}
-	maxSendAt := now.Add(p.maxBacklog)
+	backlogCap := p.maxBacklog
+	if p.largeBurstActive && p.largeFrameMaxBacklog > backlogCap {
+		backlogCap = p.largeFrameMaxBacklog
+	}
+	maxSendAt := now.Add(backlogCap)
 	if sendAt.After(maxSendAt) {
 		sendAt = maxSendAt
 	}
@@ -264,7 +271,11 @@ func rtpFrameSendWindowForPackets(frameBytes, packetCount, targetBps, fps int, r
 		rate = min(rate, max(rtpMinPacingBps, targetBps*rtpPacingFactorNum/rtpPacingFactorDen))
 	}
 	window := time.Duration(int64(frameBytes) * 8 * int64(time.Second) / int64(rate))
-	return min(window, rtpFrameSendWindowCap(fps, tightRelay))
+	capWindow := rtpFrameSendWindowCap(fps, tightRelay)
+	if !tightRelay && (frameBytes > rtpLargeFrameWireBytes || packetCount > rtpLargeFramePackets) {
+		capWindow = max(capWindow, rtpRelayFrameSendWindowCap)
+	}
+	return min(window, capWindow)
 }
 
 // rtpFrameSendOffsets returns, for every packet of a frame, the offset from

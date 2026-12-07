@@ -25,6 +25,8 @@ type SessionDiagnosticsState struct {
 	BitrateMbps  float64
 	CodecLabel   string
 	Resolution   string
+	ScaleLabel   string
+	ClarityHint  string
 	PathLabel    string
 	DecodeMode   string
 	RTTHistory   []float64

@@ -107,6 +107,7 @@ func (a *app) bottomTelemetryBar(c *ui.Context, p palette) {
 		ui.Box(c).Grow(1)
 
 		if a.user.ID != "" {
+			a.renderLocalHostTelemetryPill(c, p)
 			ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
 				dot := p.TextMuted
 				if onlineCnt > 0 {

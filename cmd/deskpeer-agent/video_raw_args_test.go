@@ -41,7 +41,7 @@ func TestVideoRawStdinArgsBuildPipeCommand(t *testing.T) {
 		"-minrate 12000000",
 		"-maxrate 12000000",
 		"-bufsize 6000000",
-		"-g 300",
+		"-g 1200",
 		"pipe:1",
 	} {
 		if !strings.Contains(joined, want) {

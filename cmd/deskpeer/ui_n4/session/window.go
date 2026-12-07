@@ -248,8 +248,17 @@ func renderDiagnosticsDrawer(c *ui.Context, tok styles.Tokens, d uibridge.Sessio
 			kit.Groove(c, tok, 10, 12, 6, styles.RadiusMD, func() {
 				diagLine(c, tok, act.Translate("Codec"), d.CodecLabel)
 				diagLine(c, tok, act.Translate("Resolution"), d.Resolution)
+				if d.ScaleLabel != "" {
+					diagLine(c, tok, act.Translate("Display scale"), d.ScaleLabel)
+				}
 				diagLine(c, tok, act.Translate("Decoder"), d.DecodeMode)
 			})
+			if d.ClarityHint != "" {
+				kit.Groove(c, tok, 10, 12, 4, styles.RadiusMD, func() {
+					ui.Text(c, act.Translate("Clarity hint")).FontSize(styles.TextXS).FontWeight(700).TextColor(styles.ResolveTone(tok, styles.ToneWarning).FG)
+					ui.Text(c, d.ClarityHint).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).LineHeight(1.4)
+				})
+			}
 
 			ui.Box(c).Grow(1)
 			kit.PrimaryButton(c, tok, act.Translate("Copy diagnostics"), kit.ButtonOpts{

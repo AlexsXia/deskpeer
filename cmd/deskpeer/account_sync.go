@@ -440,6 +440,7 @@ func (a *app) startHealthMonitor() {
 			if !a.isUIVisible() {
 				continue
 			}
+			a.refreshLocalHostHealthAsync()
 			a.pingSignalingNow()
 		}
 	}()
