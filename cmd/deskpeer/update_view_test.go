@@ -672,3 +672,145 @@ func TestDumpUpdateErrorScreenshots(t *testing.T) {
 		n4Dark.renderN4View(c)
 	}, 1280, 800)
 }
+
+func TestParseReleaseNotesUserFacingAndTechnicalSeparation(t *testing.T) {
+	legacyVerbose := `## Downloads
+- [Installer](https://example.com/setup.exe)
+
+### 中文
+
+- 优化 P2P 移动鼠标时的画面流畅度与清晰度：
+  - **被控端零拷贝跳过**：` + "`rawFramePacer`" + ` 收紧为 ` + "`cap = 3`" + ` 并消除 ` + "`ScreenCaptureKit`" + ` 锁争用；
+  - **控制端非阻塞上屏**：桌面控制端视频展示循环改为非阻塞最新帧合并上屏，并缓存 N4 会话 UI 视图快照与独立深拷贝后台预览帧，防止高频鼠标阻塞渲染线程；
+- 修复 Windows 11 隐私黑屏后无法点击的问题：
+  - 补齐 ` + "`WS_DISABLED`" + ` 与 ` + "`input_windows.go`" + ` 在 ` + "`ERROR_BUSY`" + ` 时自动重建输入线程；
+- **新增**：支持在同窗口内通过多标签同时控制多台电脑。
+
+#### 技术细节
+- 内部重构 ` + "`rtpSendQueue`" + ` 并添加回归单测。
+
+### English
+
+- Improved: Smoother P2P frame pacing when moving the mouse.
+- Fixed: Windows 11 privacy curtain blocking clicks.
+- New: **Multi-tab control**: Connect to multiple computers side-by-side in one window.
+
+#### Technical Details
+- Refactored ` + "`rtpSendQueue`" + ` and added unit tests.`
+
+	zh := parseReleaseNotes(legacyVerbose, "zh-Hans")
+	if len(zh.Items) != 3 {
+		t.Fatalf("zh items count = %d, want 3: %+v", len(zh.Items), zh.Items)
+	}
+	if zh.Items[0].Category != uibridge.ReleaseNoteImprove || strings.HasSuffix(zh.Items[0].Body, "：") {
+		t.Fatalf("item[0] = %+v", zh.Items[0])
+	}
+	if zh.Items[1].Category != uibridge.ReleaseNoteFix {
+		t.Fatalf("item[1] = %+v, want fix category", zh.Items[1])
+	}
+	if zh.Items[2].Category != uibridge.ReleaseNoteFeature || zh.Items[2].Title != "" || strings.Contains(zh.Items[2].Body, "**") || strings.Contains(zh.Items[2].Body, "新增") {
+		t.Fatalf("item[2] = %+v", zh.Items[2])
+	}
+	for _, leaked := range []string{"rawFramePacer", "cap = 3", "WS_DISABLED", "input_windows.go", "rtpSendQueue", "Downloads", "Installer", "English"} {
+		if strings.Contains(zh.PlainText, leaked) {
+			t.Fatalf("user-facing zh plain text leaked developer/other-locale token %q:\n%s", leaked, zh.PlainText)
+		}
+	}
+	if !strings.Contains(zh.TechnicalNotes, "rawFramePacer") || !strings.Contains(zh.TechnicalNotes, "rtpSendQueue") {
+		t.Fatalf("expected technical details to preserve folded & explicit dev notes, got:\n%s", zh.TechnicalNotes)
+	}
+
+	en := parseReleaseNotes(legacyVerbose, "en-US")
+	if len(en.Items) != 3 {
+		t.Fatalf("en items count = %d, want 3: %+v", len(en.Items), en.Items)
+	}
+	if en.Items[0].Category != uibridge.ReleaseNoteImprove || en.Items[1].Category != uibridge.ReleaseNoteFix || en.Items[2].Category != uibridge.ReleaseNoteFeature {
+		t.Fatalf("en categories = %+v", en.Items)
+	}
+	if en.Items[2].Title != "Multi-tab control" || en.Items[2].Body != "Connect to multiple computers side-by-side in one window." {
+		t.Fatalf("en bold lead-in parse failed: %+v", en.Items[2])
+	}
+	if strings.Contains(en.PlainText, "rtpSendQueue") || strings.Contains(en.PlainText, "中文") {
+		t.Fatalf("en plain text leaked dev/zh text:\n%s", en.PlainText)
+	}
+	if !strings.Contains(en.TechnicalNotes, "rtpSendQueue") {
+		t.Fatalf("en technical notes missing explicit technical section: %q", en.TechnicalNotes)
+	}
+
+	// Inline Markdown bold and code should produce structured RichText spans without raw markers.
+	inline := parseReleaseNotes("### 中文\n\n- 新增：支持在 **OpenWrt / iStoreOS** 部署并运行 `deskpeer-wol` 唤醒服务。", "zh-Hans")
+	if len(inline.Items) != 1 || len(inline.Items[0].BodySpans) < 4 {
+		t.Fatalf("expected inline rich spans, got %+v", inline.Items)
+	}
+	foundBold := false
+	foundCode := false
+	for _, sp := range inline.Items[0].BodySpans {
+		if sp.Bold && sp.Text == "OpenWrt / iStoreOS" {
+			foundBold = true
+		}
+		if sp.Code && sp.Text == "deskpeer-wol" {
+			foundCode = true
+		}
+		if strings.Contains(sp.Text, "**") || strings.Contains(sp.Text, "`") {
+			t.Fatalf("raw markdown marker leaked into span: %+v", sp)
+		}
+	}
+	if !foundBold || !foundCode {
+		t.Fatalf("expected both bold and code spans parsed, got %+v", inline.Items[0].BodySpans)
+	}
+}
+
+func TestUpdateDrawerN4And12THideRawMarkdownAndOtherLocale(t *testing.T) {
+	setupSettingsTestLocale(t, "zh-Hans")
+	isolateThemeHooksForTest(t)
+
+	rawNotes := `### 中文
+
+- 新增：**跨公网远程开机**：支持在软路由一键部署唤醒网关，出门也能唤醒家中电脑。
+  - 内部通过 ` + "`AF_PACKET`" + ` 与 ` + "`internal/wol/l2_linux.go`" + ` 发送二层魔术帧。
+
+### English
+
+- New: Cross-network Wake-on-LAN gateway for OpenWrt routers.`
+
+	for _, preset := range []string{"12t", PresetIDN4} {
+		t.Run(preset, func(t *testing.T) {
+			a := newSettingsTestApp(appearanceDark)
+			a.accountPrefs.ThemePreset = preset
+			a.user = client.User{ID: "u-notes", Email: "u@example.com"}
+			a.updates.open = true
+			a.updates.phase = updateAvailable
+			a.updates.release = &mygo.Update{Version: "0.0.66", Notes: rawNotes}
+			a.availableUpdateVersion = "v0.0.66"
+
+			tt := ui.NewTesterWith(func(c *ui.Context) {
+				if preset == PresetIDN4 {
+					a.renderN4View(c)
+				} else {
+					a.view(c)
+				}
+			}, 1280, 800, ui.TesterOptions{})
+
+			if !tt.HasText("跨公网远程开机") {
+				t.Fatalf("%s: expected user-facing Chinese title in update drawer", preset)
+			}
+			if !tt.HasText("查看技术细节") {
+				t.Fatalf("%s: expected collapsed technical details toggle button", preset)
+			}
+			for _, forbidden := range []string{"### 中文", "### English", "Cross-network Wake-on-LAN", "AF_PACKET", "internal/wol/l2_linux.go", "**"} {
+				if tt.HasText(forbidden) {
+					t.Fatalf("%s: update drawer leaked raw markdown / other locale / dev token %q", preset, forbidden)
+				}
+			}
+
+			// Expanding technical details should reveal them on demand.
+			tt.Click("查看技术细节")
+			if !tt.HasText("AF_PACKET") {
+				t.Fatalf("%s: expected technical details after clicking toggle", preset)
+			}
+			if !tt.HasText("收起技术细节") {
+				t.Fatalf("%s: expected hide toggle label after expanding", preset)
+			}
+		})
+	}
+}

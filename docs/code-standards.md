@@ -64,6 +64,11 @@
 
 - 正式发布统一由 `.github/workflows/release.yml` 从 `main` 触发。
 - `mygo.json`、`android/app/build.gradle.kts`（`versionName` 与递增的 `versionCode`）、`internal/server/server.go`（`const Version`）、`ios/project.yml`（`MARKETING_VERSION` 与 `CURRENT_PROJECT_VERSION`）和 `CHANGELOG.md`（`## <version>`）五处必须同提交一致。
+- **用户可读更新日志契约**（由 `internal/repoguard/changelog_contract_test.go` 自动化守卫，自 `0.0.66` 起生效）：
+  - `CHANGELOG.md` 每个版本的 `### 中文` 与 `### English` 会直接展示在桌面端（12T + N4）、Android 与 iOS 客户端的软件更新弹窗中，面向**普通终端用户**而非开发者；
+  - 必须使用平实简明的用户语言描述“新增了什么功能、优化了什么体验、修复了什么问题”，每条建议 1 句话（不超过 120 字 / 220 字符），推荐以 `新增：` / `优化：` / `修复：` / `安全：`（英文 `New:` / `Improved:` / `Fixed:` / `Security:`）或简短 `**标题**：说明` 开头；
+  - **严禁**在 `### 中文` / `### English` 正文中堆砌开发实现细节、反引号代码符号（`` `...` ``）、源码/文件路径（如 `*.go`、`*.kt`、`*.swift`、`internal/...`）、系统 API 常量（如 `WS_DISABLED`、`ERROR_BUSY`、`AF_PACKET`）或缩进嵌套的多行技术子项；
+  - 如需在 GitHub Release 保留工程实现或底层排查细节，须单独放在 `#### 技术细节` / `#### Technical Details` 小节中（或直接留在 PR 描述、commit body 与 `LESSONS.md`），客户端默认折叠/隐藏该小节，绝不污染用户更新摘要。
 - `release.yml` 的 `Verify CI Gate` 未通过时不得创建 tag 或发布资产；历史提交重跑必须由维护者显式传入 `allow_missing_ci: true`。
 - 不在本地单独执行 `android-release` / `ios-release` 替代统一发布，也不修改 `Syngnat/deskpeer` 与 `Syngnat/deskpeer-updates` 的统一 `v<version>` 标签契约。
 

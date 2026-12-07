@@ -40,10 +40,11 @@ type updateState struct {
 	installRelease func(ctx context.Context, release *mygo.Update, onProgress func(downloaded, total int64)) error
 	dispatchUI     func(fn func())
 
-	open      bool
-	phase     updatePhase
-	release   *mygo.Update
-	errorText string
+	open               bool
+	showTechnicalNotes bool
+	phase              updatePhase
+	release            *mygo.Update
+	errorText          string
 
 	downloaded  int64
 	total       int64
@@ -149,6 +150,7 @@ func (a *app) startUpdateChecks() {
 
 func (a *app) openUpdateDrawer() {
 	a.updates.open = true
+	a.updates.showTechnicalNotes = false
 	switch a.updates.phase {
 	case updateChecking, updateAvailable, updateDownloading, updateInstalling, updateReady, updateError, updateDisabled:
 		return
