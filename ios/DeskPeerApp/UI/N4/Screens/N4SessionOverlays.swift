@@ -111,10 +111,8 @@ struct N4SessionToolRail: View {
                     railBtn(title: L10n.t("分屏舱"), icon: "rectangle.split.1x2", active: portraitSplitDeck, action: onToggleSplitDeck)
                 }
                 if chrome.permissions.keyboard {
-                    if !chrome.hasMobileNav {
-                        railBtn(title: L10n.t("展开所有窗口"), icon: "rectangle.3.group", active: false, action: onShowAllWindows)
-                        railBtn(title: L10n.t("显示桌面"), icon: "menubar.dock.rectangle", active: false, action: onShowDesktop)
-                    }
+                    railBtn(title: L10n.t("展开所有窗口"), icon: "rectangle.3.group", active: false, action: onShowAllWindows)
+                    railBtn(title: L10n.t("显示桌面"), icon: "menubar.dock.rectangle", active: false, action: onShowDesktop)
                     railBtn(title: L10n.t("键盘"), icon: "keyboard", active: false, action: onKeyboard)
                 }
                 railBtn(title: L10n.t("旋屏"), icon: "rotate.right", active: false, action: onToggleOrientation)

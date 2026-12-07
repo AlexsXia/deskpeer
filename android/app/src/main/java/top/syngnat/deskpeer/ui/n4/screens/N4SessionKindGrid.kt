@@ -48,35 +48,48 @@ internal fun N4SessionKindGrid(
     selectedKind: String,
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
-    availableKinds: List<String> = listOf(SessionKind.DESKTOP, SessionKind.FILES, SessionKind.AGENT, SessionKind.SHELL),
 ) {
-    val ordered = availableKinds.ifEmpty { listOf(SessionKind.DESKTOP) }
-    val rows = ordered.chunked(2)
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
     ) {
-        rows.forEach { rowKinds ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
-            ) {
-                rowKinds.forEach { kind ->
-                    val (labelRes, icon) = when (kind) {
-                        SessionKind.FILES -> R.string.session_kind_files to Icons.Outlined.FolderCopy
-                        SessionKind.AGENT -> R.string.session_kind_agent to Icons.Outlined.SmartToy
-                        SessionKind.SHELL -> R.string.session_kind_shell to Icons.Outlined.Terminal
-                        else -> R.string.session_kind_desktop to Icons.Outlined.DesktopWindows
-                    }
-                    N4SessionKindTile(
-                        label = stringResource(labelRes),
-                        icon = icon,
-                        selected = selectedKind == kind,
-                        modifier = Modifier.weight(1f),
-                        onClick = { onSelect(kind) },
-                    )
-                }
-            }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
+        ) {
+            N4SessionKindTile(
+                label = stringResource(R.string.session_kind_desktop),
+                icon = Icons.Outlined.DesktopWindows,
+                selected = selectedKind == SessionKind.DESKTOP,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect(SessionKind.DESKTOP) },
+            )
+            N4SessionKindTile(
+                label = stringResource(R.string.session_kind_files),
+                icon = Icons.Outlined.FolderCopy,
+                selected = selectedKind == SessionKind.FILES,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect(SessionKind.FILES) },
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
+        ) {
+            N4SessionKindTile(
+                label = stringResource(R.string.session_kind_agent),
+                icon = Icons.Outlined.SmartToy,
+                selected = selectedKind == SessionKind.AGENT,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect(SessionKind.AGENT) },
+            )
+            N4SessionKindTile(
+                label = stringResource(R.string.session_kind_shell),
+                icon = Icons.Outlined.Terminal,
+                selected = selectedKind == SessionKind.SHELL,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect(SessionKind.SHELL) },
+            )
         }
     }
 }

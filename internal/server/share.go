@@ -317,14 +317,7 @@ func (s *Server) handleShareHello(c *client, env protocol.Envelope) error {
 	if c.share == nil || env.DeviceID != c.share.target.ID {
 		return errors.New("share device_id does not match token")
 	}
-	var payload protocol.ClientHelloPayload
-	if len(env.Payload) > 0 {
-		if err := env.DecodePayload(&payload); err != nil {
-			return err
-		}
-	}
 	c.deviceID = c.share.target.ID
-	c.setRuntimeMeta(payload.Capabilities, payload.HostMode)
 	if old := s.hub.add(c); old != nil && old != c {
 		old.close(websocket.StatusPolicyViolation, "device connected elsewhere")
 	}

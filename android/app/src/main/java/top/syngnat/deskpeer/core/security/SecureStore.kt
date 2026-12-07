@@ -34,20 +34,7 @@ data class StoredSession(
     val controllerDeviceId: String?,
 )
 
-interface IdentityStorage {
-    fun loadIdentity(): IdentityMaterial?
-    fun saveIdentity(identity: IdentityMaterial)
-    fun loadTargetIdentity(): IdentityMaterial?
-    fun saveTargetIdentity(identity: IdentityMaterial)
-    fun loadTargetDeviceId(): String?
-    fun saveTargetDeviceId(deviceId: String?)
-    fun loadShareDeviceId(): String?
-    fun saveShareDeviceId(deviceId: String?)
-    fun loadHostSettings(): HostSettings
-    fun saveHostSettings(settings: HostSettings)
-}
-
-class SecureStore(context: Context) : IdentityStorage {
+class SecureStore(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("deskpeer_secure_v1", Context.MODE_PRIVATE)
     private val plainPrefs = appContext.getSharedPreferences(PLAIN_PREFS_NAME, Context.MODE_PRIVATE)
@@ -165,49 +152,16 @@ class SecureStore(context: Context) : IdentityStorage {
             remove(KEY_REFRESH_TOKEN)
             remove(KEY_USER)
             remove(KEY_CONTROLLER_ID)
-            remove(KEY_TARGET_DEVICE_ID)
         }
     }
 
-    override fun loadIdentity(): IdentityMaterial? {
+    fun loadIdentity(): IdentityMaterial? {
         val value = get(KEY_IDENTITY) ?: return null
         return runCatching { json.decodeFromString<IdentityMaterial>(value) }.getOrNull()
     }
 
-    override fun saveIdentity(identity: IdentityMaterial) {
+    fun saveIdentity(identity: IdentityMaterial) {
         put(KEY_IDENTITY, json.encodeToString(identity))
-    }
-
-    override fun loadTargetIdentity(): IdentityMaterial? {
-        val value = get(KEY_TARGET_IDENTITY) ?: return null
-        return runCatching { json.decodeFromString<IdentityMaterial>(value) }.getOrNull()
-    }
-
-    override fun saveTargetIdentity(identity: IdentityMaterial) {
-        put(KEY_TARGET_IDENTITY, json.encodeToString(identity))
-    }
-
-    override fun loadTargetDeviceId(): String? = get(KEY_TARGET_DEVICE_ID)?.takeIf { it.isNotBlank() }
-
-    override fun saveTargetDeviceId(deviceId: String?) {
-        val trimmed = deviceId?.trim().orEmpty()
-        if (trimmed.isEmpty()) remove(KEY_TARGET_DEVICE_ID) else put(KEY_TARGET_DEVICE_ID, trimmed)
-    }
-
-    override fun loadShareDeviceId(): String? = get(KEY_SHARE_DEVICE_ID)?.takeIf { it.isNotBlank() }
-
-    override fun saveShareDeviceId(deviceId: String?) {
-        val trimmed = deviceId?.trim().orEmpty()
-        if (trimmed.isEmpty()) remove(KEY_SHARE_DEVICE_ID) else put(KEY_SHARE_DEVICE_ID, trimmed)
-    }
-
-    override fun loadHostSettings(): HostSettings {
-        val raw = get(KEY_HOST_SETTINGS) ?: return HostSettings()
-        return runCatching { json.decodeFromString<HostSettings>(raw) }.getOrElse { HostSettings() }
-    }
-
-    override fun saveHostSettings(settings: HostSettings) {
-        put(KEY_HOST_SETTINGS, json.encodeToString(settings))
     }
 
     fun loadUpdateProxy(): UpdateProxyConfig {
@@ -280,11 +234,7 @@ class SecureStore(context: Context) : IdentityStorage {
         private const val KEY_REFRESH_TOKEN = "refresh_token"
         private const val KEY_USER = "user"
         private const val KEY_CONTROLLER_ID = "controller_device_id"
-        private const val KEY_TARGET_DEVICE_ID = "target_device_id"
-        private const val KEY_SHARE_DEVICE_ID = "share_device_id"
         private const val KEY_IDENTITY = "identity"
-        private const val KEY_TARGET_IDENTITY = "target_identity_v1"
-        private const val KEY_HOST_SETTINGS = "host_settings_v1"
         private const val KEY_UPDATE_PROXY = "update_proxy_v1"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_LAST_EMAIL = "last_email"

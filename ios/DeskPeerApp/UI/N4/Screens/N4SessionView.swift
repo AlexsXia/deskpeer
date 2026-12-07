@@ -27,7 +27,7 @@ struct N4SessionView: View {
     @State private var sensitivity: Double
     @State private var hapticEnabled: Bool
     @State private var showMouseButtons = true
-    @State private var portraitSplitDeck: Bool
+    @State private var portraitSplitDeck = true
     @State private var leftDragLocked = false
     @State private var leftPadHeld = false
     @State private var virtualCursor = CGPoint(x: 0.5, y: 0.5)
@@ -59,9 +59,7 @@ struct N4SessionView: View {
         self.onSensitivityChange = onSensitivityChange; self.onHapticsChange = onHapticsChange
         self.onCodecChange = onCodecChange; self.onEncoderSpeedChange = onEncoderSpeedChange
         self.onBitrateChange = onBitrateChange; self.onRetryWithTurn = onRetryWithTurn; self.onDisconnect = onDisconnect
-        let isAndroid = InputMappings.isAndroidPlatform(engine.state.targetPlatform)
-        self._pointerMode = State(initialValue: isAndroid ? .directTouch : (initialPointerMode == "virtual_mouse" ? .virtualMouse : .directTouch))
-        self._portraitSplitDeck = State(initialValue: !isAndroid)
+        self._pointerMode = State(initialValue: initialPointerMode == "virtual_mouse" ? .virtualMouse : .directTouch)
         self._sensitivity = State(initialValue: initialSensitivity)
         self._hapticEnabled = State(initialValue: initialHaptics)
     }
@@ -319,14 +317,6 @@ struct N4SessionView: View {
                 onDismiss: { engine.clearWarning() }
             )
 
-            if chrome.hasMobileNav && !controlsVisible && !keyboardOpen {
-                N4AndroidQuickNavOverlay(
-                    chrome: chrome, hapticEnabled: hapticEnabled,
-                    onSystemAction: { engine.triggerSystemAction($0) },
-                    onToggleScreenOff: { engine.sendScreenOff(enabled: !chrome.screenOffActive) }
-                )
-            }
-
             if videoZoom > TouchGestureMath.zoomSnapThreshold || controlsVisible {
                 VStack {
                     Spacer()
@@ -334,7 +324,7 @@ struct N4SessionView: View {
                         Spacer()
                         N4ZoomStepperPill(zoom: videoZoom) { stepZoom($0) }
                             .padding(.trailing, 14)
-                            .padding(.bottom, controlsVisible ? (chrome.hasMobileNav ? 142 : 124) : 14)
+                            .padding(.bottom, controlsVisible ? 124 : 14)
                     }
                 }
             }
@@ -342,20 +332,22 @@ struct N4SessionView: View {
             if controlsVisible {
                 VStack {
                     N4SessionTopHud(
-                        telemetry: telemetry, targetName: chrome.targetName,
-                        isViewOnly: !chrome.permissions.mouse && !chrome.permissions.keyboard, onDisconnect: onDisconnect
+                        telemetry: telemetry,
+                        targetName: chrome.targetName,
+                        isViewOnly: !chrome.permissions.mouse && !chrome.permissions.keyboard,
+                        onDisconnect: onDisconnect
                     )
                     .padding(.top, 10)
                     Spacer()
                     VStack(spacing: 6) {
-                        N4SessionActionStrip(
-                            chrome: chrome, hapticEnabled: hapticEnabled,
-                            onSystemAction: { engine.triggerSystemAction($0) },
-                            onToggleScreenOff: { engine.sendScreenOff(enabled: !chrome.screenOffActive) },
-                            onSendShortcut: sendShortcut
-                        )
+                        if chrome.permissions.keyboard {
+                            N4SessionShortcutStrip(targetPlatform: chrome.targetPlatform, onSendShortcut: sendShortcut)
+                        }
                         N4SessionToolRail(
-                            chrome: chrome, pointerMode: pointerMode, isLandscape: isLandscape, portraitSplitDeck: portraitSplitDeck,
+                            chrome: chrome,
+                            pointerMode: pointerMode,
+                            isLandscape: isLandscape,
+                            portraitSplitDeck: portraitSplitDeck,
                             onTogglePointerMode: { pointerMode = pointerMode.toggled() },
                             onToggleSplitDeck: { portraitSplitDeck.toggle() },
                             onToggleOrientation: { sessionOrientation = sessionOrientation.toggled(); dockTouchSeq += 1 },
@@ -363,8 +355,10 @@ struct N4SessionView: View {
                             onShowDesktop: { engine.triggerSystemAction(InputMappings.systemActionShowDesktop) },
                             onKeyboard: { controlsVisible = false; keyboardOpen = true },
                             onFiles: { controlsVisible = false; keyboardOpen = false; showFileManager = true },
-                            onMonitor: { activeDrawer = .monitors }, onQuality: { activeDrawer = .quality },
-                            onGestures: { activeDrawer = .gestures }, onDisconnect: onDisconnect
+                            onMonitor: { activeDrawer = .monitors },
+                            onQuality: { activeDrawer = .quality },
+                            onGestures: { activeDrawer = .gestures },
+                            onDisconnect: onDisconnect
                         )
                     }
                     .padding(.bottom, 10)
@@ -374,7 +368,10 @@ struct N4SessionView: View {
         }
     }
 
-    private func stepZoom(_ target: Double) { requestedZoom = target; zoomCommandSeq += 1 }
+    private func stepZoom(_ target: Double) {
+        requestedZoom = target
+        zoomCommandSeq += 1
+    }
 
     private func sendKey(_ key: String) {
         engine.sendInput(InputEvent(type: "key", action: "down", key: key))
@@ -383,12 +380,16 @@ struct N4SessionView: View {
 
     private func sendShortcut(_ mods: [String], _ key: String) {
         for m in mods { engine.sendInput(InputEvent(type: "key", action: "down", key: m)) }
-        sendKey(key)
+        engine.sendInput(InputEvent(type: "key", action: "down", key: key))
+        engine.sendInput(InputEvent(type: "key", action: "up", key: key))
         for m in mods.reversed() { engine.sendInput(InputEvent(type: "key", action: "up", key: m)) }
     }
 
     private func releaseDragLockIfNeeded() {
-        if leftDragLocked || leftPadHeld { engine.mouseUpLast(button: "left") }
-        leftDragLocked = false; leftPadHeld = false
+        if leftDragLocked || leftPadHeld {
+            engine.mouseUpLast(button: "left")
+        }
+        leftDragLocked = false
+        leftPadHeld = false
     }
 }

@@ -28,17 +28,12 @@ struct DownloadedIpaShareItem: Identifiable {
 struct SessionChromeSnapshot: Equatable {
     var targetName: String
     var targetPlatform: String
-    var targetHostMode: String
-    var targetCapabilities: Set<String>
     var phase: SessionPhase
     var statusDetail: String
     var error: String?
     var warning: String?
     var canRetryWithTurn: Bool
     var permissions: Permissions
-    var supportedSystemActions: Set<String>
-    var screenOffSupported: Bool
-    var screenOffActive: Bool
     var monitors: [MonitorInfo]
     var selectedMonitor: Int?
     var selectedCodecPreference: VideoCodec
@@ -59,30 +54,15 @@ struct SessionChromeSnapshot: Equatable {
     var agentMode: Bool
     var filesMode: Bool
 
-    var isAndroidTarget: Bool {
-        InputMappings.isAndroidPlatform(targetPlatform)
-    }
-
-    var hasMobileNav: Bool {
-        isAndroidTarget ||
-            targetCapabilities.contains(Wire.capabilityMobileNav) ||
-            !supportedSystemActions.isDisjoint(with: InputMappings.mobileSystemActions)
-    }
-
     init(from s: SessionUiState) {
         self.targetName = s.targetName
         self.targetPlatform = s.targetPlatform
-        self.targetHostMode = s.targetHostMode
-        self.targetCapabilities = s.targetCapabilities
         self.phase = s.phase
         self.statusDetail = s.statusDetail
         self.error = s.error
         self.warning = s.warning
         self.canRetryWithTurn = s.canRetryWithTurn
         self.permissions = s.permissions
-        self.supportedSystemActions = s.supportedSystemActions
-        self.screenOffSupported = s.screenOffSupported
-        self.screenOffActive = s.screenOffActive
         self.monitors = s.monitors
         self.selectedMonitor = s.selectedMonitor
         self.selectedCodecPreference = s.selectedCodecPreference
@@ -1248,7 +1228,7 @@ final class AppViewModel: ObservableObject {
             return
         }
         guard target.isRemoteControllable else {
-            showToast(target.isIOSPlatform ? L10n.t("iOS 设备暂不支持被远程控制") : L10n.t("该设备仅作为控制端，不支持被远程控制"))
+            showToast(L10n.t("手机/平板暂不支持被远程控制"))
             return
         }
         if !isAutoRetry {
@@ -1856,12 +1836,6 @@ final class AppViewModel: ObservableObject {
                     found = true
                     var copy = device
                     copy.online = presence.online
-                    if let caps = presence.capabilities {
-                        copy.capabilities = caps
-                    }
-                    if let mode = presence.hostMode {
-                        copy.hostMode = mode
-                    }
                     return copy
                 }
                 return device

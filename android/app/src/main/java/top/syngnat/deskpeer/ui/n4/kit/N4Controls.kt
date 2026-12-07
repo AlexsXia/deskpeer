@@ -25,13 +25,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.QrCodeScanner
-import androidx.compose.material.icons.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -163,7 +161,6 @@ fun N4BottomBar(
     loggedIn: Boolean,
     onSelect: (MobileTab) -> Unit,
     modifier: Modifier = Modifier,
-    hostOnline: Boolean = false,
 ) {
     val n4 = LocalN4Palette.current
     val reduced = rememberN4ReducedMotion()
@@ -175,7 +172,6 @@ fun N4BottomBar(
     val tabs = listOf(
         Triple(MobileTab.PRIMARY, stringResource(if (loggedIn) R.string.bottom_devices else R.string.bottom_sign_in), if (loggedIn) Icons.Outlined.Devices else Icons.Outlined.Person),
         Triple(MobileTab.GUEST, stringResource(R.string.bottom_code), Icons.Outlined.QrCodeScanner),
-        Triple(MobileTab.HOST, stringResource(R.string.bottom_host), Icons.Outlined.ScreenShare),
         Triple(MobileTab.SETTINGS, stringResource(R.string.bottom_settings), Icons.Outlined.Settings),
     )
     val activeIdx = tabs.indexOfFirst { it.first == selected }.coerceAtLeast(0)
@@ -224,7 +220,6 @@ fun N4BottomBar(
                         label = label,
                         icon = icon,
                         selected = idx == activeIdx,
-                        showActiveDot = tab == MobileTab.HOST && hostOnline,
                         reduced = reduced,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                         onClick = {
@@ -245,7 +240,6 @@ private fun N4BottomTabCell(
     label: String,
     icon: ImageVector,
     selected: Boolean,
-    showActiveDot: Boolean = false,
     reduced: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -268,19 +262,7 @@ private fun N4BottomTabCell(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box {
-            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(19.dp))
-            if (showActiveDot) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = 3.dp, y = (-2).dp)
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(n4.successIndicator),
-                )
-            }
-        }
+        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(19.dp))
         Text(
             text = label,
             color = fg,

@@ -224,7 +224,6 @@ struct DeskPeerFieldBox<Content: View>: View {
 
 struct SessionKindGridPicker: View {
     @Binding var selection: SessionKind
-    var availableKinds: [SessionKind] = [.desktop, .files, .agent, .shell]
 
     private let columns = [
         GridItem(.flexible(), spacing: 8),
@@ -232,22 +231,19 @@ struct SessionKindGridPicker: View {
     ]
 
     var body: some View {
-        let kinds = availableKinds.isEmpty ? [SessionKind.desktop] : availableKinds
         LazyVGrid(columns: columns, spacing: 8) {
-            ForEach(kinds, id: \.self) { kind in
-                OptionPillChip(label: label(for: kind), selected: selection == kind, filledAccent: true) {
-                    selection = kind
-                }
+            OptionPillChip(label: L10n.t("远程桌面"), selected: selection == .desktop, filledAccent: true) {
+                selection = .desktop
             }
-        }
-    }
-
-    private func label(for kind: SessionKind) -> String {
-        switch kind {
-        case .desktop: return L10n.t("远程桌面")
-        case .files: return L10n.t("文件管理")
-        case .agent: return "Agent CLI"
-        case .shell: return L10n.t("远程 Shell")
+            OptionPillChip(label: L10n.t("文件管理"), selected: selection == .files, filledAccent: true) {
+                selection = .files
+            }
+            OptionPillChip(label: "Agent CLI", selected: selection == .agent, filledAccent: true) {
+                selection = .agent
+            }
+            OptionPillChip(label: L10n.t("远程 Shell"), selected: selection == .shell, filledAccent: true) {
+                selection = .shell
+            }
         }
     }
 }

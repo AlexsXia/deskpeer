@@ -66,11 +66,6 @@ struct SessionView: View {
         .preferredColorScheme(.dark)
         .statusBarHidden(state.phase == .connected && !state.shellMode && !state.headlessMode && !state.filesMode && !controlsVisible && !showFileManager)
         .onAppear {
-            if state.isAndroidTarget {
-                pointerMode = .directTouch
-            } else {
-                pointerMode = vm.defaultPointerMode == "virtual_mouse" ? .virtualMouse : .directTouch
-            }
             if state.shellMode || state.headlessMode || state.filesMode {
                 AppOrientationController.shared.resetToDefault()
             } else {
@@ -430,14 +425,6 @@ struct SessionView: View {
                             triggerHaptic(.light)
                             sendShortcut(shortcut)
                         },
-                        onSystemAction: { action in
-                            triggerHaptic(.light)
-                            engine.triggerSystemAction(action)
-                        },
-                        onToggleScreenOff: {
-                            triggerHaptic(.medium)
-                            engine.sendScreenOff(enabled: !state.screenOffActive)
-                        },
                         onOpenFiles: {
                             controlsVisible = false
                             keyboardOpen = false
@@ -452,18 +439,6 @@ struct SessionView: View {
                         }
                     )
                     .transition(.move(edge: .bottom).combined(with: .opacity))
-                } else if state.hasMobileNav {
-                    AndroidQuickNavPill(
-                        state: state,
-                        onSystemAction: { action in
-                            triggerHaptic(.light)
-                            engine.triggerSystemAction(action)
-                        },
-                        onToggleScreenOff: {
-                            triggerHaptic(.medium)
-                            engine.sendScreenOff(enabled: !state.screenOffActive)
-                        }
-                    )
                 }
             }
             .padding(.horizontal, 12)
@@ -1074,8 +1049,6 @@ private struct SessionToolRail: View {
     let onScrollUp: () -> Void
     let onScrollDown: () -> Void
     let onShortcut: (InputMappings.Shortcut) -> Void
-    let onSystemAction: (String) -> Void
-    let onToggleScreenOff: () -> Void
     let onOpenFiles: () -> Void
     let onOpenMonitors: () -> Void
     let onOpenQuality: () -> Void
@@ -1086,52 +1059,7 @@ private struct SessionToolRail: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            if state.hasMobileNav {
-                let actions = InputMappings.androidNavActions(
-                    supportedActions: state.supportedSystemActions,
-                    screenOffSupported: state.screenOffSupported
-                )
-                let canAct = state.permissions.screen && (state.permissions.mouse || state.permissions.keyboard)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(actions) { item in
-                            let active = item.isScreenOffToggle && state.screenOffActive
-                            let title = active ? L10n.t("息屏中") : item.label
-                            let icon = item.isScreenOffToggle
-                                ? (state.screenOffActive ? "moon.fill" : "moon")
-                                : item.systemImage
-                            Button {
-                                if item.isScreenOffToggle {
-                                    onToggleScreenOff()
-                                } else {
-                                    onSystemAction(item.action)
-                                }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: icon)
-                                        .font(.caption.weight(.semibold))
-                                    Text(title)
-                                        .font(.caption.weight(active ? .bold : .medium))
-                                }
-                                .foregroundColor(active ? p.stageBlack : p.stageText)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(
-                                    Capsule()
-                                        .fill(active ? p.stageAccent : p.stageRaised)
-                                        .overlay(Capsule().stroke(active ? p.stageAccent : p.stageBorder, lineWidth: 1))
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!canAct)
-                            .opacity(canAct ? 1 : 0.42)
-                            .accessibilityLabel(title)
-                            .accessibilityAddTraits(active ? [.isSelected] : [])
-                        }
-                    }
-                    .padding(.horizontal, 2)
-                }
-            } else if state.permissions.keyboard {
+            if state.permissions.keyboard {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(InputMappings.shortcuts(forPlatform: state.targetPlatform)) { item in
@@ -1174,22 +1102,20 @@ private struct SessionToolRail: View {
                         accessibilityValue: isLandscape ? "横屏" : "竖屏",
                         action: onToggleOrientation
                     )
-                    if !state.hasMobileNav {
-                        toolTile(
-                            title: "展开所有窗口",
-                            icon: "rectangle.3.group",
-                            active: false,
-                            disabled: !state.permissions.keyboard,
-                            action: onShowAllWindows
-                        )
-                        toolTile(
-                            title: "显示桌面",
-                            icon: "menubar.dock.rectangle",
-                            active: false,
-                            disabled: !state.permissions.keyboard,
-                            action: onShowDesktop
-                        )
-                    }
+                    toolTile(
+                        title: "展开所有窗口",
+                        icon: "rectangle.3.group",
+                        active: false,
+                        disabled: !state.permissions.keyboard,
+                        action: onShowAllWindows
+                    )
+                    toolTile(
+                        title: "显示桌面",
+                        icon: "menubar.dock.rectangle",
+                        active: false,
+                        disabled: !state.permissions.keyboard,
+                        action: onShowDesktop
+                    )
                     toolTile(
                         title: "键盘",
                         icon: "keyboard",
@@ -1318,71 +1244,6 @@ private struct SessionToolRail: View {
         .accessibilityLabel(accessibilityLabel ?? title)
         .accessibilityValue(accessibilityValue ?? "")
         .accessibilityAddTraits(active ? [.isSelected] : [])
-    }
-}
-
-// MARK: - Compact Android Quick Nav Pill (12T)
-
-private struct AndroidQuickNavPill: View {
-    let state: SessionUiState
-    let onSystemAction: (String) -> Void
-    let onToggleScreenOff: () -> Void
-
-    @Environment(\.deskPeerPalette) private var p
-
-    var body: some View {
-        let canAct = state.permissions.screen && (state.permissions.mouse || state.permissions.keyboard)
-        HStack(spacing: 6) {
-            navIcon("chevron.backward", label: L10n.t("返回"), disabled: !canAct) {
-                onSystemAction(InputMappings.systemActionNavBack)
-            }
-            navIcon("house", label: L10n.t("主页"), disabled: !canAct) {
-                onSystemAction(InputMappings.systemActionNavHome)
-            }
-            navIcon("square.on.square", label: L10n.t("最近"), disabled: !canAct) {
-                onSystemAction(InputMappings.systemActionNavRecents)
-            }
-            if state.screenOffActive {
-                Button(action: onToggleScreenOff) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "moon.fill")
-                            .font(.caption2.weight(.bold))
-                        Text(L10n.t("息屏中"))
-                            .font(.caption2.weight(.bold))
-                    }
-                    .foregroundColor(p.stageBlack)
-                    .padding(.horizontal, 10)
-                    .frame(height: 32)
-                    .background(Capsule().fill(p.stageAccent))
-                }
-                .buttonStyle(.plain)
-                .disabled(!canAct)
-                .opacity(canAct ? 1 : 0.42)
-                .accessibilityLabel(L10n.t("息屏中"))
-                .accessibilityAddTraits(.isSelected)
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(
-            Capsule()
-                .fill(p.stageSurface.opacity(0.92))
-                .overlay(Capsule().stroke(p.stageBorder, lineWidth: 1))
-        )
-    }
-
-    private func navIcon(_ icon: String, label: String, disabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(p.stageText)
-                .frame(width: 40, height: 32)
-                .background(Capsule().fill(p.stageRaised))
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.42 : 1)
-        .accessibilityLabel(label)
     }
 }
 

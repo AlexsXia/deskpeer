@@ -29,9 +29,7 @@ type client struct {
 	deviceID     string
 	deviceName   string
 	deviceRole   string
-	metaMu       sync.RWMutex
 	capabilities []string
-	hostMode     string
 	writeMu      sync.Mutex
 }
 
@@ -43,45 +41,6 @@ type wolRelayReply struct {
 type wolWaiter struct {
 	expected map[string]struct{}
 	ch       chan wolRelayReply
-}
-
-func (c *client) setRuntimeMeta(capabilities []string, hostMode string) {
-	caps := protocol.NormalizeCapabilities(capabilities)
-	mode := protocol.NormalizeHostMode(hostMode)
-	c.metaMu.Lock()
-	c.capabilities = caps
-	c.hostMode = mode
-	c.metaMu.Unlock()
-}
-
-func (c *client) mergeRuntimeMeta(capabilities []string, hostMode string) ([]string, string) {
-	caps := protocol.NormalizeCapabilities(capabilities)
-	mode := protocol.NormalizeHostMode(hostMode)
-	c.metaMu.Lock()
-	defer c.metaMu.Unlock()
-	if len(caps) > 0 {
-		c.capabilities = caps
-	}
-	if mode != "" {
-		c.hostMode = mode
-	}
-	var mergedCaps []string
-	if len(c.capabilities) > 0 {
-		mergedCaps = make([]string, len(c.capabilities))
-		copy(mergedCaps, c.capabilities)
-	}
-	return mergedCaps, c.hostMode
-}
-
-func (c *client) runtimeMeta() ([]string, string) {
-	c.metaMu.RLock()
-	defer c.metaMu.RUnlock()
-	var caps []string
-	if len(c.capabilities) > 0 {
-		caps = make([]string, len(c.capabilities))
-		copy(caps, c.capabilities)
-	}
-	return caps, c.hostMode
 }
 
 type hub struct {
@@ -269,8 +228,7 @@ func (h *hub) onlineWoLRelays(userID, excludeDeviceID string) []*client {
 		if c.deviceID == "" || c.deviceID == excludeDeviceID {
 			continue
 		}
-		caps, _ := c.runtimeMeta()
-		if !protocol.HasCapability(caps, protocol.CapabilityWoLRelay) {
+		if !protocol.HasCapability(c.capabilities, protocol.CapabilityWoLRelay) {
 			continue
 		}
 		out = append(out, c)

@@ -5,19 +5,6 @@ object InputMappings {
 
     const val SYSTEM_ACTION_SHOW_ALL_WINDOWS = "show_all_windows"
     const val SYSTEM_ACTION_SHOW_DESKTOP = "show_desktop"
-    const val SYSTEM_ACTION_NAV_BACK = "nav_back"
-    const val SYSTEM_ACTION_NAV_HOME = "nav_home"
-    const val SYSTEM_ACTION_NAV_RECENTS = "nav_recents"
-    const val SYSTEM_ACTION_NAV_NOTIFICATIONS = "nav_notifications"
-    const val SYSTEM_ACTION_NAV_QUICK_SETTINGS = "nav_quick_settings"
-    const val SYSTEM_ACTION_SCREEN_LOCK = "screen_lock"
-    const val SYSTEM_ACTION_VOLUME_UP = "volume_up"
-    const val SYSTEM_ACTION_VOLUME_DOWN = "volume_down"
-    const val SYSTEM_ACTION_POWER_TOGGLE = "power_toggle"
-    const val SYSTEM_ACTION_SCREEN_WAKE = "screen_wake"
-    const val SYSTEM_ACTION_ROTATE_SCREEN = "rotate_screen"
-
-    const val ANDROID_ACTION_SCREEN_OFF = "screen.off"
 
     enum class SystemActionDispatch {
         CONTROL_CHANNEL,
@@ -31,12 +18,7 @@ object InputMappings {
         "Win" to "win",
     )
 
-    data class Shortcut(
-        val label: String,
-        val modifiers: List<String>,
-        val key: String,
-        val systemAction: String? = null,
-    )
+    data class Shortcut(val label: String, val modifiers: List<String>, val key: String)
 
     fun isMacPlatform(platform: String): Boolean {
         val normalized = platform.trim().lowercase()
@@ -45,12 +27,6 @@ object InputMappings {
 
     fun isLinuxPlatform(platform: String): Boolean =
         platform.trim().lowercase() == "linux"
-
-    fun isAndroidPlatform(platform: String): Boolean =
-        platform.trim().lowercase() == "android"
-
-    fun preferredPointerMode(targetPlatform: String, savedDefault: String): String =
-        if (isAndroidPlatform(targetPlatform)) "direct_touch" else savedDefault
 
     fun resolveSystemActionDispatch(
         supportedActions: Set<String>,
@@ -150,27 +126,6 @@ object InputMappings {
         Shortcut("Super", emptyList(), "win"),
     )
 
-    private val androidQuickStripBase = listOf(
-        Shortcut("Back", emptyList(), "escape", systemAction = SYSTEM_ACTION_NAV_BACK),
-        Shortcut("Home", emptyList(), "home", systemAction = SYSTEM_ACTION_NAV_HOME),
-        Shortcut("Recents", emptyList(), "tab", systemAction = SYSTEM_ACTION_NAV_RECENTS),
-        Shortcut("Notifications", emptyList(), "", systemAction = SYSTEM_ACTION_NAV_NOTIFICATIONS),
-        Shortcut("Vol+", emptyList(), "", systemAction = SYSTEM_ACTION_VOLUME_UP),
-        Shortcut("Vol-", emptyList(), "", systemAction = SYSTEM_ACTION_VOLUME_DOWN),
-        Shortcut("Lock", emptyList(), "", systemAction = SYSTEM_ACTION_SCREEN_LOCK),
-    )
-
-    private val androidRotateChip = Shortcut("Rotate", emptyList(), "", systemAction = SYSTEM_ACTION_ROTATE_SCREEN)
-    private val androidScreenOffChip = Shortcut("Screen Off", emptyList(), "", systemAction = ANDROID_ACTION_SCREEN_OFF)
-
-    private val androidKeyboardQuick = listOf(
-        Shortcut("Back", emptyList(), "escape", systemAction = SYSTEM_ACTION_NAV_BACK),
-        Shortcut("Home", emptyList(), "home", systemAction = SYSTEM_ACTION_NAV_HOME),
-        Shortcut("Ctrl+C", listOf("ctrl"), "c"),
-        Shortcut("Ctrl+V", listOf("ctrl"), "v"),
-        Shortcut("Ctrl+A", listOf("ctrl"), "a"),
-    )
-
     private val windowsKeyboardQuick = listOf(
         Shortcut("Ctrl+C", listOf("ctrl"), "c"),
         Shortcut("Ctrl+V", listOf("ctrl"), "v"),
@@ -196,28 +151,8 @@ object InputMappings {
         else -> modifiers.toList()
     }
 
-    /** Session quick strip (Esc / Tab / copy / paste / app switch / launcher / secure key, or Android mobile nav). */
-    fun quickStrip(
-        platform: String,
-        supportedSystemActions: Set<String> = emptySet(),
-        screenOffSupported: Boolean = false,
-    ): List<Shortcut> = when {
-        isAndroidPlatform(platform) -> buildList {
-            val usePower = SYSTEM_ACTION_POWER_TOGGLE in supportedSystemActions
-            androidQuickStripBase.forEach { item ->
-                if (usePower && item.systemAction == SYSTEM_ACTION_SCREEN_LOCK) {
-                    add(Shortcut("Power", emptyList(), "", systemAction = SYSTEM_ACTION_POWER_TOGGLE))
-                } else {
-                    add(item)
-                }
-            }
-            if (supportedSystemActions.isEmpty() || SYSTEM_ACTION_ROTATE_SCREEN in supportedSystemActions) {
-                add(androidRotateChip)
-            }
-            if (screenOffSupported) {
-                add(androidScreenOffChip)
-            }
-        }
+    /** Session quick strip (Esc / Tab / copy / paste / app switch / launcher / secure key). */
+    fun quickStrip(platform: String): List<Shortcut> = when {
         isMacPlatform(platform) -> macQuickStrip
         isLinuxPlatform(platform) -> linuxQuickStrip
         else -> windowsQuickStrip
@@ -225,7 +160,6 @@ object InputMappings {
 
     /** Shortcut chips docked above the system IME. */
     fun keyboardQuickShortcuts(platform: String): List<Shortcut> = when {
-        isAndroidPlatform(platform) -> androidKeyboardQuick
         isMacPlatform(platform) -> macKeyboardQuick
         isLinuxPlatform(platform) -> windowsKeyboardQuick.filterNot { it.key == "delete" }
         else -> windowsKeyboardQuick

@@ -635,19 +635,17 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 
 					sessionSettingCard(c, p, func() {
 						cs.renderSessionBitrateSection(c, p)
-						if !cs.isAndroidSession() {
-							ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-							relaySharp := cs.sharpTextDisabledForRelay()
-							sharpSub := "Full-chroma VP9 for crisp text on P2P."
-							if relaySharp {
-								sharpSub = "Disabled on TURN relay"
-							}
-							sessionCardToggleRow(
-								c, p, "Sharp Text (4:4:4)", sharpSub,
-								cs.sharpText444 && !relaySharp, relaySharp,
-								cs.toggleSharpText444,
-							)
+						ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+						relaySharp := cs.sharpTextDisabledForRelay()
+						sharpSub := "Full-chroma VP9 for crisp text on P2P."
+						if relaySharp {
+							sharpSub = "Disabled on TURN relay"
 						}
+						sessionCardToggleRow(
+							c, p, "Sharp Text (4:4:4)", sharpSub,
+							cs.sharpText444 && !relaySharp, relaySharp,
+							cs.toggleSharpText444,
+						)
 					})
 
 					if cs.app != nil {
@@ -690,10 +688,6 @@ func (cs *controllerSession) renderAudioPopoverContent(c *ui.Context, p palette,
 }
 
 func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palette, access protocol.Permissions, scPrefs ShortcutPrefs) {
-	if cs.isAndroidSession() {
-		cs.renderLegacyAndroidActionsPopover(c, p, access, scPrefs)
-		return
-	}
 	ui.Column(c).Width(340).Padding(14, 14).Gap(10).Children(func() {
 		tText(c, "Quick actions").FontSize(11).FontWeight(700).TextColor(p.TextMuted)
 		ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
@@ -748,7 +742,7 @@ func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palett
 			sessionPopoverToggleRow(
 				c, p, "Local cursor", "Show the local pointer over the remote screen when the remote cursor is hidden.",
 				shortcutHintLabel(scPrefs, shortcutToggleLocalCursor),
-				cs.showLocalCursor.Load(), false,
+				cs.showLocalCursor, false,
 				cs.toggleLocalCursor,
 			)
 			if runtime.GOOS == "darwin" || strings.EqualFold(cs.targetPlatform, "darwin") || cs.swapCmdCtrl {

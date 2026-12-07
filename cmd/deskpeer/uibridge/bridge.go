@@ -41,26 +41,22 @@ type SignalTelemetry struct {
 }
 
 type DeviceSummary struct {
-	ID                 string
-	Name               string
-	Platform           string
-	HostMode           string
-	Capabilities       []string
-	ShellSupported     bool
-	AgentCLISupported  bool
-	DeviceCode         string
-	Fingerprint        string
+	ID             string
+	Name           string
+	Platform       string
+	DeviceCode     string
+	Fingerprint    string
 	Online             bool
 	Controllable       bool
 	IsLocal            bool
 	IsWoLRelay         bool
 	Selected           bool
-	Favorite           bool
-	Group              string
-	AuthPolicy         string
-	WakeMAC            string
-	LastIP             string
-	PreferredCodec     string
+	Favorite       bool
+	Group          string
+	AuthPolicy     string
+	WakeMAC        string
+	LastIP         string
+	PreferredCodec string
 	LastSeenLabel      string
 	Preview            *ui.Bitmap
 	ActiveSessionCount int

@@ -11,14 +11,12 @@ import top.syngnat.deskpeer.core.net.NatProbe
 import top.syngnat.deskpeer.core.security.IdentityManager
 import top.syngnat.deskpeer.core.security.SecureStore
 import top.syngnat.deskpeer.core.update.UpdateManager
-import top.syngnat.deskpeer.host.core.AndroidHostCoordinator
 
 class AppContainer(context: Application) {
     val secureStore = SecureStore(context)
     val api = ApiClient(secureStore)
     val identity = IdentityManager(secureStore)
     val update = UpdateManager(context, secureStore.loadUpdateProxy())
-    val host = AndroidHostCoordinator(context, api, secureStore, identity)
 }
 
 class DeskPeerApp : Application() {

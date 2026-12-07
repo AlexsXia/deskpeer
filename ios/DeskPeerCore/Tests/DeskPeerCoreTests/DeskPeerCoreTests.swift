@@ -3955,181 +3955,18 @@ final class DeskPeerCoreTests: XCTestCase {
         let deskCtrl = Device(id: "desk-ctrl", name: "Mac (controller)", platform: "darwin", role: "controller", online: true)
         let androidOld = Device(id: "and-old", name: "OPPO PME110 (controller)", platform: "android", role: "controller", lastSeenAt: "2026-11-30T17:11:00Z", online: false)
         let androidOff = Device(id: "and-off", name: "OPPO PME110 (controller)", platform: "android", role: "controller", lastSeenAt: "2026-12-07T15:18:00Z", online: false)
-        let androidHost = Device(id: "and-host", name: "OPPO PME110", platform: "android", role: "target", online: true, hostMode: Wire.hostModePrivileged)
         let iosOff = Device(id: "ios-off", name: "Old iPhone", platform: "ios", role: "controller", online: false)
         let winOff = Device(id: "win-off", name: "Workstation", platform: "windows", role: "target", online: false)
 
         XCTAssertFalse(selfPhone.isVisibleInDeviceList(selfControllerId: "self-1"))
         XCTAssertFalse(deskCtrl.isVisibleInDeviceList(selfControllerId: "self-1"))
         XCTAssertTrue(androidOff.isVisibleInDeviceList(selfControllerId: "self-1"))
-        XCTAssertTrue(androidHost.isVisibleInDeviceList(selfControllerId: "self-1"))
         XCTAssertTrue(iosOff.isVisibleInDeviceList(selfControllerId: "self-1"))
         XCTAssertTrue(winOff.isVisibleInDeviceList(selfControllerId: "self-1"))
 
-        let deduped = Device.filterVisibleDevices([selfPhone, deskCtrl, androidOld, androidOff, androidHost, iosOff, winOff], selfControllerId: "self-1")
-        XCTAssertEqual(deduped.map(\.id), ["and-off", "and-host", "ios-off", "win-off"])
+        let deduped = Device.filterVisibleDevices([selfPhone, deskCtrl, androidOld, androidOff, iosOff, winOff], selfControllerId: "self-1")
+        XCTAssertEqual(deduped.map(\.id), ["and-off", "ios-off", "win-off"])
         XCTAssertEqual(deduped.first?.name, "OPPO PME110")
-        XCTAssertTrue(deduped.first(where: { $0.id == "and-host" })?.isRemoteControllable == true)
-        XCTAssertFalse(deduped.first(where: { $0.id == "and-off" })?.isRemoteControllable == true)
-    }
-
-    func testAndroidHostProtocolModelsControllabilityAndCapabilities() throws {
-        let androidTarget = try Wire.decoder.decode(
-            Device.self,
-            from: Data(#"{"id":"and-1","name":"Pixel 9","platform":"android","role":"target","online":true,"host_mode":"privileged","capabilities":["mobile_nav","privileged_input","screen_off","shell","files"]}"#.utf8)
-        )
-        XCTAssertTrue(androidTarget.isAndroidPlatform)
-        XCTAssertFalse(androidTarget.isIOSPlatform)
-        XCTAssertTrue(androidTarget.isMobilePlatform)
-        XCTAssertTrue(androidTarget.isRemoteControllable)
-        XCTAssertTrue(androidTarget.isPrivilegedHost)
-        XCTAssertFalse(androidTarget.isRootlessHost)
-        XCTAssertTrue(androidTarget.hasCapability(Wire.capabilityScreenOff))
-        XCTAssertEqual(androidTarget.supportedSessionKinds, [.desktop, .files, .shell])
-
-        let androidRootless = try Wire.decoder.decode(
-            Device.self,
-            from: Data(#"{"id":"and-2","name":"Galaxy","platform":"android","role":"target","online":true,"host_mode":"rootless","capabilities":["mobile_nav","files"]}"#.utf8)
-        )
-        XCTAssertTrue(androidRootless.isRemoteControllable)
-        XCTAssertTrue(androidRootless.isRootlessHost)
-        XCTAssertFalse(androidRootless.isPrivilegedHost)
-        XCTAssertEqual(androidRootless.supportedSessionKinds, [.desktop, .files])
-
-        let androidController = Device(id: "and-ctrl", name: "Tablet", platform: "android", role: "controller", online: true)
-        XCTAssertFalse(androidController.isRemoteControllable)
-
-        let iosTarget = Device(id: "ios-target", name: "iPhone", platform: "ios", role: "target", online: true)
-        let iosController = Device(id: "ios-ctrl", name: "iPad", platform: "ios", role: "controller", online: true)
-        XCTAssertTrue(iosTarget.isIOSPlatform)
-        XCTAssertFalse(iosTarget.isRemoteControllable)
-        XCTAssertFalse(iosController.isRemoteControllable)
-
-        let desktopTarget = Device(id: "win-1", name: "PC", platform: "windows", role: "target", online: true)
-        XCTAssertTrue(desktopTarget.isRemoteControllable)
-        XCTAssertEqual(desktopTarget.supportedSessionKinds, [.desktop, .files, .agent, .shell])
-
-        let presence = try Wire.decoder.decode(
-            PresencePayload.self,
-            from: Data(#"{"device_id":"and-1","online":true,"host_mode":"privileged","capabilities":["mobile_nav","screen_off"]}"#.utf8)
-        )
-        XCTAssertEqual(presence.deviceId, "and-1")
-        XCTAssertEqual(presence.hostMode, "privileged")
-        XCTAssertEqual(presence.capabilities, ["mobile_nav", "screen_off"])
-
-        let hello = ClientHelloPayload(
-            platform: "android",
-            deviceName: "Pixel 9",
-            capabilities: [Wire.capabilityMobileNav, Wire.capabilityScreenOff],
-            hostMode: Wire.hostModePrivileged,
-            arch: "arm64"
-        )
-        let decodedHello = try Wire.decoder.decode(ClientHelloPayload.self, from: Wire.encoder.encode(hello))
-        XCTAssertEqual(decodedHello, hello)
-
-        let accept = try Wire.decoder.decode(
-            SessionAcceptPayload.self,
-            from: Data(#"{"accepted":true,"host_mode":"privileged","capabilities":["mobile_nav","screen_off"]}"#.utf8)
-        )
-        XCTAssertTrue(accept.accepted)
-        XCTAssertEqual(accept.hostMode, "privileged")
-        XCTAssertEqual(accept.capabilities, ["mobile_nav", "screen_off"])
-
-        let rotatedMon = try Wire.decoder.decode(
-            MonitorInfo.self,
-            from: Data(#"{"id":0,"name":"Phone","width":2400,"height":1080,"rotation":90,"primary":true}"#.utf8)
-        )
-        XCTAssertEqual(rotatedMon.rotation, 90)
-        XCTAssertEqual(rotatedMon.width, 2400)
-        XCTAssertEqual(rotatedMon.height, 1080)
-
-        let screenOffCtrl = try Wire.decoder.decode(
-            ControlMessage.self,
-            from: Data(#"{"type":"screen.off","enabled":true,"screen_off_supported":true,"screen_off_active":true}"#.utf8)
-        )
-        XCTAssertEqual(screenOffCtrl.type, ControlMessageType.screenOff)
-        XCTAssertEqual(screenOffCtrl.enabled, true)
-        XCTAssertEqual(screenOffCtrl.screenOffSupported, true)
-        XCTAssertEqual(screenOffCtrl.screenOffActive, true)
-
-        let multiTouch = InputEvent(
-            type: "touch",
-            action: "move",
-            pointers: [
-                TouchPoint(id: 0, x: 0.25, y: 0.5, pressure: 0.8),
-                TouchPoint(id: 1, x: 0.75, y: 0.5, pressure: 0.6),
-            ]
-        )
-        let decodedTouch = try Wire.decoder.decode(InputEvent.self, from: Wire.encoder.encode(multiTouch))
-        XCTAssertEqual(decodedTouch, multiTouch)
-    }
-
-    func testPortraitShortSideResolutionPresetsAndAndroidNavActions() {
-        let pNative = ResolutionPreset.native.targetDimensions(monitorWidth: 1080, monitorHeight: 2400)
-        XCTAssertEqual(pNative.width, 1080)
-        XCTAssertEqual(pNative.height, 2400)
-
-        let p1080Portrait = ResolutionPreset.p1080.targetDimensions(monitorWidth: 1080, monitorHeight: 2400)
-        XCTAssertEqual(p1080Portrait.width, 1080)
-        XCTAssertEqual(p1080Portrait.height, 2400)
-
-        let p720Portrait = ResolutionPreset.p720.targetDimensions(monitorWidth: 1080, monitorHeight: 2400)
-        XCTAssertEqual(p720Portrait.width, 720)
-        XCTAssertEqual(p720Portrait.height, 1600)
-
-        let qhd1080 = ResolutionPreset.p1080.targetDimensions(monitorWidth: 1440, monitorHeight: 3200)
-        XCTAssertEqual(qhd1080.width, 1080)
-        XCTAssertEqual(qhd1080.height, 2400)
-
-        let rotated720 = ResolutionPreset.p720.targetDimensions(monitorWidth: 2400, monitorHeight: 1080)
-        XCTAssertEqual(rotated720.width, 1600)
-        XCTAssertEqual(rotated720.height, 720)
-
-        let oddNative = ResolutionPreset.native.targetDimensions(monitorWidth: 1081, monitorHeight: 2401)
-        XCTAssertEqual(oddNative.width, 1080)
-        XCTAssertEqual(oddNative.height, 2400)
-
-        let portraitPresets = SessionMediaPolicy.resolutionPresets(monitorWidth: 1080, monitorHeight: 2400)
-        XCTAssertEqual(portraitPresets.count, 2)
-        XCTAssertEqual(portraitPresets[0].width, 1080)
-        XCTAssertEqual(portraitPresets[0].height, 2400)
-        XCTAssertEqual(portraitPresets[1].label, "720p")
-        XCTAssertEqual(portraitPresets[1].width, 720)
-        XCTAssertEqual(portraitPresets[1].height, 1600)
-
-        let androidStrip = InputMappings.quickStrip(forPlatform: "android")
-        XCTAssertFalse(androidStrip.contains { $0.label == "Alt+Tab" || $0.label == "Ctrl+Alt+Del" })
-        XCTAssertTrue(androidStrip.contains { $0.label == "Ctrl+C" })
-
-        let rootlessNav = InputMappings.androidNavActions(
-            supportedActions: [InputMappings.systemActionNavBack, InputMappings.systemActionScreenLock],
-            screenOffSupported: false
-        )
-        XCTAssertTrue(rootlessNav.contains { $0.action == InputMappings.systemActionScreenLock })
-        XCTAssertFalse(rootlessNav.contains { $0.action == InputMappings.systemActionPowerToggle })
-        XCTAssertFalse(rootlessNav.contains { $0.action == InputMappings.systemActionRotateScreen })
-        XCTAssertFalse(rootlessNav.contains { $0.isScreenOffToggle })
-
-        let privilegedNav = InputMappings.androidNavActions(
-            supportedActions: [InputMappings.systemActionPowerToggle, InputMappings.systemActionRotateScreen],
-            screenOffSupported: true
-        )
-        XCTAssertTrue(privilegedNav.contains { $0.action == InputMappings.systemActionPowerToggle })
-        XCTAssertFalse(privilegedNav.contains { $0.action == InputMappings.systemActionScreenLock })
-        XCTAssertTrue(privilegedNav.contains { $0.action == InputMappings.systemActionRotateScreen })
-        XCTAssertTrue(privilegedNav.contains { $0.isScreenOffToggle && $0.action == Wire.controlScreenOff })
-
-        XCTAssertFalse(RemoteSessionPolicy.isFatalRemoteError(code: Wire.errorCodeScreenOffUnsupported, message: nil))
-        XCTAssertEqual(
-            RemoteSessionPolicy.localizedRemoteError(code: Wire.errorCodeScreenOffUnsupported, message: nil),
-            RemoteSessionPolicy.screenOffUnsupportedWarningText
-        )
-        XCTAssertTrue(RemoteSessionPolicy.canControlScreenOff(isDesktopSession: true, permissions: Permissions(screen: true, mouse: true, keyboard: false)))
-        XCTAssertTrue(RemoteSessionPolicy.canControlScreenOff(isDesktopSession: true, permissions: Permissions(screen: true, mouse: false, keyboard: true)))
-        XCTAssertFalse(RemoteSessionPolicy.canControlScreenOff(isDesktopSession: true, permissions: Permissions(screen: true, mouse: false, keyboard: false)))
-        XCTAssertFalse(RemoteSessionPolicy.canControlScreenOff(isDesktopSession: false, permissions: Permissions(screen: true, mouse: true, keyboard: true)))
-        XCTAssertFalse(RemoteSessionPolicy.canControlScreenOff(isDesktopSession: true, permissions: Permissions.filesOnly()))
-        XCTAssertFalse(RemoteSessionPolicy.canControlScreenOff(isDesktopSession: true, permissions: Permissions.shellOnly()))
     }
 
 }
