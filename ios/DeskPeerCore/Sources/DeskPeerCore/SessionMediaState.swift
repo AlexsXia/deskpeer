@@ -16,17 +16,46 @@ public enum ResolutionPreset: String, CaseIterable, Equatable, Sendable {
     public func targetDimensions(monitorWidth: Int?, monitorHeight: Int?) -> (width: Int, height: Int) {
         let nativeWidth = (monitorWidth ?? 0) > 0 ? monitorWidth! : 1920
         let nativeHeight = (monitorHeight ?? 0) > 0 ? monitorHeight! : 1080
-        let maxHeight: Int
+        let maxShort: Int
         switch self {
-        case .p720: maxHeight = 720
-        case .p1080: maxHeight = 1080
-        case .native: maxHeight = nativeHeight
+        case .p720: maxShort = 720
+        case .p1080: maxShort = 1080
+        case .native: maxShort = min(nativeWidth, nativeHeight)
         }
-        let targetHeight = min(maxHeight, nativeHeight)
-        let rawWidth = max(2, Int((Double(nativeWidth) * Double(targetHeight) / Double(nativeHeight)).rounded()))
-        let evenWidth = rawWidth & ~1
-        let evenHeight = max(2, targetHeight & ~1)
+        return Self.scaleShortSide(width: nativeWidth, height: nativeHeight, maxShort: maxShort)
+    }
+
+    public static func scaleShortSide(width: Int, height: Int, maxShort: Int) -> (width: Int, height: Int) {
+        let w = width > 0 ? width : 1920
+        let h = height > 0 ? height : 1080
+        let shortSide = min(w, h)
+        if maxShort <= 0 || maxShort >= shortSide {
+            return (width: max(2, w & ~1), height: max(2, h & ~1))
+        }
+        if h > w {
+            let evenWidth = max(2, maxShort & ~1)
+            let rawHeight = max(2, Int((Double(h) * Double(evenWidth) / Double(w)).rounded()))
+            let evenHeight = max(2, rawHeight & ~1)
+            return (width: evenWidth, height: evenHeight)
+        }
+        let evenHeight = max(2, maxShort & ~1)
+        let rawWidth = max(2, Int((Double(w) * Double(evenHeight) / Double(h)).rounded()))
+        let evenWidth = max(2, rawWidth & ~1)
         return (width: evenWidth, height: evenHeight)
+    }
+}
+
+public struct NamedResolutionPreset: Equatable, Identifiable, Sendable {
+    public let id: String
+    public let label: String
+    public let width: Int
+    public let height: Int
+
+    public init(label: String, width: Int, height: Int) {
+        self.id = "\(width)x\(height)-\(label)"
+        self.label = label
+        self.width = width
+        self.height = height
     }
 }
 
@@ -235,6 +264,26 @@ public struct SessionMediaPolicy {
             return min(normalizedMbps * 1000, ceilingKbps)
         }
         return min(normalizedMbps, range.maxMbps) * 1000
+    }
+
+    public static func resolutionPresets(monitorWidth: Int, monitorHeight: Int) -> [NamedResolutionPreset] {
+        guard monitorWidth > 0, monitorHeight > 0 else { return [] }
+        let nativeDims = ResolutionPreset.scaleShortSide(width: monitorWidth, height: monitorHeight, maxShort: min(monitorWidth, monitorHeight))
+        var out: [NamedResolutionPreset] = [
+            NamedResolutionPreset(
+                label: "\(CoreL10n.t("原始分辨率")) (\(nativeDims.width)×\(nativeDims.height))",
+                width: nativeDims.width,
+                height: nativeDims.height
+            )
+        ]
+        let shortSide = min(monitorWidth, monitorHeight)
+        for tier in [2160, 1440, 1080, 720] {
+            if tier >= shortSide { continue }
+            let scaled = ResolutionPreset.scaleShortSide(width: monitorWidth, height: monitorHeight, maxShort: tier)
+            if scaled.width == nativeDims.width && scaled.height == nativeDims.height { continue }
+            out.append(NamedResolutionPreset(label: "\(tier)p", width: scaled.width, height: scaled.height))
+        }
+        return out
     }
 
     public static func sharpTextDisabledForRelay(isTurn: Bool, relayNodeMaxKbps: Int) -> Bool {

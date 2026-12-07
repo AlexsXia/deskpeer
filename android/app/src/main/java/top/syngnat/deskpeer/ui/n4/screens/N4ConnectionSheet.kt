@@ -56,7 +56,11 @@ fun N4ConnectionPrepSheet(
     val n4 = LocalN4Palette.current
     var pin by rememberSaveable(device.id) { mutableStateOf("") }
     var pinError by remember { mutableStateOf(false) }
+    val availableKinds = remember(device) { device.supportedSessionKinds() }
     var sessionKind by rememberSaveable(device.id) { mutableStateOf(SessionKind.DESKTOP) }
+    if (sessionKind !in availableKinds) {
+        sessionKind = availableKinds.firstOrNull() ?: SessionKind.DESKTOP
+    }
     val isDesktop = sessionKind == SessionKind.DESKTOP
     val isFiles = sessionKind == SessionKind.FILES
     val isAgentCli = sessionKind == SessionKind.AGENT
@@ -126,6 +130,7 @@ fun N4ConnectionPrepSheet(
             N4SessionKindGrid(
                 selectedKind = sessionKind,
                 onSelect = { sessionKind = it },
+                availableKinds = availableKinds,
             )
 
             AnimatedVisibility(

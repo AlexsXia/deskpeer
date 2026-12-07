@@ -2,6 +2,7 @@ package top.syngnat.deskpeer.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,11 +49,15 @@ import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
 import top.syngnat.deskpeer.ui.n4.screens.N4GuestCodeScreen
 import top.syngnat.deskpeer.ui.n4.screens.N4HomeScreen
+import top.syngnat.deskpeer.ui.n4.screens.N4HostActiveBanner
+import top.syngnat.deskpeer.ui.n4.screens.N4HostApprovalDialog
+import top.syngnat.deskpeer.ui.n4.screens.N4HostScreen
 import top.syngnat.deskpeer.ui.n4.screens.N4SessionScreen
 import top.syngnat.deskpeer.ui.n4.screens.N4SettingsScreen
 import top.syngnat.deskpeer.ui.n4.screens.N4WelcomeScreen
 import top.syngnat.deskpeer.ui.screens.GuestCodeScreen
 import top.syngnat.deskpeer.ui.screens.HomeScreen
+import top.syngnat.deskpeer.ui.screens.HostScreen
 import top.syngnat.deskpeer.ui.screens.SessionScreen
 import top.syngnat.deskpeer.ui.screens.SettingsScreen
 import top.syngnat.deskpeer.ui.screens.WelcomeScreen
@@ -144,7 +149,22 @@ private fun AppNavigation(
     val currentRoute = navBackStackEntry?.destination?.route ?: startDestination
     val showBottomBar = shouldShowBottomBar(currentRoute)
     val rootUiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val hostUiState by viewModel.hostCoordinator.uiState.collectAsStateWithLifecycle()
     val useN4 = rootUiState.accountPreferences.themePreset.equals("n4", ignoreCase = true)
+    val context = LocalContext.current
+    val mediaProjectionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        viewModel.hostCoordinator.onMediaProjectionResult(result.resultCode, result.data)
+    }
+
+    LaunchedEffect(hostUiState.pendingMediaProjectionRequest) {
+        if (hostUiState.pendingMediaProjectionRequest) {
+            viewModel.hostCoordinator.consumeMediaProjectionRequest()
+            val mgr = context.getSystemService(MediaProjectionManager::class.java)
+            if (mgr != null) {
+                mediaProjectionLauncher.launch(mgr.createScreenCaptureIntent())
+            }
+        }
+    }
 
     LaunchedEffect(showBottomBar) {
         onBottomBarVisibleChanged(showBottomBar)
@@ -166,6 +186,12 @@ private fun AppNavigation(
     fun goWelcome() = navigateToRoot(ROUTE_WELCOME)
 
     Column(Modifier.fillMaxSize()) {
+        if (hostUiState.isSessionActive) {
+            N4HostActiveBanner(
+                hostState = hostUiState.host,
+                onDisconnect = viewModel.hostCoordinator::disconnectActiveSession,
+            )
+        }
         NavHost(
             navController = navController,
             startDestination = startDestination,
@@ -273,6 +299,24 @@ private fun AppNavigation(
                     )
                 }
             }
+            composable(ROUTE_HOST) {
+                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                if (useN4) {
+                    N4HostScreen(
+                        coordinator = viewModel.hostCoordinator,
+                        loggedIn = uiState.loggedIn,
+                        onShowNotice = viewModel::showNotice,
+                        applyBottomInsets = false,
+                    )
+                } else {
+                    HostScreen(
+                        coordinator = viewModel.hostCoordinator,
+                        loggedIn = uiState.loggedIn,
+                        onShowNotice = viewModel::showNotice,
+                        applyBottomInsets = false,
+                    )
+                }
+            }
             composable(ROUTE_SETTINGS) {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val updateState by viewModel.updateState.collectAsStateWithLifecycle()
@@ -375,6 +419,7 @@ private fun AppNavigation(
                 N4BottomBar(
                     selected = tabForRoute(currentRoute),
                     loggedIn = rootUiState.loggedIn,
+                    hostOnline = hostUiState.isOnline,
                     onSelect = { tab ->
                         val dest = routeForTab(tab, viewModel.isLoggedInSnapshot())
                         if (currentRoute != dest) {
@@ -386,6 +431,7 @@ private fun AppNavigation(
                 DeskPeerBottomBar(
                     selected = tabForRoute(currentRoute),
                     loggedIn = rootUiState.loggedIn,
+                    hostOnline = hostUiState.isOnline,
                     onSelect = { tab ->
                         val dest = routeForTab(tab, viewModel.isLoggedInSnapshot())
                         if (currentRoute != dest) {
@@ -395,5 +441,12 @@ private fun AppNavigation(
                 )
             }
         }
+    }
+    hostUiState.host.pendingApproval?.let { pending ->
+        N4HostApprovalDialog(
+            request = pending,
+            onAllow = viewModel.hostCoordinator::approveIncomingSession,
+            onDeny = viewModel.hostCoordinator::rejectIncomingSession,
+        )
     }
 }

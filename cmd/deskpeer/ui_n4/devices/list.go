@@ -64,8 +64,13 @@ func renderListView(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act 
 											ui.Text(c, d.Name).FontSize(styles.TextBase).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine().TruncateMiddle()
 											if d.IsWoLRelay {
 												kit.StatusPill(c, tok, act.Translate("WoL Gateway"), styles.ToneAccent, false)
-											} else if d.Group != "" {
-												kit.StatusPill(c, tok, d.Group, styles.ToneNeutral, false)
+											} else {
+												if modeLbl, modeTone, ok := androidHostModeBadge(d, act); ok {
+													kit.StatusPill(c, tok, modeLbl, modeTone, false)
+												}
+												if d.Group != "" {
+													kit.StatusPill(c, tok, d.Group, styles.ToneNeutral, false)
+												}
 											}
 											if d.Favorite {
 												ui.Icon(c, icons.SVG(icons.StarFilled)).Size(float32(icons.SizeXS), float32(icons.SizeXS)).TextColor(tok.ColorWarning)
@@ -121,6 +126,9 @@ func renderDeviceInspector(c *ui.Context, tok styles.Tokens, st uibridge.AppStat
 						lbl = act.Translate("Online")
 					}
 					kit.StatusPill(c, tok, lbl, tone, true)
+					if modeLbl, modeTone, ok := androidHostModeBadge(dev, act); ok {
+						kit.StatusPill(c, tok, modeLbl, modeTone, false)
+					}
 				})
 				ui.Text(c, formatPlatformSpec(dev)).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine()
 			})
@@ -188,7 +196,7 @@ func renderDeviceInspector(c *ui.Context, tok styles.Tokens, st uibridge.AppStat
 		ui.Box(c).Grow(1)
 
 		if !dev.IsLocal && dev.Controllable {
-			kit.SegmentedGroove(c, tok, sessionModeItems(act), st.Connect.SessionKind, true, false, reduceMotion, act.SetSessionKind)
+			renderDeviceSessionModeGroove(c, tok, dev, st.Connect.SessionKind, act, reduceMotion)
 		}
 
 		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -274,15 +282,6 @@ func inspectorField(c *ui.Context, tok styles.Tokens, label, value string) {
 	})
 }
 
-func sessionModeItems(act uibridge.Actions) []kit.SegmentItem {
-	return []kit.SegmentItem{
-		{Label: act.Translate("Remote Desktop"), Icon: icons.Monitor},
-		{Label: act.Translate("Agent CLI"), Icon: icons.Cpu},
-		{Label: act.Translate("Remote Shell"), Icon: icons.Terminal},
-		{Label: act.Translate("File Transfer"), Icon: icons.Folder},
-	}
-}
-
 func connectCTALabel(st uibridge.AppState, dev uibridge.DeviceSummary, act uibridge.Actions) string {
 	if dev.IsWoLRelay {
 		return act.Translate("WoL Gateway")
@@ -299,7 +298,7 @@ func connectCTALabel(st uibridge.AppState, dev uibridge.DeviceSummary, act uibri
 	if st.Busy {
 		return act.Translate("Connecting…")
 	}
-	switch st.Connect.SessionKind {
+	switch effectiveDeviceSessionKind(dev, st.Connect.SessionKind) {
 	case 1:
 		return act.Translate("Connect Agent CLI")
 	case 2:

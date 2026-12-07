@@ -363,6 +363,7 @@ func fleetMatrixCard(c *ui.Context, a *app, p palette, device client.Device, sel
 					policy = "trusted"
 				}
 				pillBadge(c, p, strings.ToUpper(policy), badgeNeutral)
+				renderLegacyAndroidHostBadge(c, p, device)
 				ui.Box(c).Grow(1)
 				if !isRemoteControllableDevice(device) {
 					lbl := "Mobile device"
@@ -371,7 +372,7 @@ func fleetMatrixCard(c *ui.Context, a *app, p palette, device client.Device, sel
 					}
 					tText(c, lbl).FontSize(9.5).FontWeight(600).TextColor(p.TextMuted)
 				} else if device.Online {
-					connectBtn := ui.ButtonBase(c).Label(tr(a.legacyConnectCTALabel())).Height(24).Padding(0, 9).Radius(6).Background(p.FlatButtonBG).Border(1, p.Border)
+					connectBtn := ui.ButtonBase(c).Label(tr(a.legacyConnectCTALabelForDevice(device))).Height(24).Padding(0, 9).Radius(6).Background(p.FlatButtonBG).Border(1, p.Border)
 					if selected {
 						connectBtn.Background(p.Accent).Border(1, p.AccentBorder)
 					}
@@ -380,7 +381,7 @@ func fleetMatrixCard(c *ui.Context, a *app, p palette, device client.Device, sel
 						if selected {
 							fg = p.AccentText
 						}
-						ui.Text(c, a.legacyConnectCardButtonText()).FontSize(10).FontWeight(700).TextColor(fg)
+						ui.Text(c, a.legacyConnectCardButtonTextForDevice(device)).FontSize(10).FontWeight(700).TextColor(fg)
 					})
 					if connectBtn.Clicked() {
 						a.selected = device.ID
@@ -422,6 +423,7 @@ func fleetListRow(c *ui.Context, a *app, p palette, device client.Device, select
 			iconWell(c, p, deviceIcon(device.Platform), 28, selected)
 			ui.Text(c, device.Name).FontSize(12.5).FontWeight(700).TextColor(p.Text).Width(170).SingleLine().TruncateMiddle()
 			ui.Text(c, devicePlatformLabel(device.Platform)).FontSize(10.5).TextColor(p.TextMuted).Width(74).SingleLine()
+			renderLegacyAndroidHostBadge(c, p, device)
 			groupStr := strings.TrimSpace(device.GroupName)
 			if groupStr == "" {
 				groupStr = "—"
@@ -483,6 +485,7 @@ func (a *app) fleetInspectorPanel(c *ui.Context, p palette, device client.Device
 				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, device.Name).FontSize(14).FontWeight(700).TextColor(p.Text).SingleLine().TruncateMiddle()
+						renderLegacyAndroidHostBadge(c, p, device)
 						dot := p.TextMuted
 						if device.Online {
 							dot = p.Success
@@ -586,6 +589,8 @@ func (a *app) fleetInspectorPanel(c *ui.Context, p palette, device client.Device
 							tText(c, "Phone / tablet remote control is not supported yet").FontSize(11).TextColor(p.TextMuted)
 						}
 					})
+				} else if isAndroidPlatform(device.Platform) {
+					a.renderLegacyAndroidDeviceConnectButtons(c, p, device)
 				} else {
 					a.renderLegacyDeviceConnectButtons(c, p, device)
 				}

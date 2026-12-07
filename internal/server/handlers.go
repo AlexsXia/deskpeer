@@ -433,22 +433,31 @@ func (s *Server) handleUpdatePreferences(w http.ResponseWriter, r *http.Request)
 }
 
 type deviceJSON struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Platform       string `json:"platform"`
-	PublicKey      string `json:"public_key,omitempty"`
-	Role           string `json:"role"`
-	DeviceCode     string `json:"device_code,omitempty"`
-	GroupName      string `json:"group_name,omitempty"`
-	Favorite       bool   `json:"favorite,omitempty"`
-	AuthPolicy     string `json:"auth_policy,omitempty"`
-	MACAddress     string `json:"mac_address,omitempty"`
-	LastIP         string `json:"last_ip,omitempty"`
-	PreferredCodec string `json:"preferred_codec,omitempty"`
-	Tags           string `json:"tags,omitempty"`
-	Online         bool   `json:"online"`
-	CreatedAt      string `json:"created_at"`
-	LastSeenAt     string `json:"last_seen_at,omitempty"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Platform       string   `json:"platform"`
+	PublicKey      string   `json:"public_key,omitempty"`
+	Role           string   `json:"role"`
+	DeviceCode     string   `json:"device_code,omitempty"`
+	GroupName      string   `json:"group_name,omitempty"`
+	Favorite       bool     `json:"favorite,omitempty"`
+	AuthPolicy     string   `json:"auth_policy,omitempty"`
+	MACAddress     string   `json:"mac_address,omitempty"`
+	LastIP         string   `json:"last_ip,omitempty"`
+	PreferredCodec string   `json:"preferred_codec,omitempty"`
+	Tags           string   `json:"tags,omitempty"`
+	Capabilities   []string `json:"capabilities,omitempty"`
+	HostMode       string   `json:"host_mode,omitempty"`
+	Online         bool     `json:"online"`
+	CreatedAt      string   `json:"created_at"`
+	LastSeenAt     string   `json:"last_seen_at,omitempty"`
+}
+
+func populateOnlineDeviceMeta(item *deviceJSON, live *client) {
+	item.Online = true
+	caps, hostMode := live.runtimeMeta()
+	item.Capabilities = caps
+	item.HostMode = hostMode
 }
 
 func toDeviceJSON(device store.Device) deviceJSON {
@@ -579,8 +588,8 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, user.ID, updated.ID, "device.updated", `{"auth_policy":"`+updated.AuthPolicy+`"}`)
 	item := toDeviceJSON(updated)
-	if _, online := s.hub.get(updated.ID); online {
-		item.Online = true
+	if live, online := s.hub.get(updated.ID); online {
+		populateOnlineDeviceMeta(&item, live)
 	}
 	writeJSON(w, http.StatusOK, item)
 }
@@ -595,8 +604,8 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	out := make([]deviceJSON, 0, len(devices))
 	for _, device := range devices {
 		item := toDeviceJSON(device)
-		if _, online := s.hub.get(device.ID); online {
-			item.Online = true
+		if live, online := s.hub.get(device.ID); online {
+			populateOnlineDeviceMeta(&item, live)
 		}
 		out = append(out, item)
 	}
@@ -674,8 +683,8 @@ func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item := toDeviceJSON(device)
-	if _, online := s.hub.get(device.ID); online {
-		item.Online = true
+	if live, online := s.hub.get(device.ID); online {
+		populateOnlineDeviceMeta(&item, live)
 	}
 	writeJSON(w, http.StatusOK, item)
 }

@@ -13,7 +13,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
+import top.syngnat.deskpeer.core.session.MultiTouchTracker
 import top.syngnat.deskpeer.core.session.NormalizedPoint
+import top.syngnat.deskpeer.core.session.RawPointerSample
 import top.syngnat.deskpeer.core.session.RemoteViewport
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.ThreeFingerAction
@@ -37,10 +39,12 @@ fun RemoteGestureLayer(
     onReleaseDragLock: () -> Unit = {},
     onToggleControls: () -> Unit = {},
     onOpenKeyboard: () -> Unit = {},
+    multiTouchEnabled: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
     val currentTrackpad by rememberUpdatedState(trackpad)
+    val currentMultiTouch by rememberUpdatedState(multiTouchEnabled)
     val currentSensitivity by rememberUpdatedState(sensitivity.coerceIn(0.5f, 2.5f))
     val currentHaptic by rememberUpdatedState(hapticEnabled)
     val currentRemoteWidth by rememberUpdatedState(remoteWidth)
@@ -109,6 +113,47 @@ fun RemoteGestureLayer(
                         remoteWidth = currentRemoteWidth,
                         remoteHeight = currentRemoteHeight,
                     )
+                }
+
+                if (currentMultiTouch && !currentTrackpad && liveZoom <= TouchGestureMath.ZOOM_SNAP_THRESHOLD) {
+                    val tracker = MultiTouchTracker()
+                    fun toSample(ch: androidx.compose.ui.input.pointer.PointerInputChange): RawPointerSample? =
+                        normalize(ch.position)?.let { pt ->
+                            RawPointerSample(
+                                pointerId = ch.id.value,
+                                pressed = ch.pressed,
+                                previousPressed = ch.previousPressed,
+                                x = pt.x,
+                                y = pt.y,
+                                pressure = ch.pressure.toDouble().coerceIn(0.0, 1.0),
+                            )
+                        }
+                    toSample(down)?.let { sample ->
+                        tracker.onInitialDown(sample).forEach { frame ->
+                            engine.sendTouch(frame.action, frame.pointers)
+                            frame.pointers.firstOrNull()?.let { currentOnCursorChange(it.x.toFloat(), it.y.toFloat()) }
+                        }
+                    }
+                    down.consume()
+                    try {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val samples = ev.changes.mapNotNull(::toSample)
+                            val (frames, finished) = tracker.onEvent(samples)
+                            frames.forEach { frame ->
+                                engine.sendTouch(frame.action, frame.pointers)
+                                if (frame.action == "down" || frame.action == "move") {
+                                    frame.pointers.firstOrNull()?.let { currentOnCursorChange(it.x.toFloat(), it.y.toFloat()) }
+                                }
+                            }
+                            ev.changes.forEach { it.consume() }
+                            if (finished) break
+                        }
+                    } catch (cancel: kotlinx.coroutines.CancellationException) {
+                        tracker.cancelAll()?.let { engine.sendTouch(it.action, it.pointers) }
+                        throw cancel
+                    }
+                    return@awaitEachGesture
                 }
 
                 fun releaseHeldButtons() {

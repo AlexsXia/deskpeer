@@ -26,12 +26,26 @@ const (
 )
 
 const (
-	CapabilityAgentCLI     = "agent_cli"
-	CapabilityShell        = "shell"
-	CapabilityFiles        = "files"
-	CapabilityMultiSession = "multi_session"
-	CapabilityVideoPause   = "video_pause"
-	CapabilityWoLRelay     = "wol_relay"
+	CapabilityAgentCLI        = "agent_cli"
+	CapabilityShell           = "shell"
+	CapabilityFiles           = "files"
+	CapabilityMultiSession    = "multi_session"
+	CapabilityVideoPause      = "video_pause"
+	CapabilityWoLRelay        = "wol_relay"
+	CapabilityMobileNav       = "mobile_nav"
+	CapabilityPrivilegedInput = "privileged_input"
+	CapabilityScreenOff       = "screen_off"
+	CapabilityMultiTouch      = "multi_touch"
+	CapabilityAudio           = "audio"
+	CapabilityClipboard       = "clipboard"
+)
+
+const (
+	HostModeRootless   = "rootless"
+	HostModePrivileged = "privileged"
+
+	MaxCapabilities  = 32
+	MaxCapabilityLen = 64
 )
 
 func HasCapability(caps []string, want string) bool {
@@ -45,6 +59,55 @@ func HasCapability(caps []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func NormalizeHostMode(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case HostModeRootless:
+		return HostModeRootless
+	case HostModePrivileged:
+		return HostModePrivileged
+	default:
+		return ""
+	}
+}
+
+// NormalizeCapabilities trims, lowercases, deduplicates, and bounds advertised
+// capability tokens so runtime metadata stays compact and safe to relay.
+func NormalizeCapabilities(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, min(len(raw), MaxCapabilities))
+	out := make([]string, 0, min(len(raw), MaxCapabilities))
+	for _, entry := range raw {
+		capName := strings.ToLower(strings.TrimSpace(entry))
+		if capName == "" || len(capName) > MaxCapabilityLen {
+			continue
+		}
+		valid := true
+		for _, r := range capName {
+			if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.') {
+				valid = false
+				break
+			}
+		}
+		if !valid {
+			continue
+		}
+		if _, exists := seen[capName]; exists {
+			continue
+		}
+		seen[capName] = struct{}{}
+		out = append(out, capName)
+		if len(out) >= MaxCapabilities {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func NormalizeSessionKind(value string) string {
@@ -206,11 +269,15 @@ type ClientHelloPayload struct {
 	Platform     string   `json:"platform"`
 	DeviceName   string   `json:"device_name"`
 	Capabilities []string `json:"capabilities,omitempty"`
+	HostMode     string   `json:"host_mode,omitempty"`
+	Arch         string   `json:"arch,omitempty"`
 }
 
 type PresencePayload struct {
-	DeviceID string `json:"device_id"`
-	Online   bool   `json:"online"`
+	DeviceID     string   `json:"device_id"`
+	Online       bool     `json:"online"`
+	Capabilities []string `json:"capabilities,omitempty"`
+	HostMode     string   `json:"host_mode,omitempty"`
 }
 
 type PreferencesUpdatePayload struct {
@@ -284,6 +351,7 @@ type SessionAcceptPayload struct {
 	NATType      string       `json:"nat_type,omitempty"`
 	NATPortStep  int          `json:"nat_port_step,omitempty"`
 	Capabilities []string     `json:"capabilities,omitempty"`
+	HostMode     string       `json:"host_mode,omitempty"`
 }
 
 type SignalPayload struct {

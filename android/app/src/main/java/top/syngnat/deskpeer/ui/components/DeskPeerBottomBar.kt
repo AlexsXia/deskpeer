@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -47,6 +48,7 @@ fun DeskPeerBottomBar(
     onSelect: (MobileTab) -> Unit,
     modifier: Modifier = Modifier,
     applyBottomInsets: Boolean = true,
+    hostOnline: Boolean = false,
 ) {
     val p = LocalDeskPeerPalette.current
     val baseModifier = modifier.fillMaxWidth().background(p.surface)
@@ -76,6 +78,14 @@ fun DeskPeerBottomBar(
                 onClick = { onSelect(MobileTab.GUEST) },
             )
             BottomNavItem(
+                text = stringResource(R.string.bottom_host),
+                icon = Icons.Outlined.ScreenShare,
+                selected = selected == MobileTab.HOST,
+                showActiveDot = hostOnline,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect(MobileTab.HOST) },
+            )
+            BottomNavItem(
                 text = stringResource(R.string.bottom_settings),
                 icon = Icons.Outlined.Settings,
                 selected = selected == MobileTab.SETTINGS,
@@ -91,6 +101,7 @@ private fun BottomNavItem(
     text: String,
     icon: ImageVector,
     selected: Boolean,
+    showActiveDot: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -100,7 +111,7 @@ private fun BottomNavItem(
             .defaultMinSize(minHeight = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .selectable(selected = selected, role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .padding(horizontal = 6.dp, vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -110,12 +121,23 @@ private fun BottomNavItem(
                 .clip(CircleShape)
                 .background(if (selected) p.accent else Color.Transparent),
         )
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = if (selected) p.accent else p.textMuted,
-            modifier = Modifier.size(20.dp),
-        )
+        Box {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = if (selected) p.accent else p.textMuted,
+                modifier = Modifier.size(20.dp),
+            )
+            if (showActiveDot) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(p.success),
+                )
+            }
+        }
         Text(
             text = text,
             color = if (selected) p.accent else p.textMuted,

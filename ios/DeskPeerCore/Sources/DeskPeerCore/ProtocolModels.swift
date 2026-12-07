@@ -30,6 +30,26 @@ public enum Wire {
     public static let capabilityAgentCLI = "agent_cli"
     public static let capabilityShell = "shell"
     public static let capabilityFiles = "files"
+    public static let capabilityMobileNav = "mobile_nav"
+    public static let capabilityPrivilegedInput = "privileged_input"
+    public static let capabilityScreenOff = "screen_off"
+    public static let capabilityMultiTouch = "multi_touch"
+    public static let capabilityAudio = "audio"
+    public static let capabilityClipboard = "clipboard"
+
+    public static let hostModeRootless = "rootless"
+    public static let hostModePrivileged = "privileged"
+
+    public static func normalizeHostMode(_ value: String?) -> String {
+        switch (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case hostModeRootless:
+            return hostModeRootless
+        case hostModePrivileged:
+            return hostModePrivileged
+        default:
+            return ""
+        }
+    }
 
     public static let terminalMsgShells = "shells"
     public static let terminalMsgSetDefault = "set_default"
@@ -49,8 +69,10 @@ public enum Wire {
     public static let controlAgentMode = "agent.mode"
     public static let controlFilesMode = "files.mode"
     public static let controlFileProgress = "file.progress"
+    public static let controlScreenOff = "screen.off"
     public static let errorCodeAgentCLI = "agent_cli_failed"
     public static let errorCodeFileTransfer = "file_transfer_failed"
+    public static let errorCodeScreenOffUnsupported = "screen_off_unsupported"
 
     public static func newId() -> String {
         var bytes = [UInt8](repeating: 0, count: 16)
@@ -111,6 +133,7 @@ public enum ControlMessageType {
     public static let agentMode = Wire.controlAgentMode
     public static let filesMode = Wire.controlFilesMode
     public static let fileProgress = Wire.controlFileProgress
+    public static let screenOff = Wire.controlScreenOff
 }
 
 public struct Envelope: Codable, Sendable {
@@ -277,9 +300,11 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
     public var preferredCodec: String
     public var tags: String
     public var deviceCode: String
+    public var capabilities: [String]
+    public var hostMode: String
 
     enum CodingKeys: String, CodingKey {
-        case id, name, platform, role, online, favorite, tags
+        case id, name, platform, role, online, favorite, tags, capabilities
         case publicKey = "public_key"
         case createdAt = "created_at"
         case lastSeenAt = "last_seen_at"
@@ -289,6 +314,7 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         case lastIp = "last_ip"
         case preferredCodec = "preferred_codec"
         case deviceCode = "device_code"
+        case hostMode = "host_mode"
     }
 
     public init(
@@ -307,7 +333,9 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         lastIp: String = "",
         preferredCodec: String = "auto",
         tags: String = "",
-        deviceCode: String = ""
+        deviceCode: String = "",
+        capabilities: [String] = [],
+        hostMode: String = ""
     ) {
         self.id = id
         self.name = name
@@ -325,6 +353,8 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         self.preferredCodec = preferredCodec
         self.tags = tags
         self.deviceCode = deviceCode
+        self.capabilities = capabilities
+        self.hostMode = hostMode
     }
 
     public init(from decoder: Decoder) throws {
@@ -345,6 +375,8 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         preferredCodec = try c.decodeIfPresent(String.self, forKey: .preferredCodec) ?? "auto"
         tags = try c.decodeIfPresent(String.self, forKey: .tags) ?? ""
         deviceCode = try c.decodeIfPresent(String.self, forKey: .deviceCode) ?? ""
+        capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities) ?? []
+        hostMode = try c.decodeIfPresent(String.self, forKey: .hostMode) ?? ""
     }
 
     public func fingerprintShort() -> String {
@@ -355,9 +387,16 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         return "\(hex.prefix(4))·\(hex.dropFirst(4).prefix(4))·\(hex.dropFirst(8).prefix(4))·\(hex.dropFirst(12).prefix(4))"
     }
 
+    public var isAndroidPlatform: Bool {
+        platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "android"
+    }
+
+    public var isIOSPlatform: Bool {
+        platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "ios"
+    }
+
     public var isMobilePlatform: Bool {
-        let normalized = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return normalized == "android" || normalized == "ios"
+        isAndroidPlatform || isIOSPlatform
     }
 
     public var isWoLRelay: Bool {
@@ -365,7 +404,36 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
     }
 
     public var isRemoteControllable: Bool {
-        role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "controller" && !isWoLRelay && !isMobilePlatform
+        role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "controller" && !isWoLRelay && !isIOSPlatform
+    }
+
+    public var normalizedHostMode: String {
+        Wire.normalizeHostMode(hostMode)
+    }
+
+    public var isPrivilegedHost: Bool {
+        normalizedHostMode == Wire.hostModePrivileged
+    }
+
+    public var isRootlessHost: Bool {
+        normalizedHostMode == Wire.hostModeRootless
+    }
+
+    public func hasCapability(_ capability: String) -> Bool {
+        let target = capability.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !target.isEmpty else { return false }
+        return capabilities.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target }
+    }
+
+    public var supportedSessionKinds: [SessionKind] {
+        guard isAndroidPlatform else {
+            return [.desktop, .files, .agent, .shell]
+        }
+        var kinds: [SessionKind] = [.desktop, .files]
+        if hasCapability(Wire.capabilityShell) || isPrivilegedHost {
+            kinds.append(.shell)
+        }
+        return kinds
     }
 
     public func isVisibleInDeviceList(selfControllerId: String?) -> Bool {
@@ -637,24 +705,36 @@ public struct WakeDeviceResponse: Codable, Equatable, Sendable {
     }
 }
 
-public struct PresencePayload: Codable, Sendable {
+public struct PresencePayload: Codable, Equatable, Sendable {
     public var deviceId: String
     public var online: Bool
+    public var capabilities: [String]?
+    public var hostMode: String?
 
     enum CodingKeys: String, CodingKey {
         case deviceId = "device_id"
-        case online
+        case online, capabilities
+        case hostMode = "host_mode"
     }
 
-    public init(deviceId: String, online: Bool) {
+    public init(
+        deviceId: String,
+        online: Bool,
+        capabilities: [String]? = nil,
+        hostMode: String? = nil
+    ) {
         self.deviceId = deviceId
         self.online = online
+        self.capabilities = capabilities
+        self.hostMode = hostMode
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId) ?? ""
         online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
+        capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities)
+        hostMode = try c.decodeIfPresent(String.self, forKey: .hostMode)
     }
 }
 
@@ -1024,20 +1104,40 @@ public struct CreateDeviceRequest: Codable, Sendable {
     }
 }
 
-public struct ClientHelloPayload: Codable, Sendable {
+public struct ClientHelloPayload: Codable, Equatable, Sendable {
     public var platform: String
     public var deviceName: String
     public var capabilities: [String]
+    public var hostMode: String?
+    public var arch: String?
 
     enum CodingKeys: String, CodingKey {
-        case platform, capabilities
+        case platform, capabilities, arch
         case deviceName = "device_name"
+        case hostMode = "host_mode"
     }
 
-    public init(platform: String, deviceName: String, capabilities: [String]) {
+    public init(
+        platform: String,
+        deviceName: String,
+        capabilities: [String],
+        hostMode: String? = nil,
+        arch: String? = nil
+    ) {
         self.platform = platform
         self.deviceName = deviceName
         self.capabilities = capabilities
+        self.hostMode = hostMode
+        self.arch = arch
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        platform = try c.decodeIfPresent(String.self, forKey: .platform) ?? ""
+        deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName) ?? ""
+        capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities) ?? []
+        hostMode = try c.decodeIfPresent(String.self, forKey: .hostMode)
+        arch = try c.decodeIfPresent(String.self, forKey: .arch)
     }
 }
 
@@ -1235,14 +1335,17 @@ public struct SessionAcceptPayload: Codable, Sendable {
     public var natPortStep: Int?
     public let headless: Bool
     public let sessionKind: String?
+    public let capabilities: [String]?
+    public let hostMode: String?
 
     enum CodingKeys: String, CodingKey {
-        case accepted, reason, headless
+        case accepted, reason, headless, capabilities
         case sessionKind = "session_kind"
         case videoCodecs = "video_codecs"
         case videoCodec = "video_codec"
         case natType = "nat_type"
         case natPortStep = "nat_port_step"
+        case hostMode = "host_mode"
     }
 
     public init(
@@ -1253,7 +1356,9 @@ public struct SessionAcceptPayload: Codable, Sendable {
         natType: String? = nil,
         natPortStep: Int? = nil,
         headless: Bool = false,
-        sessionKind: String? = nil
+        sessionKind: String? = nil,
+        capabilities: [String]? = nil,
+        hostMode: String? = nil
     ) {
         self.accepted = accepted
         self.reason = reason
@@ -1263,6 +1368,8 @@ public struct SessionAcceptPayload: Codable, Sendable {
         self.natPortStep = natPortStep
         self.headless = headless
         self.sessionKind = sessionKind
+        self.capabilities = capabilities
+        self.hostMode = hostMode
     }
 
     public var isAgentSession: Bool {
@@ -1287,6 +1394,8 @@ public struct SessionAcceptPayload: Codable, Sendable {
         natPortStep = try c.decodeIfPresent(Int.self, forKey: .natPortStep)
         headless = try c.decodeIfPresent(Bool.self, forKey: .headless) ?? false
         sessionKind = try c.decodeIfPresent(String.self, forKey: .sessionKind)
+        capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities)
+        hostMode = try c.decodeIfPresent(String.self, forKey: .hostMode)
     }
 }
 
@@ -1398,19 +1507,29 @@ public struct MonitorInfo: Codable, Identifiable, Equatable, Sendable {
     public var height: Int
     public var refreshRate: Int?
     public var primary: Bool?
+    public var rotation: Int?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, width, height, primary
+        case id, name, width, height, primary, rotation
         case refreshRate = "refresh_rate"
     }
 
-    public init(id: Int, name: String, width: Int, height: Int, refreshRate: Int? = nil, primary: Bool? = nil) {
+    public init(
+        id: Int,
+        name: String,
+        width: Int,
+        height: Int,
+        refreshRate: Int? = nil,
+        primary: Bool? = nil,
+        rotation: Int? = nil
+    ) {
         self.id = id
         self.name = name
         self.width = width
         self.height = height
         self.refreshRate = refreshRate
         self.primary = primary
+        self.rotation = rotation
     }
 
     public init(from decoder: Decoder) throws {
@@ -1421,6 +1540,7 @@ public struct MonitorInfo: Codable, Identifiable, Equatable, Sendable {
         height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 0
         refreshRate = try c.decodeIfPresent(Int.self, forKey: .refreshRate)
         primary = try c.decodeIfPresent(Bool.self, forKey: .primary)
+        rotation = try c.decodeIfPresent(Int.self, forKey: .rotation)
     }
 }
 
@@ -1491,6 +1611,8 @@ public struct ControlMessage: Codable, Sendable {
     public var permissions: Permissions?
     public var action: String?
     public var systemActions: [String]?
+    public var screenOffSupported: Bool?
+    public var screenOffActive: Bool?
 
     enum CodingKeys: String, CodingKey {
         case type, monitors, enabled, video, transport, relay, codec, codecs, message, code, sent, total, permissions, action
@@ -1500,6 +1622,8 @@ public struct ControlMessage: Codable, Sendable {
         case filePath = "file_path"
         case fileDone = "file_done"
         case systemActions = "system_actions"
+        case screenOffSupported = "screen_off_supported"
+        case screenOffActive = "screen_off_active"
     }
 
     public init(
@@ -1522,7 +1646,9 @@ public struct ControlMessage: Codable, Sendable {
         total: Int64? = nil,
         permissions: Permissions? = nil,
         action: String? = nil,
-        systemActions: [String]? = nil
+        systemActions: [String]? = nil,
+        screenOffSupported: Bool? = nil,
+        screenOffActive: Bool? = nil
     ) {
         self.type = type
         self.monitors = monitors
@@ -1544,6 +1670,8 @@ public struct ControlMessage: Codable, Sendable {
         self.permissions = permissions
         self.action = action
         self.systemActions = systemActions
+        self.screenOffSupported = screenOffSupported
+        self.screenOffActive = screenOffActive
     }
 
     public init(from decoder: Decoder) throws {
@@ -1568,10 +1696,34 @@ public struct ControlMessage: Codable, Sendable {
         permissions = try c.decodeIfPresent(Permissions.self, forKey: .permissions)
         action = try c.decodeIfPresent(String.self, forKey: .action)
         systemActions = try c.decodeIfPresent([String].self, forKey: .systemActions)
+        screenOffSupported = try c.decodeIfPresent(Bool.self, forKey: .screenOffSupported)
+        screenOffActive = try c.decodeIfPresent(Bool.self, forKey: .screenOffActive)
     }
 }
 
-public struct InputEvent: Codable, Sendable {
+public struct TouchPoint: Codable, Equatable, Sendable {
+    public var id: Int
+    public var x: Double
+    public var y: Double
+    public var pressure: Double?
+
+    public init(id: Int, x: Double, y: Double, pressure: Double? = nil) {
+        self.id = id
+        self.x = x
+        self.y = y
+        self.pressure = pressure
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(Int.self, forKey: .id) ?? 0
+        x = try c.decodeIfPresent(Double.self, forKey: .x) ?? 0
+        y = try c.decodeIfPresent(Double.self, forKey: .y) ?? 0
+        pressure = try c.decodeIfPresent(Double.self, forKey: .pressure)
+    }
+}
+
+public struct InputEvent: Codable, Equatable, Sendable {
     public var type: String
     public var action: String?
     public var x: Double?
@@ -1583,9 +1735,10 @@ public struct InputEvent: Codable, Sendable {
     public var delta: Int?
     public var deltaX: Int?
     public var seq: Int64?
+    public var pointers: [TouchPoint]?
 
     enum CodingKeys: String, CodingKey {
-        case type, action, x, y, button, key, code, text, delta, seq
+        case type, action, x, y, button, key, code, text, delta, seq, pointers
         case deltaX = "delta_x"
     }
 
@@ -1600,7 +1753,8 @@ public struct InputEvent: Codable, Sendable {
         text: String? = nil,
         delta: Int? = nil,
         deltaX: Int? = nil,
-        seq: Int64? = nil
+        seq: Int64? = nil,
+        pointers: [TouchPoint]? = nil
     ) {
         self.type = type
         self.action = action
@@ -1613,6 +1767,7 @@ public struct InputEvent: Codable, Sendable {
         self.delta = delta
         self.deltaX = deltaX
         self.seq = seq
+        self.pointers = pointers
     }
 }
 

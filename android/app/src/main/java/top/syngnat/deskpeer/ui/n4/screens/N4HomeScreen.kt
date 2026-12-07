@@ -330,14 +330,26 @@ private fun N4DeviceRowCard(
                     formattedCode.isNotBlank() -> "${device.platform.uppercase()} · $formattedCode"
                     else -> device.platform.uppercase()
                 }
-                Text(
-                    text = subtitle,
-                    color = n4.textMuted,
-                    fontSize = N4TokensGen.TextXs,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = subtitle,
+                        color = n4.textMuted,
+                        fontSize = N4TokensGen.TextXs,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (device.isAndroidHost && (device.isPrivilegedHost || device.isRootlessHost)) {
+                        N4StatusPill(
+                            text = stringResource(if (device.isPrivilegedHost) R.string.host_mode_privileged else R.string.host_mode_rootless),
+                            fg = if (device.isPrivilegedHost) n4.success else n4.textSecondary,
+                            bg = if (device.isPrivilegedHost) n4.successSoft else n4.grooveStart,
+                        )
+                    }
+                }
             }
             IconButton(onClick = onToggleFavorite) {
                 Icon(

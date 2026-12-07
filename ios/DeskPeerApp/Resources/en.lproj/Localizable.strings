@@ -230,7 +230,6 @@
 "手动输入授权码" = "Enter code manually";
 "手动输入授权链接 / ID" = "Enter authorization link / ID manually";
 "手势" = "Gestures";
-"手机/平板暂不支持被远程控制" = "Phone / tablet remote control is not supported yet";
 "所选 Agent CLI 未启用或不在白名单内。" = "The selected Agent CLI is disabled or not whitelisted.";
 "所选 Shell 不可用或未在目标电脑上安装。" = "The selected shell is unavailable or not installed on the target PC.";
 "所选目录不在被控端允许的工作目录白名单内。" = "The selected folder is not in the host's allowed workspace list.";
@@ -269,7 +268,6 @@
 "显示器 %ld" = "Display %ld";
 "显示悬浮虚拟鼠标按键" = "Show floating mouse buttons";
 "显示桌面" = "Show desktop";
-"暂不支持远程控制手机/平板端" = "Remote control of phones / tablets is not supported yet";
 "暂未获取到目标电脑的可用 Shell 列表。" = "No available shells received from the remote PC yet.";
 "暂无历史会话" = "No recent sessions";
 "暂无可用电脑" = "No computers available";
@@ -682,3 +680,19 @@
 "当前账号下没有在线的局域网唤醒节点" = "No online Wake-on-LAN relay node under this account";
 "中继节点唤醒失败：%@" = "Wake-on-LAN relay failed: %@";
 "目标电脑当前处于离线状态，可通过已绑定的局域网唤醒网关远程开机。" = "This PC is currently offline. Wake it remotely through your linked Wake-on-LAN gateway.";
+"iOS 设备暂不支持被远程控制" = "iOS devices cannot be remotely controlled yet";
+"该设备仅作为控制端，不支持被远程控制" = "This device is controller-only and cannot be remotely controlled";
+"特权模式" = "Privileged";
+"免 Root" = "Rootless";
+"返回" = "Back";
+"主页" = "Home";
+"最近" = "Recents";
+"通知" = "Notifications";
+"音量+" = "Vol+";
+"音量-" = "Vol-";
+"电源" = "Power";
+"锁屏" = "Lock";
+"旋转" = "Rotate";
+"息屏" = "Screen Off";
+"息屏中" = "Display Off";
+"当前被控端不支持远控期间息屏，需启用特权模式（Shizuku / ADB / Root）。" = "This host does not support Screen Off during remote control. Enable Privileged Mode (Shizuku / ADB / Root) on the Android device.";

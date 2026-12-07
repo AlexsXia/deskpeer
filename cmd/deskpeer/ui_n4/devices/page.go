@@ -149,3 +149,73 @@ func nonEmpty(v, fallback string) string {
 	}
 	return fallback
 }
+
+func isAndroidDevice(dev uibridge.DeviceSummary) bool {
+	return strings.EqualFold(strings.TrimSpace(dev.Platform), "android")
+}
+
+func androidHostModeBadge(dev uibridge.DeviceSummary, act uibridge.Actions) (string, styles.Tone, bool) {
+	if !isAndroidDevice(dev) {
+		return "", styles.ToneNeutral, false
+	}
+	switch strings.ToLower(strings.TrimSpace(dev.HostMode)) {
+	case "privileged":
+		return act.Translate("Privileged"), styles.ToneAccent, true
+	case "rootless":
+		return act.Translate("Rootless"), styles.ToneNeutral, true
+	default:
+		return "", styles.ToneNeutral, false
+	}
+}
+
+func deviceSessionModeOptions(dev uibridge.DeviceSummary, act uibridge.Actions) ([]kit.SegmentItem, []int) {
+	if isAndroidDevice(dev) {
+		items := []kit.SegmentItem{
+			{Label: act.Translate("Remote Control"), Icon: icons.Smartphone},
+		}
+		kinds := []int{0}
+		if dev.ShellSupported {
+			items = append(items, kit.SegmentItem{Label: act.Translate("Remote Shell"), Icon: icons.Terminal})
+			kinds = append(kinds, 2)
+		}
+		items = append(items, kit.SegmentItem{Label: act.Translate("File Transfer"), Icon: icons.Folder})
+		kinds = append(kinds, 3)
+		return items, kinds
+	}
+	return []kit.SegmentItem{
+		{Label: act.Translate("Remote Desktop"), Icon: icons.Monitor},
+		{Label: act.Translate("Agent CLI"), Icon: icons.Cpu},
+		{Label: act.Translate("Remote Shell"), Icon: icons.Terminal},
+		{Label: act.Translate("File Transfer"), Icon: icons.Folder},
+	}, []int{0, 1, 2, 3}
+}
+
+func effectiveDeviceSessionKind(dev uibridge.DeviceSummary, selected int) int {
+	if !isAndroidDevice(dev) {
+		return selected
+	}
+	if selected == 1 {
+		return 0
+	}
+	if selected == 2 && !dev.ShellSupported {
+		return 0
+	}
+	return selected
+}
+
+func renderDeviceSessionModeGroove(c *ui.Context, tok styles.Tokens, dev uibridge.DeviceSummary, selectedKind int, act uibridge.Actions, reduceMotion bool) {
+	items, kinds := deviceSessionModeOptions(dev, act)
+	effective := effectiveDeviceSessionKind(dev, selectedKind)
+	activeIdx := 0
+	for i, k := range kinds {
+		if k == effective {
+			activeIdx = i
+			break
+		}
+	}
+	kit.SegmentedGroove(c, tok, items, activeIdx, true, false, reduceMotion, func(idx int) {
+		if idx >= 0 && idx < len(kinds) {
+			act.SetSessionKind(kinds[idx])
+		}
+	})
+}

@@ -85,6 +85,9 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 					} else if dev.Group != "" {
 						kit.StatusPill(c, tok, dev.Group, styles.ToneNeutral, false)
 					}
+					if modeLbl, modeTone, ok := androidHostModeBadge(dev, act); ok {
+						kit.StatusPill(c, tok, modeLbl, modeTone, false)
+					}
 				})
 				meta := dev.LastSeenLabel
 				if dev.DeviceCode != "" {
@@ -111,7 +114,7 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 		})
 
 		if !dev.IsLocal && dev.Controllable {
-			kit.SegmentedGroove(c, tok, sessionModeItems(act), st.Connect.SessionKind, true, false, reduceMotion, act.SetSessionKind)
+			renderDeviceSessionModeGroove(c, tok, dev, st.Connect.SessionKind, act, reduceMotion)
 		}
 
 		if dev.IsWoLRelay {
@@ -198,6 +201,9 @@ func renderWingCard(c *ui.Context, tok styles.Tokens, dev uibridge.DeviceSummary
 					kit.StatusPill(c, tok, lbl, tone, true)
 				})
 				sub := displayPlatform(dev.Platform)
+				if modeLbl, _, ok := androidHostModeBadge(dev, act); ok {
+					sub += " · " + modeLbl
+				}
 				if dev.Group != "" {
 					sub += " · " + dev.Group
 				}

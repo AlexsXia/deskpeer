@@ -62,6 +62,7 @@ import top.syngnat.deskpeer.core.session.resolveActiveTurnMaxKbps
 import top.syngnat.deskpeer.core.session.toChromeState
 import top.syngnat.deskpeer.core.update.UpdateProxyConfig
 import top.syngnat.deskpeer.core.update.UpdateUiState
+import top.syngnat.deskpeer.host.core.AndroidHostCoordinator
 import top.syngnat.deskpeer.service.SessionForegroundService
 import top.syngnat.deskpeer.service.SessionServiceBus
 import org.webrtc.HardwareVideoDecodeCapabilities
@@ -167,6 +168,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _sessionChromeState = MutableStateFlow<SessionChromeState?>(null)
     val sessionChromeState: StateFlow<SessionChromeState?> = _sessionChromeState
+
+    val hostCoordinator: AndroidHostCoordinator
+        get() = container.host
 
     val updateState: StateFlow<UpdateUiState> = container.update.state
 
@@ -1366,12 +1370,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             st.devices.map { d ->
                                 if (d.id == presence.deviceId) {
                                     found = true
-                                    d.copy(online = presence.online)
+                                    d.copy(
+                                        online = presence.online,
+                                        capabilities = if (presence.capabilities.isNotEmpty()) presence.capabilities else d.capabilities,
+                                        hostMode = presence.hostMode.ifBlank { d.hostMode },
+                                    )
                                 } else {
                                     d
                                 }
                             },
                             api.currentControllerId(),
+                            api.currentTargetId(),
                         )
                         st.copy(devices = updated)
                     }
@@ -1446,12 +1455,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         registeredControllerId = controller.id
     }
 
-    private fun filterVisibleDevices(list: List<Device>, selfControllerId: String?): List<Device> {
-        return Device.filterVisibleDevices(list, selfControllerId)
-    }
+    private fun filterVisibleDevices(
+        list: List<Device>,
+        selfControllerId: String?,
+        selfTargetId: String? = null,
+    ): List<Device> = filterRemoteVisibleDevices(list, selfControllerId, selfTargetId)
 
     private suspend fun loadTargetDevices(): List<Device> {
-        return filterVisibleDevices(api.listDevices(), api.currentControllerId())
+        return filterVisibleDevices(api.listDevices(), api.currentControllerId(), api.currentTargetId())
     }
 
     fun retrySessionWithTurn() {
@@ -1734,3 +1745,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         const val TURN_PROBE_CACHE_TTL_MS = 45_000L
     }
 }
+
+internal fun filterRemoteVisibleDevices(
+    list: List<Device>,
+    selfControllerId: String?,
+    selfTargetId: String? = null,
+): List<Device> = Device.filterVisibleDevices(list, selfControllerId, selfTargetId)

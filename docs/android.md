@@ -1,25 +1,36 @@
-# Android 手机控制端
+# Android 手机控制端与被控端
 
-状态：控制端代码、单元测试、lint、Debug APK、模拟器截图、本地签名 Release APK 已完成；VP9/VP8/AV1 能力探测和多轨预协商已实现。设置页提供自动/硬件/软件三态，硬件模式只协商本机 `MediaCodec` 真正标记为硬件加速且支持 DeskPeer 所用 profile 的 codec，自动模式才允许失败后软回退。尚未在实体 Android 手机上完成 VP9/VP8 1080p 温度、弱网和长时间稳定性验收。
+状态：Android 客户端已同时实现**控制端**与**全功能被控端（Android Host，免 Root `Rootless` + Shizuku/Root/ADB `Privileged` 双引擎）**，并通过单元测试、lint、repoguard 与 Debug APK 构建校验；VP9/VP8/AV1 能力探测、多轨预协商及三端控制端对 Android 目标的适配（导航栏、物理息屏、多点触控、竖屏/横屏短边清晰度保持）均已实现。设置页提供自动/硬件/软件三态解码，硬件模式只协商本机 `MediaCodec` 真正标记为硬件加速且支持 DeskPeer 所用 profile 的 codec，自动模式才允许失败后软回退。尚未在跨 Android 8–16 实体手机矩阵上完成长时间编码/解码、温度、弱网与各厂商 ROM 特权反射全量验收；被控端详细子系统契约见 [`docs/subsystems/android-host.md`](subsystems/android-host.md)。
 
 ## 能力范围
 
-Android 客户端只作为控制端使用，用来控制运行 DeskPeer Agent 的 Windows 电脑：
+### 作为控制端（控制桌面与 Android 被控端）
 
-- 账号登录、设备列表、同账号设备在线状态和免确认直连。
-- 免登录 9 位远控码；目标电脑仍必须本地确认。
-- 账号设备的 6 位无人值守 PIN；加密在手机本地完成，服务端无法读取 PIN。
+- 账号登录、设备列表（展示桌面与 Android 目标的在线状态及 `Privileged`/`Rootless` 模式徽标，过滤自身 `targetDeviceId` 防止自控）与同账号免确认 `trusted` 直连。
+- 免登录 9 位远控码与永久固定设备码；临时远控码目标仍须本地确认。
+- 账号设备的 6 位无人值守 PIN；加密在手机本地完成（X25519 + HKDF-SHA256 + AES-GCM），服务端无法读取 PIN。
 - VP9/VP8/AV1 RTP 解码显示；自动/硬件/软件三态由 `DecoderMode` 持久化。硬件模式使用 `LowLatencyHardwareOnlyVideoDecoderFactory`，其 supported codecs 来自 `MediaCodec.isHardwareAccelerated` 且要求 VP8 Main / VP9 Profile 0 / AV1 Main8 profile；若本机没有满足条件的硬解 codec，设置页不显示硬件选项。首帧 watchdog 只认 `SurfaceViewRenderer.onFirstFrameRendered()`，不再把“解码器产帧”误判为“屏幕已显示”。
-- 直接触控和虚拟触控板双模式、左/右键、滚轮、软键盘、组合键、多显示器和 720p/1080p/原生画质切换。
-- 前台会话服务、通知栏断开按钮、横屏沉浸会话。
+- 直接触控和虚拟触控板双模式、左/右键、滚轮、软键盘、组合键、多显示器、竖屏/横屏短边清晰度切换；控制 Android 被控端时默认直触、支持多点触控（`multi_touch`）及移动端导航动作与特权息屏开关（`screen.off`）。
+- 剪贴板同步、双栏文件管理（`fs` + `files`）、远程 Shell（`terminal`）与桌面目标的远程 Agent CLI（`agent`）。
+- 前台会话服务、通知栏断开按钮、沉浸会话。
 
-v1 不支持：
+### 作为全功能被控端（Android Host，`role="target"`）
 
-- Android 被控端。
+- **双身份隔离**：被控端使用独立的 `target` 设备 ID 与 Ed25519/X25519 密钥对，支持账号模式（`/ws`：同账号 `trusted`、本地 6 位 PBKDF2-HMAC-SHA256 120k 迭代无人值守 PIN、30 秒人工 `attended` 审批）与匿名分享模式（`/ws/share` + 9 位临时远控码）。
+- **免 Root 引擎（Rootless，`host_mode="rootless"`）**：
+  - `MediaProjection` + `ScreenCapturerAndroid` 采集（AV1/VP9/VP8，不含 H.264）与 `DisplayListener` 旋转追踪；
+  - Android 10+（API 29+）复用同一 `MediaProjection` 实例进行 `AudioPlaybackCaptureConfiguration` 系统内录（24 字节头 `DPA1` 48 kHz 立体声 PCM16 DataChannel）；
+  - `DeskPeerAccessibilityService` + `MouseGestureTranslator` 实现点击/长按/连续拖拽/滚轮滑动、右键返回、文本输入与 8 项系统导航动作（`nav_back`/`nav_home`/`nav_recents`/`nav_notifications`/`nav_quick_settings`/`screen_lock`/`volume_up`/`volume_down`）；
+  - `ClipboardManager` 文本剪贴板同步与 `HostFsResponder` 双向文件浏览传输（`fs` + `files` DataChannel）。
+- **特权引擎（Privileged，`host_mode="privileged"`，零 NDK，优先级 Shizuku > Root `su` > ADB `app_process`）**：
+  - 无需 `MediaProjection` 弹窗与无障碍服务；通过 `DisplayCompat` 兼容 Android 8–16（API 34+ `VirtualDisplayConfig` / API 26–33 `SurfaceControl`）：Shizuku `UserService`（`IPrivilegedHostService.aidl`）零拷贝写入 Parcelable `Surface` 直喂 WebRTC；Root `su` / ADB 无线调试 `app_process`（`PrivilegedHostMain`）通过抽象域套接字 `@deskpeer_priv_${appId}`（强制 `SO_PEERCRED` UID + `stdin` 32 字节密钥认证）与 `DPP1` 帧承载硬件 `MediaCodec` 编码透传；
+  - 完整 8 项能力：额外提供 10 指多点触控（`type="touch"`）、`InputManagerGlobal`/`InputManager` 系统级键鼠与 CJK 剪贴板粘贴恢复、物理息屏控制（`screen.off`，断连/异常退出强制亮屏恢复）、`power_toggle`/`screen_wake`/`rotate_screen` 动作、`REMOTE_SUBMIX` 系统内录与 `/system/bin/sh` 远程 Shell（`terminal` DataChannel）。
+- **前台保活与安全边界**：`HostForegroundService` 按模式切换 `mediaProjection`（+ 可选 `microphone`）或 `specialUse` 前台类型并提供通知栏一键断开；支持断连自动锁屏与默认隐藏 Root `/` 系统目录（`allowRootSystemFs` 默认关闭）。
+
+当前明确不支持：
+
+- Android 被控端不提供远程 Agent CLI（`session_kind="agent"` 明确拒绝 `agent_cli_unsupported`）、麦克风采集（`audioMic=false`）与文件剪贴板批次（`clipboardFiles=false`）。
 - 同账号免确认直连需要更新后的桌面 Agent；旧版 Agent 不支持 `trusted`，会拒绝该模式。
-- 手机与电脑之间同步剪贴板。
-- Android 文件传输。
-- 音频播放或麦克风采集。
 - Google Play 分发。
 
 ## 安装
@@ -172,23 +183,26 @@ Release 工作流：
 ## 架构
 
 ```text
-Android (Jetpack Compose)
-  ├── REST: 登录、刷新、设备、ICE、远控码加入
-  ├── WebSocket: /ws 或 /ws/guest，协议 deskpeer.v1
-  ├── WebRTC: VP9/VP8/AV1 RTP 视频 + control/input DataChannel
-  ├── Android Keystore: refresh token、控制器 ID、Ed25519/X25519 身份
-  └── Foreground Service: 会话期间保持网络和通知断开入口
+Android (Jetpack Compose, 零 NDK)
+  ├── REST: 登录、刷新、设备（controller + target）、ICE、远控码加入、匿名分享注册
+  ├── WebSocket: /ws、/ws/guest、/ws/share，协议 deskpeer.v1（client.hello 携带 capabilities / host_mode / arch）
+  ├── Controller (SessionEngine): AV1/VP9/VP8 RTP 解码 + control/input/pointer/clipboard/fs/files/audio/terminal/agent DataChannel
+  ├── Host (AndroidHostController + HostSessionEngine):
+  │     ├── RootlessHostBackend: MediaProjection + AccessibilityService + AudioPlaybackCapture(DPA1) + HostFsResponder
+  │     └── PrivilegedHostBackend: Shizuku UserService (零拷贝 Surface) / Root su & ADB app_process (SO_PEERCRED+stdin 32B secret LocalSocket + DPP1 + MediaCodec + REMOTE_SUBMIX + screen.off + shell)
+  ├── Android Keystore (SecureStore): refresh token、独立的 controller/target ID 与 Ed25519/X25519 身份、HostSettings (PBKDF2 PIN 哈希)
+  └── Foreground Services: 控制会话保活 + HostForegroundService (mediaProjection|specialUse|microphone + 通知栏断开)
 ```
 
-- 控制器设备使用 Ed25519 + X25519 公钥 bundle 静默注册为 `role=controller`。
-- 无人值守 PIN 使用目标设备 X25519 公钥，HKDF-SHA256 + AES-GCM，绑定 `sessionID:controllerID:targetID`。
-- 屏幕视频只使用 RTP；不再创建 `screen` DataChannel，也不再解析 `DPS1` JPEG 帧。
-- 输入事件沿用桌面端 `internal/input.Event` JSON，坐标按当前远端显示器归一化到 `0..1`。
+- 控制器设备静默注册为 `role=controller`，Android 被控端使用独立密钥注册为 `role=target`（或匿名 `/api/v1/share/register`），两端身份完全隔离，且本地设备列表过滤自身 `targetDeviceId`。
+- 无人值守 PIN 使用目标设备 X25519 公钥，HKDF-SHA256 + AES-GCM，绑定 `sessionID:controllerID:targetID`；Android 被控端本地以 PBKDF2-HMAC-SHA256（120,000 次迭代 + 16 字节随机盐）保存并常量时间比对。
+- 屏幕视频只使用 RTP（AV1/VP9/VP8）；不再创建 `screen` DataChannel，也不再解析 `DPS1` JPEG 帧，也不协商 H.264。
+- 输入事件沿用 `internal/input.Event` JSON（坐标归一化到 `0..1`），并扩展多点触控 `type="touch"`（`pointers` 1..10 指）；被控端按能力声明支持 `control` 中的 11 项移动端系统动作与 `screen.off` 物理息屏。
 - Android UI 使用 Jetpack Compose 和 `io.github.webrtc-sdk:android`，不使用 WebView 或 MyGo Android 视频插件。
 
 ## 已知限制
 
-- 真实 Android 手机尚未接入本仓库的最终验收环境；模拟器已用于 UI、崩溃回归和 Compose 截图测试。
-- 真机 1080p60 实际帧率、解码温度、Wi-Fi 丢包、切后台和长时间连接仍需在至少一台 Android 8.0+ 手机上完成。
-- Android 端暂未实现音频兼容、剪贴板和文件传输。
+- 真实 Android 物理机跨 Android 8–16（API 26–36）与国产定制 ROM（MIUI/HyperOS、ColorOS、OriginOS、OneUI 等）的 `DisplayCompat` 特权反射、`screen.off` 物理息屏、`REMOTE_SUBMIX` 内录、1080p60 编码/解码温度、弱网与长时间保活仍需真机矩阵验收；当前已通过单元测试、lint、repoguard 与模拟器/APK 构建校验。
+- Rootless 模式受 Android 系统安全策略限制，无法穿透 `FLAG_SECURE` 窗口、系统权限弹窗及系统锁屏；在部分国产 ROM 上开启 ADB 特权模式需同时打开开发者选项中的「USB 调试（安全设置）」。
+- Android 被控端暂不支持远程 Agent CLI、麦克风采集与文件剪贴板批次。
 - 手机横屏被系统分屏或多窗口限制时，布局会自动适配；Android 16 大屏设备可能忽略强制横屏请求。

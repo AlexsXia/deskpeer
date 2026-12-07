@@ -53,6 +53,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
@@ -61,9 +62,11 @@ import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.ScreenLockPortrait
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.ViewCarousel
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -121,6 +124,7 @@ import kotlinx.coroutines.delay
 import org.webrtc.RendererCommon
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.core.session.DockAnchor
 import top.syngnat.deskpeer.core.session.DockOffset
 import top.syngnat.deskpeer.core.session.FloatingDockMath
@@ -176,8 +180,11 @@ fun SessionScreen(
         return
     }
     val activity = remember(context) { context.findActivity() }
+    val isAndroidTarget = InputMappings.isAndroidPlatform(engine?.targetPlatform.orEmpty())
     var controlsVisible by rememberSaveable { mutableStateOf(false) }
-    var pointerMode by rememberSaveable { mutableStateOf(PointerControlMode.DEFAULT) }
+    var pointerMode by rememberSaveable(isAndroidTarget) {
+        mutableStateOf(if (isAndroidTarget) PointerControlMode.DIRECT_TOUCH else PointerControlMode.DEFAULT)
+    }
     var showMouseButtons by rememberSaveable { mutableStateOf(true) }
     var leftDragLocked by remember { mutableStateOf(false) }
     var leftPadHeld by remember { mutableStateOf(false) }
@@ -317,6 +324,7 @@ fun SessionScreen(
             RemoteGestureLayer(
                 engine = engine,
                 trackpad = pointerMode.isVirtualMouse,
+                multiTouchEnabled = isAndroidTarget && !pointerMode.isVirtualMouse && Wire.CAPABILITY_MULTI_TOUCH in state.remoteCapabilities,
                 remoteWidth = remoteWidth,
                 remoteHeight = remoteHeight,
                 sensitivity = appUiState.trackpadSensitivity,
@@ -590,7 +598,8 @@ fun SessionScreen(
                 modifier = Modifier.align(Alignment.BottomCenter),
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (engine != null && state.permissions.keyboard) {
+                    if (engine != null && (state.permissions.keyboard || isAndroidTarget)) {
+                        val liveState by engine.state.collectAsStateWithLifecycle()
                         Row(
                             modifier = Modifier
                                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
@@ -598,8 +607,16 @@ fun SessionScreen(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            InputMappings.quickStrip(engine.targetPlatform).forEach { shortcut ->
-                                ShortcutKeyPill(shortcut.label) { engine.sendShortcut(shortcut.modifiers, shortcut.key) }
+                            InputMappings.quickStrip(engine.targetPlatform, liveState.supportedSystemActions, state.screenOffSupported).forEach { shortcut ->
+                                val active = shortcut.systemAction == InputMappings.ANDROID_ACTION_SCREEN_OFF && state.screenOffActive
+                                ShortcutKeyPill(
+                                    label = if (active) stringResource(R.string.android_nav_screen_off_active) else shortcut.label,
+                                    active = active,
+                                ) {
+                                    val action = shortcut.systemAction
+                                    if (action != null) engine.triggerSystemAction(action)
+                                    else engine.sendShortcut(shortcut.modifiers, shortcut.key)
+                                }
                             }
                         }
                     }
@@ -607,6 +624,7 @@ fun SessionScreen(
                         state = state,
                         pointerMode = pointerMode,
                         orientation = sessionOrientation,
+                        isAndroidTarget = isAndroidTarget,
                         onTogglePointerMode = { pointerMode = pointerMode.toggled() },
                         onToggleOrientation = {
                             sessionOrientation = sessionOrientation.toggled()
@@ -614,6 +632,8 @@ fun SessionScreen(
                         },
                         onShowAllWindows = { engine?.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_ALL_WINDOWS) },
                         onShowDesktop = { engine?.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_DESKTOP) },
+                        onAndroidAction = { engine?.triggerSystemAction(it) },
+                        onToggleScreenOff = { engine?.setRemoteScreenOff(!state.screenOffActive) },
                         onLeftClick = { engine?.clickLast("left") },
                         onRightClick = { engine?.clickLast("right") },
                         onScrollUp = { engine?.wheel(120) },
@@ -1087,10 +1107,13 @@ private fun SessionToolRail(
     state: SessionChromeState,
     pointerMode: PointerControlMode,
     orientation: SessionOrientation,
+    isAndroidTarget: Boolean = false,
     onTogglePointerMode: () -> Unit,
     onToggleOrientation: () -> Unit,
     onShowAllWindows: () -> Unit,
     onShowDesktop: () -> Unit,
+    onAndroidAction: (String) -> Unit = {},
+    onToggleScreenOff: () -> Unit = {},
     onLeftClick: () -> Unit,
     onRightClick: () -> Unit,
     onScrollUp: () -> Unit,
@@ -1128,18 +1151,44 @@ private fun SessionToolRail(
             stateText = orientationStateDesc,
             onClick = onToggleOrientation,
         )
-        HudTool(
-            icon = Icons.Outlined.GridView,
-            label = stringResource(R.string.session_tool_all_windows),
-            enabled = state.permissions.keyboard,
-            onClick = onShowAllWindows,
-        )
-        HudTool(
-            icon = Icons.Outlined.DesktopWindows,
-            label = stringResource(R.string.session_tool_show_desktop),
-            enabled = state.permissions.keyboard,
-            onClick = onShowDesktop,
-        )
+        if (isAndroidTarget) {
+            HudTool(
+                icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                label = stringResource(R.string.android_nav_back),
+                onClick = { onAndroidAction(InputMappings.SYSTEM_ACTION_NAV_BACK) },
+            )
+            HudTool(
+                icon = Icons.Outlined.Home,
+                label = stringResource(R.string.android_nav_home),
+                onClick = { onAndroidAction(InputMappings.SYSTEM_ACTION_NAV_HOME) },
+            )
+            HudTool(
+                icon = Icons.Outlined.ViewCarousel,
+                label = stringResource(R.string.android_nav_recents),
+                onClick = { onAndroidAction(InputMappings.SYSTEM_ACTION_NAV_RECENTS) },
+            )
+            if (state.screenOffSupported) {
+                HudTool(
+                    icon = Icons.Outlined.ScreenLockPortrait,
+                    label = stringResource(if (state.screenOffActive) R.string.android_nav_screen_off_active else R.string.android_nav_screen_off),
+                    selected = state.screenOffActive,
+                    onClick = onToggleScreenOff,
+                )
+            }
+        } else {
+            HudTool(
+                icon = Icons.Outlined.GridView,
+                label = stringResource(R.string.session_tool_all_windows),
+                enabled = state.permissions.keyboard,
+                onClick = onShowAllWindows,
+            )
+            HudTool(
+                icon = Icons.Outlined.DesktopWindows,
+                label = stringResource(R.string.session_tool_show_desktop),
+                enabled = state.permissions.keyboard,
+                onClick = onShowDesktop,
+            )
+        }
         HudTool(Icons.Outlined.Keyboard, stringResource(R.string.session_tool_keyboard), enabled = state.permissions.keyboard, onClick = onKeyboard)
         HudTool(Icons.Outlined.FolderCopy, stringResource(R.string.session_tool_files), enabled = state.permissions.files, onClick = onFiles)
         HudTool(Icons.Outlined.TouchApp, stringResource(R.string.session_tool_left_click), enabled = state.permissions.mouse, onClick = onLeftClick)
@@ -1154,16 +1203,16 @@ private fun SessionToolRail(
 }
 
 @Composable
-private fun ShortcutKeyPill(label: String, onClick: () -> Unit) {
+private fun ShortcutKeyPill(label: String, active: Boolean = false, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .clip(CircleShape)
-            .background(StageSurface.copy(alpha = 0.94f))
-            .border(1.dp, StageBorder, CircleShape)
+            .background(if (active) StageAccent else StageSurface.copy(alpha = 0.94f))
+            .border(1.dp, if (active) StageAccent else StageBorder, CircleShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 6.dp),
     ) {
-        Text(label, color = StageText, style = MaterialTheme.typography.labelMedium)
+        Text(label, color = if (active) StageBlack else StageText, style = MaterialTheme.typography.labelMedium)
     }
 }
 

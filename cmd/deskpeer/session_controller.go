@@ -40,9 +40,12 @@ type controllerSession struct {
 	id              string
 	localID         string
 	targetID        string
-	targetName      string
-	targetPlatform  string
-	targetPublicKey string
+	targetName         string
+	targetPlatform     string
+	targetHostMode     string
+	targetCapabilities []string
+	targetPublicKey    string
+	androidControl     androidSessionControl
 	guestMode       bool
 	guestClient     *client.Client
 	useSharedSignal bool
@@ -180,7 +183,7 @@ type controllerSession struct {
 	lastRenderedFrameAt    atomic.Int64
 	renderedFPS            atomic.Int32
 	hasMeasuredFPS         atomic.Bool
-	showLocalCursor    bool
+	showLocalCursor    atomic.Bool
 	sharpText444       bool
 	encoderSpeed       string
 	decoderMode        string
@@ -682,7 +685,10 @@ func (cs *controllerSession) handleControl(data []byte) {
 			cs.setPermissions(*message.Permissions)
 		}
 		cs.setRemoteSystemActions(message.SystemActions)
+		cs.applyAndroidPermissionsControl(message)
 		cs.updateSessionUI(func() {})
+	case protocol.ControlScreenOff:
+		cs.applyAndroidScreenOffControl(message)
 	case protocol.ControlMonitors:
 		cs.updateSessionUI(func() {
 			cs.monitors = message.Monitors
@@ -791,7 +797,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 		prevUI := mapRemoteCursorShape(prevShape)
 		cs.remoteCursorUIAtomic.Store(int32(nextUI))
 		cs.remoteCursorBound.Store(true)
-		if hidden && !cs.showLocalCursor && prevUI != nextUI {
+		if hidden && !cs.showLocalCursor.Load() && prevUI != nextUI {
 			cs.requestCursorRedraw()
 		}
 	case protocol.ControlError:
@@ -805,6 +811,9 @@ func (cs *controllerSession) handleControl(data []byte) {
 		localized := localizeRemoteError(warnCode, message.Message)
 		if localized == "" {
 			localized = tr("The remote device reported an error.")
+		}
+		if cs.handleAndroidControlError(warnCode, localized) {
+			return
 		}
 		if warnCode == protocol.ErrorCodeFileTransfer {
 			cs.failActiveFileTransfer(localized)
@@ -1030,6 +1039,9 @@ func (a *app) sessionView(c *ui.Context) {
 						renderSessionStageOverlay(c, p, stageStatus, a.closeSession, a.reconnectSessionViaTURN)
 					}
 				})
+				if cs != nil && !cs.ended.Load() && !stageStatus.Visible {
+					cs.renderLegacyAndroidNavRail(c, p)
+				}
 				if cs != nil && !cs.ended.Load() && !cs.isNonDesktopMode() {
 					cs.diagnosticsDrawer(c, p)
 				}
@@ -1082,8 +1094,11 @@ func (cs *controllerSession) applyMonitorDefaults(monitor protocol.MonitorInfo) 
 			cs.videoFPSIndex = protocol.FPSIndex(60)
 		}
 	}
-	cs.resolutionPresets = protocol.ResolutionPresets(monitor.Width, monitor.Height)
-	cs.videoResolutionIndex = 0
+	prevPresets := cs.resolutionPresets
+	prevIdx := cs.videoResolutionIndex
+	nextPresets := protocol.ResolutionPresets(monitor.Width, monitor.Height)
+	cs.resolutionPresets = nextPresets
+	cs.videoResolutionIndex = resolvePreservedResolutionIndex(prevPresets, prevIdx, nextPresets)
 }
 
 func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, bool) {
@@ -1093,7 +1108,7 @@ func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, boo
 	preset := cs.resolutionPresets[cs.videoResolutionIndex]
 	maxBitrateKbps := cs.effectiveSessionMaxBitrateKbps()
 	chroma := ""
-	if cs.sharpText444 && !cs.sharpTextDisabledForRelay() {
+	if cs.sharpText444 && !cs.sharpTextDisabledForRelay() && !cs.isAndroidSession() {
 		chroma = protocol.ChromaSubsampling444
 	}
 	return protocol.VideoSettings{
@@ -1103,7 +1118,7 @@ func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, boo
 		Codec:             cs.currentVideoCodecPreference(),
 		MaxBitrateKbps:    maxBitrateKbps,
 		ChromaSubsampling: chroma,
-		HideRemoteCursor:  !cs.showLocalCursor,
+		HideRemoteCursor:  !cs.showLocalCursor.Load() && !cs.isAndroidSession(),
 		EncoderSpeed:      protocol.NormalizeEncoderSpeed(cs.encoderSpeed),
 	}, true
 }
@@ -1351,7 +1366,7 @@ func (cs *controllerSession) toggleLocalCursor() {
 	if cs == nil {
 		return
 	}
-	cs.showLocalCursor = !cs.showLocalCursor
+	cs.showLocalCursor.Store(!cs.showLocalCursor.Load())
 	cs.sendVideoSettings()
 	cs.updateSessionUI(func() {})
 }
@@ -1423,6 +1438,9 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		cs.cancelPendingPointerMove()
 		cs.flushScroll()
 		button := mouseButton(ev.Button)
+		if cs.handleAndroidRightClick(ev.Kind, button) {
+			return true
+		}
 		cs.inputMu.Lock()
 		if cs.heldButtons == nil {
 			cs.heldButtons = make(map[string]bool)
@@ -1435,6 +1453,9 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		return true
 	case ui.InputPointerUp:
 		button := mouseButton(ev.Button)
+		if cs.handleAndroidRightClick(ev.Kind, button) {
+			return true
+		}
 		cs.flushScroll()
 		x, y, _, ok := cs.normalizedBounds(c, ev.X, ev.Y)
 		cs.inputMu.Lock()
@@ -1717,7 +1738,7 @@ func (cs *controllerSession) executeSessionShortcut(actionID string) bool {
 		return true
 	case shortcutToggleLocalCursor:
 		cs.toggleLocalCursor()
-		if cs.showLocalCursor {
+		if cs.showLocalCursor.Load() {
 			cs.showSessionToast(tr("Local cursor shown"), badgeNeutral)
 		} else {
 			cs.showSessionToast(tr("Local cursor hidden"), badgeNeutral)
@@ -2313,6 +2334,7 @@ func (cs *controllerSession) handleSignalEnvelope(env protocol.Envelope) bool {
 		if !cs.applySessionAcceptPayload(payload) {
 			return false
 		}
+		cs.applyAndroidAcceptMetadata(payload)
 		cs.stopRequestTimeout()
 		cs.startNegotiationTimeout(sessionNegotiationTimeout)
 		cs.beginOffer(payload.VideoCodecs)

@@ -45,6 +45,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.core.session.DockAnchor
 import top.syngnat.deskpeer.core.session.InputMappings
 import top.syngnat.deskpeer.core.session.PointerControlMode
@@ -84,13 +85,18 @@ fun N4SessionScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val activity = remember(context) { context.findN4Activity() }
 
-    val initialPointer = remember(appUiState.defaultPointerMode) {
-        if (appUiState.defaultPointerMode == "virtual_mouse") PointerControlMode.VIRTUAL_MOUSE else PointerControlMode.DIRECT_TOUCH
+    val isAndroidTarget = InputMappings.isAndroidPlatform(engine?.targetPlatform.orEmpty())
+    val initialPointer = remember(appUiState.defaultPointerMode, isAndroidTarget) {
+        if (!isAndroidTarget && appUiState.defaultPointerMode == "virtual_mouse") {
+            PointerControlMode.VIRTUAL_MOUSE
+        } else {
+            PointerControlMode.DIRECT_TOUCH
+        }
     }
     var controlsVisible by rememberSaveable { mutableStateOf(false) }
-    var pointerMode by rememberSaveable { mutableStateOf(initialPointer) }
+    var pointerMode by rememberSaveable(isAndroidTarget) { mutableStateOf(initialPointer) }
     var showMouseButtons by rememberSaveable { mutableStateOf(true) }
-    var portraitSplitDeck by rememberSaveable { mutableStateOf(true) }
+    var portraitSplitDeck by rememberSaveable(isAndroidTarget) { mutableStateOf(!isAndroidTarget) }
     var leftDragLocked by remember { mutableStateOf(false) }
     var leftPadHeld by remember { mutableStateOf(false) }
     var orientation by rememberSaveable { mutableStateOf(SessionOrientation.DEFAULT) }
@@ -159,6 +165,7 @@ fun N4SessionScreen(
                 RemoteGestureLayer(
                     engine = engine,
                     trackpad = pointerMode.isVirtualMouse || showPortraitDeckNow,
+                    multiTouchEnabled = isAndroidTarget && !pointerMode.isVirtualMouse && !showPortraitDeckNow && Wire.CAPABILITY_MULTI_TOUCH in state.remoteCapabilities,
                     remoteWidth = remoteW,
                     remoteHeight = remoteH,
                     sensitivity = appUiState.trackpadSensitivity,
@@ -298,19 +305,22 @@ fun N4SessionScreen(
                     modifier = Modifier.align(Alignment.BottomCenter),
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (state.permissions.keyboard) {
-                            N4ShortcutStrip(engine = engine)
+                        if (state.permissions.keyboard || isAndroidTarget) {
+                            N4ShortcutStrip(engine = engine, state = state)
                         }
                         N4SessionToolRail(
                             state = state,
                             pointerMode = pointerMode,
                             orientation = orientation,
                             portraitSplitDeck = portraitSplitDeck,
+                            isAndroidTarget = isAndroidTarget,
                             onTogglePointerMode = { pointerMode = pointerMode.toggled() },
                             onToggleSplitDeck = { portraitSplitDeck = !portraitSplitDeck },
                             onToggleOrientation = { orientation = orientation.toggled(); dockTouchSeq++ },
                             onShowAllWindows = { engine.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_ALL_WINDOWS) },
                             onShowDesktop = { engine.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_DESKTOP) },
+                            onAndroidAction = { engine.triggerSystemAction(it) },
+                            onToggleScreenOff = { engine.setRemoteScreenOff(!state.screenOffActive) },
                             onKeyboard = { controlsVisible = false; showKeyboard = true },
                             onFiles = { controlsVisible = false; showKeyboard = false; showFileManager = true },
                             onMonitor = { activeDrawer = N4SessionDrawer.MONITORS },

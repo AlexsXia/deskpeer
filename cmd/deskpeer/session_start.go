@@ -61,7 +61,7 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 		return
 	}
 
-	sessionKind := protocol.NormalizeSessionKind(params.sessionKind)
+	sessionKind := normalizeSessionKindForDevice(device, params.sessionKind)
 	if params.replaceTabID == "" {
 		focusExisting, blockedMsg, warnMsg := a.checkNewTabPolicy(device, sessionKind)
 		if focusExisting != nil {
@@ -195,7 +195,7 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 	connectCtx, connectCancel := context.WithTimeout(context.Background(), 45*time.Second)
 
 	cs := &controllerSession{
-		app: a, id: sessionID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetPublicKey: device.PublicKey,
+		app: a, id: sessionID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetHostMode: protocol.NormalizeHostMode(device.HostMode), targetCapabilities: append([]string(nil), device.Capabilities...), targetPublicKey: device.PublicKey,
 		guestMode: guestMode, guestClient: sessionClient, forceRelay: forceRelay, p2pOnly: p2pOnly, p2pRetryAttempt: params.attempt,
 		unattendedPIN: pin, userID: userID, startedAt: started, initialShellID: initialShellID, connectCancel: connectCancel,
 		status: initialStatus, agent: newSessionAgentStateForKind(sessionKind), term: newSessionTerminalStateForKind(sessionKind, initialShellID),
@@ -212,6 +212,7 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 		systemPlayer: sysPlayer, micPlayer: micPlayer, previewOwner: previewOwner,
 		decoderMode: normalizeDesktopDecoderMode(a.localPrefs.DecoderMode), hardwareDecodeBlocked: make(map[protocol.VideoCodec]bool),
 	}
+	cs.initAndroidSessionDefaults()
 	cs.connecting.Store(true)
 	cs.audioSystemOn.Store(requestedPerms.AudioSystem && !cs.isNonDesktopMode())
 	cs.audioMicOn.Store(false)

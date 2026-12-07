@@ -650,7 +650,7 @@ func mapRemoteCursorShape(shape string) ui.Cursor {
 }
 
 func (cs *controllerSession) activePointerCursor() (ui.Cursor, bool) {
-	if cs == nil || cs.showLocalCursor {
+	if cs == nil || cs.showLocalCursor.Load() {
 		return 0, false
 	}
 	if cs.remoteInputBlockedWarning.Load() {

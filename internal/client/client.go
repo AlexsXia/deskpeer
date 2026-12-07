@@ -39,22 +39,24 @@ type User struct {
 }
 
 type Device struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Platform       string `json:"platform"`
-	PublicKey      string `json:"public_key,omitempty"`
-	Role           string `json:"role"`
-	DeviceCode     string `json:"device_code,omitempty"`
-	GroupName      string `json:"group_name,omitempty"`
-	Favorite       bool   `json:"favorite,omitempty"`
-	AuthPolicy     string `json:"auth_policy,omitempty"`
-	MACAddress     string `json:"mac_address,omitempty"`
-	LastIP         string `json:"last_ip,omitempty"`
-	PreferredCodec string `json:"preferred_codec,omitempty"`
-	Tags           string `json:"tags,omitempty"`
-	Online         bool   `json:"online"`
-	CreatedAt      string `json:"created_at"`
-	LastSeenAt     string `json:"last_seen_at,omitempty"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Platform       string   `json:"platform"`
+	PublicKey      string   `json:"public_key,omitempty"`
+	Role           string   `json:"role"`
+	DeviceCode     string   `json:"device_code,omitempty"`
+	GroupName      string   `json:"group_name,omitempty"`
+	Favorite       bool     `json:"favorite,omitempty"`
+	AuthPolicy     string   `json:"auth_policy,omitempty"`
+	MACAddress     string   `json:"mac_address,omitempty"`
+	LastIP         string   `json:"last_ip,omitempty"`
+	PreferredCodec string   `json:"preferred_codec,omitempty"`
+	Tags           string   `json:"tags,omitempty"`
+	Capabilities   []string `json:"capabilities,omitempty"`
+	HostMode       string   `json:"host_mode,omitempty"`
+	Online         bool     `json:"online"`
+	CreatedAt      string   `json:"created_at"`
+	LastSeenAt     string   `json:"last_seen_at,omitempty"`
 }
 
 // Fingerprint returns an abbreviated SHA-256 hex digest of PublicKey formatted in 4-hex blocks.

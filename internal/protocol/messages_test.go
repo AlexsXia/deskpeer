@@ -206,3 +206,102 @@ func TestNormalizeSessionKindAndShellCapability(t *testing.T) {
 		}
 	}
 }
+
+func TestAndroidHostCapabilitiesHostModeAndPayloads(t *testing.T) {
+	if CapabilityMobileNav != "mobile_nav" ||
+		CapabilityPrivilegedInput != "privileged_input" ||
+		CapabilityScreenOff != "screen_off" ||
+		CapabilityMultiTouch != "multi_touch" ||
+		CapabilityAudio != "audio" ||
+		CapabilityClipboard != "clipboard" {
+		t.Fatal("capability constants mismatch")
+	}
+
+	if got := NormalizeHostMode(" PRIVILEGED "); got != HostModePrivileged {
+		t.Fatalf("NormalizeHostMode(privileged) = %q", got)
+	}
+	if got := NormalizeHostMode("rootless"); got != HostModeRootless {
+		t.Fatalf("NormalizeHostMode(rootless) = %q", got)
+	}
+	if got := NormalizeHostMode("bogus"); got != "" {
+		t.Fatalf("NormalizeHostMode(bogus) = %q, want empty", got)
+	}
+
+	rawCaps := []string{
+		" Mobile_Nav ", "multi_touch", "MOBILE_NAV", "", "bad cap",
+		"privileged_input", "screen_off", "audio", "clipboard", "shell", "files",
+	}
+	gotCaps := NormalizeCapabilities(rawCaps)
+	wantCaps := []string{
+		CapabilityMobileNav, CapabilityMultiTouch, CapabilityPrivilegedInput,
+		CapabilityScreenOff, CapabilityAudio, CapabilityClipboard, CapabilityShell, CapabilityFiles,
+	}
+	if len(gotCaps) != len(wantCaps) {
+		t.Fatalf("NormalizeCapabilities = %#v, want %#v", gotCaps, wantCaps)
+	}
+	for i := range wantCaps {
+		if gotCaps[i] != wantCaps[i] {
+			t.Fatalf("cap[%d] = %q, want %q", i, gotCaps[i], wantCaps[i])
+		}
+	}
+
+	// Cap maximum capability count at MaxCapabilities.
+	many := make([]string, 0, MaxCapabilities+10)
+	for i := 0; i < MaxCapabilities+10; i++ {
+		many = append(many, "cap_"+string(rune('a'+i%26))+"_"+string(rune('0'+i/26)))
+	}
+	if bounded := NormalizeCapabilities(many); len(bounded) != MaxCapabilities {
+		t.Fatalf("bounded len = %d, want %d", len(bounded), MaxCapabilities)
+	}
+
+	helloEnv, err := NewEnvelope(TypeClientHello, "", "tgt-1", "", ClientHelloPayload{
+		Platform:     "android",
+		DeviceName:   "Pixel 9",
+		Capabilities: wantCaps,
+		HostMode:     HostModePrivileged,
+		Arch:         "arm64",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedHello ClientHelloPayload
+	if err := helloEnv.DecodePayload(&decodedHello); err != nil {
+		t.Fatal(err)
+	}
+	if decodedHello.HostMode != HostModePrivileged || decodedHello.Arch != "arm64" || len(decodedHello.Capabilities) != len(wantCaps) {
+		t.Fatalf("decoded hello = %#v", decodedHello)
+	}
+
+	presEnv, err := NewEnvelope(TypePresenceUpdate, "", "tgt-1", "", PresencePayload{
+		DeviceID:     "tgt-1",
+		Online:       true,
+		Capabilities: []string{CapabilityMobileNav, CapabilityScreenOff},
+		HostMode:     HostModeRootless,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedPres PresencePayload
+	if err := presEnv.DecodePayload(&decodedPres); err != nil {
+		t.Fatal(err)
+	}
+	if !decodedPres.Online || decodedPres.HostMode != HostModeRootless || len(decodedPres.Capabilities) != 2 {
+		t.Fatalf("decoded presence = %#v", decodedPres)
+	}
+
+	acceptEnv, err := NewEnvelope(TypeSessionAccept, "sess-1", "tgt-1", "ctrl-1", SessionAcceptPayload{
+		Accepted:     true,
+		Capabilities: []string{CapabilityMobileNav, CapabilityMultiTouch},
+		HostMode:     HostModePrivileged,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedAccept SessionAcceptPayload
+	if err := acceptEnv.DecodePayload(&decodedAccept); err != nil {
+		t.Fatal(err)
+	}
+	if !decodedAccept.Accepted || decodedAccept.HostMode != HostModePrivileged || len(decodedAccept.Capabilities) != 2 {
+		t.Fatalf("decoded accept = %#v", decodedAccept)
+	}
+}

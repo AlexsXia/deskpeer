@@ -36,6 +36,10 @@ func renderOpenPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 				kit.ToggleRow(c, tok, act.Translate("Remote sound"), "", st.AudioEnabled, false, reduceMotion, act.ToggleAudio)
 				kit.ToggleRow(c, tok, act.Translate("Microphone"), st.MicLabel, st.MicEnabled, !st.MicSupported, reduceMotion, act.ToggleMic)
 			case "actions":
+				if st.Android.Active {
+					renderAndroidActionsPopover(c, tok, st, act, reduceMotion)
+					break
+				}
 				ui.Text(c, act.Translate("Remote actions")).FontSize(styles.TextSM).FontWeight(700).TextColor(tok.ColorTextPrimary)
 				kit.KeycapButton(c, tok, act.Translate("Show All Windows"), kit.ButtonOpts{Icon: icons.AllWindows, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendShowAllWindows)
 				kit.KeycapButton(c, tok, act.Translate("Show Desktop"), kit.ButtonOpts{Icon: icons.ShowDesktop, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendShowDesktop)
@@ -112,11 +116,13 @@ func renderDisplayPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 
 	renderSessionBitrateGroove(c, tok, st, act, reduceMotion)
 
-	sharpSub := act.Translate("Full-chroma VP9 for crisp text on P2P.")
-	if st.SharpTextDisabled {
-		sharpSub = act.Translate("Disabled on TURN relay")
+	if !st.Android.Active {
+		sharpSub := act.Translate("Full-chroma VP9 for crisp text on P2P.")
+		if st.SharpTextDisabled {
+			sharpSub = act.Translate("Disabled on TURN relay")
+		}
+		kit.ToggleRow(c, tok, act.Translate("Sharp Text (4:4:4)"), sharpSub, st.SharpText444 && !st.SharpTextDisabled, st.SharpTextDisabled, reduceMotion, act.ToggleSharpText444)
 	}
-	kit.ToggleRow(c, tok, act.Translate("Sharp Text (4:4:4)"), sharpSub, st.SharpText444 && !st.SharpTextDisabled, st.SharpTextDisabled, reduceMotion, act.ToggleSharpText444)
 
 	renderSessionTURNNodeSection(c, tok, st, act, reduceMotion)
 }
