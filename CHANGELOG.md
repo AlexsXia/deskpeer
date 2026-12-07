@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.64
+
+### 中文
+
+- 彻底修复 Windows 应用内升级后 `DeskPeerService` 仍停留在旧版本进程、导致 `service-session.json` 权限死锁与自动解锁跳过 / PIN 安全桌面黑屏的问题：
+  - **`LocalSystem` 被控端启动与轮换写盘自愈共享目录 DACL**：抽离 `internal/winlock/service_dacl*.go` 为唯一 SDDL 策略真源，`LocalSystem` `deskpeer-agent` 在 `run()` 入口（早于 `DESKPEER_SHARE_ONLY`、凭据读取与单实例锁探测）及每次 `persistSession()` 写盘成功后，严格按 SCM 注册的 `--owner-sid`（SCM 查询异常时 fail-closed，且拒绝重解析点）复愈 `C:\ProgramData\DeskPeer`、`service-agent.json` 与 `service-session.json` 权限；即使旧版 `deskpeer-service.exe` 尚未重启，只要拉起新版 `deskpeer-agent.exe` 即可瞬间打破 `Access is denied` 死锁；
+  - **`deskpeer-service` 支持应用内更新后的安全空闲自重启**：在安装与启动阶段自动配置并校验 Windows SCM Recovery Actions（1s/2s/5s 重启 + `RecoveryActionsOnNonCrashFailures=true`）；监听 SCM 注册的规范服务可执行路径（不受 `.old-*` 重命名影响），在磁盘二进制变更且确认当前无活跃入站远控会话时优雅停机并以非零服务退出码由 SCM 在 1 秒内拉起新版服务（有活跃会话时延迟至空闲，无 SCM 恢复保障时安全跳过）；同时在 `agentPath` 变更时复愈 DACL；
+  - **桌面端快速自愈交接与 `Winlogon` 线程/句柄加固**：`syncWindowsServiceConfig` 失败回退用户态时自动调度 4 秒去重快速重试并在交接时取消在途用户态启动；隐私黑屏 Win32 GUI 线程退出时不归还 Go 线程池以防后续 `SetThreadDesktop(Winlogon)` 报 `ERROR_BUSY`，DXGI 释放桌面句柄前先切回原桌面并在遇忙时异步延迟关闭。
+
+### English
+
+- Fix Windows auto-unlock skipping and PIN secure-desktop black screen caused by in-app updates replacing `deskpeer-service.exe` on disk without restarting the older running service process (leaving `service-session.json` with a broken DACL and trapping `DeskPeer.exe` on the user-mode fallback agent):
+  - **Self-healing DACLs inside `LocalSystem` `deskpeer-agent`**: Consolidate shared service directory/file SDDL policy into `internal/winlock/service_dacl*.go`; when running as `LocalSystem`, `deskpeer-agent` now repairs `C:\ProgramData\DeskPeer`, `service-agent.json`, and `service-session.json` DACLs strictly for the SCM-registered `--owner-sid` (fail-closed on SCM query errors, rejecting reparse points) at `run()` entry (before `DESKPEER_SHARE_ONLY` and lock checks) and after every `persistSession()` write, breaking the `Access is denied` deadlock even before an older in-memory `deskpeer-service.exe` restarts;
+  - **Safe idle self-restart in `deskpeer-service` on binary update**: Configure and verify Windows SCM Recovery Actions (1s/2s/5s restart + `RecoveryActionsOnNonCrashFailures=true`) on install and startup; watch the canonical SCM-registered service executable path (immune to `.old-*` renames) and cleanly stop the child + exit with a non-zero service-specific code `(true, 1)` once no incoming host session is active so SCM restarts the updated binary within 1s (deferring while a host session is active and skipping if SCM recovery is unavailable); also heal DACLs on `agentPath` updates;
+  - **Fast desktop handoff retry & `Winlogon` thread/handle safety**: Schedule a deduplicated 4s fast reconcile retry when `syncWindowsServiceConfig` fails while `DeskPeerService` is running (and cancel any in-flight user-mode launch upon handoff); keep Win32 GUI-tainted privacy curtain OS threads out of Go's thread pool to prevent `SetThreadDesktop(Winlogon)` `ERROR_BUSY`, and detach back to the original desktop with deferred retry before closing `HDESK` in DXGI capture.
+
 ## 0.0.63
 
 ### 中文
