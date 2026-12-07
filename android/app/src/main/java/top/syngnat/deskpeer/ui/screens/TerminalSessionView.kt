@@ -94,8 +94,7 @@ import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.TerminalKeys
 import top.syngnat.deskpeer.core.session.TerminalLayoutMath
 import top.syngnat.deskpeer.ui.n4.screens.resolveActiveShellLabel
-import top.syngnat.deskpeer.ui.theme.DeskPeer12TDarkPalette
-import top.syngnat.deskpeer.ui.theme.StageBlack
+import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 private const val LEGACY_TERMINAL_RESIZE_DEBOUNCE_MS = 140L
 
@@ -105,7 +104,7 @@ fun TerminalSessionView(
     engine: SessionEngine,
     onExit: () -> Unit,
 ) {
-    val p = DeskPeer12TDarkPalette
+    val p = LocalDeskPeerPalette.current
     val state by engine.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -185,7 +184,7 @@ fun TerminalSessionView(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(StageBlack)
+            .background(p.stageBlack)
             .imePadding(),
     ) {
         // Top status bar
@@ -421,7 +420,7 @@ fun TerminalSessionView(
                     .weight(1f)
                     .defaultMinSize(minHeight = 42.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(if (inputEnabled) p.stageRaised else StageBlack)
+                    .background(if (inputEnabled) p.stageRaised else p.stageBlack)
                     .border(1.dp, if (ctrlLatched && inputEnabled) p.stageAccent else p.stageBorder, RoundedCornerShape(12.dp))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 contentAlignment = Alignment.CenterStart,
@@ -525,7 +524,7 @@ private fun LegacyShellPickerSheet(
     onSetDefaultShell: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val p = DeskPeer12TDarkPalette
+    val p = LocalDeskPeerPalette.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -679,7 +678,7 @@ private fun TerminalIconButton(
     tint: Color,
     onClick: () -> Unit,
 ) {
-    val p = DeskPeer12TDarkPalette
+    val p = LocalDeskPeerPalette.current
     Box(
         modifier = Modifier
             .size(36.dp)
@@ -701,14 +700,14 @@ private fun TerminalKeyChip(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val p = DeskPeer12TDarkPalette
+    val p = LocalDeskPeerPalette.current
     Box(
         modifier = Modifier
             .defaultMinSize(minHeight = 36.dp)
             .clip(RoundedCornerShape(9.dp))
             .background(
                 when {
-                    !enabled -> StageBlack
+                    !enabled -> p.stageBlack
                     accent -> p.accentSoft
                     else -> p.stageRaised
                 },

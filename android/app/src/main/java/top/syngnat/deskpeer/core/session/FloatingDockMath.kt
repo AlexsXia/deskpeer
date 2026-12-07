@@ -134,4 +134,30 @@ object FloatingDockMath {
             yPx = b.minY + clampedFraction * (b.maxY - b.minY),
         )
     }
+
+    /**
+     * Reports whether the landscape side-edge Hold Left / Hold Right mouse bar
+     * should be shown (inside the letterbox black bar when controlling in landscape).
+     */
+    fun shouldShowEdgeMouseHoldBar(
+        isLandscape: Boolean,
+        canControlMouse: Boolean,
+        keyboardOpen: Boolean,
+        showEdgeMouseButtons: Boolean,
+        portraitSplitDeckVisible: Boolean,
+        stageWidthPx: Int,
+        stageHeightPx: Int,
+    ): Boolean {
+        if (!canControlMouse || !showEdgeMouseButtons || keyboardOpen || portraitSplitDeckVisible) {
+            return false
+        }
+        return isLandscape || (stageWidthPx > 0 && stageHeightPx > 0 && stageWidthPx > stageHeightPx)
+    }
+
+    /**
+     * Places the edge mouse hold capsule in the left black bar by default (when
+     * the floating menu dock sits on the right edge) and mirrors it to the right
+     * edge if the user drags the floating menu dock onto the left edge.
+     */
+    fun edgeMouseHoldOnLeftEdge(dockOnRight: Boolean): Boolean = dockOnRight
 }

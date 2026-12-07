@@ -335,6 +335,30 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(clamped.x, 32, accuracy: 0.01)
         XCTAssertEqual(clamped.y, 270, accuracy: 0.01)
 
+        XCTAssertTrue(
+            FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                isLandscape: true, canControlMouse: true, keyboardOpen: false,
+                showEdgeMouseButtons: true, portraitSplitDeckVisible: false,
+                stageWidth: 852, stageHeight: 393
+            )
+        )
+        XCTAssertFalse(
+            FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                isLandscape: false, canControlMouse: true, keyboardOpen: false,
+                showEdgeMouseButtons: true, portraitSplitDeckVisible: false,
+                stageWidth: 393, stageHeight: 852
+            )
+        )
+        XCTAssertFalse(
+            FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                isLandscape: true, canControlMouse: true, keyboardOpen: true,
+                showEdgeMouseButtons: true, portraitSplitDeckVisible: false,
+                stageWidth: 852, stageHeight: 393
+            )
+        )
+        XCTAssertTrue(FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight: true))
+        XCTAssertFalse(FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight: false))
+
         XCTAssertEqual(DecoderMode.fromPref(nil), .auto)
         XCTAssertEqual(DecoderMode.fromPref("unknown"), .auto)
         XCTAssertEqual(DecoderMode.fromPref("HARDWARE"), .hardware)

@@ -70,12 +70,7 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.TouchGestureMath
 import top.syngnat.deskpeer.core.session.VirtualMouseMath
 import top.syngnat.deskpeer.core.session.VirtualMousePadOffset
-import top.syngnat.deskpeer.ui.theme.StageAccent
-import top.syngnat.deskpeer.ui.theme.StageBorder
-import top.syngnat.deskpeer.ui.theme.StageMuted
-import top.syngnat.deskpeer.ui.theme.StageRaised
-import top.syngnat.deskpeer.ui.theme.StageSurface
-import top.syngnat.deskpeer.ui.theme.StageText
+import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -96,6 +91,7 @@ fun VirtualMouseCursor(
     leftPressed: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val p = LocalDeskPeerPalette.current
     val density = LocalDensity.current
     val cursorSizeDp = 28.dp
     val paths = remember(density) {
@@ -127,7 +123,6 @@ fun VirtualMouseCursor(
     val pressRingStroke = remember(density) {
         Stroke(width = with(density) { 2.dp.toPx() })
     }
-
     Canvas(
         modifier = modifier
             .offset {
@@ -157,12 +152,12 @@ fun VirtualMouseCursor(
 
         if (leftPressed) {
             drawCircle(
-                color = StageAccent.copy(alpha = 0.28f),
+                color = p.stageAccent.copy(alpha = 0.28f),
                 radius = w * 0.36f,
                 center = Offset(2f, 2f),
             )
             drawCircle(
-                color = StageAccent,
+                color = p.stageAccent,
                 radius = w * 0.36f,
                 center = Offset(2f, 2f),
                 style = pressRingStroke,
@@ -193,6 +188,7 @@ fun VirtualMouseButtonPad(
     onScroll: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val p = LocalDeskPeerPalette.current
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val haptic = LocalHapticFeedback.current
@@ -296,12 +292,12 @@ fun VirtualMouseButtonPad(
             .width(216.dp)
             .onSizeChanged { padSize = it },
         shape = RoundedCornerShape(18.dp),
-        color = StageSurface.copy(alpha = 0.90f),
+        color = p.stageSurface.copy(alpha = 0.92f),
         shadowElevation = 10.dp,
     ) {
         Column(
             modifier = Modifier
-                .border(1.dp, StageBorder, RoundedCornerShape(18.dp))
+                .border(1.dp, p.stageBorder, RoundedCornerShape(18.dp))
                 .padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -344,12 +340,12 @@ fun VirtualMouseButtonPad(
                     Icon(
                         imageVector = Icons.Outlined.DragHandle,
                         contentDescription = null,
-                        tint = StageMuted,
+                        tint = p.stageMuted,
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
                         text = stringResource(R.string.virtual_mouse_pad_title),
-                        color = StageMuted,
+                        color = p.stageMuted,
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                     )
@@ -359,10 +355,10 @@ fun VirtualMouseButtonPad(
                     modifier = Modifier
                         .defaultMinSize(minHeight = 32.dp)
                         .clip(CircleShape)
-                        .background(if (leftDragLocked) StageAccent.copy(alpha = 0.20f) else StageRaised)
+                        .background(if (leftDragLocked) p.stageAccent.copy(alpha = 0.20f) else p.stageRaised)
                         .border(
                             1.dp,
-                            if (leftDragLocked) StageAccent else StageBorder,
+                            if (leftDragLocked) p.stageAccent else p.stageBorder,
                             CircleShape,
                         )
                         .clickable(role = Role.Button) {
@@ -380,12 +376,12 @@ fun VirtualMouseButtonPad(
                     Icon(
                         imageVector = if (leftDragLocked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
                         contentDescription = null,
-                        tint = if (leftDragLocked) StageAccent else StageMuted,
+                        tint = if (leftDragLocked) p.stageAccent else p.stageMuted,
                         modifier = Modifier.size(13.dp),
                     )
                     Text(
                         text = stringResource(R.string.virtual_mouse_drag_lock_short),
-                        color = if (leftDragLocked) StageAccent else StageText,
+                        color = if (leftDragLocked) p.stageAccent else p.stageText,
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                     )
@@ -405,8 +401,8 @@ fun VirtualMouseButtonPad(
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(13.dp))
-                        .background(if (leftActive) StageAccent.copy(alpha = 0.22f) else StageRaised)
-                        .border(1.dp, if (leftActive) StageAccent else StageBorder, RoundedCornerShape(13.dp))
+                        .background(if (leftActive) p.stageAccent.copy(alpha = 0.22f) else p.stageRaised)
+                        .border(1.dp, if (leftActive) p.stageAccent else p.stageBorder, RoundedCornerShape(13.dp))
                         .pointerInput(Unit) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -432,7 +428,7 @@ fun VirtualMouseButtonPad(
                 ) {
                     Text(
                         text = stringResource(R.string.session_tool_left_click),
-                        color = if (leftActive) StageAccent else StageText,
+                        color = if (leftActive) p.stageAccent else p.stageText,
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         maxLines = 1,
                     )
@@ -443,8 +439,8 @@ fun VirtualMouseButtonPad(
                         .width(48.dp)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(13.dp))
-                        .background(StageRaised)
-                        .border(1.dp, StageBorder, RoundedCornerShape(13.dp))
+                        .background(p.stageRaised)
+                        .border(1.dp, p.stageBorder, RoundedCornerShape(13.dp))
                         .pointerInput(Unit) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -490,19 +486,19 @@ fun VirtualMouseButtonPad(
                     Icon(
                         imageVector = Icons.Outlined.KeyboardArrowUp,
                         contentDescription = null,
-                        tint = StageMuted,
+                        tint = p.stageMuted,
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(
                         modifier = Modifier
                             .size(width = 16.dp, height = 2.dp)
                             .clip(CircleShape)
-                            .background(StageBorder),
+                            .background(p.stageBorder),
                     )
                     Icon(
                         imageVector = Icons.Outlined.KeyboardArrowDown,
                         contentDescription = null,
-                        tint = StageMuted,
+                        tint = p.stageMuted,
                         modifier = Modifier.size(16.dp),
                     )
                 }
@@ -512,8 +508,8 @@ fun VirtualMouseButtonPad(
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(13.dp))
-                        .background(if (rightButtonHeld) StageAccent.copy(alpha = 0.22f) else StageRaised)
-                        .border(1.dp, if (rightButtonHeld) StageAccent else StageBorder, RoundedCornerShape(13.dp))
+                        .background(if (rightButtonHeld) p.stageAccent.copy(alpha = 0.22f) else p.stageRaised)
+                        .border(1.dp, if (rightButtonHeld) p.stageAccent else p.stageBorder, RoundedCornerShape(13.dp))
                         .pointerInput(Unit) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -534,7 +530,7 @@ fun VirtualMouseButtonPad(
                 ) {
                     Text(
                         text = stringResource(R.string.session_tool_right_click),
-                        color = if (rightButtonHeld) StageAccent else StageText,
+                        color = if (rightButtonHeld) p.stageAccent else p.stageText,
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         maxLines = 1,
                     )

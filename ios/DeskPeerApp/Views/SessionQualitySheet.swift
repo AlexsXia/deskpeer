@@ -149,7 +149,7 @@ struct SessionQualitySheet: View {
                                     Text("切换 TURN 中继重新连接")
                                 }
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundColor(p.stageBlack)
+                                .foregroundColor(p.stageAccentText)
                                 .frame(maxWidth: .infinity, minHeight: 44)
                                 .background(
                                     RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -171,7 +171,7 @@ struct SessionQualitySheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(p.dark ? .dark : .light)
         .presentationDetents([.medium, .large])
         .onAppear {
             syncBitrateSlider()

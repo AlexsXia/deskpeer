@@ -894,4 +894,23 @@ public enum FloatingDockMath {
             y: b.minY + clampedFraction * (b.maxY - b.minY)
         )
     }
+
+    public static func shouldShowEdgeMouseHoldBar(
+        isLandscape: Bool,
+        canControlMouse: Bool,
+        keyboardOpen: Bool,
+        showEdgeMouseButtons: Bool,
+        portraitSplitDeckVisible: Bool,
+        stageWidth: Double,
+        stageHeight: Double
+    ) -> Bool {
+        guard canControlMouse, showEdgeMouseButtons, !keyboardOpen, !portraitSplitDeckVisible else {
+            return false
+        }
+        return isLandscape || (stageWidth > 0 && stageHeight > 0 && stageWidth > stageHeight)
+    }
+
+    public static func edgeMouseHoldOnLeftEdge(dockOnRight: Bool) -> Bool {
+        dockOnRight
+    }
 }

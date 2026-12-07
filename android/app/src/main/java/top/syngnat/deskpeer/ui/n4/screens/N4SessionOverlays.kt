@@ -366,9 +366,9 @@ fun N4SessionLifecycleOverlay(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = null, tint = n4.stageBg, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Refresh, contentDescription = null, tint = n4.stageAccentText, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.session_retry_turn), color = n4.stageBg, fontSize = N4TokensGen.TextBase, fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.session_retry_turn), color = n4.stageAccentText, fontSize = N4TokensGen.TextBase, fontWeight = FontWeight.Bold)
                     }
                 }
                 val backShape = RoundedCornerShape(N4TokensGen.RadiusMd)

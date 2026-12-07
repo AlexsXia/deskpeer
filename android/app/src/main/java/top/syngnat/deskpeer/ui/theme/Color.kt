@@ -34,7 +34,9 @@ data class DeskPeerPalette(
     val stageText: Color,
     val stageMuted: Color,
     val stageAccent: Color,
+    val stageAccentText: Color,
     val stageDanger: Color,
+    val videoCanvasBg: Color,
 )
 
 val DeskPeer12TDarkPalette = DeskPeerPalette(
@@ -68,7 +70,9 @@ val DeskPeer12TDarkPalette = DeskPeerPalette(
     stageText = Color(0xFFF6EFFA),
     stageMuted = Color(0xFFA498B0),
     stageAccent = Color(0xFFF0A66D),
+    stageAccentText = Color(0xFF141117),
     stageDanger = Color(0xFFFB7185),
+    videoCanvasBg = Color(0xFF0D0B10),
 )
 
 val DeskPeer12TLightPalette = DeskPeerPalette(
@@ -95,14 +99,16 @@ val DeskPeer12TLightPalette = DeskPeerPalette(
     warningSoft = Color(0xFFF5E9D3),
     danger = Color(0xFFB4233C),
     dangerSoft = Color(0xFFFCE8EC),
-    stageBlack = Color(0xFF0D0B10),
-    stageSurface = Color(0xFF1D1821),
-    stageRaised = Color(0xFF241E29),
-    stageBorder = Color(0xFF322938),
-    stageText = Color(0xFFF6EFFA),
-    stageMuted = Color(0xFFA498B0),
-    stageAccent = Color(0xFFF0A66D),
-    stageDanger = Color(0xFFFB7185),
+    stageBlack = Color(0xFFF6F2F9),
+    stageSurface = Color(0xFFFFFFFF),
+    stageRaised = Color(0xFFEDE6F3),
+    stageBorder = Color(0xFFD6CBE2),
+    stageText = Color(0xFF141117),
+    stageMuted = Color(0xFF5A4E66),
+    stageAccent = Color(0xFF4F46E5),
+    stageAccentText = Color(0xFFFFFFFF),
+    stageDanger = Color(0xFFB4233C),
+    videoCanvasBg = Color(0xFF0D0B10),
 )
 
 val DeskPeerN4LightPalette = DeskPeer12TLightPalette.copy(
@@ -127,14 +133,16 @@ val DeskPeerN4LightPalette = DeskPeer12TLightPalette.copy(
     warningSoft = N4TokensGen.LightWarningSoft,
     danger = N4TokensGen.LightDanger,
     dangerSoft = N4TokensGen.LightDangerSoft,
-    stageBlack = N4TokensGen.LightStageBg,
-    stageSurface = N4TokensGen.LightStageSurface,
-    stageRaised = N4TokensGen.LightStageRaised,
-    stageBorder = N4TokensGen.LightStageBorder,
-    stageText = N4TokensGen.LightStageText,
-    stageMuted = N4TokensGen.LightStageMuted,
-    stageAccent = N4TokensGen.LightStageAccent,
-    stageDanger = N4TokensGen.DarkDanger,
+    stageBlack = N4TokensGen.LightCanvasBg,
+    stageSurface = N4TokensGen.SurfaceHeroCardLightStart,
+    stageRaised = N4TokensGen.SurfaceGrooveRecessedLightStart,
+    stageBorder = N4TokensGen.LightDivider,
+    stageText = N4TokensGen.LightTextPrimary,
+    stageMuted = N4TokensGen.LightTextSecondary,
+    stageAccent = N4TokensGen.LightFocusRingSolid,
+    stageAccentText = N4TokensGen.LightTextOnPrimary,
+    stageDanger = N4TokensGen.LightDanger,
+    videoCanvasBg = N4TokensGen.DarkStageBg,
 )
 
 val DeskPeerN4DarkPalette = DeskPeer12TDarkPalette.copy(
@@ -166,7 +174,9 @@ val DeskPeerN4DarkPalette = DeskPeer12TDarkPalette.copy(
     stageText = N4TokensGen.DarkStageText,
     stageMuted = N4TokensGen.DarkStageMuted,
     stageAccent = N4TokensGen.DarkStageAccent,
+    stageAccentText = N4TokensGen.DarkStageBg,
     stageDanger = N4TokensGen.DarkDanger,
+    videoCanvasBg = N4TokensGen.DarkStageBg,
 )
 
 object ThemePresetRegistry {

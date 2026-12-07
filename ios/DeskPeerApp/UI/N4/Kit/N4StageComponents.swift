@@ -17,7 +17,7 @@ struct N4StageAdaptiveDrawer<Content: View>: View {
     var body: some View {
         ZStack(alignment: landscape ? .trailing : .bottom) {
             if visible {
-                n4.stageBg.opacity(0.56)
+                n4.videoCanvasBg.opacity(0.56)
                     .ignoresSafeArea()
                     .onTapGesture(perform: onDismiss)
                     .transition(.opacity)

@@ -57,9 +57,11 @@ fun N4SessionDrawerHost(
     viewModel: AppViewModel,
     pointerMode: PointerControlMode,
     showMouseButtons: Boolean,
+    showEdgeMouseButtons: Boolean = true,
     portraitSplitDeck: Boolean,
     onPointerModeChange: (PointerControlMode) -> Unit,
     onShowMouseButtonsChange: (Boolean) -> Unit,
+    onShowEdgeMouseButtonsChange: (Boolean) -> Unit = {},
     onPortraitSplitDeckChange: (Boolean) -> Unit,
     onMonitorSelected: (Int) -> Unit,
     onDismiss: () -> Unit,
@@ -129,9 +131,11 @@ fun N4SessionDrawerHost(
             N4SessionDrawer.GESTURES -> N4GesturesDrawerContent(
                 pointerMode = pointerMode,
                 showMouseButtons = showMouseButtons,
+                showEdgeMouseButtons = showEdgeMouseButtons,
                 portraitSplitDeck = portraitSplitDeck,
                 onPointerModeChange = onPointerModeChange,
                 onShowMouseButtonsChange = onShowMouseButtonsChange,
+                onShowEdgeMouseButtonsChange = onShowEdgeMouseButtonsChange,
                 onPortraitSplitDeckChange = onPortraitSplitDeckChange,
             )
             N4SessionDrawer.NONE -> Unit
@@ -236,9 +240,11 @@ fun N4MonitorDrawerContent(
 fun N4GesturesDrawerContent(
     pointerMode: PointerControlMode,
     showMouseButtons: Boolean,
+    showEdgeMouseButtons: Boolean = true,
     portraitSplitDeck: Boolean,
     onPointerModeChange: (PointerControlMode) -> Unit,
     onShowMouseButtonsChange: (Boolean) -> Unit,
+    onShowEdgeMouseButtonsChange: (Boolean) -> Unit = {},
     onPortraitSplitDeckChange: (Boolean) -> Unit,
 ) {
     val n4 = LocalN4Palette.current
@@ -258,6 +264,14 @@ fun N4GesturesDrawerContent(
                 Text(stringResource(R.string.show_mouse_buttons_hint), color = n4.stageMuted, fontSize = N4TokensGen.TextXs)
             }
             N4ToggleSwitch(checked = showMouseButtons, onCheckedChange = onShowMouseButtonsChange, onStage = true)
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Column(modifier = Modifier.weight(1f).padding(end = N4TokensGen.SpaceS2)) {
+                Text(stringResource(R.string.show_edge_mouse_buttons_title), color = n4.stageText, fontSize = N4TokensGen.TextSm, fontWeight = FontWeight.Medium)
+                Text(stringResource(R.string.show_edge_mouse_buttons_hint), color = n4.stageMuted, fontSize = N4TokensGen.TextXs)
+            }
+            N4ToggleSwitch(checked = showEdgeMouseButtons, onCheckedChange = onShowEdgeMouseButtonsChange, onStage = true)
         }
 
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {

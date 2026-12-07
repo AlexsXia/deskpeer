@@ -15,8 +15,11 @@ struct SessionView: View {
     @State private var sensitivity: Double
     @State private var hapticEnabled: Bool
     @State private var showMouseButtons = true
+    @State private var showEdgeMouseButtons = true
     @State private var leftDragLocked = false
     @State private var leftPadHeld = false
+    @State private var leftEdgeHeld = false
+    @State private var rightEdgeHeld = false
     @State private var viewportStore = SessionViewportOverlayStore()
     @State private var sessionOrientation: SessionOrientation = .default
     @State private var controlsVisible = false
@@ -51,8 +54,9 @@ struct SessionView: View {
 
     var body: some View {
         let state = chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
+        let isVideoStage = state.phase == .connected && !state.filesMode && !state.shellMode && !state.headlessMode
         ZStack {
-            p.stageBlack.ignoresSafeArea()
+            (isVideoStage ? p.videoCanvasBg : p.stageBlack).ignoresSafeArea()
 
             if state.phase == .connected {
                 if state.filesMode {
@@ -80,7 +84,7 @@ struct SessionView: View {
                 connectingStage(state: state)
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(p.dark ? .dark : .light)
         .statusBarHidden(state.phase == .connected && !state.shellMode && !state.headlessMode && !state.filesMode && !controlsVisible && !showFileManager)
         .onAppear {
             if state.shellMode || state.headlessMode || state.filesMode {
@@ -186,6 +190,7 @@ struct SessionView: View {
             GestureGuideSheet(
                 pointerMode: $pointerMode,
                 showMouseButtons: $showMouseButtons,
+                showEdgeMouseButtons: $showEdgeMouseButtons,
                 initialSensitivity: sensitivity,
                 hapticsEnabled: $hapticEnabled,
                 onSensitivityChange: {
@@ -223,8 +228,9 @@ struct SessionView: View {
                 engine: engine,
                 viewportStore: viewportStore,
                 trackpadMode: pointerMode.isVirtualMouse,
-                leftPressed: leftPadHeld,
+                leftPressed: leftPadHeld || leftEdgeHeld,
                 leftDragLocked: leftDragLocked,
+                externalMouseButtonHeld: leftEdgeHeld || rightEdgeHeld,
                 remoteWidth: state.frameWidth,
                 remoteHeight: state.frameHeight,
                 canMouse: state.permissions.screen && state.permissions.mouse,
@@ -419,6 +425,43 @@ struct SessionView: View {
                 )
             }
 
+            GeometryReader { geo in
+                if FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                    isLandscape: sessionOrientation.isLandscape,
+                    canControlMouse: state.permissions.mouse,
+                    keyboardOpen: keyboardOpen,
+                    showEdgeMouseButtons: showEdgeMouseButtons,
+                    portraitSplitDeckVisible: false,
+                    stageWidth: Double(geo.size.width),
+                    stageHeight: Double(geo.size.height)
+                ) {
+                    SessionEdgeMouseHoldBar(
+                        onLeftEdge: FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight: dockOnRight),
+                        leftHeld: leftEdgeHeld,
+                        rightHeld: rightEdgeHeld,
+                        hapticEnabled: hapticEnabled,
+                        onLeftPressChanged: { pressed in
+                            if pressed && !leftEdgeHeld {
+                                leftEdgeHeld = true
+                                if !leftDragLocked { engine.mouseDownLast(button: "left") }
+                            } else if !pressed && leftEdgeHeld {
+                                leftEdgeHeld = false
+                                if !leftDragLocked { engine.mouseUpLast(button: "left") }
+                            }
+                        },
+                        onRightPressChanged: { pressed in
+                            if pressed && !rightEdgeHeld {
+                                rightEdgeHeld = true
+                                engine.mouseDownLast(button: "right")
+                            } else if !pressed && rightEdgeHeld {
+                                rightEdgeHeld = false
+                                engine.mouseUpLast(button: "right")
+                            }
+                        }
+                    )
+                }
+            }
+
             SessionFloatingDockLayer(
                 dockOnRight: $dockOnRight,
                 dockYFraction: $dockYFraction,
@@ -505,7 +548,7 @@ struct SessionView: View {
                                 Text("使用 TURN 中继重试")
                             }
                             .font(.subheadline.weight(.semibold))
-                            .foregroundColor(p.stageBlack)
+                            .foregroundColor(p.stageAccentText)
                             .frame(maxWidth: .infinity, minHeight: 46)
                             .background(
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -611,11 +654,16 @@ struct SessionView: View {
     }
 
     private func releaseVirtualMousePressesIfNeeded() {
-        if leftDragLocked || leftPadHeld {
+        if leftDragLocked || leftPadHeld || leftEdgeHeld {
             engine.mouseUpLast(button: "left")
+        }
+        if rightEdgeHeld {
+            engine.mouseUpLast(button: "right")
         }
         leftDragLocked = false
         leftPadHeld = false
+        leftEdgeHeld = false
+        rightEdgeHeld = false
     }
 
     private func bumpDockActivity() {
@@ -1251,7 +1299,7 @@ private struct SessionToolRail: View {
             }
             .foregroundColor(
                 danger ? p.stageDanger :
-                    (active ? p.stageBlack : p.stageText)
+                    (active ? p.stageAccentText : p.stageText)
             )
             .padding(.horizontal, 8)
             .frame(minWidth: 60, minHeight: 52)
@@ -1301,7 +1349,7 @@ private struct InlineKeyboardAccessoryBar: View {
                         } label: {
                             Text(mod.label)
                                 .font(.caption.weight(.semibold))
-                                .foregroundColor(selected ? p.stageBlack : p.stageText)
+                                .foregroundColor(selected ? p.stageAccentText : p.stageText)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                                 .background(
@@ -1448,7 +1496,7 @@ private struct MonitorSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(p.dark ? .dark : .light)
         .presentationDetents([.medium])
     }
 }
@@ -1456,6 +1504,7 @@ private struct MonitorSheet: View {
 private struct GestureGuideSheet: View {
     @Binding var pointerMode: PointerControlMode
     @Binding var showMouseButtons: Bool
+    @Binding var showEdgeMouseButtons: Bool
     let initialSensitivity: Double
     @Binding var hapticsEnabled: Bool
     let onSensitivityChange: (Double) -> Void
@@ -1499,6 +1548,21 @@ private struct GestureGuideSheet: View {
                                         .font(.subheadline.weight(.medium))
                                         .foregroundColor(p.stageText)
                                     Text("在鼠标指针模式下显示可拖动的左键、滚轮、右键与拖拽锁面板")
+                                        .font(.caption)
+                                        .foregroundColor(p.stageMuted)
+                                }
+                            }
+                            .tint(p.stageAccent)
+
+                            Divider()
+                                .overlay(p.stageBorder)
+
+                            Toggle(isOn: $showEdgeMouseButtons) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L10n.t("侧边黑边左右键"))
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundColor(p.stageText)
+                                    Text(L10n.t("横屏时在左侧黑边显示按住左键与按住右键，方便双手按住拖拽、框选与旋转视角"))
                                         .font(.caption)
                                         .foregroundColor(p.stageMuted)
                                 }
@@ -1591,7 +1655,7 @@ private struct GestureGuideSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(p.dark ? .dark : .light)
         .presentationDetents([.medium, .large])
         .onAppear {
             sensitivityDraft = initialSensitivity
@@ -1605,7 +1669,7 @@ private struct GestureGuideSheet: View {
         } label: {
             Text(title)
                 .font(.subheadline.weight(selected ? .semibold : .medium))
-                .foregroundColor(selected ? p.stageBlack : p.stageText)
+                .foregroundColor(selected ? p.stageAccentText : p.stageText)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)

@@ -73,6 +73,7 @@ struct MetalVideoView: UIViewRepresentable {
     let trackpadMode: Bool
     let leftPressed: Bool
     let leftDragLocked: Bool
+    var externalMouseButtonHeld: Bool = false
     let remoteWidth: Int?
     let remoteHeight: Int?
     let canMouse: Bool
@@ -89,6 +90,7 @@ struct MetalVideoView: UIViewRepresentable {
             trackpadMode: trackpadMode,
             leftPressed: leftPressed,
             leftDragLocked: leftDragLocked,
+            externalMouseButtonHeld: externalMouseButtonHeld,
             remoteWidth: remoteWidth,
             remoteHeight: remoteHeight,
             canMouse: canMouse,
@@ -162,6 +164,7 @@ struct MetalVideoView: UIViewRepresentable {
         context.coordinator.trackpadMode = trackpadMode
         context.coordinator.leftPressed = leftPressed
         context.coordinator.leftDragLocked = leftDragLocked
+        context.coordinator.externalMouseButtonHeld = externalMouseButtonHeld
         context.coordinator.canMouse = canMouse
         context.coordinator.sensitivity = min(max(sensitivity, 0.5), 2.5)
         context.coordinator.hapticEnabled = hapticEnabled
@@ -312,6 +315,7 @@ struct MetalVideoView: UIViewRepresentable {
         var trackpadMode: Bool
         var leftPressed: Bool
         var leftDragLocked: Bool
+        var externalMouseButtonHeld: Bool
         var canMouse: Bool
         var sensitivity: Double
         var hapticEnabled: Bool
@@ -343,6 +347,7 @@ struct MetalVideoView: UIViewRepresentable {
             trackpadMode: Bool,
             leftPressed: Bool,
             leftDragLocked: Bool,
+            externalMouseButtonHeld: Bool,
             remoteWidth: Int?,
             remoteHeight: Int?,
             canMouse: Bool,
@@ -357,6 +362,7 @@ struct MetalVideoView: UIViewRepresentable {
             self.trackpadMode = trackpadMode
             self.leftPressed = leftPressed
             self.leftDragLocked = leftDragLocked
+            self.externalMouseButtonHeld = externalMouseButtonHeld
             if let rw = remoteWidth, let rh = remoteHeight, rw > 0, rh > 0 {
                 self.remoteVideoSize = CGSize(width: rw, height: rh)
             } else {
@@ -580,6 +586,13 @@ struct MetalVideoView: UIViewRepresentable {
 
         @objc func handleTap(_ gr: UITapGestureRecognizer) {
             guard canMouse, let v = gr.view else { return }
+            if externalMouseButtonHeld {
+                if !trackpadMode, let mapped = mapPoint(gr.location(in: v), in: v) {
+                    updateSharedCursor(mapped, in: v)
+                    engine.sendPointer(InputEvent(type: "mouse", action: "move", x: mapped.x, y: mapped.y))
+                }
+                return
+            }
             if trackpadMode && leftDragLocked {
                 onReleaseDragLock()
                 return
@@ -630,7 +643,7 @@ struct MetalVideoView: UIViewRepresentable {
         }
 
         @objc func handleLongPress(_ gr: UILongPressGestureRecognizer) {
-            guard canMouse, !trackpadMode, gr.state == .began, let v = gr.view else { return }
+            guard canMouse, !trackpadMode, !externalMouseButtonHeld, gr.state == .began, let v = gr.view else { return }
             guard let target = mapPoint(gr.location(in: v), in: v) else { return }
             updateSharedCursor(target, in: v)
             if hapticEnabled {
@@ -780,13 +793,15 @@ struct MetalVideoView: UIViewRepresentable {
             if gr.state == .began {
                 hadMultiTouchInCurrentPan = false
                 lastPanPoint = pt
-                directPanningZoomed = !trackpadMode && zoomScale > TouchGestureMath.zoomSnapThreshold
+                directPanningZoomed = !trackpadMode && !externalMouseButtonHeld && zoomScale > TouchGestureMath.zoomSnapThreshold
                 if !trackpadMode && !directPanningZoomed && canMouse {
                     if let target = mapPoint(pt, in: v) {
                         updateSharedCursor(target, in: v)
                         engine.sendInput(InputEvent(type: "mouse", action: "move", x: target.x, y: target.y))
-                        engine.sendInput(InputEvent(type: "mouse", action: "down", x: target.x, y: target.y, button: "left"))
-                        directDragging = true
+                        if !externalMouseButtonHeld {
+                            engine.sendInput(InputEvent(type: "mouse", action: "down", x: target.x, y: target.y, button: "left"))
+                            directDragging = true
+                        }
                     }
                 }
             } else if gr.state == .changed {
@@ -817,7 +832,9 @@ struct MetalVideoView: UIViewRepresentable {
                     }
                 } else if canMouse, let target = mapPoint(pt, in: v) {
                     updateSharedCursor(target, in: v)
-                    if !directDragging {
+                    if externalMouseButtonHeld {
+                        engine.sendPointer(InputEvent(type: "mouse", action: "move", x: target.x, y: target.y))
+                    } else if !directDragging {
                         engine.sendInput(InputEvent(type: "mouse", action: "move", x: target.x, y: target.y))
                         engine.sendInput(InputEvent(type: "mouse", action: "down", x: target.x, y: target.y, button: "left"))
                         directDragging = true
