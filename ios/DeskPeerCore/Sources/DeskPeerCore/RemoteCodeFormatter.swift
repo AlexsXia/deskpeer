@@ -34,31 +34,6 @@ public enum InputMappings {
     public static let keyboardCapabilities = ["screen", "input"]
     public static let systemActionShowAllWindows = "show_all_windows"
     public static let systemActionShowDesktop = "show_desktop"
-    public static let systemActionNavBack = "nav_back"
-    public static let systemActionNavHome = "nav_home"
-    public static let systemActionNavRecents = "nav_recents"
-    public static let systemActionNavNotifications = "nav_notifications"
-    public static let systemActionNavQuickSettings = "nav_quick_settings"
-    public static let systemActionScreenLock = "screen_lock"
-    public static let systemActionVolumeUp = "volume_up"
-    public static let systemActionVolumeDown = "volume_down"
-    public static let systemActionPowerToggle = "power_toggle"
-    public static let systemActionScreenWake = "screen_wake"
-    public static let systemActionRotateScreen = "rotate_screen"
-
-    public static let mobileSystemActions: Set<String> = [
-        systemActionNavBack,
-        systemActionNavHome,
-        systemActionNavRecents,
-        systemActionNavNotifications,
-        systemActionNavQuickSettings,
-        systemActionScreenLock,
-        systemActionVolumeUp,
-        systemActionVolumeDown,
-        systemActionPowerToggle,
-        systemActionScreenWake,
-        systemActionRotateScreen,
-    ]
 
     public enum SystemActionDispatch: Equatable, Sendable {
         case controlChannel
@@ -79,69 +54,6 @@ public enum InputMappings {
 
     public static func isLinuxPlatform(_ platform: String) -> Bool {
         platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "linux"
-    }
-
-    public static func isAndroidPlatform(_ platform: String) -> Bool {
-        platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "android"
-    }
-
-    public struct AndroidNavAction: Identifiable, Equatable, Sendable {
-        public let id: String
-        public let action: String
-        public let label: String
-        public let systemImage: String
-        public let isScreenOffToggle: Bool
-
-        public init(
-            action: String,
-            label: String,
-            systemImage: String,
-            isScreenOffToggle: Bool = false
-        ) {
-            self.id = action
-            self.action = action
-            self.label = label
-            self.systemImage = systemImage
-            self.isScreenOffToggle = isScreenOffToggle
-        }
-    }
-
-    public static func androidNavActions(
-        supportedActions: Set<String>,
-        screenOffSupported: Bool
-    ) -> [AndroidNavAction] {
-        let normalized = Set(
-            supportedActions
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-                .filter { !$0.isEmpty }
-        )
-        var actions: [AndroidNavAction] = [
-            AndroidNavAction(action: systemActionNavBack, label: CoreL10n.t("返回"), systemImage: "chevron.backward"),
-            AndroidNavAction(action: systemActionNavHome, label: CoreL10n.t("主页"), systemImage: "house"),
-            AndroidNavAction(action: systemActionNavRecents, label: CoreL10n.t("最近"), systemImage: "square.on.square"),
-            AndroidNavAction(action: systemActionNavNotifications, label: CoreL10n.t("通知"), systemImage: "bell"),
-            AndroidNavAction(action: systemActionVolumeUp, label: CoreL10n.t("音量+"), systemImage: "speaker.plus"),
-            AndroidNavAction(action: systemActionVolumeDown, label: CoreL10n.t("音量-"), systemImage: "speaker.minus"),
-        ]
-        if normalized.contains(systemActionPowerToggle) {
-            actions.append(AndroidNavAction(action: systemActionPowerToggle, label: CoreL10n.t("电源"), systemImage: "power"))
-        } else {
-            actions.append(AndroidNavAction(action: systemActionScreenLock, label: CoreL10n.t("锁屏"), systemImage: "lock"))
-        }
-        if normalized.contains(systemActionRotateScreen) {
-            actions.append(AndroidNavAction(action: systemActionRotateScreen, label: CoreL10n.t("旋转"), systemImage: "rectangle.landscape.rotate"))
-        }
-        if screenOffSupported {
-            actions.append(
-                AndroidNavAction(
-                    action: Wire.controlScreenOff,
-                    label: CoreL10n.t("息屏"),
-                    systemImage: "moon.fill",
-                    isScreenOffToggle: true
-                )
-            )
-        }
-        return actions
     }
 
     public static func resolveSystemActionDispatch(
@@ -241,15 +153,6 @@ public enum InputMappings {
     public static func quickStrip(forPlatform platform: String) -> [Shortcut] {
         let esc = Shortcut(label: "Esc", modifiers: [], key: "escape")
         let tab = Shortcut(label: "Tab", modifiers: [], key: "tab")
-        if isAndroidPlatform(platform) {
-            return [
-                esc, tab,
-                Shortcut(label: "Ctrl+C", modifiers: ["ctrl"], key: "c"),
-                Shortcut(label: "Ctrl+V", modifiers: ["ctrl"], key: "v"),
-                Shortcut(label: "Ctrl+A", modifiers: ["ctrl"], key: "a"),
-                Shortcut(label: "Enter", modifiers: [], key: "enter"),
-            ]
-        }
         if isMacPlatform(platform) {
             return [
                 esc, tab,

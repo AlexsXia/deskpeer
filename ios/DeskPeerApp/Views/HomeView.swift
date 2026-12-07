@@ -303,16 +303,6 @@ struct HomeView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(p.textPrimary)
                         .lineLimit(1)
-                    if device.isAndroidPlatform && controllable && (device.isPrivilegedHost || device.isRootlessHost) {
-                        Text(device.isPrivilegedHost ? L10n.t("特权模式") : L10n.t("免 Root"))
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(device.isPrivilegedHost ? p.success : p.textSecondary)
-                            .lineLimit(1)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(device.isPrivilegedHost ? p.success.opacity(0.14) : p.surfaceAlt)
-                            .clipShape(Capsule())
-                    }
                     if !device.groupName.isEmpty {
                         Text(device.groupName)
                             .font(.caption2.weight(.medium))
@@ -371,11 +361,7 @@ struct HomeView: View {
             } else if controllable {
                 selectedDevice = device
             } else {
-                vm.showToast(
-                    device.isIOSPlatform
-                        ? L10n.t("iOS 设备暂不支持被远程控制")
-                        : L10n.t("该设备仅作为控制端，不支持被远程控制")
-                )
+                vm.showToast(L10n.t("手机/平板暂不支持被远程控制"))
             }
         }
     }
@@ -427,20 +413,9 @@ private struct ConnectionSheetView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 SectionLabel(text: L10n.t("会话模式"))
-                HStack(spacing: 8) {
-                    Text(L10n.f("连接 “%@”", device.name))
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(p.textPrimary)
-                    if device.isAndroidPlatform && (device.isPrivilegedHost || device.isRootlessHost) {
-                        Text(device.isPrivilegedHost ? L10n.t("特权模式") : L10n.t("免 Root"))
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(device.isPrivilegedHost ? p.success : p.textSecondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(device.isPrivilegedHost ? p.success.opacity(0.14) : p.surfaceAlt)
-                            .clipShape(Capsule())
-                    }
-                }
+                Text(L10n.f("连接 “%@”", device.name))
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(p.textPrimary)
                 let formattedDeviceCode = RemoteCodeFormatter.format(device.deviceCode)
                 if !formattedDeviceCode.isEmpty {
                     Text(L10n.f("固定设备码：%@", formattedDeviceCode))
@@ -468,7 +443,7 @@ private struct ConnectionSheetView: View {
                         onWake(device)
                     }
                 } else {
-                SessionKindGridPicker(selection: $sessionKind, availableKinds: device.supportedSessionKinds)
+                SessionKindGridPicker(selection: $sessionKind)
                 if sessionKind == .files {
                     Text(L10n.t("零画面纯加密文件通道，支持双向浏览、文件夹上传下载与实时传输队列。"))
                         .font(.caption)
@@ -559,9 +534,6 @@ private struct ConnectionSheetView: View {
         .background(p.surface.ignoresSafeArea())
         .onAppear {
             forceTurn = vm.defaultTurn
-            if !device.supportedSessionKinds.contains(sessionKind) {
-                sessionKind = .desktop
-            }
             if device.authPolicy.lowercased() == "pin" {
                 pinMode = true
             }

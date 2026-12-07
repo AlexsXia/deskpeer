@@ -13,7 +13,6 @@ import (
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/guestcode"
-	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
@@ -98,26 +97,22 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 			preview = pv.Bitmap
 		}
 		summaries = append(summaries, uibridge.DeviceSummary{
-			ID:                 d.ID,
-			Name:               d.Name,
-			Platform:           d.Platform,
-			HostMode:           protocol.NormalizeHostMode(d.HostMode),
-			Capabilities:       append([]string(nil), d.Capabilities...),
-			ShellSupported:     deviceSupportsShell(d),
-			AgentCLISupported:  deviceSupportsAgentCLI(d),
-			DeviceCode:         formatRemoteCode(d.DeviceCode),
-			Fingerprint:        d.Fingerprint(),
+			ID:             d.ID,
+			Name:           d.Name,
+			Platform:       d.Platform,
+			DeviceCode:     formatRemoteCode(d.DeviceCode),
+			Fingerprint:    d.Fingerprint(),
 			Online:             d.Online,
 			Controllable:       isRemoteControllableDevice(d),
 			IsLocal:            a.isLocalDevice(d),
 			IsWoLRelay:         isWoLRelayDevice(d),
 			Selected:           d.ID == a.selected,
-			Favorite:           d.Favorite,
-			Group:              d.GroupName,
-			AuthPolicy:         d.AuthPolicy,
-			WakeMAC:            d.MACAddress,
-			LastIP:             d.LastIP,
-			PreferredCodec:     d.PreferredCodec,
+			Favorite:       d.Favorite,
+			Group:          d.GroupName,
+			AuthPolicy:     d.AuthPolicy,
+			WakeMAC:        d.MACAddress,
+			LastIP:         d.LastIP,
+			PreferredCodec: d.PreferredCodec,
 			LastSeenLabel:      lastSeen,
 			Preview:            preview,
 			ActiveSessionCount: a.sessionCountForDevice(d.ID),

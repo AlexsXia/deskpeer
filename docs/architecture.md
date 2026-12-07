@@ -7,8 +7,8 @@ DeskPeer 采用“控制面集中、媒体面去中心化”的架构：
 - 控制面部署在腾讯云广州（`43.139.148.5`），负责账号、设备、在线状态、会话协商和 TURN 临时凭证。
 - 屏幕、声音、键鼠、剪贴板和文件优先通过 WebRTC P2P 直连。
 - 直连失败时才使用多个 coturn 节点转发；当前 STUN/TURN 为两个广州节点加一个 Google HK 节点，TURN 不解析媒体内容。
-- Windows/macOS/Linux 桌面端使用 Go + MyGo 原生 UI，Android 客户端使用 Jetpack Compose，iOS 客户端使用 SwiftUI；各端都不使用 WebView。
-- Android 手机同时支持作为控制端和全功能 `target` 被控端（免 Root `Rootless` 与 Shizuku/Root/ADB `Privileged` 双引擎，详见 [`docs/subsystems/android-host.md`](subsystems/android-host.md)）；支持账号设备列表、同账号 `trusted`、6 位加密 `unattended` PIN、30 秒 `attended` 确认及免登录 9 位远控码。
+- Windows 桌面端使用 Go + MyGo 原生 UI，Android 控制端使用 Jetpack Compose；两端都不使用 WebView。
+- Android 手机只作为控制端，通过账号设备列表或免登录远控码控制桌面 Agent。
 - Windows 10 22H2 / Windows 11 是首个发布平台；Android 8.0+ 手机控制端已实现 v1；macOS 13+ 与 Ubuntu 24.04 先完成 Agent 实现和 CI 构建，真机验收后再宣布支持。
 
 当前生产控制面位于广州，TURN/STUN 节点为 `43.139.148.5`、`129.204.155.85` 与 Google HK `35.215.173.32`。P2P 成功率仍是本项目最重要的运行指标之一。
@@ -32,7 +32,7 @@ DeskPeer 采用“控制面集中、媒体面去中心化”的架构：
 - 不做商业多租户、计费、运营后台和跨组织权限。
 - 不做服务端画面转码或录制；服务端不接触画面和声音内容。
 - 首版不做 HDR、4K60、游戏级相对鼠标、手柄和指针锁定。
-- 不做 iOS 被控端（iOS 仅支持作为控制端）；Android 被控端不支持 `Agent CLI`、麦克风采集与文件剪贴板批次。
+- 不做 iOS 客户端；Android v1 只做控制端，不做 Android 被控端，也不支持 Android 剪贴板、文件传输和音频。
 - 不把 Cloudflare 当作 TURN 代理；Cloudflare 只做 DNS 和可选的 HTTP 入口。
 
 ## 3. 总体拓扑
@@ -133,20 +133,15 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 - 会话窗口使用绝对鼠标坐标映射；首版不做游戏级指针锁定。
 - 文件选择、目录选择、通知、托盘、全局快捷键使用 MyGo 桌面 API。
 
-### 4.5 Android 控制端与全功能被控端
+### 4.5 Android 控制端
 
-- 工程位于 `android/`，Kotlin + Jetpack Compose，包名 `top.syngnat.deskpeer`，最低 Android 8.0（API 26），零 NDK 依赖；被控端详细子系统设计见 [`docs/subsystems/android-host.md`](subsystems/android-host.md)。
-- **控制端**：
-  - 使用 `io.github.webrtc-sdk:android:150.7871.09` 接收 AV1/VP9/VP8 RTP；自动模式按 AV1 → VP9 → VP8 优先级自动选择并回退。设置页提供自动/硬件/软件三态：硬件模式使用只包含 `MediaCodec.isHardwareAccelerated` 且支持 DeskPeer 所用 profile 的硬解工厂，绝不回退 CPU；自动模式才允许硬解失败后软件回退。`SurfaceViewRenderer` 与解码器共用同一个 `EglBase` share group，否则硬件解码的 OES 纹理无法显示。首帧 watchdog 只认 `onFirstFrameRendered`，避免解码帧到达但 Surface 未显示时仍被误判为成功。
-  - REST 负责登录、令牌刷新、设备、ICE 和远控码；WebSocket 使用 `/ws` 或 `/ws/guest`，子协议 `deskpeer.v1`。
-  - DataChannel 与桌面对齐：`control`、`input`、`pointer`、`clipboard`、`fs`、`files`、`audio-system`、`audio-mic`、`terminal`、`agent`；屏幕只走 RTP。
-  - 输入坐标按当前远端显示器归一化为 `0..1`；直接触控和触控板两种映射复用同一套 `internal/input.Event` JSON，并在被控端通告 `multi_touch` 时发送多点触控 `type="touch"` 事件。
-- **全功能被控端（Android Host，`role="target"`）**：
-  - 与控制端身份完全解耦：独立注册 `target` 设备及 Ed25519/X25519 密钥对（`IdentityManager`），账号模式连接 `/ws`，匿名分享模式通过 `/api/v1/share/register` 与 `/api/v1/share/codes` 连接 `/ws/share`；刷新令牌、两套设备 ID/私钥及 `HostSettings`（含 PBKDF2-HMAC-SHA256 120k 迭代无人值守 PIN 哈希与盐）均经 Android Keystore AES-GCM 加密持久化。
-  - 在 `client.hello` 通告 `platform="android"`、`host_mode`（`rootless`/`privileged`）、`arch` 及 `capabilities`（Rootless：`mobile_nav`/`clipboard`/`files` + API 29+ 可选 `audio`；Privileged 完整 8 项：外加 `privileged_input`/`screen_off`/`multi_touch`/`shell`）；服务端在 `hub` 缓存并随 `presence.update` / `GET /api/v1/devices` / `session.accept` 同步给所有控制端。
-  - **Rootless 引擎**（`host/rootless/`）：`MediaProjection` + `ScreenCapturerAndroid` 采集与旋转监听、复用同一 `MediaProjection` 实例的 API 29+ `AudioPlaybackCaptureConfiguration`（24 字节头 `DPA1` 48 kHz 立体声 PCM16）、`DeskPeerAccessibilityService` + `MouseGestureTranslator` 注入手势/导航/文本、`ClipboardManager` 与 `HostFsResponder`（`fs` + `files`）。
-  - **Privileged 引擎**（`host/privileged/`，优先级 Shizuku > Root `su` > ADB `app_process`）：Shizuku `UserService`（`IPrivilegedHostService.aidl`）通过 `DisplayCompat`（API 34+ `VirtualDisplayConfig` / API 26–33 `SurfaceControl`）零拷贝写入 Parcelable `Surface` 直喂 WebRTC；Root `su` / ADB `app_process`（`PrivilegedHostMain`）监听抽象 Unix 套接字 `@deskpeer_priv_${appId}`，强制 `SO_PEERCRED` UID + 经 `stdin` 传递的 32 字节密钥常量时间握手，以 `DPP1` 帧承载硬件 `MediaCodec`（`DaemonVideoEncoder` → `PassthroughVideoEncoder`，支持 BWE/PLI 回传）、`REMOTE_SUBMIX` 内录 `DPA1`、`InputManagerGlobal`/`InputManager` 10 指多点触控与 CJK 剪贴板粘贴恢复、物理息屏（`screen.off`，退出/断连/ShutdownHook 强制恢复亮屏）及 `/system/bin/sh` 远程 Shell（`terminal`）。
-  - 会话期间通过 `HostForegroundService` 维持前台保活（Rootless 采集使用 `mediaProjection` + 可选 `microphone`，待机与 Privileged 使用 `specialUse`）并提供通知栏一键断开入口。
+- 工程位于 `android/`，Kotlin + Jetpack Compose，包名 `top.syngnat.deskpeer`，最低 Android 8.0（API 26）。
+- 使用 `io.github.webrtc-sdk:android:150.7871.09` 接收 AV1/VP9/VP8 RTP；自动模式按 AV1 → VP9 → VP8 优先级自动选择并回退。设置页提供自动/硬件/软件三态：硬件模式使用只包含 `MediaCodec.isHardwareAccelerated` 且支持 DeskPeer 所用 profile 的硬解工厂，绝不回退 CPU；自动模式才允许硬解失败后软件回退。`SurfaceViewRenderer` 与解码器共用同一个 `EglBase` share group，否则硬件解码的 OES 纹理无法显示。首帧 watchdog 只认 `onFirstFrameRendered`，避免解码帧到达但 Surface 未显示时仍被误判为成功。
+- REST 负责登录、令牌刷新、设备、ICE 和远控码；WebSocket 使用 `/ws` 或 `/ws/guest`，子协议 `deskpeer.v1`。
+- DataChannel 与桌面对齐：`control`、`input`、`clipboard`、`files`、`audio-system`、`audio-mic`；屏幕只走 RTP。
+- refresh token、控制器设备 ID 和 Ed25519/X25519 私钥使用 Android Keystore AES-GCM 加密后持久化；不保存密码。
+- 输入坐标按当前远端显示器归一化为 `0..1`；直接触控和触控板两种映射都复用同一套 `internal/input.Event` JSON。
+- 会话期间使用前台服务维持网络并提供通知栏断开入口；退出会话恢复系统方向和系统栏。
 
 ## 5. 连接流程
 
@@ -263,7 +258,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 - `ping` / `pong`
 - `error`
 
-`client.hello` 支持上报 `capabilities`、`host_mode`（`rootless` / `privileged`）与 `arch`；服务端在内存连接元数据缓存归一化后的 `capabilities` 与 `host_mode`（不改变 REST 注册接口的严格 `DisallowUnknownFields()` 校验），并通过 `GET /api/v1/devices`、`presence.update` 及 `session.accept` 透传给控制端。`session.request.payload.mode` 为 `attended`、`unattended` 或 `trusted`；`trusted` 仅允许同账号的已登录设备。无人值守时，`unattended` 携带已加密的密码封装；服务端只做透明路由，不持有解密密钥。Agent / Android Host 在创建 PeerConnection 前完成认证，并对通过的请求签发 30 秒、单次使用的 offer 授权。
+`session.request.payload.mode` 为 `attended`、`unattended` 或 `trusted`；`trusted` 仅允许同账号的已登录设备。无人值守时，`unattended` 携带已加密的密码封装；服务端只做透明路由，不持有解密密钥。Agent 在创建 PeerConnection 前完成认证，并对通过的请求签发 30 秒、单次使用的 offer 授权。
 
 服务端只做鉴权、路由和状态机，不解析 SDP 内的媒体内容。重复 `id` 的消息按幂等处理。
 
@@ -286,7 +281,7 @@ Windows 安装包携带固定版本、SHA-256 校验的 FFmpeg 8.1 LGPL-2.1-or-l
 | `video-av1` | RTP AV1 | 双方能力都支持时的自动模式默认首选 |
 | `video-vp9` | RTP VP9 | 无 AV1 时的首选或 AV1 失败回退链路；libvpx 软件编码，profile 0 |
 | `video-vp8` | RTP VP8 | 通用兼容兜底主链路（AV1/VP9 不可用或失败时回退） |
-| `input` | DataChannel reliable | 点击、按键、滚轮、文本及 Android 特权多点触控（`type="touch"`，1..10 指针）等不可丢事件 |
+| `input` | DataChannel reliable | 点击、按键、滚轮等不可丢事件 |
 | `pointer` | DataChannel unordered | 高频鼠标移动，允许丢包，只保留最新位置 |
 | `clipboard` | DataChannel reliable | 文本和图片剪贴板；文件列表先转为 `files` 批次 |
 | `files` | DataChannel reliable | 双向文件、文件夹递归任务与剪贴板文件批次的元数据（含 `dest_dir`/`rel_path`/`transfer_id`）、分块和校验 |
@@ -295,7 +290,7 @@ Windows 安装包携带固定版本、SHA-256 校验的 FFmpeg 8.1 LGPL-2.1-or-l
 | `audio-mic` | DataChannel PCM16 | 被控端麦克风，默认静音，当前实现 |
 | `terminal` | DataChannel reliable | 远程 Shell 模式（`session_kind="shell"`）与无桌面（Headless CLI）交互式 PTY 终端（JSON + Base64 字节流，单块 `≤ 42 KiB`、单帧 `≤ 58 KiB < 64 KiB`、多 Shell 探测/切换/默认持久化与窗口缩放），跳过视频采集 |
 | `agent` | DataChannel reliable | 远程 Agent CLI 模式（`session_kind="agent"`）专用通道：白名单 Agent 目录、受限工作区浏览、流式对话事件（`run`/`cancel`/`event`）、本地会话续聊及受限 Agent PTY（单帧上限 `58 KiB < 64 KiB`） |
-| `control` | DataChannel reliable | 显示器列表（含 `rotation`）、视频策略、音频开关、系统动作（含 11 项移动端导航/电源/旋转动作）、Android 特权息屏（`screen.off` / `screen_off_unsupported`）、无头终端模式（`terminal.mode`）、Agent 模式通知（`agent.mode`）、文件传输模式通知（`files.mode`）、会话权限结果、状态和错误 |
+| `control` | DataChannel reliable | 显示器列表、视频策略、音频开关、无头终端模式（`terminal.mode`）、Agent 模式通知（`agent.mode`）、文件传输模式通知（`files.mode`）、会话权限结果、状态和错误 |
 
 后续目标通道：
 
@@ -333,8 +328,6 @@ AV1/VP9/VP8 轨道在 SDP 中预先协商，但同一时刻只激活一条屏幕
 | macOS 13+ | ScreenCaptureKit 连续流；锁屏时 `CGDisplayCreateImage` 兼容抓帧（15 fps 新鲜帧 + 目标 FPS 补帧），解锁后重建 SCK；回退 `avfoundation` + `libvpx-vp9`/`libvpx`/`libsvtav1` | AVFoundation/BlackHole | CGEvent |
 | Ubuntu 24.04 X11 | FFmpeg `x11grab` / `xcbgrab` (SHM) + XShm 单帧兜底 | PulseAudio/PipeWire monitor | XTest |
 | Ubuntu 24.04 Wayland | xdg-desktop-portal ScreenCast + PipeWire (`gst-launch-1.0`)，不可用时回退 `x11grab` | PipeWire monitor | RemoteDesktop portal |
-| Android 8–16（Rootless） | `MediaProjection` + WebRTC `ScreenCapturerAndroid`（`DisplayListener` 旋转追踪） | Android 10+ `AudioPlaybackCaptureConfiguration`（复用同一 `MediaProjection` 实例，24B `DPA1`） | `DeskPeerAccessibilityService` + `MouseGestureTranslator` |
-| Android 8–16（Privileged） | `DisplayCompat`（API 34+ `VirtualDisplayConfig` / API 26–33 `SurfaceControl`）：Shizuku 零拷贝 `Surface` 或 Root/ADB `DaemonVideoEncoder` 硬件 `MediaCodec` + `DPP1` | `REMOTE_SUBMIX` `AudioRecord`（24B `DPA1`） | `InputManagerGlobal`/`InputManager`（10 指多点触控、全键码、CJK 剪贴板粘贴恢复） |
 
 实时屏幕流优先采用上述连续流采集管线（可通过 `DESKPEER_CAPTURE_BACKEND` 覆盖回退），单帧诊断/回退链路保留原有平台实现。
 
@@ -366,14 +359,14 @@ type Frame struct {
 
 ### 8.1 键鼠
 
-- 绝对坐标映射，支持多显示器选择、DPI 缩放和移动端竖屏/横屏旋转；Android 特权模式支持 `internal/input.Event` `type="touch"`（`down`/`move`/`up`/`cancel`，1..10 指针）多点触控与 11 项移动端系统动作（公共 8 项：`nav_back`/`nav_home`/`nav_recents`/`nav_notifications`/`nav_quick_settings`/`screen_lock`/`volume_up`/`volume_down`；特权 3 项：`power_toggle`/`screen_wake`/`rotate_screen`），桌面控制端默认提供「右键→返回」与侧边 Android 导航条。
+- 绝对坐标映射，支持多显示器选择和 DPI 缩放。
 - 键盘发送扫描码/物理键事件；Unicode 文本通过独立文本通道发送，处理输入法组合。
 - Windows 的 UAC 安全桌面由 `deskpeer-service.exe` 注入，普通桌面由用户 Agent 注入。
 - 首版不做相对鼠标、指针锁定和游戏手柄。
 
 ### 8.2 多显示器
 
-- Agent / Android Host 枚举显示器：稳定 ID、名称、分辨率、刷新率、缩放、主屏标记与旋转角度（`rotation`: `0`/`90`/`180`/`270`）。`ResolutionPresets` 与 `NormalizeVideoSettings` 按**短边**（`min(width, height)`）计算清晰度档位并在竖屏 ↔ 横屏旋转时保持用户的短边档位（例如 `1080×2400` ↔ `2400×1080` 下 `720p` 保持 `720×1600` ↔ `1600×720`）。未显式指定显示器时，Agent 与三端控制端默认打开主屏幕（`Primary == true`，无主屏标记时回退首屏），控制端选屏时按该显示器刷新率和原生尺寸恢复默认视频档位。
+- Agent 枚举显示器：稳定 ID、名称、分辨率、刷新率、缩放、主屏标记。未显式指定显示器时，Agent 与三端控制端默认打开主屏幕（`Primary == true`，无主屏标记时回退首屏），控制端选屏时按该显示器刷新率和原生尺寸恢复默认视频档位。
 - 控制端按显示器切换，同一时刻只传一路画面；切换时重建采集和编码器。
 - “所有屏幕拼接成一张画布”放到后续版本，不作为 Windows 首版门槛。
 

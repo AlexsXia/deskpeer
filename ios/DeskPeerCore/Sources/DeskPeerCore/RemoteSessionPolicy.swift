@@ -15,7 +15,6 @@ public enum RemoteSessionPolicy {
     public static let errorCodeInputSASService = "input_sas_service_required"
     public static let errorCodeInputSecureDesktop = "input_secure_desktop_required"
     public static let errorCodeFileTransfer = Wire.errorCodeFileTransfer
-    public static let errorCodeScreenOffUnsupported = Wire.errorCodeScreenOffUnsupported
     public static let desktopUnavailableWarningKey = CoreL10n.key("远端桌面视频暂时不可用（正在重新配置采集或处于安全桌面），正在等待恢复…")
     public static var desktopUnavailableWarningText: String { CoreL10n.t(desktopUnavailableWarningKey) }
     public static var sasRequiresServiceWarningText: String {
@@ -23,9 +22,6 @@ public enum RemoteSessionPolicy {
     }
     public static var secureDesktopRequiresServiceWarningText: String {
         CoreL10n.t("远端电脑正处于 Windows 锁屏或 UAC 弹窗界面，请在被控端「设置」中启用 DeskPeer 系统服务。")
-    }
-    public static var screenOffUnsupportedWarningText: String {
-        CoreL10n.t("当前被控端不支持远控期间息屏，需启用特权模式（Shizuku / ADB / Root）。")
     }
 
     private static let baseFatalRemoteErrorCodes: Set<String> = [
@@ -68,9 +64,6 @@ public enum RemoteSessionPolicy {
         if code == errorCodeFileTransfer {
             return FileManagerErrorText.localized(code: code, fallback: message)
         }
-        if code == errorCodeScreenOffUnsupported {
-            return screenOffUnsupportedWarningText
-        }
         if code == "input_privilege_required" {
             let lower = (message ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if lower.contains("lock screen") || lower.contains("deskpeer system service") {
@@ -79,10 +72,6 @@ public enum RemoteSessionPolicy {
         }
         let trimmed = (message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? CoreL10n.t("被控端返回错误") : trimmed
-    }
-
-    public static func canControlScreenOff(isDesktopSession: Bool, permissions: Permissions) -> Bool {
-        isDesktopSession && permissions.screen && (permissions.mouse || permissions.keyboard)
     }
 
     /// Resolves the active monitor when the agent sends a `monitors` list.

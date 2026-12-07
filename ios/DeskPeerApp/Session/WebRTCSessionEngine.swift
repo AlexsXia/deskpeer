@@ -15,8 +15,6 @@ public enum SessionPhase: Equatable, Sendable {
 public struct SessionUiState: Equatable, Sendable {
     public var targetName: String
     public var targetPlatform: String = "unknown"
-    public var targetHostMode: String = ""
-    public var targetCapabilities: Set<String> = []
     public var phase: SessionPhase = .connecting
     public var statusDetail: String = L10n.t("正在连接信令…")
     public var error: String?
@@ -49,8 +47,6 @@ public struct SessionUiState: Equatable, Sendable {
     public var controlReady: Bool = false
     public var inputReady: Bool = false
     public var supportedSystemActions: Set<String> = []
-    public var screenOffSupported: Bool = false
-    public var screenOffActive: Bool = false
     public var headlessMode: Bool = false
     public var shellMode: Bool = false
     public var filesMode: Bool = false
@@ -73,16 +69,6 @@ public struct SessionUiState: Equatable, Sendable {
 
     public var isNonVideoMode: Bool {
         agentMode || shellMode || headlessMode || filesMode
-    }
-
-    public var isAndroidTarget: Bool {
-        InputMappings.isAndroidPlatform(targetPlatform)
-    }
-
-    public var hasMobileNav: Bool {
-        isAndroidTarget ||
-            targetCapabilities.contains(Wire.capabilityMobileNav) ||
-            !supportedSystemActions.isDisjoint(with: InputMappings.mobileSystemActions)
     }
 }
 
@@ -315,16 +301,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         self.agentAwaitingFreshCatalog = isAgent
         self.terminalRequestedShellId = cleanInitialShellId
         self.agentPtyGeneration = restoredAgentState.ptyGeneration
-        let initialCaps = Set(
-            target.capabilities
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-                .filter { !$0.isEmpty }
-        )
         self.state = SessionUiState(
             targetName: target.name,
             targetPlatform: target.platform,
-            targetHostMode: target.normalizedHostMode,
-            targetCapabilities: initialCaps,
             statusDetail: initialStatusDetail ?? L10n.t("正在连接信令…"),
             permissions: defaultPerms,
             selectedCodecPreference: preferredCodec,
@@ -332,7 +311,6 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             bitrateCapMbps: initialBitrateMbps,
             encoderSpeed: initialEncoderSpeed,
             pathLabel: forceTurn ? "TURN" : "P2P",
-            screenOffSupported: initialCaps.contains(Wire.capabilityScreenOff),
             headlessMode: false,
             shellMode: isShell,
             filesMode: isFiles,
@@ -706,23 +684,15 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 
     public func triggerSystemAction(_ action: String) {
-        let isDesktop = withStateLock { !closed && !isNonVideoModeLocked }
-        guard isDesktop else { return }
+        guard isInputAllowed(eventType: "key") else { return }
         let normalized = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let isMobileAction = InputMappings.mobileSystemActions.contains(normalized)
-        if isMobileAction {
-            guard isInputAllowed(eventType: "key") || isInputAllowed(eventType: "mouse") else { return }
-        } else {
-            guard isInputAllowed(eventType: "key") else { return }
-        }
         let snapshot = state
         let canSendControl = withStateLock { !closed && controlChannel?.readyState == .open }
-        let controlReady = snapshot.controlReady && canSendControl
         if InputMappings.resolveSystemActionDispatch(
             supportedActions: snapshot.supportedSystemActions,
-            controlReady: controlReady,
+            controlReady: snapshot.controlReady && canSendControl,
             action: normalized
-        ) == .controlChannel || (controlReady && isMobileAction && snapshot.hasMobileNav) {
+        ) == .controlChannel {
             sendControl(ControlMessage(type: "system.action", action: normalized))
             return
         }
@@ -740,20 +710,6 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         for mod in fallback.modifiers.reversed() {
             sendInput(InputEvent(type: "key", action: "up", key: mod))
         }
-    }
-
-    public func sendScreenOff(enabled: Bool) {
-        let canSend = withStateLock {
-            !closed &&
-                latestPhase == .connected &&
-                controlChannel?.readyState == .open &&
-                RemoteSessionPolicy.canControlScreenOff(
-                    isDesktopSession: !isNonVideoModeLocked,
-                    permissions: latestPermissions
-                )
-        }
-        guard canSend else { return }
-        sendControl(ControlMessage(type: Wire.controlScreenOff, enabled: enabled))
     }
 
     public func sendInput(_ event: InputEvent) {
@@ -1528,23 +1484,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 return false
             }
             if alreadyStarted { return }
-            let acceptHostMode = Wire.normalizeHostMode(payload?.hostMode)
-            let acceptCaps = Set(
-                (payload?.capabilities ?? [])
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-                    .filter { !$0.isEmpty }
-            )
             updateState {
                 $0.phase = .negotiating
-                if !acceptHostMode.isEmpty {
-                    $0.targetHostMode = acceptHostMode
-                }
-                if !acceptCaps.isEmpty {
-                    $0.targetCapabilities.formUnion(acceptCaps)
-                    if acceptCaps.contains(Wire.capabilityScreenOff) {
-                        $0.screenOffSupported = true
-                    }
-                }
                 if isHeadless {
                     $0.headlessMode = true
                 }
@@ -2927,7 +2868,6 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
             guard !self.isClosed() else { return }
             if let monitors = msg.monitors {
                 let hadMonitors = !self.state.monitors.isEmpty
-                let prevSelected = self.state.monitors.first { $0.id == self.state.selectedMonitor }
                 var next = self.state
                 next.monitors = monitors
                 let resolved = RemoteSessionPolicy.resolveSelectedMonitor(
@@ -2936,17 +2876,11 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                     reportedMonitorId: msg.monitorId
                 )
                 next.selectedMonitor = resolved.selectedId
-                let newSelected = monitors.first { $0.id == resolved.selectedId }
-                let geometryChanged = prevSelected != nil && newSelected != nil && (
-                    prevSelected?.width != newSelected?.width ||
-                    prevSelected?.height != newSelected?.height ||
-                    prevSelected?.rotation != newSelected?.rotation
-                )
                 self.state = next
                 if resolved.shouldRequestSelect, let selectedId = resolved.selectedId {
                     self.sendControl(ControlMessage(type: "monitor.select", monitorId: selectedId))
                 }
-                if (!hadMonitors || geometryChanged) && self.state.controlReady {
+                if !hadMonitors && self.state.controlReady {
                     self.sendVideoSettings()
                 }
             }
@@ -2958,12 +2892,6 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
                     .filter { !$0.isEmpty }
                 next.supportedSystemActions = Set(actions)
-                if let supported = msg.screenOffSupported {
-                    next.screenOffSupported = supported
-                }
-                if let active = msg.screenOffActive {
-                    next.screenOffActive = active
-                }
                 self.state = next
                 if prevFilesAllowed != perms.files {
                     self.handleFilesPermissionChangedOnMain(allowed: perms.files)
@@ -2984,15 +2912,6 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                 }
             case Wire.controlFileProgress:
                 self.handleControlFileProgressOnMain(msg)
-            case Wire.controlScreenOff:
-                var next = self.state
-                if let supported = msg.screenOffSupported {
-                    next.screenOffSupported = supported
-                }
-                if let active = msg.screenOffActive ?? msg.enabled {
-                    next.screenOffActive = active
-                }
-                self.state = next
             case "video.status":
                 self.handleVideoStatusOnMain(msg)
             case "error":
@@ -3010,10 +2929,6 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                         self.activeFrameProxy?.notifyNextFrame()
                     }
                     var next = self.state
-                    if msg.code == Wire.errorCodeScreenOffUnsupported {
-                        next.screenOffActive = false
-                        next.screenOffSupported = false
-                    }
                     next.warning = text
                     self.state = next
                 }

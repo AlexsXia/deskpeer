@@ -8,10 +8,8 @@ import (
 )
 
 const (
-	MaxTextBytes      = 4096
-	MaxTextRunes      = 1024
-	MaxTouchPointers  = 10
-	MaxTouchPointerID = 31
+	MaxTextBytes = 4096
+	MaxTextRunes = 1024
 )
 
 type Resetter interface {
@@ -39,26 +37,18 @@ func chunkUTF16(units []uint16, maxUnits int) [][]uint16 {
 	return chunks
 }
 
-type TouchPoint struct {
-	ID       int     `json:"id"`
-	X        float64 `json:"x"`
-	Y        float64 `json:"y"`
-	Pressure float64 `json:"pressure,omitempty"`
-}
-
 type Event struct {
-	Type     string       `json:"type"`
-	Action   string       `json:"action,omitempty"`
-	X        float64      `json:"x,omitempty"`
-	Y        float64      `json:"y,omitempty"`
-	Button   string       `json:"button,omitempty"`
-	Key      string       `json:"key,omitempty"`
-	Code     uint32       `json:"code,omitempty"`
-	Text     string       `json:"text,omitempty"`
-	Delta    int32        `json:"delta,omitempty"`
-	DeltaX   int32        `json:"delta_x,omitempty"`
-	Seq      uint64       `json:"seq,omitempty"`
-	Pointers []TouchPoint `json:"pointers,omitempty"`
+	Type   string  `json:"type"`
+	Action string  `json:"action,omitempty"`
+	X      float64 `json:"x,omitempty"`
+	Y      float64 `json:"y,omitempty"`
+	Button string  `json:"button,omitempty"`
+	Key    string  `json:"key,omitempty"`
+	Code   uint32  `json:"code,omitempty"`
+	Text   string  `json:"text,omitempty"`
+	Delta  int32   `json:"delta,omitempty"`
+	DeltaX int32   `json:"delta_x,omitempty"`
+	Seq    uint64  `json:"seq,omitempty"`
 }
 
 type Injector interface {
@@ -101,10 +91,6 @@ func New() Injector {
 	return newPlatformInjector()
 }
 
-func isFiniteUnit(v float64) bool {
-	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v <= 1
-}
-
 func Validate(event Event) error {
 	switch event.Type {
 	case "mouse":
@@ -136,30 +122,6 @@ func Validate(event Event) error {
 		}
 		if len(event.Text) > MaxTextBytes || utf8.RuneCountInString(event.Text) > MaxTextRunes {
 			return errors.New("text exceeds maximum length")
-		}
-	case "touch":
-		if event.Action != "down" && event.Action != "move" && event.Action != "up" && event.Action != "cancel" {
-			return errors.New("touch action must be down, move, up, or cancel")
-		}
-		if len(event.Pointers) < 1 || len(event.Pointers) > MaxTouchPointers {
-			return errors.New("touch event must contain between 1 and 10 pointers")
-		}
-		var seen uint32
-		for _, pt := range event.Pointers {
-			if pt.ID < 0 || pt.ID > MaxTouchPointerID {
-				return errors.New("touch pointer id must be in 0..31")
-			}
-			mask := uint32(1) << uint(pt.ID)
-			if seen&mask != 0 {
-				return errors.New("duplicate touch pointer id")
-			}
-			seen |= mask
-			if !isFiniteUnit(pt.X) || !isFiniteUnit(pt.Y) {
-				return errors.New("touch coordinates must be finite and normalized to 0..1")
-			}
-			if !isFiniteUnit(pt.Pressure) {
-				return errors.New("touch pressure must be finite and normalized to 0..1")
-			}
 		}
 	default:
 		return errors.New("unknown input event type")

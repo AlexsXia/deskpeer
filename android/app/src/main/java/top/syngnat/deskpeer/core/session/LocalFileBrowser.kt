@@ -197,7 +197,6 @@ open class JvmLocalFsProvider(
 
         for (raw in paths) {
             val file = File(raw.trim())
-            if (isSymlink(file)) continue
             if (!file.exists()) return Result.failure(FileManagerException(FileManagerErrorCode.FILE_NOT_FOUND, arg = file.name))
             val baseName = runCatching { FileTransferPaths.safeName(file.name) }
                 .getOrElse { return Result.failure(FileManagerException(FileManagerErrorCode.INVALID_FILE_NAME, cause = it)) }

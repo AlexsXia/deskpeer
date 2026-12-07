@@ -80,11 +80,6 @@ func RenderWindow(
 				}
 			})
 
-			// Compact Android Nav Rail (D07 mobile host controls)
-			if st.Android.Active && st.HasVideoFrame && !st.Files.Open && !st.Files.Standalone && !st.Terminal.Active && !st.Agent.Active {
-				renderAndroidNavRail(c, tok, st, act, reduceMotion)
-			}
-
 			// Right 368px Diagnostics Drawer (D07)
 			if !st.EndOverlay.Visible && !st.Agent.Active && !st.Terminal.IsShellSession && !st.Files.Standalone && st.Diagnostics.Open {
 				renderDiagnosticsDrawer(c, tok, st.Diagnostics, act, reduceMotion)

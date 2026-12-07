@@ -113,38 +113,4 @@ class InputMappingsTest {
         assertTrue(InputMappings.keyboardQuickShortcuts("windows").has(listOf("ctrl", "alt"), "delete"))
         assertFalse(InputMappings.keyboardQuickShortcuts("linux").any { it.key == "delete" })
     }
-
-    @Test fun androidQuickStripAndPreferredPointerModeAndPortraitShortSideScaling() {
-        assertTrue(InputMappings.isAndroidPlatform("android"))
-        assertTrue(InputMappings.isAndroidPlatform(" Android "))
-        assertFalse(InputMappings.isAndroidPlatform("windows"))
-        assertEquals("direct_touch", InputMappings.preferredPointerMode("android", savedDefault = "trackpad"))
-        assertEquals("trackpad", InputMappings.preferredPointerMode("windows", savedDefault = "trackpad"))
-
-        val rootlessStrip = InputMappings.quickStrip(
-            platform = "android",
-            supportedSystemActions = setOf(InputMappings.SYSTEM_ACTION_NAV_BACK, InputMappings.SYSTEM_ACTION_NAV_HOME),
-            screenOffSupported = false,
-        )
-        assertTrue(rootlessStrip.any { it.systemAction == InputMappings.SYSTEM_ACTION_NAV_BACK })
-        assertTrue(rootlessStrip.any { it.systemAction == InputMappings.SYSTEM_ACTION_NAV_HOME })
-        assertFalse(rootlessStrip.any { it.systemAction == InputMappings.ANDROID_ACTION_SCREEN_OFF })
-        assertFalse(rootlessStrip.any { it.systemAction == InputMappings.SYSTEM_ACTION_ROTATE_SCREEN })
-
-        val privStrip = InputMappings.quickStrip(
-            platform = "android",
-            supportedSystemActions = setOf(InputMappings.SYSTEM_ACTION_ROTATE_SCREEN, InputMappings.SYSTEM_ACTION_POWER_TOGGLE),
-            screenOffSupported = true,
-        )
-        assertTrue(privStrip.any { it.systemAction == InputMappings.ANDROID_ACTION_SCREEN_OFF })
-        assertTrue(privStrip.any { it.systemAction == InputMappings.SYSTEM_ACTION_ROTATE_SCREEN })
-        assertTrue(privStrip.any { it.systemAction == InputMappings.SYSTEM_ACTION_POWER_TOGGLE })
-
-        // Portrait 1080x2400 @ P720 scales short side to 720 -> 720x1600 (never squashed)
-        assertEquals(720 to 1600, computeResolutionForPreset(1080, 2400, ResolutionPreset.P720))
-        assertEquals(1080 to 2400, computeResolutionForPreset(1080, 2400, ResolutionPreset.P1080))
-        assertEquals(1080 to 2400, computeResolutionForPreset(1080, 2400, ResolutionPreset.NATIVE))
-        // Landscape 1920x1080 @ P720 scales short side to 720 -> 1280x720
-        assertEquals(1280 to 720, computeResolutionForPreset(1920, 1080, ResolutionPreset.P720))
-    }
 }

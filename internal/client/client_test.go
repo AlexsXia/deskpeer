@@ -394,24 +394,3 @@ func TestNewClientTransportResilienceConfig(t *testing.T) {
 		t.Fatalf("HTTP2 keepalive config not enabled: %+v", tr.HTTP2)
 	}
 }
-
-func TestDeviceDecodesCapabilitiesAndHostMode(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/devices" {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write([]byte(`{"devices":[{"id":"dev-1","name":"Pixel 9","platform":"android","role":"target","online":true,"capabilities":["mobile_nav","screen_off"],"host_mode":"privileged","created_at":"2026-12-07T00:00:00Z"}]}`))
-	}))
-	defer ts.Close()
-
-	c := New(ts.URL)
-	c.SetTokens("tok", "")
-	devs, err := c.ListDevices(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(devs) != 1 || devs[0].HostMode != "privileged" || len(devs[0].Capabilities) != 2 || devs[0].Capabilities[0] != "mobile_nav" {
-		t.Fatalf("decoded devices = %#v", devs)
-	}
-}

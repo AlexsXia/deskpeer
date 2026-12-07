@@ -80,7 +80,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	c := &client{hub: s.hub, conn: conn, user: user}
 	defer func() {
 		if c.deviceID != "" && s.hub.remove(c) {
-			s.broadcastPresence(wsCtx, c.user.ID, c.deviceID, false, nil, "")
+			s.broadcastPresence(wsCtx, c.user.ID, c.deviceID, false)
 		}
 		_ = conn.Close(websocket.StatusNormalClosure, "bye")
 	}()
@@ -174,8 +174,11 @@ func (s *Server) handleHello(ctx context.Context, c *client, env protocol.Envelo
 	c.deviceID = device.ID
 	c.deviceName = device.Name
 	c.deviceRole = device.Role
-	c.setRuntimeMeta(payload.Capabilities, payload.HostMode)
-	caps, hostMode := c.runtimeMeta()
+	if len(payload.Capabilities) > 0 {
+		caps := make([]string, len(payload.Capabilities))
+		copy(caps, payload.Capabilities)
+		c.capabilities = caps
+	}
 	if old := s.hub.add(c); old != nil && old != c {
 		s.log.Warn("device connection replaced", "device_id", device.ID, "platform", payload.Platform, "user_id", c.user.ID)
 		old.close(websocket.StatusPolicyViolation, "device connected elsewhere")
@@ -183,8 +186,8 @@ func (s *Server) handleHello(ctx context.Context, c *client, env protocol.Envelo
 	if err := s.store.TouchDevice(ctx, device.ID); err != nil {
 		s.log.Warn("touch device", "device_id", device.ID, "err", err)
 	}
-	s.broadcastPresence(ctx, c.user.ID, device.ID, true, caps, hostMode)
-	s.log.Info("device online", "device_id", device.ID, "platform", payload.Platform, "host_mode", hostMode, "user_id", c.user.ID)
+	s.broadcastPresence(ctx, c.user.ID, device.ID, true)
+	s.log.Info("device online", "device_id", device.ID, "platform", payload.Platform, "user_id", c.user.ID)
 	return nil
 }
 
@@ -359,34 +362,17 @@ func (s *Server) forwardPresence(ctx context.Context, c *client, env protocol.En
 	if payload.DeviceID != c.deviceID {
 		return errors.New("cannot update presence for another device")
 	}
-	var caps []string
-	var hostMode string
-	if payload.Online {
-		if len(payload.Capabilities) > 0 || strings.TrimSpace(payload.HostMode) != "" {
-			caps, hostMode = c.mergeRuntimeMeta(payload.Capabilities, payload.HostMode)
-		} else {
-			caps, hostMode = c.runtimeMeta()
-		}
-	}
-	s.broadcastPresence(ctx, c.user.ID, payload.DeviceID, payload.Online, caps, hostMode)
+	s.broadcastPresence(ctx, c.user.ID, payload.DeviceID, payload.Online)
 	return nil
 }
 
-func (s *Server) broadcastPresence(_ context.Context, userID, deviceID string, online bool, capabilities []string, hostMode string) {
+func (s *Server) broadcastPresence(_ context.Context, userID, deviceID string, online bool) {
 	if userID == "" {
 		return
 	}
-	var caps []string
-	var mode string
-	if online {
-		caps = protocol.NormalizeCapabilities(capabilities)
-		mode = protocol.NormalizeHostMode(hostMode)
-	}
 	env, err := protocol.NewEnvelope(protocol.TypePresenceUpdate, "", deviceID, "", protocol.PresencePayload{
-		DeviceID:     deviceID,
-		Online:       online,
-		Capabilities: caps,
-		HostMode:     mode,
+		DeviceID: deviceID,
+		Online:   online,
 	})
 	if err != nil {
 		return
