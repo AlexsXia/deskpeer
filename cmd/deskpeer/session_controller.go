@@ -1108,21 +1108,30 @@ func (cs *controllerSession) applyMonitorDefaults(monitor protocol.MonitorInfo) 
 	cs.videoResolutionIndex = 0
 }
 
+func (cs *controllerSession) effectiveSharpText444() bool {
+	if cs == nil || !cs.sharpText444 || cs.sharpTextDisabledForRelay() {
+		return false
+	}
+	pref := cs.currentVideoCodecPreference()
+	return pref == protocol.VideoCodecAuto || pref == protocol.VideoCodecVP9
+}
+
 func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, bool) {
 	if cs.videoFPSIndex < 0 || cs.videoFPSIndex >= len(protocol.VideoFPSOptions) || cs.videoResolutionIndex < 0 || cs.videoResolutionIndex >= len(cs.resolutionPresets) {
 		return protocol.VideoSettings{}, false
 	}
 	preset := cs.resolutionPresets[cs.videoResolutionIndex]
 	maxBitrateKbps := cs.effectiveSessionMaxBitrateKbps()
+	codecPref := cs.currentVideoCodecPreference()
 	chroma := ""
-	if cs.sharpText444 && !cs.sharpTextDisabledForRelay() {
+	if cs.effectiveSharpText444() {
 		chroma = protocol.ChromaSubsampling444
 	}
 	return protocol.VideoSettings{
 		FPS:               protocol.VideoFPSOptions[cs.videoFPSIndex],
 		Width:             preset.Width,
 		Height:            preset.Height,
-		Codec:             cs.currentVideoCodecPreference(),
+		Codec:             codecPref,
 		MaxBitrateKbps:    maxBitrateKbps,
 		ChromaSubsampling: chroma,
 		HideRemoteCursor:  !cs.showLocalCursor,
@@ -1416,12 +1425,18 @@ func (cs *controllerSession) toggleSharpText444() {
 	if cs == nil {
 		return
 	}
-	cs.sharpText444 = !cs.sharpText444
+	cs.sharpText444 = !cs.effectiveSharpText444()
 	if cs.app != nil {
 		cs.app.localPrefs.SharpText444 = cs.sharpText444
 		_ = saveLocalPrefs(cs.app.localPrefs)
 	}
 	if cs.sharpText444 {
+		// Sharp Text (4:4:4) uses VP9; if the user previously pinned a non-VP9
+		// codec (e.g. AV1), return to Auto so 4:4:4 takes effect transparently.
+		if pref := cs.currentVideoCodecPreference(); pref != protocol.VideoCodecAuto && pref != protocol.VideoCodecVP9 {
+			cs.preferredVideoCodec = protocol.VideoCodecAuto
+			cs.setVideoCodecIndex(0)
+		}
 		cs.status = tr("Sharp Text (4:4:4): On")
 	} else {
 		cs.status = tr("Sharp Text (4:4:4): Off")

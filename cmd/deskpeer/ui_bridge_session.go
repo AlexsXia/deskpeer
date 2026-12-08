@@ -415,7 +415,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 		st.MidBitrateMbps = midMbps
 		st.LinkSpeedLabel = linkLbl
 		relaySharp := cs.sharpTextDisabledForRelay()
-		st.SharpText444 = cs.sharpText444 && !relaySharp
+		st.SharpText444 = cs.effectiveSharpText444()
 		st.SharpTextDisabled = relaySharp
 	}
 	st.EncoderSpeedOptions = desktopEncoderSpeedOptionLabels()

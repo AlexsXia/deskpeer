@@ -297,7 +297,7 @@ func (cs *controllerSession) updateActualPanOnPointer(c *ui.Context, localX, loc
 			changed = true
 		}
 	}
-	if changed && !cs.videoDrawActive.Load() {
+	if changed {
 		cs.requestCursorRedraw()
 	}
 }
@@ -311,21 +311,6 @@ func (cs *controllerSession) drawVideoStage(p *ui.Painter, r ui.Rect) {
 	}
 	cs.recordViewportPhysicalSizeDims(r.W, r.H)
 	cs.commitPendingVideoFrame()
-
-	now := p.Now()
-	curCount := cs.renderedFrameCount.Load()
-	curPanX, curPanY := cs.actualPanX, cs.actualPanY
-	if curCount != cs.videoDrawLastCount ||
-		(cs.fitMode == sessionFitActual && (curPanX != cs.videoDrawLastPanX || curPanY != cs.videoDrawLastPanY)) {
-		cs.videoDrawLastCount = curCount
-		cs.videoDrawLastPanX = curPanX
-		cs.videoDrawLastPanY = curPanY
-		cs.videoDrawLastActiveAt = now
-	}
-	hasPending := cs.hasPendingVideoFrame()
-	if hasPending {
-		cs.videoDrawLastActiveAt = now
-	}
 
 	if cs.bitmap != nil && r.W > 0 && r.H > 0 {
 		switch cs.fitMode {
@@ -346,20 +331,18 @@ func (cs *controllerSession) drawVideoStage(p *ui.Painter, r ui.Rect) {
 		}
 	}
 
-	active := hasPending || (!cs.videoDrawLastActiveAt.IsZero() && now.Sub(cs.videoDrawLastActiveAt) < videoDrawIdleTimeout)
-	if active {
+	// Drive redraws strictly from incoming decoded video frames instead of
+	// pinning p.AnimationFrame() continuously at 100-240 Hz. In MyGo v0.10,
+	// every PointerMove clears rt.redraw=false, so continuous AnimationFrame
+	// turns mouse motion into full display-rate widget tree rebuilds even on
+	// empty VSync ticks. Only schedule a single follow-up tick if a newer
+	// frame arrived concurrently during paint.
+	if cs.hasPendingVideoFrame() {
 		cs.videoDrawActive.Store(true)
 		p.AnimationFrame()
 		return
 	}
 	cs.videoDrawActive.Store(false)
-	// Store-load barrier against stageVideoFrame: if a frame was staged right
-	// before clearing videoDrawActive, re-arm immediately so no wakeup is lost.
-	if cs.hasPendingVideoFrame() {
-		cs.videoDrawActive.Store(true)
-		cs.videoDrawLastActiveAt = now
-		p.AnimationFrame()
-	}
 }
 
 func (cs *controllerSession) renderVideoStageImage(c *ui.Context, interactive bool) {

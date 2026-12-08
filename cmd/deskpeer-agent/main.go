@@ -2608,7 +2608,8 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 		active := prevCodec
 		requested := normalized.Codec
 		s.requestedVideoCodec.Store(requested)
-		if normalized.ChromaSubsampling == protocol.ChromaSubsampling444 &&
+		if requested == protocol.VideoCodecAuto &&
+			normalized.ChromaSubsampling == protocol.ChromaSubsampling444 &&
 			(!relay || effectiveRelayCapBps(relayCapKbps) >= 12_000_000) &&
 			protocol.VideoCodecSupported(protocol.VideoCodecVP9, s.videoCodecs) {
 			requested = protocol.VideoCodecVP9

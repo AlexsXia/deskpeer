@@ -223,7 +223,10 @@ func hardwareProbeArgs(encoder string) []string {
 		"-i", "pipe:0",
 		"-frames:v", "1",
 	}
-	return append(args, videoEncoderArgs(protocol.VideoCodecAV1, encoder, 4_000_000, 30)...)
+	// Probe at a P2P bitrate (> narrowTurnEncoderBitrateCeiling) so HW AV1
+	// encoders receive a healthy 200ms VBV buffer instead of narrow-TURN's
+	// 125ms (bitrate/8) buffer, avoiding false fallback to software libsvtav1.
+	return append(args, videoEncoderArgs(protocol.VideoCodecAV1, encoder, 8_000_000, 30)...)
 }
 
 func probeHardwareEncoder(ffmpeg, encoder string) error {
