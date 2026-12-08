@@ -420,26 +420,34 @@ func TestVideoPlayoutPacerIdleZeroDelayJitterSmoothAndBoundedDrop(t *testing.T) 
 	if dropped := pacer.push(f(1)); dropped != nil {
 		t.Fatalf("unexpected drop on first push: %v", dropped)
 	}
-	if ready, wait := pacer.nextAction(t0, 60); !ready || wait != 0 {
+	if ready, wait := pacer.nextAction(t0, 60, false); !ready || wait != 0 {
 		t.Fatalf("idle first frame = (ready=%v, wait=%s), want (true, 0)", ready, wait)
 	}
 	if got := pacer.pop(t0); got == nil || got.buffer[0] != 1 {
 		t.Fatalf("first pop = %v, want tag 1", got)
 	}
 
-	// 2. Second frame arrives 2ms later (network jitter burst) -> paced, NOT dropped!
+	// 2a. Single newest frame with NO pending unconsumed frame -> immediate 0-delay emit (no artificial lag!).
 	tBurst := t0.Add(2 * time.Millisecond)
 	if dropped := pacer.push(f(2)); dropped != nil {
-		t.Fatalf("unexpected drop on burst frame 2: %v", dropped)
+		t.Fatalf("unexpected drop on frame 2: %v", dropped)
 	}
-	ready, wait := pacer.nextAction(tBurst, 60)
-	if ready || wait <= 0 {
-		t.Fatalf("2ms burst frame = (ready=%v, wait=%s), want paced wait > 0", ready, wait)
+	if ready, wait := pacer.nextAction(tBurst, 60, false); !ready || wait != 0 {
+		t.Fatalf("single newest frame with pending==nil = (ready=%v, wait=%s), want immediate (true, 0)", ready, wait)
 	}
 
-	// 3. Third frame queues up to cap 2; fourth frame drops oldest (tag 2) keeping [3, 4].
+	// 2b. Single frame while prior frame is STILL pending in videoPresent.pending -> paced, NOT dropped!
+	ready, wait := pacer.nextAction(tBurst, 60, true)
+	if ready || wait <= 0 {
+		t.Fatalf("2ms burst frame with pending!=nil = (ready=%v, wait=%s), want paced wait > 0", ready, wait)
+	}
+
+	// 3. Third frame queues up to cap 2 -> paced even if pending==nil; fourth frame drops oldest (tag 2) keeping [3, 4].
 	if dropped := pacer.push(f(3)); dropped != nil {
 		t.Fatalf("unexpected drop at depth 2: %v", dropped)
+	}
+	if ready2, wait2 := pacer.nextAction(tBurst, 60, false); ready2 || wait2 <= 0 {
+		t.Fatalf("burst depth 2 = (ready=%v, wait=%s), want paced wait > 0", ready2, wait2)
 	}
 	dropped := pacer.push(f(4))
 	if dropped == nil || dropped.buffer[0] != 2 {
@@ -451,7 +459,7 @@ func TestVideoPlayoutPacerIdleZeroDelayJitterSmoothAndBoundedDrop(t *testing.T) 
 
 	// 4. After >= 2 frame intervals of idle, presentation is immediately 0-delay again.
 	tIdle := t0.Add(40 * time.Millisecond)
-	if ready, wait := pacer.nextAction(tIdle, 60); !ready || wait != 0 {
+	if ready, wait := pacer.nextAction(tIdle, 60, true); !ready || wait != 0 {
 		t.Fatalf("idle wakeup = (ready=%v, wait=%s), want (true, 0)", ready, wait)
 	}
 	if got := pacer.pop(tIdle); got == nil || got.buffer[0] != 3 {

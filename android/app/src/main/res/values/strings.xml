@@ -168,7 +168,7 @@
     <string name="show_mouse_buttons_title">Show mouse buttons</string>
     <string name="show_mouse_buttons_hint">Floating left, right, scroll wheel, and drag-lock pad in pointer mode.</string>
     <string name="show_edge_mouse_buttons_title">Side hold L/R buttons</string>
-    <string name="show_edge_mouse_buttons_hint">Press-and-hold Left &amp; Right buttons in the landscape side letterbox bar for two-handed dragging.</string>
+    <string name="show_edge_mouse_buttons_hint">Show press-and-hold Left &amp; Right buttons in the landscape side bar in Direct Touch mode (auto-hidden in Virtual Mouse mode).</string>
     <string name="edge_mouse_hold_tag">Hold</string>
     <string name="edge_mouse_hold_left_short">L</string>
     <string name="edge_mouse_hold_right_short">R</string>
@@ -185,6 +185,8 @@
     <string name="virtual_mouse_left_button">Virtual left mouse button</string>
     <string name="virtual_mouse_right_button">Virtual right mouse button</string>
     <string name="virtual_mouse_scroll_wheel">Virtual scroll wheel</string>
+    <string name="virtual_mouse_trackpad_hint">Slide to move · Tap to click</string>
+    <string name="virtual_mouse_trackpad_desc">Virtual mouse pointer trackpad</string>
     <string name="session_tool_rotate">Rotate</string>
     <string name="session_tool_all_windows">All windows</string>
     <string name="session_tool_show_desktop">Show desktop</string>

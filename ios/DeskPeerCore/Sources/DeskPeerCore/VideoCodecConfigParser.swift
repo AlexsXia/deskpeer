@@ -34,6 +34,57 @@ public struct ParsedVideoFrameHeader: Equatable, Sendable {
     }
 }
 
+public enum VideoToolboxDecodeGateAction: Equatable, Sendable {
+    case dropWhileBackgrounded
+    case requestKeyframeAfterResume
+    case proceed
+}
+
+/// Thread-safe (caller-locked) lifecycle gate preventing VideoToolbox calls while the
+/// iOS app is backgrounded/resigning active, and cleanly requesting a keyframe on resume.
+public struct VideoToolboxLifecycleGate: Equatable, Sendable {
+    public private(set) var isBackgrounded: Bool
+    public private(set) var needsKeyframeAfterResume: Bool = false
+
+    public init(isBackgrounded: Bool = false) {
+        self.isBackgrounded = isBackgrounded
+    }
+
+    /// Returns `true` when transitioning into background and the caller should tear down
+    /// its active `VTDecompressionSession`.
+    @discardableResult
+    public mutating func setBackgrounded(_ backgrounded: Bool) -> Bool {
+        if backgrounded {
+            let shouldTearDown = !isBackgrounded
+            isBackgrounded = true
+            return shouldTearDown
+        }
+        if isBackgrounded {
+            isBackgrounded = false
+            needsKeyframeAfterResume = true
+        }
+        return false
+    }
+
+    public mutating func preDecode(isKeyframe: Bool) -> VideoToolboxDecodeGateAction {
+        if isBackgrounded {
+            return .dropWhileBackgrounded
+        }
+        if needsKeyframeAfterResume {
+            if isKeyframe {
+                needsKeyframeAfterResume = false
+                return .proceed
+            }
+            return .requestKeyframeAfterResume
+        }
+        return .proceed
+    }
+
+    public mutating func resetForStartOrRelease() {
+        needsKeyframeAfterResume = false
+    }
+}
+
 public enum VideoToolboxDecodeErrorDecision: Equatable, Sendable {
     case requestKeyframe
     case resetSessionAndRequestKeyframe
@@ -55,6 +106,19 @@ public enum VideoToolboxErrorPolicy {
         status == videoDecoderReferenceMissingErr ||
             status == codecBadDataErr ||
             status == videoDecoderBadDataErr
+    }
+
+    public static func classifyConfigureFailure(
+        status: Int32,
+        consecutiveResetFailures: inout Int,
+        consecutiveKeyframeFailures: inout Int
+    ) -> VideoToolboxDecodeErrorDecision {
+        classify(
+            status: status,
+            isKeyframe: true,
+            consecutiveResetFailures: &consecutiveResetFailures,
+            consecutiveKeyframeFailures: &consecutiveKeyframeFailures
+        )
     }
 
     public static func classify(
@@ -173,10 +237,14 @@ public enum VideoCodecConfigParser {
         let transferCharacteristics: UInt8
         let matrixCoefficients: UInt8
         switch colorSpace {
-        case 1: // BT.601
+        case 1, 3: // BT.601 (CS_BT_601) / SMPTE-170M (CS_SMPTE_170)
             colourPrimaries = 6
             transferCharacteristics = 6
             matrixCoefficients = 6
+        case 5: // BT.2020 (CS_BT_2020)
+            colourPrimaries = 9
+            transferCharacteristics = 14
+            matrixCoefficients = 9
         case 7: // RGB / sRGB
             colourPrimaries = 1
             transferCharacteristics = 13

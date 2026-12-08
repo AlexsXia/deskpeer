@@ -59,6 +59,9 @@ public enum VideoCodec: String, CaseIterable, Sendable {
 }
 
 public enum VideoCodecNegotiation {
+    public static let zeroPlayoutDelayFieldTrialKey = "WebRTC-ZeroPlayoutDelay"
+    public static let zeroPlayoutDelayFieldTrialValue = "min_pacing:0ms,max_decode_queue_size:4"
+
     public static func negotiationOrder(local: [VideoCodec], remote: [VideoCodec]) -> [VideoCodec] {
         let localSet = Set(local)
         let remoteSet = Set(remote)
@@ -535,6 +538,162 @@ public enum TouchGestureMath {
     /// clipped inside its stage container so Metal rasterizes zoomed content directly
     /// from the native video texture without CoreAnimation upscaling blur or exceeding
     /// Metal's maximum drawable dimensions.
+    public struct MetalViewportCrop: Equatable, Sendable {
+        public let ndcLeft: Double
+        public let ndcRight: Double
+        public let ndcTop: Double
+        public let ndcBottom: Double
+        public let u0: Double
+        public let u1: Double
+        public let v0: Double
+        public let v1: Double
+
+        public init(
+            ndcLeft: Double,
+            ndcRight: Double,
+            ndcTop: Double,
+            ndcBottom: Double,
+            u0: Double,
+            u1: Double,
+            v0: Double,
+            v1: Double
+        ) {
+            self.ndcLeft = ndcLeft
+            self.ndcRight = ndcRight
+            self.ndcTop = ndcTop
+            self.ndcBottom = ndcBottom
+            self.u0 = u0
+            self.u1 = u1
+            self.v0 = v0
+            self.v1 = v1
+        }
+    }
+
+    /// Computes exact Metal NDC quad bounds and top-left-origin UV sub-rectangle for an
+    /// aspect-fitted video scaled around stage center by `zoomScale` and translated by
+    /// `(panX, panY)`. Matches `RemoteViewport.mapZoomedLocalToRemote` and
+    /// `VirtualMouseMath.cursorScreenPosition` pixel-for-pixel while keeping `MTKView`
+    /// permanently sized to `container.bounds` at native Retina scale.
+    public static func computeMetalViewportCrop(
+        viewWidth: Double,
+        viewHeight: Double,
+        frameWidth: Int,
+        frameHeight: Int,
+        zoomScale: Double,
+        panX: Double,
+        panY: Double
+    ) -> MetalViewportCrop? {
+        guard viewWidth > 0, viewHeight > 0, frameWidth > 0, frameHeight > 0 else {
+            return nil
+        }
+        let fit = RemoteViewport.fitRect(
+            viewWidth: viewWidth,
+            viewHeight: viewHeight,
+            remoteWidth: frameWidth,
+            remoteHeight: frameHeight
+        )
+        guard fit.width > 0, fit.height > 0 else { return nil }
+
+        let zoomed = zoomScale.isFinite && zoomScale > zoomSnapThreshold
+        let scale = zoomed ? min(max(zoomScale, minZoom), maxZoom) : minZoom
+        let px = zoomed && panX.isFinite ? panX : 0.0
+        let py = zoomed && panY.isFinite ? panY : 0.0
+
+        let cx = viewWidth / 2.0
+        let cy = viewHeight / 2.0
+        let vidLeft = cx + px + (fit.left - cx) * scale
+        let vidTop = cy + py + (fit.top - cy) * scale
+        let vidWidth = fit.width * scale
+        let vidHeight = fit.height * scale
+        let vidRight = vidLeft + vidWidth
+        let vidBottom = vidTop + vidHeight
+
+        let visLeft = min(max(vidLeft, 0.0), viewWidth)
+        let visRight = min(max(vidRight, 0.0), viewWidth)
+        let visTop = min(max(vidTop, 0.0), viewHeight)
+        let visBottom = min(max(vidBottom, 0.0), viewHeight)
+        guard visRight > visLeft, visBottom > visTop else { return nil }
+
+        let ndcLeft = (visLeft / viewWidth) * 2.0 - 1.0
+        let ndcRight = (visRight / viewWidth) * 2.0 - 1.0
+        let ndcTop = 1.0 - (visTop / viewHeight) * 2.0
+        let ndcBottom = 1.0 - (visBottom / viewHeight) * 2.0
+
+        let u0 = min(max((visLeft - vidLeft) / vidWidth, 0.0), 1.0)
+        let u1 = min(max((visRight - vidLeft) / vidWidth, 0.0), 1.0)
+        let v0 = min(max((visTop - vidTop) / vidHeight, 0.0), 1.0)
+        let v1 = min(max((visBottom - vidTop) / vidHeight, 0.0), 1.0)
+
+        return MetalViewportCrop(
+            ndcLeft: ndcLeft,
+            ndcRight: ndcRight,
+            ndcTop: ndcTop,
+            ndcBottom: ndcBottom,
+            u0: u0,
+            u1: u1,
+            v0: v0,
+            v1: v1
+        )
+    }
+
+    /// Computes adjusted `(panX, panY)` when a zoomed virtual cursor approaches the
+    /// visible viewport edge; returns `nil` if no pan adjustment is needed.
+    public static func autoPanForZoomedCursor(
+        normalizedX: Double,
+        normalizedY: Double,
+        viewWidth: Double,
+        viewHeight: Double,
+        remoteWidth: Int,
+        remoteHeight: Int,
+        zoomScale: Double,
+        panX: Double,
+        panY: Double,
+        edgeMarginPt: Double = 36.0
+    ) -> (Double, Double)? {
+        guard zoomScale.isFinite && zoomScale > zoomSnapThreshold,
+              viewWidth > 0, viewHeight > 0 else {
+            return nil
+        }
+        guard let screenPt = VirtualMouseMath.cursorScreenPosition(
+            normalizedX: normalizedX,
+            normalizedY: normalizedY,
+            viewWidth: viewWidth,
+            viewHeight: viewHeight,
+            remoteWidth: remoteWidth,
+            remoteHeight: remoteHeight,
+            zoomScale: zoomScale,
+            panX: panX,
+            panY: panY
+        ) else {
+            return nil
+        }
+        let margin = max(0.0, min(edgeMarginPt, min(viewWidth, viewHeight) * 0.25))
+        var adjustX = 0.0
+        var adjustY = 0.0
+        if screenPt.x < margin {
+            adjustX = margin - screenPt.x
+        } else if screenPt.x > viewWidth - margin {
+            adjustX = (viewWidth - margin) - screenPt.x
+        }
+        if screenPt.y < margin {
+            adjustY = margin - screenPt.y
+        } else if screenPt.y > viewHeight - margin {
+            adjustY = (viewHeight - margin) - screenPt.y
+        }
+        guard adjustX != 0.0 || adjustY != 0.0 else { return nil }
+        let (clampedX, clampedY) = clampViewportPan(
+            zoom: zoomScale,
+            panX: panX + adjustX,
+            panY: panY + adjustY,
+            viewWidth: viewWidth,
+            viewHeight: viewHeight
+        )
+        if abs(clampedX - panX) < 1e-6 && abs(clampedY - panY) < 1e-6 {
+            return nil
+        }
+        return (clampedX, clampedY)
+    }
+
     public static func zoomedMetalRendererLayout(
         viewWidth: Double,
         viewHeight: Double,
@@ -902,9 +1061,10 @@ public enum FloatingDockMath {
         showEdgeMouseButtons: Bool,
         portraitSplitDeckVisible: Bool,
         stageWidth: Double,
-        stageHeight: Double
+        stageHeight: Double,
+        isVirtualMouse: Bool = false
     ) -> Bool {
-        guard canControlMouse, showEdgeMouseButtons, !keyboardOpen, !portraitSplitDeckVisible else {
+        guard canControlMouse, showEdgeMouseButtons, !keyboardOpen, !portraitSplitDeckVisible, !isVirtualMouse else {
             return false
         }
         return isLandscape || (stageWidth > 0 && stageHeight > 0 && stageWidth > stageHeight)

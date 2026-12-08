@@ -28,7 +28,9 @@ type n4SessionCacheKey struct {
 	dark           bool
 	highContrast   bool
 	reduceMotion   bool
-	fullscreen     bool
+	fullscreen             bool
+	fullscreenChromeHidden bool
+	fullscreenChromePeek   bool
 	locale         string
 	connected      bool
 	diagOpen       bool
@@ -57,8 +59,11 @@ type n4SessionCacheKey struct {
 	preferredTURN  string
 	tabsVersion    uint64
 	activeTabID    string
-	closeAllPrompt bool
-	tabEnded       bool
+	closeAllPrompt  bool
+	tabEnded        bool
+	viewportPhysW   int32
+	viewportPhysH   int32
+	fileTransferSeq uint64
 }
 
 type n4SessionViewCache struct {
@@ -130,43 +135,56 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 	case cs.actionsPopoverOpen:
 		openPop = 3
 	}
+	diagOpen := cs.diagnosticsOpen.Load()
+	var vpW, vpH int32
+	if diagOpen {
+		vpW = cs.viewportPhysW.Load()
+		vpH = cs.viewportPhysH.Load()
+	}
+	isFS := sessionWindowFullscreen(a, cs)
+	fsHidden, fsPeek := a.fullscreenChromeEffectiveState(cs, stage.Visible, isFS)
 	key := n4SessionCacheKey{
-		version:        cs.uiStateVersion.Load(),
-		telemetryVer:   cs.telemetryVersion.Load(),
-		dark:           a.resolveDarkMode(c),
-		highContrast:   c.Preferences().HighContrast,
-		reduceMotion:   c.Preferences().ReduceMotion,
-		fullscreen:     sessionWindowFullscreen(a, cs),
-		locale:         appLocale(),
-		connected:      cs.mediaConnected.Load(),
-		diagOpen:       cs.diagnosticsOpen.Load(),
-		openPopover:    openPop,
-		audioSystem:    cs.audioSystemOn.Load(),
-		audioMic:       cs.audioMicOn.Load(),
-		clipboardSync:  cs.clipboardSyncEnabled.Load(),
-		relayActive:    cs.videoRelayActive.Load(),
-		chroma444:      cs.videoChroma444Active.Load(),
-		sharpText444:   cs.sharpText444,
-		swapCmdCtrl:    cs.swapCmdCtrl,
-		renderedFPS:    cs.renderedFPS.Load(),
-		hasMeasuredFPS: cs.hasMeasuredFPS.Load(),
-		status:         cs.status,
-		toastText:      cs.sessionToastText,
-		toastTone:      cs.sessionToastTone,
-		stageTitle:     stage.Title,
-		bitrateDirty:   cs.bitrateSliderDirty,
-		bitrateDraft:   cs.bitrateSliderDraftMbps,
-		fitMode:        cs.fitMode,
-		selectedMon:    cs.selectedMonitor,
-		videoFPSIdx:    cs.videoFPSIndex,
-		videoResIdx:    cs.videoResolutionIndex,
-		encoderSpeed:   cs.encoderSpeed,
-		turnProbeBusy:  a.turnProbeBusy,
-		preferredTURN:  a.preferredTURNNode(),
-		tabsVersion:    a.tabsVersion.Load(),
-		activeTabID:    a.activeSessionID,
-		closeAllPrompt: a.sessionClosePromptOpen,
-		tabEnded:       cs.ended.Load(),
+		version:                cs.uiStateVersion.Load(),
+		telemetryVer:           cs.telemetryVersion.Load(),
+		dark:                   a.resolveDarkMode(c),
+		highContrast:           c.Preferences().HighContrast,
+		reduceMotion:           c.Preferences().ReduceMotion,
+		fullscreen:             isFS,
+		fullscreenChromeHidden: fsHidden,
+		fullscreenChromePeek:   fsPeek,
+		locale:          appLocale(),
+		connected:       cs.mediaConnected.Load(),
+		diagOpen:        diagOpen,
+		openPopover:     openPop,
+		audioSystem:     cs.audioSystemOn.Load(),
+		audioMic:        cs.audioMicOn.Load(),
+		clipboardSync:   cs.clipboardSyncEnabled.Load(),
+		relayActive:     cs.videoRelayActive.Load(),
+		chroma444:       cs.videoChroma444Active.Load(),
+		sharpText444:    cs.sharpText444,
+		swapCmdCtrl:     cs.swapCmdCtrl,
+		renderedFPS:     cs.renderedFPS.Load(),
+		hasMeasuredFPS:  cs.hasMeasuredFPS.Load(),
+		status:          cs.status,
+		toastText:       cs.sessionToastText,
+		toastTone:       cs.sessionToastTone,
+		stageTitle:      stage.Title,
+		bitrateDirty:    cs.bitrateSliderDirty,
+		bitrateDraft:    cs.bitrateSliderDraftMbps,
+		fitMode:         cs.fitMode,
+		selectedMon:     cs.selectedMonitor,
+		videoFPSIdx:     cs.videoFPSIndex,
+		videoResIdx:     cs.videoResolutionIndex,
+		encoderSpeed:    cs.encoderSpeed,
+		turnProbeBusy:   a.turnProbeBusy,
+		preferredTURN:   a.preferredTURNNode(),
+		tabsVersion:     a.tabsVersion.Load(),
+		activeTabID:     a.activeSessionID,
+		closeAllPrompt:  a.sessionClosePromptOpen,
+		tabEnded:        cs.ended.Load(),
+		viewportPhysW:   vpW,
+		viewportPhysH:   vpH,
+		fileTransferSeq: cs.fileTransferSeq(),
 	}
 	now := time.Now()
 	if cs.n4Cache.nowFn != nil {
@@ -406,6 +424,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 		st.ActiveEncoderSpeedLabel = cs.activeEncoderSpeedLabel()
 	}
 	st.Fullscreen = sessionWindowFullscreen(a, cs)
+	st.FullscreenChromeHidden, st.FullscreenChromePeek = a.fullscreenChromeEffectiveState(cs, stage.Visible, st.Fullscreen)
 
 	diagOpen := cs.diagnosticsOpen.Load()
 	if diagOpen || st.Terminal.IsShellSession || st.Agent.Active || st.Files.Standalone {
@@ -686,8 +705,18 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 				cs.markUIStateDirty()
 			}
 			if win := a.sessionWin.Load(); win != nil {
-				win.SetFullScreen(!win.IsFullScreen())
+				nextFS := !win.IsFullScreen()
+				if !nextFS {
+					a.reconcileFullscreenChrome(false)
+				}
+				win.SetFullScreen(nextFS)
 			}
+		},
+		ToggleFullscreenChromeHidden: func() {
+			a.toggleFullscreenChromeHidden(cs)
+		},
+		SetFullscreenChromePeek: func(peek bool) {
+			a.setFullscreenChromePeek(cs, peek)
 		},
 		ReconnectTURN: a.reconnectSessionViaTURN,
 		Disconnect:    a.closeSession,

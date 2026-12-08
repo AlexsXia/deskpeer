@@ -44,63 +44,101 @@ func pumpDarwinFrames(ctx context.Context, stream darwinFrameStream, keepaliveIn
 }
 
 func pumpDarwinFramesWithRefresh(ctx context.Context, stream darwinFrameStream, keepaliveInterval time.Duration, refreshHz, targetFPS int, stdin io.WriteCloser, expectedLocked bool) error {
+	_, _, err := pumpDarwinFramesWithSeed(ctx, stream, keepaliveInterval, refreshHz, targetFPS, stdin, expectedLocked, nil)
+	return err
+}
+
+// pumpDarwinFramesWithSeed pumps frames from stream into stdin and returns the
+// latest captured frame bytes (for warm capture cache seeding on reattach),
+// whether any error came from the capture stream itself (as opposed to FFmpeg
+// stdin closing), and the terminal pump error.
+func pumpDarwinFramesWithSeed(ctx context.Context, stream darwinFrameStream, keepaliveInterval time.Duration, refreshHz, targetFPS int, stdin io.WriteCloser, expectedLocked bool, seedFrame []byte) (lastFrame []byte, captureErr error, err error) {
 	if keepaliveInterval <= 0 {
 		keepaliveInterval = time.Second / 60
 	}
 	if capture.ScreenLocked() != expectedLocked {
-		return fmt.Errorf("%w: macOS screen lock state changed before capture started", errVideoCaptureTransient)
+		cerr := fmt.Errorf("%w: macOS screen lock state changed before capture started", errVideoCaptureTransient)
+		return nil, cerr, cerr
 	}
 	pacer := newRawFramePacerForRefresh(keepaliveInterval, refreshHz, targetFPS)
 	maxReadTimeoutMs := pacer.maxReadTimeoutMs(100)
 	lockMonitor := darwinLockMonitor{lastCheck: time.Now(), locked: expectedLocked, primed: true}
 
 	writer := newAsyncRawPipeWriter(ctx, stream.FrameSize(), stdin)
-	defer func() { _ = writer.close() }()
+	if len(seedFrame) == stream.FrameSize() {
+		writer.seedLatest(seedFrame)
+	}
+	defer func() {
+		_ = writer.close()
+		if captureErr == nil {
+			lastFrame = writer.snapshotLatest()
+		}
+	}()
 
 	pendingSlot := -1
+	seededPending := len(seedFrame) == stream.FrameSize()
 	for ctx.Err() == nil {
 		now := time.Now()
 		if lockMonitor.changed(now) {
-			return fmt.Errorf("%w: macOS screen lock state changed", errVideoCaptureTransient)
+			cerr := fmt.Errorf("%w: macOS screen lock state changed", errVideoCaptureTransient)
+			return nil, cerr, cerr
 		}
 		if pendingSlot >= 0 {
 			// Wake promptly at minReady rather than sleeping until nextTick in ReadFrame.
 			if wait := pacer.waitUntilReady(now); wait > 0 {
 				if !sleepContext(ctx, wait) {
-					return nil
+					return nil, nil, nil
 				}
 			}
 			// Non-blocking 0ms peek right at minReady to pick up any newer frame.
-			if _, err := stream.ReadFrame(writer.slots[pendingSlot], 0); err != nil {
+			if _, rerr := stream.ReadFrame(writer.slots[pendingSlot], 0); rerr != nil {
 				if ctx.Err() != nil {
-					return nil
+					return nil, nil, nil
 				}
 				if expectedLocked || capture.ScreenLocked() {
-					return fmt.Errorf("%w: %v", errVideoCaptureTransient, err)
+					cerr := fmt.Errorf("%w: %v", errVideoCaptureTransient, rerr)
+					return nil, cerr, cerr
 				}
-				return err
+				return nil, rerr, rerr
 			}
 		} else {
 			slot, buf, werr := writer.captureBuffer()
 			if werr != nil {
 				if ctx.Err() != nil {
-					return nil
+					return nil, nil, nil
 				}
-				return werr
+				return nil, nil, werr
 			}
 			readTimeoutMs := pacer.readTimeoutMs(now, maxReadTimeoutMs)
-			got, err := stream.ReadFrame(buf, readTimeoutMs)
-			if err != nil {
+			if seededPending {
+				// On warm reattach, peek non-blocking first so a static desktop
+				// immediately emits Frame #0 from seedFrame without waiting.
+				readTimeoutMs = 0
+			}
+			got, rerr := stream.ReadFrame(buf, readTimeoutMs)
+			if rerr != nil {
 				if ctx.Err() != nil {
-					return nil
+					return nil, nil, nil
 				}
 				if expectedLocked || capture.ScreenLocked() {
-					return fmt.Errorf("%w: %v", errVideoCaptureTransient, err)
+					cerr := fmt.Errorf("%w: %v", errVideoCaptureTransient, rerr)
+					return nil, cerr, cerr
 				}
-				return err
+				return nil, rerr, rerr
 			}
 			if got {
 				pendingSlot = slot
+				seededPending = false
+			} else if seededPending {
+				seededPending = false
+				if _, repErr := writer.repeatLatest(); repErr != nil {
+					if ctx.Err() != nil {
+						return nil, nil, nil
+					}
+					return nil, nil, repErr
+				}
+				pacer.markEmittedRepeat(time.Now())
+				continue
 			}
 		}
 		emitNow := time.Now()
@@ -108,26 +146,26 @@ func pumpDarwinFramesWithRefresh(ctx context.Context, stream darwinFrameStream, 
 			continue
 		}
 		if pendingSlot >= 0 {
-			if err := writer.submitFresh(pendingSlot); err != nil {
+			if werr := writer.submitFresh(pendingSlot); werr != nil {
 				if ctx.Err() != nil {
-					return nil
+					return nil, nil, nil
 				}
-				return err
+				return nil, nil, werr
 			}
 			pendingSlot = -1
 			pacer.markEmitted(emitNow)
 			continue
 		}
-		lastBuf, err := writer.repeatLatest()
-		if err != nil {
+		lastBuf, repErr := writer.repeatLatest()
+		if repErr != nil {
 			if ctx.Err() != nil {
-				return nil
+				return nil, nil, nil
 			}
-			return err
+			return nil, nil, repErr
 		}
 		if lastBuf != nil {
 			pacer.markEmittedRepeat(emitNow)
 		}
 	}
-	return nil
+	return nil, nil, nil
 }

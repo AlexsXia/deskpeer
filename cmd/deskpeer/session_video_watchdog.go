@@ -132,6 +132,7 @@ type videoWatchdogConfig struct {
 	pliWaitingInterval time.Duration
 	pliIdleInterval    time.Duration
 	firstFrameReady    func() bool
+	decodedCount       func() int64
 	renderedCount      func() int64
 	requestPLI         func()
 	cancel             context.CancelFunc
@@ -166,12 +167,16 @@ func runVideoDecoderWatchdog(ctx context.Context, counters *videoFeedCounters, c
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 
-	lastRenderedCount := int64(0)
-	if cfg.renderedCount != nil {
-		lastRenderedCount = cfg.renderedCount()
+	progressCount := cfg.decodedCount
+	if progressCount == nil {
+		progressCount = cfg.renderedCount
 	}
-	lastRenderProgressAt := time.Now()
-	framesWrittenAtLastRender := counters.framesWritten.Load()
+	lastProgressCount := int64(0)
+	if progressCount != nil {
+		lastProgressCount = progressCount()
+	}
+	lastProgressAt := time.Now()
+	framesWrittenAtLastProgress := counters.framesWritten.Load()
 	lastPLIAt := time.Now()
 
 	for {
@@ -180,24 +185,24 @@ func runVideoDecoderWatchdog(ctx context.Context, counters *videoFeedCounters, c
 			return
 		case now := <-ticker.C:
 			framesWritten := counters.framesWritten.Load()
-			curRendered := lastRenderedCount
-			if cfg.renderedCount != nil {
-				curRendered = cfg.renderedCount()
+			curProgress := lastProgressCount
+			if progressCount != nil {
+				curProgress = progressCount()
 			}
-			if curRendered != lastRenderedCount {
-				lastRenderedCount = curRendered
-				lastRenderProgressAt = now
-				framesWrittenAtLastRender = framesWritten
+			if curProgress != lastProgressCount {
+				lastProgressCount = curProgress
+				lastProgressAt = now
+				framesWrittenAtLastProgress = framesWritten
 			}
 			firstReady := cfg.firstFrameReady != nil && cfg.firstFrameReady()
-			sinceRender := now.Sub(lastRenderProgressAt)
+			sinceProgress := now.Sub(lastProgressAt)
 			var sinceFirstWrite time.Duration
 			if firstAt := counters.firstFrameWrittenAt.Load(); firstAt > 0 {
 				sinceFirstWrite = now.Sub(time.Unix(0, firstAt))
 			}
 
 			waiting := counters.waitingForKeyframe.Load()
-			needPLI := shouldRequestPeriodicPLI(waiting, firstReady, sinceRender) ||
+			needPLI := shouldRequestPeriodicPLI(waiting, firstReady, sinceProgress) ||
 				(!firstReady && framesWritten > 0 && sinceFirstWrite >= videoRenderStallPLIThreshold)
 			if needPLI && cfg.requestPLI != nil {
 				interval := pliIdle
@@ -221,7 +226,7 @@ func runVideoDecoderWatchdog(ctx context.Context, counters *videoFeedCounters, c
 				}
 				return
 			}
-			if firstReady && framesWritten-framesWrittenAtLastRender >= videoDecoderStallMinFrames && sinceRender >= outputTimeout {
+			if firstReady && framesWritten-framesWrittenAtLastProgress >= videoDecoderStallMinFrames && sinceProgress >= outputTimeout {
 				counters.setErr(errors.New("video decoder stalled without output"))
 				if cfg.cancel != nil {
 					cfg.cancel()

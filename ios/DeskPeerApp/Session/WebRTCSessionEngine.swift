@@ -74,7 +74,9 @@ public struct SessionUiState: Equatable, Sendable {
 
 public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private static let factoryInitialized: Bool = {
-        RTCInitFieldTrialDictionary(["WebRTC-ZeroPlayoutDelay": "Enabled"])
+        RTCInitFieldTrialDictionary([
+            VideoCodecNegotiation.zeroPlayoutDelayFieldTrialKey: VideoCodecNegotiation.zeroPlayoutDelayFieldTrialValue
+        ])
         RTCInitializeSSL()
         return true
     }()
@@ -171,11 +173,13 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     var agentStaleListDirsRequestIds: [String] = []
 
     private var localVideoCodecs: [VideoCodec] = []
+    private var hideRemoteCursor: Bool = false
     private var videoTransceivers: [(transceiver: RTCRtpTransceiver, codec: VideoCodec)] = []
     private var remoteVideoTracks: [VideoCodec: RTCVideoTrack] = [:]
     private var attachedVideoTrack: RTCVideoTrack?
     private var activeVideoTrackId: String?
-    private weak var videoRenderer: RTCMTLVideoView?
+    private weak var videoRenderer: (UIView & RTCVideoRenderer)?
+    private var videoDecoderFactory: DeskPeerVideoDecoderFactory?
     private var activeFrameProxy: VideoFrameProxyRenderer?
     private var isBackgrounded: Bool = false
 
@@ -336,7 +340,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         }
     }
 
-    public func attachRenderer(_ renderer: RTCMTLVideoView) {
+    public func attachRenderer(_ renderer: UIView & RTCVideoRenderer) {
         DispatchQueue.main.async {
             if self.videoRenderer === renderer { return }
             self.detachActiveFrameProxyOnMain()
@@ -447,6 +451,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     }
                     return
                 }
+                let decoderFactory = withStateLock { self.videoDecoderFactory }
+                decoderFactory?.setBackgrounded(false)
                 SessionBackgroundCoordinator.setMetalViewsPaused(false, in: videoRenderer)
                 attachedVideoTrack?.isEnabled = true
                 syncRendererSinkOnMain()
@@ -463,6 +469,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             }
         }
 
+        let decoderFactory = withStateLock { self.videoDecoderFactory }
+        decoderFactory?.setBackgrounded(true)
         withStateLock {
             backgroundPolicy.onEnterBackground()
             disconnectGraceWorkItem?.cancel()
@@ -671,6 +679,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             self.detachActiveFrameProxyOnMain()
             self.attachedVideoTrack = nil
             self.remoteVideoTracks.removeAll()
+            self.withStateLock {
+                self.videoDecoderFactory = nil
+            }
             self.stateContinuation?.finish()
             self.stateContinuation = nil
         }
@@ -829,6 +840,26 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 
     private func flushPendingPointerMove() {
+        guard isInputAllowed(eventType: "mouse"),
+              let ch = resolvePointerTargetChannel() else {
+            withStateLock { pointerFlushWorkItem = nil }
+            return
+        }
+        if ch.bufferedAmount > Self.pointerBackpressureBytes {
+            withStateLock {
+                pointerFlushWorkItem = nil
+                guard !closed else { return }
+                let work = DispatchWorkItem { [weak self] in
+                    self?.flushPendingPointerMove()
+                }
+                pointerFlushWorkItem = work
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + Self.pointerMoveMinInterval,
+                    execute: work
+                )
+            }
+            return
+        }
         let pending = withStateLock { () -> (Double, Double)? in
             pointerFlushWorkItem = nil
             if closed { return nil }
@@ -843,25 +874,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             lastPointerSentAt = ProcessInfo.processInfo.systemUptime
             return (lastCursorX, lastCursorY)
         }
-        guard let (x, y) = pending,
-              isInputAllowed(eventType: "mouse"),
-              let ch = resolvePointerTargetChannel() else {
-            return
-        }
-        if ch.bufferedAmount > Self.pointerBackpressureBytes {
-            withStateLock {
-                guard !closed, pointerFlushWorkItem == nil else { return }
-                let work = DispatchWorkItem { [weak self] in
-                    self?.flushPendingPointerMove()
-                }
-                pointerFlushWorkItem = work
-                DispatchQueue.main.asyncAfter(
-                    deadline: .now() + Self.pointerMoveMinInterval,
-                    execute: work
-                )
-            }
-            return
-        }
+        guard let (x, y) = pending else { return }
         sendInputEvent(InputEvent(type: "mouse", action: "move", x: x, y: y), on: ch)
     }
 
@@ -1045,6 +1058,16 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         }
     }
 
+    public func setHideRemoteCursor(_ hide: Bool) {
+        DispatchQueue.main.async {
+            guard !self.isClosed(), self.hideRemoteCursor != hide else { return }
+            self.hideRemoteCursor = hide
+            if self.state.controlReady {
+                self.sendVideoSettings()
+            }
+        }
+    }
+
     private func sendVideoSettings(codecOverride: VideoCodec? = nil, resolutionOverride: ResolutionPreset? = nil) {
         guard !state.isNonVideoMode, !withStateLock({ isNonVideoModeLocked }) else { return }
         let currentFps = requestedFps
@@ -1074,6 +1097,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     height: dims.height,
                     codec: selected.wireValue,
                     maxBitrateKbps: effectiveMaxKbps > 0 ? effectiveMaxKbps : nil,
+                    hideRemoteCursor: hideRemoteCursor ? true : nil,
+                    forceHideRemoteCursor: hideRemoteCursor ? true : nil,
                     encoderSpeed: state.encoderSpeed.wireValue
                 )
             )
@@ -1361,6 +1386,13 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         } else {
             let encoderFactory = RTCDefaultVideoEncoderFactory()
             let decoderFactory = DeskPeerVideoDecoderFactory(mode: decoderMode)
+            let alreadyBg = withStateLock { () -> Bool in
+                self.videoDecoderFactory = decoderFactory
+                return self.backgroundPolicy.isBackgrounded
+            }
+            if alreadyBg {
+                decoderFactory.setBackgrounded(true)
+            }
             let supported = Set(decoderFactory.supportedCodecs().compactMap { VideoCodec.fromRtpName($0.name) })
             let ordered = [VideoCodec.av1, .vp9, .vp8].filter { supported.contains($0) }
             if ordered.isEmpty && decoderMode == .hardware {
@@ -2487,7 +2519,7 @@ private final class NatProbeOnceBox: @unchecked Sendable {
 }
 
 private final class VideoFrameProxyRenderer: NSObject, RTCVideoRenderer {
-    private weak var target: RTCMTLVideoView?
+    private weak var target: RTCVideoRenderer?
     private let onFirstFrame: (CGSize) -> Void
     private let onFrameResumed: () -> Void
     private let lock = NSLock()
@@ -2496,7 +2528,7 @@ private final class VideoFrameProxyRenderer: NSObject, RTCVideoRenderer {
     private var notifyResume = false
 
     init(
-        target: RTCMTLVideoView,
+        target: RTCVideoRenderer,
         paused: Bool,
         onFirstFrame: @escaping (CGSize) -> Void,
         onFrameResumed: @escaping () -> Void = {}

@@ -90,6 +90,58 @@ func videoFirstFrameTimeoutForBackend(codec protocol.VideoCodec, captureBackend 
 	return 10 * time.Second
 }
 
+const (
+	// ivfStampQueueCapacity decouples IVF stdout reads and wall-clock RTP
+	// timestamping from downstream rtpSendQueue pacing backpressure so a
+	// 200-300ms keyframe drain never injects artificial timestamp jumps.
+	ivfStampQueueCapacity = 16
+)
+
+type stampedIVFFrame struct {
+	data []byte
+	at   time.Time
+}
+
+// pacerBackpressureClock tracks cumulative time the IVF reader spent blocked
+// on downstream pacing queues using a single mutex so begin/end/total never
+// suffer lost-update or double-count ordering races between reader and watchdog.
+type pacerBackpressureClock struct {
+	mu         sync.Mutex
+	blocked    time.Duration
+	blockStart time.Time
+}
+
+func (c *pacerBackpressureClock) begin() {
+	c.mu.Lock()
+	if c.blockStart.IsZero() {
+		c.blockStart = time.Now()
+	}
+	c.mu.Unlock()
+}
+
+func (c *pacerBackpressureClock) end() {
+	c.mu.Lock()
+	if !c.blockStart.IsZero() {
+		if delta := time.Since(c.blockStart); delta > 0 {
+			c.blocked += delta
+		}
+		c.blockStart = time.Time{}
+	}
+	c.mu.Unlock()
+}
+
+func (c *pacerBackpressureClock) total() time.Duration {
+	c.mu.Lock()
+	total := c.blocked
+	if !c.blockStart.IsZero() {
+		if inflight := time.Since(c.blockStart); inflight > 0 {
+			total += inflight
+		}
+	}
+	c.mu.Unlock()
+	return total
+}
+
 func rtpSendQueueCapacity(relay bool, relayNodeMaxKbps int) int {
 	if relay {
 		relayCapBps := effectiveRelayCapBps(relayNodeMaxKbps)
@@ -98,6 +150,85 @@ func rtpSendQueueCapacity(relay bool, relayNodeMaxKbps int) int {
 		}
 	}
 	return 3
+}
+
+// runIVFToRTPPipeline reads IVF frames from r in a dedicated non-blocking
+// reader goroutine that stamps time.Now() immediately on read, then packetizes
+// and forwards into rtpSendQueue so downstream pacer stalls never skew RTP
+// timestamps. Closes rtpSendQueue when finished.
+func runIVFToRTPPipeline(
+	ctx context.Context,
+	r io.Reader,
+	codec protocol.VideoCodec,
+	packetizer *videostream.Packetizer,
+	rtpSendQueue chan<- []*rtp.Packet,
+	backpressure *pacerBackpressureClock,
+	onFrame func(now time.Time),
+	done chan<- error,
+) {
+	defer close(rtpSendQueue)
+	reader, err := videostream.NewIVFFrameReader(r, codec)
+	if err != nil {
+		done <- err
+		return
+	}
+	stampedQueue := make(chan stampedIVFFrame, ivfStampQueueCapacity)
+	ivfDone := make(chan struct{})
+	go func() {
+		defer close(ivfDone)
+		defer close(stampedQueue)
+		for {
+			frame, rerr := reader.ReadFrame()
+			if rerr != nil {
+				if errors.Is(rerr, io.EOF) {
+					done <- nil
+				} else {
+					done <- rerr
+				}
+				return
+			}
+			now := time.Now()
+			if onFrame != nil {
+				onFrame(now)
+			}
+			item := stampedIVFFrame{data: frame, at: now}
+			select {
+			case stampedQueue <- item:
+			default:
+				if backpressure != nil {
+					backpressure.begin()
+				}
+				select {
+				case stampedQueue <- item:
+					if backpressure != nil {
+						backpressure.end()
+					}
+				case <-ctx.Done():
+					if backpressure != nil {
+						backpressure.end()
+					}
+					return
+				}
+			}
+		}
+	}()
+
+loop:
+	for item := range stampedQueue {
+		if ctx.Err() != nil {
+			break loop
+		}
+		packets := packetizer.PacketizeAt(item.data, item.at)
+		if len(packets) == 0 {
+			continue
+		}
+		select {
+		case rtpSendQueue <- packets:
+		case <-ctx.Done():
+			break loop
+		}
+	}
+	<-ivfDone
 }
 
 func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCodec) error {
@@ -123,10 +254,8 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		if err := ctx.Err(); err != nil {
 			return nil
 		}
-		select {
-		case <-s.videoChanged:
+		if s.drainVideoChanged() {
 			return errVideoReconfigure
-		default:
 		}
 		monitor, ok := s.currentMonitor()
 		if !ok {
@@ -168,19 +297,20 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		hideCursor := s.effectiveHideRemoteCursor(settings)
 		encoderSpeed := s.activeEncoderSpeedWithChroma(encoder, settings, width, height, fps, chroma444)
 		activeFP := videoEncoderFingerprint{
-			codec:        codec,
-			encoder:      encoder,
-			width:        width,
-			height:       height,
-			fps:          fps,
-			bitrateBps:   pacingBps,
-			chroma444:    chroma444,
-			hideCursor:   hideCursor,
-			encoderSpeed: encoderSpeed,
-			monitorID:    monitor.ID,
-			relay:        relay,
-			relayCapKbps: relayCapKbps,
-			allowNative:  !s.disableNativeCapture.Load(),
+			codec:         codec,
+			encoder:       encoder,
+			width:         width,
+			height:        height,
+			fps:           fps,
+			bitrateBps:    pacingBps,
+			chroma444:     chroma444,
+			hideCursor:    hideCursor,
+			encoderSpeed:  encoderSpeed,
+			monitorID:     monitor.ID,
+			monitorBounds: monitor.Bounds,
+			relay:         relay,
+			relayCapKbps:  relayCapKbps,
+			allowNative:   !s.disableNativeCapture.Load(),
 		}
 		procCtx, cancel := context.WithCancel(ctx)
 		stderr := &limitedLogBuffer{limit: 16 << 10}
@@ -190,6 +320,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		// keyframe) must not immediately trigger another restart.
 		s.videoFrameAt.Store(0)
 		captureCtx := withRawFrameObserver(procCtx, s.observeCapturedBGRAFrame)
+		captureCtx = withVideoCaptureCache(captureCtx, &s.captureCache)
 		proc, captureBackend, err := startVideoCaptureWithRelayCap(captureCtx, s.agent.loggerOrNil(), s.ffmpegPath, codec, encoder, encoderSpeed, monitor, width, height, fps, relay, fileActive, scale, settings.MaxBitrateKbps, relayCapKbps, chroma444, hideCursor, allowNative, stderr)
 		if err != nil {
 			cancel()
@@ -207,8 +338,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		var firstFrameTimedOut atomic.Bool
 		var lastFrameAt atomic.Int64
 		var runFrames atomic.Uint64
-		var pacerBlockedNs atomic.Int64
-		var pacerBlockStartNs atomic.Int64
+		var backpressure pacerBackpressureClock
 		var midStreamStalled atomic.Bool
 		runStartedAt := time.Now()
 		firstFrameTimeout := videoFirstFrameTimeoutForBackend(codec, captureBackend)
@@ -248,23 +378,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		readerDone := make(chan struct{})
 		go func() {
 			defer close(readerDone)
-			defer close(rtpSendQueue)
-			reader, err := videostream.NewIVFFrameReader(stdout, codec)
-			if err != nil {
-				done <- err
-				return
-			}
-			for {
-				frame, err := reader.ReadFrame()
-				if err != nil {
-					if errors.Is(err, io.EOF) {
-						done <- nil
-					} else {
-						done <- err
-					}
-					return
-				}
-				now := time.Now()
+			runIVFToRTPPipeline(procCtx, stdout, codec, packetizer, rtpSendQueue, &backpressure, func(now time.Time) {
 				// Count encoder output pre-pacer so tight-relay RTP pacing
 				// backpressure never masquerades as CPU starvation and triggers
 				// permanent SVT-AV1 preset downgrades (p8 -> p9).
@@ -273,27 +387,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 				if firstFrameSeen.CompareAndSwap(false, true) {
 					firstFrameTimer.Stop()
 				}
-				packets := packetizer.PacketizeAt(frame, now)
-				if len(packets) == 0 {
-					continue
-				}
-				select {
-				case rtpSendQueue <- packets:
-				default:
-					blockStart := time.Now()
-					pacerBlockStartNs.Store(blockStart.UnixNano())
-					select {
-					case rtpSendQueue <- packets:
-						pacerBlockStartNs.Store(0)
-						if blocked := time.Since(blockStart); blocked > 0 {
-							pacerBlockedNs.Add(int64(blocked))
-						}
-					case <-procCtx.Done():
-						pacerBlockStartNs.Store(0)
-						return
-					}
-				}
-			}
+			}, done)
 		}()
 
 		monitorThroughput := canAutoStepDownEncoderSpeedForBackend(settings.EncoderSpeed, encoder, encoderSpeed, captureBackend)
@@ -325,12 +419,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 						}
 						return
 					}
-					totalBlocked := time.Duration(pacerBlockedNs.Load())
-					if startNs := pacerBlockStartNs.Load(); startNs > 0 {
-						if inflight := now.Sub(time.Unix(0, startNs)); inflight > 0 {
-							totalBlocked += inflight
-						}
-					}
+					totalBlocked := backpressure.total()
 					if monitorThroughput && throughputTracker.observeWithBackpressure(now, runFrames.Load(), totalBlocked) {
 						downgrades := s.encoderSpeedDowngrades.Add(1)
 						if downgrades > maxEncoderSpeedDowngrades {
@@ -356,15 +445,85 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			}
 		}()
 
+		teardownRun := func() error {
+			firstFrameTimer.Stop()
+			cancel()
+			if s.peer != nil {
+				s.peer.ResetVideoWirePacer()
+			}
+			<-watchdogDone
+			<-readerDone
+			<-pacerDone
+			return proc.Wait()
+		}
+
+		classifyExit := func(err error, wasCancelled bool) error {
+			waitErr := teardownRun()
+			if ctx.Err() != nil {
+				return nil
+			}
+			if !midStreamStalled.Load() && firstFrameSeen.Load() && time.Since(runStartedAt) >= videoMidStreamHealthyReset {
+				s.videoMidStreamStalls.Store(0)
+			}
+			if midStreamStalled.Load() {
+				return s.handleMidStreamStall(codec, encoder, captureBackend, hasAltEncoder)
+			}
+			stderrText := stderr.String()
+			if err == nil {
+				err = waitErr
+			}
+			isTransient := errors.Is(err, capture.ErrDXGIAccessLost) || errors.Is(waitErr, capture.ErrDXGIAccessLost) || isTransientCaptureStderr(stderrText)
+			if firstFrameTimedOut.Load() {
+				sessionLocked := winlock.IsSessionLocked()
+				if isTransient || sessionLocked {
+					return fmt.Errorf("%w: %s encoder produced no frames within %s; %s", errVideoCaptureTransient, codec, firstFrameTimeout, stderrText)
+				}
+				if shouldDisableNativeCaptureOnFirstFrameTimeout(captureBackend, isTransient, sessionLocked) && !s.disableNativeCapture.Swap(true) {
+					if logger := s.agent.loggerOrNil(); logger != nil {
+						logger.Warn("native capture timed out before first frame; falling back to legacy capture", "codec", codec, "backend", captureBackend)
+					}
+					return errVideoReconfigure
+				}
+				if hasAltEncoder {
+					s.disableVideoEncoder(encoder)
+					if logger := s.agent.loggerOrNil(); logger != nil {
+						logger.Warn("encoder timed out before first frame; trying alternate encoder", "codec", codec, "encoder", encoder)
+					}
+					return errVideoReconfigure
+				}
+				return fmt.Errorf("%s encoder produced no frames within %s; %s", codec, firstFrameTimeout, stderrText)
+			}
+			if firstFrameSeen.Load() && (!wasCancelled || isTransient) {
+				return fmt.Errorf("%w: %s capture interrupted: %w; %s", errVideoCaptureTransient, codec, err, stderrText)
+			}
+			if isTransient {
+				return fmt.Errorf("%w: %s capture blocked: %v; %s", errVideoCaptureTransient, codec, err, stderrText)
+			}
+			if !firstFrameSeen.Load() {
+				if isNativeCaptureBackend(captureBackend) && !s.disableNativeCapture.Swap(true) {
+					if logger := s.agent.loggerOrNil(); logger != nil {
+						logger.Warn("native capture failed before first frame; falling back to legacy capture", "codec", codec, "backend", captureBackend, "err", err)
+					}
+					return errVideoReconfigure
+				}
+				if hasAltEncoder {
+					s.disableVideoEncoder(encoder)
+					if logger := s.agent.loggerOrNil(); logger != nil {
+						logger.Warn("encoder failed before first frame; trying alternate encoder", "codec", codec, "encoder", encoder, "err", err)
+					}
+					return errVideoReconfigure
+				}
+			}
+			if err != nil {
+				return fmt.Errorf("%s encoder stopped: %w; %s", codec, err, stderrText)
+			}
+			return fmt.Errorf("%s encoder exited without an error; %s", codec, stderrText)
+		}
+
 		for {
 			select {
 			case <-ctx.Done():
-				firstFrameTimer.Stop()
-				cancel()
-				<-watchdogDone
-				<-readerDone
-				<-pacerDone
-				_ = proc.Wait()
+				_ = teardownRun()
 				return nil
 			case <-s.videoChanged:
 				// Keep streaming while further changes (e.g. a bitrate slider being
@@ -373,89 +532,22 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 				// reconfigures whose settled effective config matches activeFP
 				// (e.g. a tiny file transfer starting and ending within 200ms)
 				// skip killing and restarting capture/FFmpeg altogether.
-				urgent, exited := s.settleVideoReconfigure(ctx, done)
-				if !urgent && !exited && ctx.Err() == nil {
+				urgent, exitErr, exited := s.settleVideoReconfigure(ctx, done)
+				if exited {
+					return classifyExit(exitErr, procCtx.Err() != nil)
+				}
+				if !urgent && ctx.Err() == nil {
 					if nextFP, ok := s.currentVideoEncoderFingerprint(); ok && nextFP == activeFP {
 						continue
 					}
 				}
-				firstFrameTimer.Stop()
-				cancel()
-				<-watchdogDone
-				<-readerDone
-				<-pacerDone
-				_ = proc.Wait()
+				_ = teardownRun()
 				if ctx.Err() != nil {
 					return nil
 				}
 				return errVideoReconfigure
 			case err := <-done:
-				firstFrameTimer.Stop()
-				wasCancelled := procCtx.Err() != nil
-				cancel()
-				<-watchdogDone
-				<-readerDone
-				<-pacerDone
-				waitErr := proc.Wait()
-				if ctx.Err() != nil {
-					return nil
-				}
-				if !midStreamStalled.Load() && firstFrameSeen.Load() && time.Since(runStartedAt) >= videoMidStreamHealthyReset {
-					s.videoMidStreamStalls.Store(0)
-				}
-				if midStreamStalled.Load() {
-					return s.handleMidStreamStall(codec, encoder, captureBackend, hasAltEncoder)
-				}
-				stderrText := stderr.String()
-				if err == nil {
-					err = waitErr
-				}
-				isTransient := errors.Is(err, capture.ErrDXGIAccessLost) || errors.Is(waitErr, capture.ErrDXGIAccessLost) || isTransientCaptureStderr(stderrText)
-				if firstFrameTimedOut.Load() {
-					sessionLocked := winlock.IsSessionLocked()
-					if isTransient || sessionLocked {
-						return fmt.Errorf("%w: %s encoder produced no frames within %s; %s", errVideoCaptureTransient, codec, firstFrameTimeout, stderrText)
-					}
-					if shouldDisableNativeCaptureOnFirstFrameTimeout(captureBackend, isTransient, sessionLocked) && !s.disableNativeCapture.Swap(true) {
-						if logger := s.agent.loggerOrNil(); logger != nil {
-							logger.Warn("native capture timed out before first frame; falling back to legacy capture", "codec", codec, "backend", captureBackend)
-						}
-						return errVideoReconfigure
-					}
-					if hasAltEncoder {
-						s.disableVideoEncoder(encoder)
-						if logger := s.agent.loggerOrNil(); logger != nil {
-							logger.Warn("encoder timed out before first frame; trying alternate encoder", "codec", codec, "encoder", encoder)
-						}
-						return errVideoReconfigure
-					}
-					return fmt.Errorf("%s encoder produced no frames within %s; %s", codec, firstFrameTimeout, stderrText)
-				}
-				if firstFrameSeen.Load() && (!wasCancelled || isTransient) {
-					return fmt.Errorf("%w: %s capture interrupted: %w; %s", errVideoCaptureTransient, codec, err, stderrText)
-				}
-				if isTransient {
-					return fmt.Errorf("%w: %s capture blocked: %v; %s", errVideoCaptureTransient, codec, err, stderrText)
-				}
-				if !firstFrameSeen.Load() {
-					if isNativeCaptureBackend(captureBackend) && !s.disableNativeCapture.Swap(true) {
-						if logger := s.agent.loggerOrNil(); logger != nil {
-							logger.Warn("native capture failed before first frame; falling back to legacy capture", "codec", codec, "backend", captureBackend, "err", err)
-						}
-						return errVideoReconfigure
-					}
-					if hasAltEncoder {
-						s.disableVideoEncoder(encoder)
-						if logger := s.agent.loggerOrNil(); logger != nil {
-							logger.Warn("encoder failed before first frame; trying alternate encoder", "codec", codec, "encoder", encoder, "err", err)
-						}
-						return errVideoReconfigure
-					}
-				}
-				if err != nil {
-					return fmt.Errorf("%s encoder stopped: %w; %s", codec, err, stderrText)
-				}
-				return fmt.Errorf("%s encoder exited without an error; %s", codec, stderrText)
+				return classifyExit(err, procCtx.Err() != nil)
 			}
 		}
 	}

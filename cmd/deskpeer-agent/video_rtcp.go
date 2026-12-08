@@ -242,7 +242,11 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 		next = minScale
 	}
 	if next == current {
-		s.highLossStreak = 0
+		// Hold highLossStreak across 3-4% deadband reports so alternating
+		// 5%/4%/5% loss still converges, while clean (<= 2%) reports reset it.
+		if loss <= 2 {
+			s.highLossStreak = 0
+		}
 		s.lowLossStreak = 0
 		return
 	}

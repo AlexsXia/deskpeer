@@ -78,6 +78,10 @@ struct N4StageChip: View {
     }
 }
 
+private final class SplitDeckDragState {
+    var last: CGSize = .zero
+}
+
 /// M06-3 Portrait One-Handed Split Thumb Trackpad Deck for iOS.
 struct N4PortraitSplitDeck: View {
     @Environment(\.n4Palette) private var n4
@@ -91,7 +95,7 @@ struct N4PortraitSplitDeck: View {
     let onRightClick: () -> Void
     let onToggleDragLock: () -> Void
 
-    @State private var lastTranslation: CGSize = .zero
+    @State private var dragState = SplitDeckDragState()
 
     var body: some View {
         let padShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusLg, style: .continuous)
@@ -117,9 +121,9 @@ struct N4PortraitSplitDeck: View {
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
                             guard canControlMouse else { return }
-                            let dx = value.translation.width - lastTranslation.width
-                            let dy = value.translation.height - lastTranslation.height
-                            lastTranslation = value.translation
+                            let dx = value.translation.width - dragState.last.width
+                            let dy = value.translation.height - dragState.last.height
+                            dragState.last = value.translation
                             let (dxNorm, dyNorm) = TouchGestureMath.splitDeckNormalizedDelta(
                                 dxPt: Double(dx),
                                 dyPt: Double(dy),
@@ -131,7 +135,7 @@ struct N4PortraitSplitDeck: View {
                         }
                         .onEnded { value in
                             let moved = hypot(value.translation.width, value.translation.height)
-                            lastTranslation = .zero
+                            dragState.last = .zero
                             if canControlMouse && moved < 10 {
                                 if hapticEnabled { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
                                 onLeftClick()

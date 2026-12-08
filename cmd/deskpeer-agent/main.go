@@ -336,6 +336,8 @@ type liveSession struct {
 	relayTransport         atomic.Bool
 	relayTransportDetected atomic.Bool
 	relayMaxBitrateKbps    atomic.Int32
+	transportState         sessionTransportState
+	captureCache           sessionVideoCaptureCache
 	iceCreds               client.ICECredentials
 	videoSettings          atomic.Pointer[protocol.VideoSettings]
 	videoSettingsMon       atomic.Int32 // monitor ID the stored videoSettings were normalized for
@@ -1452,6 +1454,9 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	})
 	peer.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
 		a.log.Info("ice state", "state", state.String())
+		if state == webrtc.ICEConnectionStateConnected || state == webrtc.ICEConnectionStateCompleted {
+			go ls.tryApplySelectedCandidatePair(peer)
+		}
 	})
 	sendICEInit := func(init webrtc.ICECandidateInit) {
 		init = session.PrioritizeICECandidateInit(init)
@@ -1967,7 +1972,8 @@ func (s *liveSession) handleControl(data []byte) {
 					Codec:             prev.Codec,
 					MaxBitrateKbps:    prev.MaxBitrateKbps,
 					ChromaSubsampling: prev.ChromaSubsampling,
-					HideRemoteCursor:  prev.HideRemoteCursor,
+					HideRemoteCursor:      prev.HideRemoteCursor,
+					ForceHideRemoteCursor: prev.ForceHideRemoteCursor,
 					EncoderSpeed:      prev.EncoderSpeed,
 				}
 			} else if codec := s.currentVideoCodec(); codec != "" && codec != protocol.VideoCodecAuto {

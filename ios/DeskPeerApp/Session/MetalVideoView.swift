@@ -54,7 +54,7 @@ final class SessionViewportOverlayStore: ObservableObject {
         let ny = min(max(Double(cursor.y) + dyNorm, 0.0), 1.0)
         let next = CGPoint(x: nx, y: ny)
         cursor = next
-        coordinator?.syncCursorFromExternal(next)
+        coordinator?.syncCursorFromExternal(next, autoPan: true)
         engine.sendPointer(InputEvent(type: "mouse", action: "move", x: nx, y: ny))
     }
 
@@ -108,10 +108,17 @@ struct MetalVideoView: UIViewRepresentable {
         container.clipsToBounds = true
         container.isMultipleTouchEnabled = true
 
-        let renderer = RTCMTLVideoView(frame: container.bounds)
-        renderer.videoContentMode = .scaleAspectFit
-        renderer.delegate = context.coordinator
-        renderer.isUserInteractionEnabled = false
+        let renderer: UIView & RTCVideoRenderer
+        if let customMetal = ZoomableMetalVideoView(frame: container.bounds) {
+            customMetal.renderDelegate = context.coordinator
+            renderer = customMetal
+        } else {
+            let fallback = RTCMTLVideoView(frame: container.bounds)
+            fallback.videoContentMode = .scaleAspectFit
+            fallback.delegate = context.coordinator
+            fallback.isUserInteractionEnabled = false
+            renderer = fallback
+        }
         container.addSubview(renderer)
         container.rendererView = renderer
 
@@ -186,6 +193,10 @@ struct MetalVideoView: UIViewRepresentable {
     static func configureHighRefreshRate(in rootView: UIView?) {
         guard let rootView else { return }
         let maxFps = max(60, rootView.window?.screen.maximumFramesPerSecond ?? UIScreen.main.maximumFramesPerSecond)
+        if let zoomable = rootView as? DeskPeerZoomableVideoRenderer {
+            zoomable.updatePreferredFramesPerSecond(maxFps)
+            return
+        }
         applyPreferredFramesPerSecond(maxFps, in: rootView)
     }
 
@@ -310,7 +321,7 @@ struct MetalVideoView: UIViewRepresentable {
         private let engine: WebRTCSessionEngine
         private let viewportStore: SessionViewportOverlayStore
         weak var containerView: TouchContainerView?
-        weak var rendererView: RTCMTLVideoView?
+        weak var rendererView: (UIView & RTCVideoRenderer)?
         weak var cursorOverlayView: VirtualMouseCursorOverlayView?
         var trackpadMode: Bool
         var leftPressed: Bool
@@ -406,12 +417,40 @@ struct MetalVideoView: UIViewRepresentable {
             }
         }
 
-        func syncCursorFromExternal(_ point: CGPoint) {
+        func syncCursorFromExternal(_ point: CGPoint, autoPan: Bool = false) {
             lastCursor = CGPoint(
                 x: min(max(point.x, 0.0), 1.0),
                 y: min(max(point.y, 0.0), 1.0)
             )
+            if autoPan, let view = containerView {
+                autoPanForZoomedCursorIfNeeded(in: view)
+            }
             refreshCursorOverlay(in: containerView)
+        }
+
+        private func autoPanForZoomedCursorIfNeeded(in view: UIView) {
+            guard zoomScale > TouchGestureMath.zoomSnapThreshold,
+                  view.bounds.width > 0, view.bounds.height > 0 else {
+                return
+            }
+            let rw = Int(max(remoteVideoSize.width, 1))
+            let rh = Int(max(remoteVideoSize.height, 1))
+            guard let (nextPanX, nextPanY) = TouchGestureMath.autoPanForZoomedCursor(
+                normalizedX: Double(lastCursor.x),
+                normalizedY: Double(lastCursor.y),
+                viewWidth: Double(view.bounds.width),
+                viewHeight: Double(view.bounds.height),
+                remoteWidth: rw,
+                remoteHeight: rh,
+                zoomScale: zoomScale,
+                panX: panX,
+                panY: panY
+            ) else {
+                return
+            }
+            panX = nextPanX
+            panY = nextPanY
+            reapplyZoomTransform(in: view)
         }
 
         func refreshCursorOverlay(in view: UIView?) {
@@ -497,27 +536,38 @@ struct MetalVideoView: UIViewRepresentable {
             }
 
             let screenScale = Double(view.window?.screen.scale ?? UIScreen.main.scale)
-            let layout = TouchGestureMath.zoomedMetalRendererLayout(
-                viewWidth: vw,
-                viewHeight: vh,
-                zoomScale: zoomScale,
-                panX: panX,
-                panY: panY,
-                screenScale: screenScale
-            )
-            let targetFrame = CGRect(
-                x: layout.originX,
-                y: layout.originY,
-                width: layout.width,
-                height: layout.height
-            )
-            if renderer.transform != .identity {
-                renderer.transform = .identity
+            if let zoomable = renderer as? DeskPeerZoomableVideoRenderer {
+                if renderer.transform != .identity {
+                    renderer.transform = .identity
+                }
+                if renderer.frame != view.bounds {
+                    renderer.frame = view.bounds
+                }
+                MetalVideoView.applyContentScaleFactor(CGFloat(screenScale), in: renderer)
+                zoomable.setViewportTransform(zoomScale: zoomScale, panX: panX, panY: panY)
+            } else {
+                let layout = TouchGestureMath.zoomedMetalRendererLayout(
+                    viewWidth: vw,
+                    viewHeight: vh,
+                    zoomScale: zoomScale,
+                    panX: panX,
+                    panY: panY,
+                    screenScale: screenScale
+                )
+                let targetFrame = CGRect(
+                    x: layout.originX,
+                    y: layout.originY,
+                    width: layout.width,
+                    height: layout.height
+                )
+                if renderer.transform != .identity {
+                    renderer.transform = .identity
+                }
+                if renderer.frame != targetFrame {
+                    renderer.frame = targetFrame
+                }
+                MetalVideoView.applyContentScaleFactor(CGFloat(layout.contentScaleFactor), in: renderer)
             }
-            if renderer.frame != targetFrame {
-                renderer.frame = targetFrame
-            }
-            MetalVideoView.applyContentScaleFactor(CGFloat(layout.contentScaleFactor), in: renderer)
             publishZoomIfNeeded()
             refreshCursorOverlay(in: view)
         }
@@ -817,6 +867,7 @@ struct MetalVideoView: UIViewRepresentable {
                         )
                         lastPanPoint = pt
                         updateSharedCursor(nextCursor, in: v)
+                        autoPanForZoomedCursorIfNeeded(in: v)
                         engine.sendPointer(InputEvent(type: "mouse", action: "move", x: nextCursor.x, y: nextCursor.y))
                     } else {
                         lastPanPoint = pt

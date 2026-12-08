@@ -61,7 +61,7 @@ func videoRawStdinArgsWithRelayCap(
 
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats",
-		"-fflags", "nobuffer",
+		"-probesize", "32", "-analyzeduration", "0",
 		"-f", "rawvideo",
 		"-pixel_format", inputPixelFormat,
 		"-video_size", fmt.Sprintf("%dx%d", srcWidth, srcHeight),
@@ -71,7 +71,7 @@ func videoRawStdinArgsWithRelayCap(
 		"-vf", vf,
 		"-fps_mode", "passthrough",
 	}
-	return append(args, videoEncoderArgsWithChroma(codec, encoder, bitrate, fps, chroma444)...)
+	return append(args, videoEncoderArgsWithDimensions(codec, encoder, width, bitrate, fps, chroma444)...)
 }
 
 func videoY4MStdinArgs(
@@ -118,7 +118,7 @@ func videoY4MStdinArgsWithRelayCap(
 	vf := videoScaleFilterForEncoder(srcW, srcH, width, height, inputPixFmt, targetPixFmt, encoder)
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats",
-		"-fflags", "nobuffer",
+		"-probesize", "32", "-analyzeduration", "0",
 	}
 	if encoder != "libsvtav1" {
 		args = append(args, "-use_wallclock_as_timestamps", "1")
@@ -130,7 +130,7 @@ func videoY4MStdinArgsWithRelayCap(
 		"-vf", vf,
 	)
 	args = append(args, videoCaptureFPSArgs(encoder, fps)...)
-	return append(args, videoEncoderArgsWithChroma(codec, encoder, bitrate, fps, chroma444)...)
+	return append(args, videoEncoderArgsWithDimensions(codec, encoder, width, bitrate, fps, chroma444)...)
 }
 
 type rawPipeCaptureProcess struct {

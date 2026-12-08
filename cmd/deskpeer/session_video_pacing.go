@@ -56,9 +56,16 @@ func (p *videoPlayoutPacer) push(frame *decodedVideoFrame) (dropped *decodedVide
 	return dropped
 }
 
-func (p *videoPlayoutPacer) nextAction(now time.Time, targetFPS int) (ready bool, wait time.Duration) {
+func (p *videoPlayoutPacer) nextAction(now time.Time, targetFPS int, hasPending bool) (ready bool, wait time.Duration) {
 	if p.count == 0 {
 		return false, 0
+	}
+	// Never add artificial pacing delay when there is only a single newest frame
+	// and nothing waiting in videoPresent.pending; VSync Draw consumes cleanly at
+	// 1 frame per refresh. Reserve interval pacing for jitter bursts (count >= 2
+	// or a prior unconsumed frame still staged in videoPresent.pending).
+	if p.count == 1 && !hasPending {
+		return true, 0
 	}
 	interval := playoutFrameInterval(targetFPS)
 	if p.lastPresentedAt.IsZero() || now.Sub(p.lastPresentedAt) >= videoPlayoutIdleMultiples*interval {

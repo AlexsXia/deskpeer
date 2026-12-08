@@ -101,6 +101,15 @@ func (a *app) refreshLocalLinkSpeedAsync() {
 			if !a.bitrateSliderDirty {
 				a.settingsBitrateMbps = a.effectiveBitrateForPref(a.accountPrefs.BitrateCapMbps)
 			}
+			if a.session != nil {
+				a.session.markUIStateDirty()
+			}
+			for _, s := range a.sessions {
+				if s != nil {
+					s.markUIStateDirty()
+				}
+			}
+			a.invalidateSessionWindow()
 		})
 	}()
 }

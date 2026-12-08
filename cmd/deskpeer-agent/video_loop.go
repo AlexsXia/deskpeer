@@ -26,15 +26,12 @@ func transientCaptureRetryDelay(attempt int) time.Duration {
 }
 
 func (s *liveSession) videoLoop(ctx context.Context) {
-	defer releaseCachedVideoCapture()
+	defer s.releaseCachedVideoCapture()
 	if s.peer != nil && !s.relayTransportDetected.Load() {
 		if s.probeRelayTransportBounded(ctx, s.peer, startupRelayProbeTimeout) {
 			// Drain any reconfigure token queued by applySelectedCandidatePair
 			// before the very first encoder has even launched.
-			select {
-			case <-s.videoChanged:
-			default:
-			}
+			s.drainVideoChanged()
 		}
 	}
 	var transientSince time.Time
@@ -81,6 +78,7 @@ func (s *liveSession) videoLoop(ctx context.Context) {
 				timer.Stop()
 				return
 			case <-s.videoChanged:
+				s.urgentVideoRestart.Store(false)
 				timer.Stop()
 				transientSince = time.Time{}
 				transientWarned = false

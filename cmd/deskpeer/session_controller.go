@@ -104,6 +104,12 @@ type controllerSession struct {
 	actualPanY             float32
 	viewportPhysW          atomic.Int32
 	viewportPhysH          atomic.Int32
+	painterScaleBits       atomic.Uint32
+	videoDrawActive        atomic.Bool
+	videoDrawLastCount     int64
+	videoDrawLastActiveAt  time.Time
+	videoDrawLastPanX      float32
+	videoDrawLastPanY      float32
 	cachedDisplayScale     float64
 	cachedDisplayScaleAt   time.Time
 	displayScaleFn         func() float64
@@ -272,6 +278,7 @@ type controllerSession struct {
 	pendingScrollDX  int32
 	pendingScrollDY  int32
 	scrollTimer      *time.Timer
+	lastScrollSentAt time.Time
 	lastInputSendErr atomic.Int64
 
 	audioSystemOn  atomic.Bool
@@ -991,22 +998,26 @@ func (a *app) sessionView(c *ui.Context) {
 	// Follow the active light/dark appearance for tabs, toolbar, popovers, diagnostics,
 	// file transfer, and Agent CLI; only the remote desktop video canvas backdrop stays dark.
 	p := a.resolvePalette(c, false)
+	isFS := sessionWindowFullscreen(a, cs)
+	chromeHidden, chromePeek := a.fullscreenChromeEffectiveState(cs, stageStatus.Visible, isFS)
 	ui.Themed(c, p.uiTheme(c.Preferences())).Fill().Children(func() {
 		a.registerSessionWindowShortcuts(c, cs)
 		ui.Column(c).Fill().Background(p.WindowBG).Children(func() {
-			a.render12TSessionTabBar(c, p)
-			a.renderSessionTopBar(c, p, cs, stageStatus)
-			ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.Border)
-			if cs != nil && !cs.ended.Load() && !stageStatus.Visible {
-				if _, warning := cs.activeRemoteWarning(); warning != "" {
-					ui.Row(c).WidthPercent(100).Shrink(0).Padding(7, 12).Gap(8).AlignItems(ui.Center).Background(p.WarningSoft).Children(func() {
-						ui.Icon(c, alertSVG).Size(15, 15).TextColor(p.Warning)
-						ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-							ui.Text(c, warning).FontSize(11.5).LineHeight(1.35).TextColor(p.Warning)
+			if !chromeHidden {
+				a.render12TSessionTabBar(c, p)
+				a.renderSessionTopBar(c, p, cs, stageStatus)
+				ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.Border)
+				if cs != nil && !cs.ended.Load() && !stageStatus.Visible {
+					if _, warning := cs.activeRemoteWarning(); warning != "" {
+						ui.Row(c).WidthPercent(100).Shrink(0).Padding(7, 12).Gap(8).AlignItems(ui.Center).Background(p.WarningSoft).Children(func() {
+							ui.Icon(c, alertSVG).Size(15, 15).TextColor(p.Warning)
+							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+								ui.Text(c, warning).FontSize(11.5).LineHeight(1.35).TextColor(p.Warning)
+							})
+							sessionToolButton(c, p, "Dismiss", false, false, false, cs.dismissRemoteWarning).Height(24)
 						})
-						sessionToolButton(c, p, "Dismiss", false, false, false, cs.dismissRemoteWarning).Height(24)
-					})
-					ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.WarningBorder)
+						ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.WarningBorder)
+					}
 				}
 			}
 			stageKey := "12t-stage-empty"
@@ -1035,6 +1046,17 @@ func (a *app) sessionView(c *ui.Context) {
 				}
 			})
 		})
+		if chromeHidden {
+			if chromePeek {
+				ui.Column(c).Absolute().Top(0).Left(0).Right(0).Background(p.WindowBG).Children(func() {
+					a.render12TSessionTabBar(c, p)
+					a.renderSessionTopBar(c, p, cs, stageStatus)
+					ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.Border)
+				})
+			} else {
+				a.render12TFullscreenGrabHandle(c, p, cs)
+			}
+		}
 		if cs != nil && strings.TrimSpace(cs.sessionToastText) != "" {
 			bg, fg, border := badgeColors(p, cs.sessionToastTone)
 			ui.Column(c).Absolute().Bottom(18).Left(0).Right(0).AlignItems(ui.Center).Children(func() {
@@ -1159,10 +1181,29 @@ func (cs *controllerSession) sendVideoSettings() {
 	_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{Type: protocol.ControlVideo, Video: &settings})
 }
 
+func (cs *controllerSession) currentScrollCoalesceInterval() time.Duration {
+	if cs == nil {
+		return scrollCoalesceInterval
+	}
+	return scrollCoalesceCadence(int(cs.targetVideoFPSAtomic.Load()))
+}
+
 func (cs *controllerSession) queueScroll(x, y float64, deltaX, deltaY int32) {
+	if deltaX == 0 && deltaY == 0 {
+		return
+	}
+	interval := cs.currentScrollCoalesceInterval()
+	now := time.Now()
 	cs.pointerMu.Lock()
 	if cs.closed.Load() {
 		cs.pointerMu.Unlock()
+		return
+	}
+	if !cs.pendingScroll && (cs.lastScrollSentAt.IsZero() || now.Sub(cs.lastScrollSentAt) >= interval) {
+		cs.lastScrollSentAt = now
+		seq := cs.pointerSeq.Add(1)
+		cs.pointerMu.Unlock()
+		cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: deltaY, DeltaX: deltaX, Seq: seq})
 		return
 	}
 	cs.pendingScroll = true
@@ -1171,7 +1212,16 @@ func (cs *controllerSession) queueScroll(x, y float64, deltaX, deltaY int32) {
 	cs.pendingScrollDX = clampScrollDelta(cs.pendingScrollDX + deltaX)
 	cs.pendingScrollDY = clampScrollDelta(cs.pendingScrollDY + deltaY)
 	if cs.scrollTimer == nil {
-		cs.scrollTimer = time.AfterFunc(scrollCoalesceInterval, cs.flushScroll)
+		wait := interval
+		if !cs.lastScrollSentAt.IsZero() {
+			if rem := interval - now.Sub(cs.lastScrollSentAt); rem > 0 && rem < wait {
+				wait = rem
+			}
+		}
+		if wait < 500*time.Microsecond {
+			wait = 500 * time.Microsecond
+		}
+		cs.scrollTimer = time.AfterFunc(wait, cs.flushScroll)
 	}
 	cs.pointerMu.Unlock()
 }
@@ -1196,6 +1246,7 @@ func (cs *controllerSession) flushScroll() {
 	cs.pendingScrollDY = 0
 	var seq uint64
 	if dx != 0 || dy != 0 {
+		cs.lastScrollSentAt = time.Now()
 		seq = cs.pointerSeq.Add(1)
 	}
 	cs.pointerMu.Unlock()
@@ -1210,6 +1261,7 @@ func (cs *controllerSession) cancelPendingScroll() {
 	cs.pendingScroll = false
 	cs.pendingScrollDX = 0
 	cs.pendingScrollDY = 0
+	cs.lastScrollSentAt = time.Time{}
 	if cs.scrollTimer != nil {
 		cs.scrollTimer.Stop()
 		cs.scrollTimer = nil
@@ -1397,6 +1449,11 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 			return true
 		}
 	}
+	if ev.Kind == ui.InputPointerMove && cs.app != nil {
+		cs.app.handleFullscreenChromePointerMove(cs, ev.Y, cs.hasHeldButton())
+	} else if ev.Kind == ui.InputPointerDown && cs.app != nil {
+		cs.app.handleFullscreenChromePointerDown(cs, ev.Y)
+	}
 	if !cs.inputChannelOpen() || cs.bitmap == nil {
 		return false
 	}
@@ -1476,11 +1533,11 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 			return false
 		}
 		if ev.Precise {
-			cs.cancelPendingPointerMove()
+			cs.flushPendingDragMove()
 			cs.queueScroll(x, y, deltaX, deltaY)
 		} else {
 			cs.flushScroll()
-			seq := cs.cancelPendingPointerMoveWithSeq()
+			seq := cs.flushPendingDragMoveWithSeq(true)
 			cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: deltaY, DeltaX: deltaX, Seq: seq})
 		}
 		// Returning false avoids triggering 60-120 Hz full-window UI rebuilds on
@@ -1686,8 +1743,13 @@ func (cs *controllerSession) executeSessionShortcut(actionID string) bool {
 	case shortcutToggleFullscreen:
 		if cs.app != nil {
 			if win := cs.app.sessionWin.Load(); win != nil {
-				win.ToggleFullScreen()
+				nextFS := !win.IsFullScreen()
+				if !nextFS {
+					cs.app.reconcileFullscreenChrome(false)
+				}
+				win.SetFullScreen(nextFS)
 			}
+			cs.markUIStateDirty()
 		}
 		cs.showSessionToast(tr("Toggled full screen"), badgeNeutral)
 		return true
@@ -1831,7 +1893,7 @@ func (cs *controllerSession) normalizedBounds(c *ui.Context, localX, localY floa
 		if dipW <= 0 || dipH <= 0 {
 			return 0, 0, false, false
 		}
-		offX, offY := computeActualPixelPlacement(bounds.W, bounds.H, dipW, dipH, cs.actualPanX, cs.actualPanY)
+		offX, offY := computeActualPixelPlacementSnapped(bounds.W, bounds.H, dipW, dipH, cs.actualPanX, cs.actualPanY, cs.displayScaleFactor())
 		rx := localX - offX
 		ry := localY - offY
 		inside := localX >= 0 && localY >= 0 && localX <= bounds.W && localY <= bounds.H && rx >= 0 && ry >= 0 && rx <= dipW && ry <= dipH

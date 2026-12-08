@@ -255,6 +255,8 @@ type app struct {
 	sessionWinFocused      atomic.Bool
 	sessionClosePromptOpen bool
 	sessionCloseConfirmed  bool
+	fullscreenChromeHidden bool
+	fullscreenChromePeek   bool
 	tabStripScroll         ui.ScrollState
 	peerCapsMu             sync.RWMutex
 	peerCaps               map[string][]string

@@ -868,14 +868,43 @@ func (a *app) renderSessionTopBar(c *ui.Context, p palette, cs *controllerSessio
 						cs.diagnosticsOpen.Store(!cs.diagnosticsOpen.Load())
 					},
 				).Tooltip(diagTip)
-			}
-			if cs != nil && cs.isFilesMode() {
+				isFS := sessionWindowFullscreen(a, cs)
+				if isFS {
+					if a.fullscreenChromeHidden {
+						sessionCompactPillButton(
+							c, p, icons.SVG(icons.ChevronDown), "Pin top bar", "Pin top bar", false, true, false, false,
+							func() {
+								a.setFullscreenChromeHidden(cs, false)
+							},
+						).Tooltip(tr("Pin top bar"))
+					} else {
+						sessionCompactPillButton(
+							c, p, icons.SVG(icons.ChevronUp), "Hide top bar", "Hide top bar", false, false, false, false,
+							func() {
+								a.setFullscreenChromeHidden(cs, true)
+							},
+						).Tooltip(tr("Hide top bar"))
+					}
+				}
+				fsLabel := "Fullscreen"
+				if isFS {
+					fsLabel = "Exit fullscreen"
+				}
 				sessionCompactPillButton(
-					c, p, icons.SVG(icons.Maximize), "", "Fullscreen", false, false, false, false,
+					c, p, icons.SVG(icons.Maximize), "", fsLabel, false, isFS, false, false,
 					func() {
 						cs.executeSessionShortcut(shortcutToggleFullscreen)
 					},
-				).Tooltip(tr("Fullscreen"))
+				).Tooltip(fullscreenToggleTooltip(scPrefs, isFS))
+			}
+			if cs != nil && cs.isFilesMode() {
+				isFS := sessionWindowFullscreen(a, cs)
+				sessionCompactPillButton(
+					c, p, icons.SVG(icons.Maximize), "", "Fullscreen", false, isFS, false, false,
+					func() {
+						cs.executeSessionShortcut(shortcutToggleFullscreen)
+					},
+				).Tooltip(fullscreenToggleTooltip(scPrefs, isFS))
 			}
 			sessionCompactPillButton(
 				c, p, nil, "Disconnect", "Disconnect", false, false, true, false,

@@ -325,37 +325,15 @@ fun RemoteGestureLayer(
                                 val (nx, ny) = engine.currentPointer()
                                 viewport.updateCursor(nx.toFloat(), ny.toFloat())
                                 if (liveZoom > TouchGestureMath.ZOOM_SNAP_THRESHOLD && size.width > 0 && size.height > 0) {
-                                    val rect = RemoteViewport.fitRect(
-                                        size.width.toFloat(),
-                                        size.height.toFloat(),
-                                        currentRemoteWidth,
-                                        currentRemoteHeight,
+                                    livePan = viewport.autoPanCursorIntoView(
+                                        nx = nx.toFloat(),
+                                        ny = ny.toFloat(),
+                                        stageWidth = size.width.toFloat(),
+                                        stageHeight = size.height.toFloat(),
+                                        remoteWidth = currentRemoteWidth,
+                                        remoteHeight = currentRemoteHeight,
+                                        edgeMarginPx = edgeMarginPx,
                                     )
-                                    if (rect.width > 0f && rect.height > 0f) {
-                                        val cx = size.width / 2f
-                                        val cy = size.height / 2f
-                                        val unzoomedX = rect.left + nx.toFloat() * rect.width
-                                        val unzoomedY = rect.top + ny.toFloat() * rect.height
-                                        val screenX = cx + livePan.x + (unzoomedX - cx) * liveZoom
-                                        val screenY = cy + livePan.y + (unzoomedY - cy) * liveZoom
-                                        var adjustX = 0f
-                                        var adjustY = 0f
-                                        if (screenX < edgeMarginPx) adjustX = edgeMarginPx - screenX
-                                        else if (screenX > size.width - edgeMarginPx) adjustX = (size.width - edgeMarginPx) - screenX
-                                        if (screenY < edgeMarginPx) adjustY = edgeMarginPx - screenY
-                                        else if (screenY > size.height - edgeMarginPx) adjustY = (size.height - edgeMarginPx) - screenY
-                                        if (adjustX != 0f || adjustY != 0f) {
-                                            val (clampedX, clampedY) = TouchGestureMath.clampViewportPan(
-                                                zoom = liveZoom,
-                                                panX = livePan.x + adjustX,
-                                                panY = livePan.y + adjustY,
-                                                viewWidth = size.width.toFloat(),
-                                                viewHeight = size.height.toFloat(),
-                                            )
-                                            livePan = Offset(clampedX, clampedY)
-                                            viewport.updateTransform(liveZoom, livePan)
-                                        }
-                                    }
                                 }
                             }
                         } else if (moved) {

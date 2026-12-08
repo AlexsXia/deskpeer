@@ -251,12 +251,14 @@ func (cs *controllerSession) renderScaleSnapshot(c *ui.Context) (pct, drawW, dra
 	scaleX := physW / float64(w)
 	scaleY := physH / float64(h)
 	scale := math.Min(scaleX, scaleY)
-	if cs.fitMode == sessionFitFill {
-		scale = math.Max(scaleX, scaleY)
-	}
 	pct = max(1, int(math.Round(scale*100)))
-	drawW = max(1, int(math.Round(float64(w)*scale)))
-	drawH = max(1, int(math.Round(float64(h)*scale)))
+	if cs.fitMode == sessionFitFill {
+		drawW = max(1, int(math.Round(physW)))
+		drawH = max(1, int(math.Round(physH)))
+	} else {
+		drawW = max(1, int(math.Round(float64(w)*scale)))
+		drawH = max(1, int(math.Round(float64(h)*scale)))
+	}
 	cs.lastRenderScalePct.Store(int32(pct))
 	return pct, drawW, drawH
 }

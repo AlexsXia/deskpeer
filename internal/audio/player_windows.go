@@ -13,10 +13,11 @@ import (
 )
 
 const (
-	waveMapper         = 0xFFFFFFFF
-	whdrDone           = 0x00000001
-	gptrAlloc          = 0x0040
-	waverrStillPlaying = 33
+	waveMapper           = 0xFFFFFFFF
+	whdrDone             = 0x00000001
+	gptrAlloc            = 0x0040
+	waverrStillPlaying   = 33
+	maxPooledWaveBuffers = 6
 )
 
 type waveFormatEx struct {
@@ -41,23 +42,26 @@ type waveHdr struct {
 }
 
 type waveBuffer struct {
-	mem uintptr
-	hdr *waveHdr
+	mem      uintptr
+	hdr      *waveHdr
+	capBytes int
 }
 
 type pcmPlayer struct {
-	mu      sync.Mutex
-	queue   chan PCM
-	done    chan struct{}
-	stopped chan struct{}
-	closed  atomic.Bool
-	muted   atomic.Bool
-	err     error
+	mu        sync.Mutex
+	queue     chan PCM
+	muteReset chan struct{}
+	done      chan struct{}
+	stopped   chan struct{}
+	closed    atomic.Bool
+	muted     atomic.Bool
+	err       error
 
 	handle      uintptr
 	format      waveFormatEx
 	deviceReady bool
 	outstanding []*waveBuffer
+	freeBufs    []*waveBuffer
 }
 
 var (
@@ -87,9 +91,10 @@ func freeWaveBuffer(buffer *waveBuffer) {
 
 func newPlatformPlayer() Player {
 	p := &pcmPlayer{
-		queue:   make(chan PCM, 6),
-		done:    make(chan struct{}),
-		stopped: make(chan struct{}),
+		queue:     make(chan PCM, 8),
+		muteReset: make(chan struct{}, 1),
+		done:      make(chan struct{}),
+		stopped:   make(chan struct{}),
 	}
 	go p.run()
 	return p
@@ -128,7 +133,16 @@ func (p *pcmPlayer) Write(pcm PCM) error {
 	}
 }
 
-func (p *pcmPlayer) SetMuted(muted bool) { p.muted.Store(muted) }
+func (p *pcmPlayer) SetMuted(muted bool) {
+	p.muted.Store(muted)
+	if muted {
+		drainPCMQueue(p.queue)
+		select {
+		case p.muteReset <- struct{}{}:
+		default:
+		}
+	}
+}
 
 func (p *pcmPlayer) Err() error {
 	p.mu.Lock()
@@ -150,9 +164,33 @@ func (p *pcmPlayer) run() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(p.stopped)
+	jb := newAudioJitterBuffer()
 	var ticker *time.Ticker
 	var tickC <-chan time.Time
+	var prefillTimer *time.Timer
+	var prefillC <-chan time.Time
+	stopPrefillTimer := func() {
+		if prefillTimer != nil {
+			if !prefillTimer.Stop() {
+				select {
+				case <-prefillTimer.C:
+				default:
+				}
+			}
+			prefillC = nil
+		}
+	}
+	armPrefillTimer := func() {
+		if prefillTimer == nil {
+			prefillTimer = time.NewTimer(audioJitterPrefillFlushTimeout)
+		} else {
+			stopPrefillTimer()
+			prefillTimer.Reset(audioJitterPrefillFlushTimeout)
+		}
+		prefillC = prefillTimer.C
+	}
 	defer func() {
+		stopPrefillTimer()
 		if ticker != nil {
 			ticker.Stop()
 		}
@@ -177,11 +215,38 @@ func (p *pcmPlayer) run() {
 		case <-p.done:
 			p.shutdown()
 			return
+		case <-p.muteReset:
+			stopPrefillTimer()
+			drainPCMQueue(p.queue)
+			jb.Reset()
+			p.resetActivePlayback()
+		case <-prefillC:
+			prefillC = nil
+			if p.muted.Load() {
+				jb.Reset()
+				continue
+			}
+			for _, pkt := range jb.FlushPending(time.Now()) {
+				p.prepareDevice(pkt)
+			}
 		case pcm := <-queueCh:
-			p.prepareDevice(pcm)
+			if p.muted.Load() {
+				stopPrefillTimer()
+				jb.Reset()
+				continue
+			}
+			batch := jb.Push(pcm, time.Now())
+			if len(batch) == 0 {
+				armPrefillTimer()
+				continue
+			}
+			stopPrefillTimer()
+			for _, pkt := range batch {
+				p.prepareDevice(pkt)
+			}
 		case <-tickC:
 			p.reap()
-			p.pump()
+			p.pumpWithJitter(jb, armPrefillTimer, stopPrefillTimer)
 		}
 	}
 }
@@ -192,9 +257,23 @@ func (p *pcmPlayer) prepareDevice(pcm PCM) {
 	p.enqueueLocked(pcm)
 }
 
-func unprepareAndFreeLocked(handle uintptr, buffer *waveBuffer) {
+// resetActivePlayback calls waveOutReset and reclaims all queued buffers when
+// muting so unmuting never plays stale buffered audio.
+func (p *pcmPlayer) resetActivePlayback() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.handle != 0 && len(p.outstanding) > 0 {
+		_, _, _ = procWaveOutReset.Call(p.handle)
+		for _, buffer := range p.outstanding {
+			p.unprepareAndReleaseLocked(buffer)
+		}
+		p.outstanding = nil
+	}
+}
+
+func unprepareHeaderLocked(handle uintptr, buffer *waveBuffer) bool {
 	if buffer == nil {
-		return
+		return false
 	}
 	if buffer.hdr != nil && handle != 0 {
 		var ret uintptr
@@ -206,13 +285,65 @@ func unprepareAndFreeLocked(handle uintptr, buffer *waveBuffer) {
 			time.Sleep(2 * time.Millisecond)
 		}
 		if ret != 0 {
-			// Driver still owns the header; do not GlobalFree memory under its feet.
+			// Driver still owns the header; do not GlobalFree or reuse memory under its feet.
 			buffer.hdr = nil
 			buffer.mem = 0
-			return
+			buffer.capBytes = 0
+			return false
 		}
 	}
+	return buffer.mem != 0 && buffer.hdr != nil
+}
+
+func unprepareAndFreeLocked(handle uintptr, buffer *waveBuffer) {
+	if unprepareHeaderLocked(handle, buffer) {
+		freeWaveBuffer(buffer)
+	}
+}
+
+func (p *pcmPlayer) unprepareAndReleaseLocked(buffer *waveBuffer) {
+	if !unprepareHeaderLocked(p.handle, buffer) {
+		return
+	}
+	if len(p.freeBufs) < maxPooledWaveBuffers {
+		buffer.hdr.Flags = 0
+		buffer.hdr.BytesRecorded = 0
+		buffer.hdr.Loops = 0
+		buffer.hdr.Next = 0
+		buffer.hdr.Reserved = 0
+		p.freeBufs = append(p.freeBufs, buffer)
+		return
+	}
 	freeWaveBuffer(buffer)
+}
+
+func (p *pcmPlayer) acquireWaveBufferLocked(size int) *waveBuffer {
+	for i := len(p.freeBufs) - 1; i >= 0; i-- {
+		buf := p.freeBufs[i]
+		if buf.capBytes >= size && buf.capBytes <= size*2 {
+			p.freeBufs = append(p.freeBufs[:i], p.freeBufs[i+1:]...)
+			return buf
+		}
+	}
+	hdrSize := unsafe.Sizeof(waveHdr{})
+	totalSize := hdrSize + uintptr(size)
+	mem, _, _ := procGlobalAlloc.Call(gptrAlloc, totalSize)
+	if mem == 0 {
+		return nil
+	}
+	base := unmanagedPointer(mem)
+	return &waveBuffer{
+		mem:      mem,
+		hdr:      (*waveHdr)(base),
+		capBytes: size,
+	}
+}
+
+func (p *pcmPlayer) freePoolLocked() {
+	for _, buffer := range p.freeBufs {
+		freeWaveBuffer(buffer)
+	}
+	p.freeBufs = nil
 }
 
 func (p *pcmPlayer) resetDeviceLocked() {
@@ -228,6 +359,7 @@ func (p *pcmPlayer) resetDeviceLocked() {
 			freeWaveBuffer(buffer)
 		}
 	}
+	p.freePoolLocked()
 	p.outstanding = nil
 	p.deviceReady = false
 }
@@ -273,19 +405,18 @@ func (p *pcmPlayer) pendingLocked(pcm PCM) {
 		return
 	}
 	hdrSize := unsafe.Sizeof(waveHdr{})
-	totalSize := hdrSize + uintptr(len(pcm.Data))
-	mem, _, _ := procGlobalAlloc.Call(gptrAlloc, totalSize)
-	if mem == 0 {
+	buffer := p.acquireWaveBufferLocked(len(pcm.Data))
+	if buffer == nil {
 		p.err = errors.New("GlobalAlloc failed")
 		return
 	}
-	base := unmanagedPointer(mem)
-	hdr := (*waveHdr)(base)
+	base := unmanagedPointer(buffer.mem)
+	hdr := buffer.hdr
 	dataPtr := unsafe.Add(base, hdrSize)
 	copy(unsafe.Slice((*byte)(dataPtr), len(pcm.Data)), pcm.Data)
 	hdr.Data = (*byte)(dataPtr)
 	hdr.BufferLength = uint32(len(pcm.Data))
-	buffer := &waveBuffer{mem: mem, hdr: hdr}
+	hdr.Flags = 0
 	hdrPtr := uintptr(base)
 	if result, _, _ := procWaveOutPrepare.Call(p.handle, hdrPtr, hdrSize); result != 0 {
 		freeWaveBuffer(buffer)
@@ -301,13 +432,31 @@ func (p *pcmPlayer) pendingLocked(pcm PCM) {
 	p.outstanding = append(p.outstanding, buffer)
 }
 
-func (p *pcmPlayer) pump() {
+func (p *pcmPlayer) pumpWithJitter(jb *audioJitterBuffer, armPrefill, stopPrefill func()) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if len(p.outstanding) == 0 && len(p.queue) == 0 && !jb.HasPending() {
+		// All submitted waveOut buffers drained with no queued audio -> underrun.
+		jb.MarkUnderrun()
+		return
+	}
 	for len(p.outstanding) < 4 {
 		select {
 		case pcm := <-p.queue:
-			p.enqueueLocked(pcm)
+			if p.muted.Load() {
+				stopPrefill()
+				jb.Reset()
+				return
+			}
+			batch := jb.Push(pcm, time.Now())
+			if len(batch) == 0 {
+				armPrefill()
+				continue
+			}
+			stopPrefill()
+			for _, pkt := range batch {
+				p.enqueueLocked(pkt)
+			}
 		default:
 			return
 		}
@@ -323,7 +472,7 @@ func (p *pcmPlayer) reap() {
 	kept := p.outstanding[:0]
 	for _, buffer := range p.outstanding {
 		if buffer.hdr != nil && atomic.LoadUint32(&buffer.hdr.Flags)&whdrDone != 0 {
-			unprepareAndFreeLocked(p.handle, buffer)
+			p.unprepareAndReleaseLocked(buffer)
 			continue
 		}
 		kept = append(kept, buffer)
@@ -346,5 +495,6 @@ func (p *pcmPlayer) shutdown() {
 			freeWaveBuffer(buffer)
 		}
 	}
+	p.freePoolLocked()
 	p.outstanding = nil
 }

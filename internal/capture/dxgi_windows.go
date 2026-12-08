@@ -594,10 +594,9 @@ func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (boo
 	needsComposite := dxgiNeedsCursorComposite(s.hideCursor, s.pointerVis, s.hasPointer)
 	desktopUpdated := frameInfo.LastPresentTime != 0 || !s.hasFrame
 
-	if !needsComposite {
-		// Fast path: no hardware cursor needs compositing (hideCursor=true,
-		// cursor hidden, or cursor baked into DWM surface). Copy directly into
-		// caller-owned out without allocating or double-copying s.lastBGRA.
+	if dxgiShouldBypassBackbuffer(s.hideCursor) {
+		// Fast path: hideCursor=true never needs cursor compositing, so copy
+		// directly into caller-owned out without allocating s.lastBGRA.
 		if desktopUpdated {
 			if desktopRes == nil {
 				return false, nil
@@ -610,24 +609,13 @@ func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (boo
 			s.lastFrameMaskedOut.Store(frameInfo.ProtectedContentMaskedOut != 0)
 			return true, nil
 		}
-		if !s.hasFrame {
-			return false, nil
-		}
-		if s.lastBGRAValid && len(s.lastBGRA) >= s.FrameSize() {
-			copy(out, s.lastBGRA)
-		} else {
-			if desktopRes == nil {
-				return false, nil
-			}
-			if err := s.copyDesktopResourceIntoLocked(desktopRes, out); err != nil {
-				return false, err
-			}
-		}
-		s.lastFrameMaskedOut.Store(frameInfo.ProtectedContentMaskedOut != 0)
-		return true, nil
+		return false, nil
 	}
 
-	// Visible hardware cursor must be composited onto a clean desktop copy.
+	// When hideCursor=false, always maintain s.lastBGRA on desktop presents
+	// even if the hardware cursor is transiently invisible so a subsequent
+	// hidden->visible pointer transition with LastPresentTime==0 (and possibly
+	// nil desktopRes) still has an up-to-date clean desktop to composite onto.
 	if desktopUpdated || !s.lastBGRAValid {
 		if desktopRes == nil {
 			return false, nil
@@ -647,8 +635,14 @@ func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (boo
 	}
 	s.lastFrameMaskedOut.Store(frameInfo.ProtectedContentMaskedOut != 0)
 	copy(out, s.lastBGRA)
-	compositeDXGIPointer(out, s.Width, s.Height, s.pointerX, s.pointerY, s.pointerInfo, s.pointerBuf)
+	if needsComposite {
+		compositeDXGIPointer(out, s.Width, s.Height, s.pointerX, s.pointerY, s.pointerInfo, s.pointerBuf)
+	}
 	return true, nil
+}
+
+func dxgiShouldBypassBackbuffer(hideCursor bool) bool {
+	return hideCursor
 }
 
 func dxgiNeedsCursorComposite(hideCursor, pointerVis, hasPointer bool) bool {

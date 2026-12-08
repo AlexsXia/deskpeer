@@ -1430,12 +1430,16 @@ public struct VideoSettings: Codable, Sendable {
     public var height: Int
     public var codec: String?
     public var maxBitrateKbps: Int?
+    public var hideRemoteCursor: Bool?
+    public var forceHideRemoteCursor: Bool?
     public var encoderSpeed: String?
     public var encoderSpeedActive: String?
 
     enum CodingKeys: String, CodingKey {
         case fps, width, height, codec
         case maxBitrateKbps = "max_bitrate_kbps"
+        case hideRemoteCursor = "hide_remote_cursor"
+        case forceHideRemoteCursor = "force_hide_remote_cursor"
         case encoderSpeed = "encoder_speed"
         case encoderSpeedActive = "encoder_speed_active"
     }
@@ -1446,6 +1450,8 @@ public struct VideoSettings: Codable, Sendable {
         height: Int,
         codec: String? = nil,
         maxBitrateKbps: Int? = nil,
+        hideRemoteCursor: Bool? = nil,
+        forceHideRemoteCursor: Bool? = nil,
         encoderSpeed: String? = nil,
         encoderSpeedActive: String? = nil
     ) {
@@ -1454,6 +1460,8 @@ public struct VideoSettings: Codable, Sendable {
         self.height = height
         self.codec = codec
         self.maxBitrateKbps = maxBitrateKbps
+        self.hideRemoteCursor = hideRemoteCursor
+        self.forceHideRemoteCursor = forceHideRemoteCursor
         self.encoderSpeed = encoderSpeed
         self.encoderSpeedActive = encoderSpeedActive
     }
@@ -1465,6 +1473,8 @@ public struct VideoSettings: Codable, Sendable {
         height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 0
         codec = try c.decodeIfPresent(String.self, forKey: .codec)
         maxBitrateKbps = try c.decodeIfPresent(Int.self, forKey: .maxBitrateKbps)
+        hideRemoteCursor = try c.decodeIfPresent(Bool.self, forKey: .hideRemoteCursor)
+        forceHideRemoteCursor = try c.decodeIfPresent(Bool.self, forKey: .forceHideRemoteCursor)
         encoderSpeed = try c.decodeIfPresent(String.self, forKey: .encoderSpeed)
         encoderSpeedActive = try c.decodeIfPresent(String.self, forKey: .encoderSpeedActive)
     }

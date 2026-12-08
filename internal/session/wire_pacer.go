@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"io"
 	"strings"
 	"sync"
@@ -14,10 +15,12 @@ import (
 const (
 	videoWirePacerOverheadBytes = 56
 	videoWirePacerBurstPackets  = 2
-	videoWirePacerMTU           = 1200
+	videoWirePacerMTU           = 1160
 	videoWirePacerMinSleep      = time.Millisecond
-	videoWirePacerMaxDebt       = 500 * time.Millisecond
+	videoWirePacerMaxDebt       = 150 * time.Millisecond
 )
+
+var errVideoWirePacerReset = errors.New("video wire pacer reset")
 
 // videoWireRateLimiter bounds combined outgoing video RTP wire rate (primary
 // frames + NACK retransmissions) when a relay wire ceiling is active.
@@ -27,14 +30,26 @@ type videoWireRateLimiter struct {
 	rateBps   atomic.Int64
 	mu        sync.Mutex
 	debtEnd   time.Time
+	resetCh   chan struct{}
+	wakeCh    chan struct{}
 	closeOnce sync.Once
 	closed    chan struct{}
 }
 
 func newVideoWireRateLimiter() *videoWireRateLimiter {
 	return &videoWireRateLimiter{
-		closed: make(chan struct{}),
+		resetCh: make(chan struct{}),
+		wakeCh:  make(chan struct{}),
+		closed:  make(chan struct{}),
 	}
+}
+
+func wirePacerBurstWindow(rateBps int64) time.Duration {
+	if rateBps <= 0 {
+		return 0
+	}
+	burstBytes := int64(videoWirePacerBurstPackets * (videoWirePacerMTU + videoWirePacerOverheadBytes))
+	return time.Duration(burstBytes * 8 * int64(time.Second) / rateBps)
 }
 
 func (l *videoWireRateLimiter) SetRateBps(bps int) {
@@ -44,12 +59,38 @@ func (l *videoWireRateLimiter) SetRateBps(bps int) {
 	if bps < 0 {
 		bps = 0
 	}
+	l.mu.Lock()
 	l.rateBps.Store(int64(bps))
 	if bps == 0 {
-		l.mu.Lock()
 		l.debtEnd = time.Time{}
-		l.mu.Unlock()
+		close(l.wakeCh)
+		l.wakeCh = make(chan struct{})
+	} else if !l.debtEnd.IsZero() {
+		now := time.Now()
+		if !l.debtEnd.After(now) {
+			l.debtEnd = time.Time{}
+		} else {
+			maxDebtEnd := now.Add(videoWirePacerMaxDebt).Add(wirePacerBurstWindow(int64(bps)))
+			if l.debtEnd.After(maxDebtEnd) {
+				l.debtEnd = maxDebtEnd
+			}
+		}
 	}
+	l.mu.Unlock()
+}
+
+// Reset clears accumulated pacing debt and immediately wakes any goroutine
+// sleeping in wait() so encoder restarts/teardowns (e.g. urgent PLI recovery)
+// never stall waiting for stale pacing timers to expire.
+func (l *videoWireRateLimiter) Reset() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.debtEnd = time.Time{}
+	close(l.resetCh)
+	l.resetCh = make(chan struct{})
+	l.mu.Unlock()
 }
 
 func (l *videoWireRateLimiter) Close() {
@@ -61,58 +102,64 @@ func (l *videoWireRateLimiter) Close() {
 	})
 }
 
-func (l *videoWireRateLimiter) schedule(now time.Time, wireBytes int) time.Time {
+// schedule computes the paced send timestamp for a packet of wireBytes.
+// Instead of clamping sendAt to a shared now+maxDebt instant (which caused
+// concurrent NACK goroutines to wake simultaneously and dump a burst), packets
+// whose scheduled send time would exceed videoWirePacerMaxDebt are dropped
+// cleanly while preserving smooth wire spacing for admitted packets.
+func (l *videoWireRateLimiter) schedule(now time.Time, wireBytes int) (sendAt time.Time, drop bool, resetCh, wakeCh <-chan struct{}) {
 	if l == nil || wireBytes <= 0 {
-		return now
+		return now, false, nil, nil
 	}
 	if l.rateBps.Load() <= 0 {
-		return now
+		return now, false, nil, nil
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	rateBps := l.rateBps.Load()
 	if rateBps <= 0 {
-		return now
+		return now, false, nil, nil
 	}
 	if l.debtEnd.Before(now) {
 		l.debtEnd = now
 	}
-	burstBytes := int64(videoWirePacerBurstPackets * (videoWirePacerMTU + videoWirePacerOverheadBytes))
-	burstWindow := time.Duration(burstBytes * 8 * int64(time.Second) / rateBps)
+	burstWindow := wirePacerBurstWindow(rateBps)
 	pktDur := time.Duration(int64(wireBytes) * 8 * int64(time.Second) / rateBps)
-	sendAt := l.debtEnd.Add(-burstWindow)
+	sendAt = l.debtEnd.Add(-burstWindow)
 	if sendAt.Before(now) {
 		sendAt = now
 	}
-	maxSendAt := now.Add(videoWirePacerMaxDebt)
-	if sendAt.After(maxSendAt) {
-		sendAt = maxSendAt
+	if sendAt.Sub(now) > videoWirePacerMaxDebt {
+		return now, true, nil, nil
 	}
 	l.debtEnd = l.debtEnd.Add(pktDur)
-	maxDebtEnd := maxSendAt.Add(burstWindow)
-	if l.debtEnd.After(maxDebtEnd) {
-		l.debtEnd = maxDebtEnd
-	}
-	return sendAt
+	return sendAt, false, l.resetCh, l.wakeCh
 }
 
-func (l *videoWireRateLimiter) wait(wireBytes int) error {
+func (l *videoWireRateLimiter) wait(wireBytes int) (drop bool, err error) {
 	if l == nil || l.rateBps.Load() <= 0 || wireBytes <= 0 {
-		return nil
+		return false, nil
 	}
 	now := time.Now()
-	sendAt := l.schedule(now, wireBytes)
+	sendAt, drop, resetCh, wakeCh := l.schedule(now, wireBytes)
+	if drop {
+		return true, nil
+	}
 	wait := sendAt.Sub(now)
 	if wait < videoWirePacerMinSleep {
-		return nil
+		return false, nil
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-l.closed:
-		return io.ErrClosedPipe
+		return false, io.ErrClosedPipe
+	case <-resetCh:
+		return false, errVideoWirePacerReset
+	case <-wakeCh:
+		return false, nil
 	case <-timer.C:
-		return nil
+		return false, nil
 	}
 }
 
@@ -142,8 +189,12 @@ func (p *videoWirePacerInterceptor) BindLocalStream(info *interceptor.StreamInfo
 			return writer.Write(header, payload, attributes)
 		}
 		wireBytes := header.MarshalSize() + len(payload) + videoWirePacerOverheadBytes
-		if err := p.limiter.wait(wireBytes); err != nil {
+		drop, err := p.limiter.wait(wireBytes)
+		if err != nil {
 			return 0, err
+		}
+		if drop {
+			return 0, nil
 		}
 		return writer.Write(header, payload, attributes)
 	})

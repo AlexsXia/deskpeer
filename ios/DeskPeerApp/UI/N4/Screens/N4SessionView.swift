@@ -79,6 +79,7 @@ struct N4SessionView: View {
     private func desktopSessionBody(chrome: SessionChromeSnapshot) -> some View {
         let isLandscape = (sessionOrientation == .landscape)
         let showDeck = chrome.phase == .connected && !isLandscape && portraitSplitDeck && chrome.permissions.mouse && !keyboardOpen
+        let showVirtualCursor = pointerMode.isVirtualMouse || showDeck
         return ZStack {
             n4.videoCanvasBg.ignoresSafeArea()
 
@@ -141,9 +142,16 @@ struct N4SessionView: View {
         }
         .onAppear {
             AppOrientationController.shared.apply(sessionOrientation: sessionOrientation)
+            engine.setHideRemoteCursor(showVirtualCursor)
         }
         .onChange(of: sessionOrientation) { next in
             AppOrientationController.shared.apply(sessionOrientation: next)
+        }
+        .onChange(of: pointerMode) { _ in
+            releaseDragLockIfNeeded()
+        }
+        .onChange(of: showVirtualCursor) { hide in
+            engine.setHideRemoteCursor(hide)
         }
         .onDisappear {
             releaseDragLockIfNeeded()
@@ -216,6 +224,7 @@ struct N4SessionView: View {
                     controlsVisible: controlsVisible,
                     leftDragLocked: leftDragLocked,
                     hapticEnabled: hapticEnabled,
+                    sensitivity: sensitivity,
                     onLeftPressChanged: { pressed in
                         leftPadHeld = pressed
                         if pressed { engine.mouseDownLast(button: "left") } else { engine.mouseUpLast(button: "left") }
@@ -226,13 +235,15 @@ struct N4SessionView: View {
                     },
                     onRightDown: { engine.mouseDownLast(button: "right") },
                     onRightUp: { engine.mouseUpLast(button: "right") },
-                    onScroll: { engine.wheelLast(delta: $0) }
+                    onScroll: { engine.wheelLast(delta: $0) },
+                    onMovePointer: { dxNorm, dyNorm in viewportStore.moveCursorRelative(dxNorm: dxNorm, dyNorm: dyNorm, engine: engine) },
+                    onTapLeftClick: { engine.clickLast(button: "left") }
                 )
             }
 
             N4EdgeMouseHoldOverlay(
                 isLandscape: isLandscape, canControlMouse: chrome.permissions.mouse, keyboardOpen: keyboardOpen,
-                showEdgeMouseButtons: showEdgeMouseButtons, portraitSplitDeckVisible: showDeck, dockOnRight: dockOnRight,
+                showEdgeMouseButtons: showEdgeMouseButtons, portraitSplitDeckVisible: showDeck, isVirtualMouse: pointerMode.isVirtualMouse, dockOnRight: dockOnRight,
                 leftHeld: leftEdgeHeld, rightHeld: rightEdgeHeld, hapticEnabled: hapticEnabled,
                 onLeftPressChanged: { pressed in
                     guard pressed != leftEdgeHeld else { return }

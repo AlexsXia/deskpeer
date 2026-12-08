@@ -5,6 +5,7 @@ import android.os.Build
 import android.view.Display
 import android.view.WindowManager
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 data class DisplayModeSpec(
     val modeId: Int,
@@ -45,13 +46,18 @@ object DisplayRefreshRatePolicy {
             modes
         }
 
-        // Prefer the lowest mode that still satisfies targetFps (e.g. 90Hz for 90fps, 120Hz for 120fps,
-        // or 120Hz for 90fps on a 60/120Hz panel); otherwise pick the highest available refresh rate.
+        // Prefer the highest same-resolution mode whose refresh rate is a near-integer
+        // multiple of targetFps (e.g., 120Hz for 30/60/120fps, 90Hz for 90fps) so 120Hz
+        // displays stay at 120Hz for smooth touch/cursor presentation without 3:2 judder.
+        // Fall back to the highest mode >= targetFps when no integer multiple exists, or
+        // the highest available mode when the panel cannot reach targetFps.
         val meetingTarget = sameResolution.filter { it.refreshRate >= target - 0.5f }
         val chosen = if (meetingTarget.isNotEmpty()) {
-            meetingTarget.minWithOrNull(
+            val integerMultiples = meetingTarget.filter { isNearIntegerMultiple(it.refreshRate, target) }
+            val pool = integerMultiples.ifEmpty { meetingTarget }
+            pool.maxWithOrNull(
                 compareBy<DisplayModeSpec> { it.refreshRate }
-                    .thenBy { abs(it.refreshRate - target) },
+                    .thenByDescending { abs(it.refreshRate - target) },
             )
         } else {
             sameResolution.maxByOrNull { it.refreshRate }
@@ -61,6 +67,12 @@ object DisplayRefreshRatePolicy {
             modeId = chosen.modeId,
             refreshRate = chosen.refreshRate,
         )
+    }
+
+    private fun isNearIntegerMultiple(refreshRate: Float, targetFps: Float): Boolean {
+        if (refreshRate < targetFps - 0.5f || targetFps <= 0f) return false
+        val nearestMultiple = (refreshRate / targetFps).roundToInt().coerceAtLeast(1)
+        return abs(refreshRate - nearestMultiple * targetFps) <= 1.0f
     }
 
     fun captureWindowState(activity: Activity): SavedWindowRefreshRate {

@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import top.syngnat.deskpeer.core.session.RemoteViewport
 import top.syngnat.deskpeer.core.session.TouchGestureMath
 import kotlin.math.roundToInt
 
@@ -94,5 +95,53 @@ class SessionViewportState(
             )
             updateTransform(clampedZoom, Offset(cx, cy))
         }
+    }
+
+    /**
+     * Smoothly pans the zoomed viewport when the virtual cursor approaches the visible stage edge.
+     */
+    fun autoPanCursorIntoView(
+        nx: Float,
+        ny: Float,
+        stageWidth: Float,
+        stageHeight: Float,
+        remoteWidth: Int,
+        remoteHeight: Int,
+        edgeMarginPx: Float,
+    ): Offset {
+        if (zoomScale <= TouchGestureMath.ZOOM_SNAP_THRESHOLD || stageWidth <= 0f || stageHeight <= 0f) {
+            return panOffset
+        }
+        val rect = RemoteViewport.fitRect(stageWidth, stageHeight, remoteWidth, remoteHeight)
+        if (rect.width <= 0f || rect.height <= 0f) return panOffset
+        val cx = stageWidth / 2f
+        val cy = stageHeight / 2f
+        val unzoomedX = rect.left + nx.coerceIn(0f, 1f) * rect.width
+        val unzoomedY = rect.top + ny.coerceIn(0f, 1f) * rect.height
+        val screenX = cx + panOffset.x + (unzoomedX - cx) * zoomScale
+        val screenY = cy + panOffset.y + (unzoomedY - cy) * zoomScale
+        var adjustX = 0f
+        var adjustY = 0f
+        if (screenX < edgeMarginPx) {
+            adjustX = edgeMarginPx - screenX
+        } else if (screenX > stageWidth - edgeMarginPx) {
+            adjustX = (stageWidth - edgeMarginPx) - screenX
+        }
+        if (screenY < edgeMarginPx) {
+            adjustY = edgeMarginPx - screenY
+        } else if (screenY > stageHeight - edgeMarginPx) {
+            adjustY = (stageHeight - edgeMarginPx) - screenY
+        }
+        if (adjustX == 0f && adjustY == 0f) return panOffset
+        val (clampedX, clampedY) = TouchGestureMath.clampViewportPan(
+            zoom = zoomScale,
+            panX = panOffset.x + adjustX,
+            panY = panOffset.y + adjustY,
+            viewWidth = stageWidth,
+            viewHeight = stageHeight,
+        )
+        val nextPan = Offset(clampedX, clampedY)
+        updateTransform(zoomScale, nextPan)
+        return nextPan
     }
 }
