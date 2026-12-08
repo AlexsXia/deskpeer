@@ -10,6 +10,7 @@ import (
 	"math"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -499,8 +500,8 @@ func minTime(a, b time.Time) time.Time {
 
 type slowCheckWriter struct {
 	delay  time.Duration
-	writes int
-	failAt int
+	writes atomic.Int64
+	failAt int64
 	err    error
 }
 
@@ -517,8 +518,8 @@ func (w *slowCheckWriter) Write(p []byte) (int, error) {
 	if w.delay > 0 {
 		time.Sleep(w.delay)
 	}
-	w.writes++
-	if w.failAt > 0 && w.writes >= w.failAt {
+	n := w.writes.Add(1)
+	if w.failAt > 0 && n >= w.failAt {
 		return 0, w.err
 	}
 	return len(p), nil
@@ -548,10 +549,14 @@ func TestAsyncRawPipeWriterTripleBufferRaceFreeAndPropagatesErrors(t *testing.T)
 			}
 		}
 	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for dst.writes.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
 	if err := w.close(); err != nil {
 		t.Fatalf("writer close returned unexpected error (corruption or race): %v", err)
 	}
-	if dst.writes == 0 {
+	if dst.writes.Load() == 0 {
 		t.Fatal("expected asyncRawPipeWriter to deliver frames")
 	}
 
@@ -559,7 +564,7 @@ func TestAsyncRawPipeWriterTripleBufferRaceFreeAndPropagatesErrors(t *testing.T)
 	boom := io.ErrClosedPipe
 	failDst := &slowCheckWriter{failAt: 2, err: boom}
 	w2 := newAsyncRawPipeWriter(ctx, 128, failDst)
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 40; i++ {
 		slot, buf, err := w2.captureBuffer()
 		if err != nil {
 			break
@@ -570,7 +575,14 @@ func TestAsyncRawPipeWriterTripleBufferRaceFreeAndPropagatesErrors(t *testing.T)
 		if err := w2.submitFresh(slot); err != nil {
 			break
 		}
-		time.Sleep(1 * time.Millisecond)
+		if failDst.writes.Load() >= 2 {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	deadline2 := time.Now().Add(500 * time.Millisecond)
+	for failDst.writes.Load() < 2 && time.Now().Before(deadline2) {
+		time.Sleep(time.Millisecond)
 	}
 	if err := w2.close(); err != boom {
 		t.Fatalf("failed writer close err = %v, want %v", err, boom)

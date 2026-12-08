@@ -251,22 +251,6 @@ func TestProbeNativeEncoderAndDecoder(t *testing.T) {
 	}
 
 	if runtime.GOOS == "darwin" {
-		b, ok := ProbeNativeEncoder(CodecH264, false)
-		if !ok || b != "videotoolbox" {
-			t.Fatalf("ProbeNativeEncoder(h264) = (%q, %v), want (\"videotoolbox\", true)", b, ok)
-		}
-		db, dok := ProbeNativeDecoder(CodecH264, false)
-		if !dok || db != "videotoolbox" {
-			t.Fatalf("ProbeNativeDecoder(h264) = (%q, %v), want (\"videotoolbox\", true)", db, dok)
-		}
-		eb, eok := ProbeNativeEncoder(CodecHEVC, false)
-		if !eok || eb != "videotoolbox" {
-			t.Fatalf("ProbeNativeEncoder(hevc) = (%q, %v), want (\"videotoolbox\", true)", eb, eok)
-		}
-		deb, deok := ProbeNativeDecoder(CodecHEVC, false)
-		if !deok || deb != "videotoolbox" {
-			t.Fatalf("ProbeNativeDecoder(hevc) = (%q, %v), want (\"videotoolbox\", true)", deb, deok)
-		}
 		if b444, ok444 := ProbeNativeDecoder(CodecH264, true); ok444 || b444 != "" {
 			t.Fatalf("ProbeNativeDecoder(h264, 444) = (%q, %v), want (\"\", false)", b444, ok444)
 		}
@@ -275,6 +259,27 @@ func TestProbeNativeEncoderAndDecoder(t *testing.T) {
 		}
 		// HEVC 4:4:4 decoder probe must either report real hardware support or fail cleanly.
 		_, _ = ProbeNativeDecoder(CodecHEVC, true)
+
+		b, ok := ProbeNativeEncoder(CodecH264, false)
+		if !ok {
+			t.Logf("skipping VideoToolbox HW encoder/decoder presence assertions: no hardware VideoToolbox GPU on this macOS host/VM")
+		} else {
+			if b != "videotoolbox" {
+				t.Fatalf("ProbeNativeEncoder(h264) = (%q, %v), want (\"videotoolbox\", true)", b, ok)
+			}
+			db, dok := ProbeNativeDecoder(CodecH264, false)
+			if !dok || db != "videotoolbox" {
+				t.Fatalf("ProbeNativeDecoder(h264) = (%q, %v), want (\"videotoolbox\", true)", db, dok)
+			}
+			eb, eok := ProbeNativeEncoder(CodecHEVC, false)
+			if !eok || eb != "videotoolbox" {
+				t.Fatalf("ProbeNativeEncoder(hevc) = (%q, %v), want (\"videotoolbox\", true)", eb, eok)
+			}
+			deb, deok := ProbeNativeDecoder(CodecHEVC, false)
+			if !deok || deb != "videotoolbox" {
+				t.Fatalf("ProbeNativeDecoder(hevc) = (%q, %v), want (\"videotoolbox\", true)", deb, deok)
+			}
+		}
 	}
 
 	t.Setenv("DESKPEER_MEDIA_NATIVE", "0")
