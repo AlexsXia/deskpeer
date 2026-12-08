@@ -1394,7 +1394,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 decoderFactory.setBackgrounded(true)
             }
             let supported = Set(decoderFactory.supportedCodecs().compactMap { VideoCodec.fromRtpName($0.name) })
-            let ordered = [VideoCodec.av1, .vp9, .vp8].filter { supported.contains($0) }
+            let ordered = [VideoCodec.hevc, .av1, .h264, .vp9, .vp8].filter { supported.contains($0) }
             if ordered.isEmpty && decoderMode == .hardware {
                 fail(L10n.t("当前设备没有枚举到 AV1/VP9 硬件解码器，请切换自动或软件解码。"), canRetryWithTurn: false)
                 return

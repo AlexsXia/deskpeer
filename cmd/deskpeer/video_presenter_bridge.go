@@ -1,0 +1,512 @@
+package main
+
+import (
+	"context"
+	"image"
+	"math"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/egoist/mygo/ui"
+
+	"syngnat.top/deskpeer/internal/display"
+	"syngnat.top/deskpeer/internal/media"
+)
+
+type presenterBridgeState struct {
+	mu             sync.Mutex
+	presenter      display.VideoPresenter
+	initAttempted  bool
+	unavailable    atomic.Bool
+	visible        bool
+	directActive   atomic.Bool
+	bitmapSynced   bool
+	needsPresent   bool
+	presentedFrame *decodedVideoFrame
+	lastVP         display.ViewportState
+	hasVP          bool
+}
+
+var newVideoPresenterFn = display.NewVideoPresenter
+
+func (cs *controllerSession) initNativePresenterBridge() {
+	if cs == nil || cs.isNonDesktopMode() {
+		return
+	}
+	cs.SetNativeStageHooks(cs.nativePresentFrameHook, cs.nativeStageDrawHook)
+}
+
+func (cs *controllerSession) nativePresenterUnavailable() bool {
+	return cs == nil || cs.presenterBridge.unavailable.Load()
+}
+
+func (cs *controllerSession) directDisplayActive() bool {
+	return cs != nil && cs.presenterBridge.directActive.Load()
+}
+
+func (cs *controllerSession) setDirectDisplayActive(active bool) {
+	if cs != nil && cs.presenterBridge.directActive.Swap(active) != active {
+		cs.markUIStateDirty()
+	}
+}
+
+func (cs *controllerSession) closeNativeR3() {
+	if cs == nil {
+		return
+	}
+	cs.closeNativePresenter()
+	cs.clearFECReaders()
+	cs.unlockRelativeMouse()
+	cs.stopGamepadPassthrough()
+}
+
+func (cs *controllerSession) closeNativePresenter() {
+	if cs == nil {
+		return
+	}
+	b := &cs.presenterBridge
+	b.mu.Lock()
+	p := b.presenter
+	b.presenter = nil
+	b.visible = false
+	b.hasVP = false
+	b.needsPresent = true
+	b.presentedFrame = nil
+	b.mu.Unlock()
+	b.directActive.Store(false)
+	if p != nil {
+		p.SetVisible(false)
+		_ = p.Close()
+	}
+}
+
+func (cs *controllerSession) hideNativePresenter() {
+	if cs == nil {
+		return
+	}
+	b := &cs.presenterBridge
+	b.mu.Lock()
+	p, wasVisible := b.presenter, b.visible
+	b.visible, b.needsPresent = false, true
+	b.mu.Unlock()
+	if p != nil {
+		b.directActive.Store(false)
+		if wasVisible {
+			p.SetVisible(false)
+		}
+	}
+}
+
+func isVideoStageOccluded(cs *controllerSession) bool {
+	if cs == nil || cs.closed.Load() || cs.ended.Load() || !cs.isActiveTab() ||
+		!cs.firstFrameReady.Load() || cs.isNonDesktopMode() || cs.isFileManagerOpen() ||
+		cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen ||
+		cs.diagnosticsOpen.Load() || cs.fileTransferSnapshot().visible ||
+		strings.TrimSpace(cs.sessionToastText) != "" {
+		return true
+	}
+	if _, warn := cs.activeRemoteWarning(); warn != "" {
+		return true
+	}
+	return cs.app != nil && (cs.app.fullscreenChromePeek || cs.app.sessionClosePromptOpen)
+}
+
+func mapDisplayScaleMode(fitMode int) display.ScaleMode {
+	switch fitMode {
+	case sessionFitFill:
+		return display.ScaleModeFill
+	case sessionFitActual:
+		return display.ScaleModeActual
+	default:
+		return display.ScaleModeFit
+	}
+}
+
+func (cs *controllerSession) ensureNativePresenterLocked(physW, physH int) display.VideoPresenter {
+	b := &cs.presenterBridge
+	if b.unavailable.Load() {
+		return nil
+	}
+	if b.presenter != nil {
+		return b.presenter
+	}
+	if b.initAttempted {
+		return nil
+	}
+	b.initAttempted = true
+	if cs.app == nil {
+		b.unavailable.Store(true)
+		return nil
+	}
+	win := cs.app.sessionWin.Load()
+	if win == nil || win.IsDestroyed() {
+		b.initAttempted = false
+		return nil
+	}
+	handle := win.NativeHandle()
+	if handle == 0 {
+		b.unavailable.Store(true)
+		return nil
+	}
+	p := newVideoPresenterFn()
+	if err := p.Init(handle, max(1, physW), max(1, physH), true); err != nil {
+		_ = p.Close()
+		b.unavailable.Store(true)
+		return nil
+	}
+	p.SetVisible(false)
+	b.presenter = p
+	b.visible = false
+	b.needsPresent = true
+	b.presentedFrame = nil
+	return p
+}
+
+func (cs *controllerSession) nativePresentFrameHook(frame *decodedVideoFrame) bool {
+	if cs == nil || frame == nil {
+		return false
+	}
+	b := &cs.presenterBridge
+	surf, ok := frame.nativeSurface.(media.DecodedSurface)
+	if !ok || surf == nil {
+		b.mu.Lock()
+		p := b.presenter
+		if p != nil && b.visible {
+			b.visible = false
+			p.SetVisible(false)
+		}
+		b.bitmapSynced, b.needsPresent = true, true
+		b.mu.Unlock()
+		cs.setDirectDisplayActive(false)
+		return false
+	}
+
+	occluded := isVideoStageOccluded(cs)
+	b.mu.Lock()
+	p := b.presenter
+	if occluded || p == nil || b.unavailable.Load() {
+		if p != nil && b.visible {
+			b.visible = false
+			p.SetVisible(false)
+		}
+		b.bitmapSynced, b.needsPresent = true, true
+		b.mu.Unlock()
+		cs.setDirectDisplayActive(false)
+		populateFrameFromDecodedSurface(frame, surf)
+		return false
+	}
+	if !b.visible {
+		b.visible = true
+		p.SetVisible(true)
+	}
+	b.mu.Unlock()
+
+	if err := p.PresentSurface(context.Background(), surf); err != nil {
+		b.mu.Lock()
+		if b.visible && b.presenter == p {
+			b.visible = false
+			p.SetVisible(false)
+		}
+		b.bitmapSynced, b.needsPresent = true, true
+		b.mu.Unlock()
+		cs.setDirectDisplayActive(false)
+		populateFrameFromDecodedSurface(frame, surf)
+		return false
+	}
+	b.mu.Lock()
+	b.bitmapSynced, b.needsPresent, b.presentedFrame = false, false, frame
+	b.mu.Unlock()
+	cs.setDirectDisplayActive(true)
+	return true
+}
+
+func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH int, dpr float64, fitMode int, panX, panY float32) bool {
+	_ = dstRect
+	_ = srcW
+	_ = srcH
+	if cs == nil || r.W <= 0 || r.H <= 0 {
+		return false
+	}
+	if dpr <= 0 {
+		dpr = 1.0
+	}
+	physX := int(math.Round(float64(r.X) * dpr))
+	physY := int(math.Round(float64(r.Y) * dpr))
+	physW := max(1, int(math.Round(float64(r.W)*dpr)))
+	physH := max(1, int(math.Round(float64(r.H)*dpr)))
+
+	b := &cs.presenterBridge
+	if isVideoStageOccluded(cs) {
+		b.mu.Lock()
+		p := b.presenter
+		if p != nil && b.visible {
+			b.visible = false
+			p.SetVisible(false)
+		}
+		needSync := p != nil && !b.bitmapSynced
+		b.bitmapSynced, b.needsPresent = true, true
+		b.mu.Unlock()
+		cs.setDirectDisplayActive(false)
+		if needSync {
+			cs.syncPresentedSurfaceToBitmap()
+		}
+		return false
+	}
+
+	// Lazily allocate the native presenter ONLY when a real non-nil
+	// media.DecodedSurface is actually being presented so VP8/VP9/FFmpeg-AV1
+	// and connecting screens never create or show a Metal/DXGI swapchain.
+	cs.videoPresent.mu.Lock()
+	presCheck := cs.videoPresent.presented
+	hasNativeCheck := false
+	if presCheck != nil && presCheck.nativeSurface != nil {
+		if surfCheck, ok := presCheck.nativeSurface.(media.DecodedSurface); ok && surfCheck != nil {
+			hasNativeCheck = true
+		}
+	}
+	cs.videoPresent.mu.Unlock()
+	if !hasNativeCheck {
+		b.mu.Lock()
+		if p := b.presenter; p != nil && b.visible {
+			b.visible = false
+			p.SetVisible(false)
+		}
+		b.needsPresent = true
+		b.mu.Unlock()
+		cs.setDirectDisplayActive(false)
+		return false
+	}
+
+	b.mu.Lock()
+	p := cs.ensureNativePresenterLocked(physW, physH)
+	if p == nil {
+		b.mu.Unlock()
+		b.directActive.Store(false)
+		return false
+	}
+
+	vp := display.ViewportState{
+		X: physX, Y: physY, W: physW, H: physH,
+		Mode: mapDisplayScaleMode(fitMode), PanX: float64(panX), PanY: float64(panY),
+	}
+	vpChanged := !b.hasVP || b.lastVP != vp
+	if vpChanged {
+		b.lastVP, b.hasVP = vp, true
+	}
+	wasVisible := b.visible
+	needPresent, lastPresented := !wasVisible || b.needsPresent, b.presentedFrame
+	b.mu.Unlock()
+
+	if vpChanged {
+		_ = p.SetViewport(vp.X, vp.Y, vp.W, vp.H, vp.Mode, vp.PanX, vp.PanY)
+	}
+	cs.videoPresent.mu.Lock()
+	pres := cs.videoPresent.presented
+	var surf media.DecodedSurface
+	var hasNative bool
+	if pres != nil && pres.nativeSurface != nil {
+		surf, hasNative = pres.nativeSurface.(media.DecodedSurface)
+	}
+	var presentErr error
+	madeVisible := false
+	if hasNative && (needPresent || pres != lastPresented) {
+		if !wasVisible {
+			p.SetVisible(true)
+			madeVisible = true
+		}
+		if presentErr = p.PresentSurface(context.Background(), surf); presentErr != nil {
+			populateFrameFromDecodedSurface(pres, surf)
+		}
+	}
+	cs.videoPresent.mu.Unlock()
+	if !hasNative || presentErr != nil || b.unavailable.Load() || isVideoStageOccluded(cs) {
+		b.mu.Lock()
+		if (b.visible || madeVisible) && b.presenter == p {
+			b.visible = false
+			p.SetVisible(false)
+		}
+		b.needsPresent = true
+		b.bitmapSynced = b.bitmapSynced || presentErr != nil
+		b.mu.Unlock()
+		cs.setDirectDisplayActive(false)
+		return false
+	}
+	b.mu.Lock()
+	if b.presenter != p {
+		b.mu.Unlock()
+		return false
+	}
+	b.visible, b.needsPresent, b.presentedFrame, b.bitmapSynced = true, false, pres, false
+	b.mu.Unlock()
+	if !wasVisible && !madeVisible {
+		p.SetVisible(true)
+	}
+	cs.setDirectDisplayActive(true)
+	return true
+}
+
+func (cs *controllerSession) syncPresentedSurfaceToBitmap() {
+	if cs == nil || cs.bitmap == nil {
+		return
+	}
+	cs.videoPresent.mu.Lock()
+	defer cs.videoPresent.mu.Unlock()
+	frame := cs.videoPresent.presented
+	if frame == nil {
+		return
+	}
+	if surf, ok := frame.nativeSurface.(media.DecodedSurface); ok && surf != nil {
+		populateFrameFromDecodedSurface(frame, surf)
+	}
+	if frame.rgba != nil {
+		cs.bitmap.Update(frame.rgba)
+		cs.bitmapIsYUV.Store(false)
+		cs.bitmapFrameGen.Add(1)
+	} else if frame.image != nil {
+		cs.bitmap.UpdateYUV(frame.image)
+		cs.bitmapIsYUV.Store(true)
+		cs.bitmapFrameGen.Add(1)
+	}
+}
+
+func populateFrameFromDecodedSurface(df *decodedVideoFrame, surf media.DecodedSurface) bool {
+	if df == nil || surf == nil {
+		return false
+	}
+	if df.image != nil || df.rgba != nil {
+		return true
+	}
+	planes, strides, ok := surf.CPUPlanes()
+	if !ok || len(planes) == 0 {
+		return false
+	}
+	w, h := surf.Size()
+	if w <= 0 || h <= 0 {
+		return false
+	}
+	switch surf.Format() {
+	case media.PixelFormatNV12:
+		if len(planes) < 2 || len(strides) < 2 {
+			return false
+		}
+		df.image = &ui.YUVImage{
+			Format:    ui.NV12,
+			Width:     w,
+			Height:    h,
+			FullRange: false,
+			Planes:    [3][]byte{planes[0], planes[1], nil},
+			Strides:   [3]int{strides[0], strides[1], 0},
+			Matrix:    ui.BT709,
+		}
+		df.sourceWidth, df.sourceHeight = w, h
+		return true
+	case media.PixelFormatY444:
+		if len(planes) < 2 || len(strides) < 2 {
+			return false
+		}
+		buf := make([]byte, w*h*4)
+		if !convertY444BiPlanarToRGBA(buf, planes[0], strides[0], planes[1], strides[1], w, h) {
+			return false
+		}
+		df.rgba = &image.RGBA{Pix: buf, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
+		df.buffer = buf
+		df.sourceWidth, df.sourceHeight = w, h
+		return true
+	case media.PixelFormatAYUV:
+		if len(planes) < 1 || len(strides) < 1 {
+			return false
+		}
+		buf := make([]byte, w*h*4)
+		if !convertAYUVToRGBA(buf, planes[0], strides[0], w, h) {
+			return false
+		}
+		df.rgba = &image.RGBA{Pix: buf, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
+		df.buffer = buf
+		df.sourceWidth, df.sourceHeight = w, h
+		return true
+	case media.PixelFormatRGBA, media.PixelFormatBGRA:
+		buf := make([]byte, w*h*4)
+		copyStridedRGBA(buf, planes[0], strides[0], w, h, surf.Format() == media.PixelFormatBGRA)
+		df.rgba = &image.RGBA{Pix: buf, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
+		df.buffer = buf
+		df.sourceWidth, df.sourceHeight = w, h
+		return true
+	default:
+		return false
+	}
+}
+
+func bt709LimitedYUVToRGB(yVal, uVal, vVal byte) (r, g, b byte) {
+	yy := int32(yVal) - 16
+	if yy < 0 {
+		yy = 0
+	}
+	yScaled := 76309 * yy
+	uu := int32(uVal) - 128
+	vv := int32(vVal) - 128
+	r = clampByte((yScaled + 117489*vv + 32768) >> 16)
+	g = clampByte((yScaled - 13975*uu - 34925*vv + 32768) >> 16)
+	b = clampByte((yScaled + 138438*uu + 32768) >> 16)
+	return r, g, b
+}
+
+func convertY444BiPlanarToRGBA(dst, yPlane []byte, yStride int, uvPlane []byte, uvStride, w, h int) bool {
+	if w <= 0 || h <= 0 || yStride < w || uvStride < w*2 ||
+		len(dst) < w*h*4 || len(yPlane) < yStride*(h-1)+w || len(uvPlane) < uvStride*(h-1)+w*2 {
+		return false
+	}
+	for y := 0; y < h; y++ {
+		yRow := yPlane[y*yStride : y*yStride+w]
+		uvRow := uvPlane[y*uvStride : y*uvStride+w*2]
+		dRow := dst[y*w*4 : (y+1)*w*4]
+		for x := 0; x < w; x++ {
+			r, g, b := bt709LimitedYUVToRGB(yRow[x], uvRow[x*2], uvRow[x*2+1])
+			off := x * 4
+			dRow[off+0] = r
+			dRow[off+1] = g
+			dRow[off+2] = b
+			dRow[off+3] = 255
+		}
+	}
+	return true
+}
+
+func convertAYUVToRGBA(dst, src []byte, srcStride, w, h int) bool {
+	rowBytes := w * 4
+	if w <= 0 || h <= 0 || srcStride < rowBytes || len(dst) < rowBytes*h || len(src) < srcStride*(h-1)+rowBytes {
+		return false
+	}
+	for y := 0; y < h; y++ {
+		sRow := src[y*srcStride : y*srcStride+rowBytes]
+		dRow := dst[y*rowBytes : (y+1)*rowBytes]
+		for x := 0; x < rowBytes; x += 4 {
+			// DXGI_FORMAT_AYUV / MFVideoFormat_AYUV little-endian byte order:
+			// byte0=V(Cr), byte1=U(Cb), byte2=Y, byte3=A.
+			r, g, b := bt709LimitedYUVToRGB(sRow[x+2], sRow[x+1], sRow[x+0])
+			dRow[x+0] = r
+			dRow[x+1] = g
+			dRow[x+2] = b
+			dRow[x+3] = 255
+		}
+	}
+	return true
+}
+
+func copyStridedRGBA(dst, src []byte, srcStride, w, h int, swapRB bool) {
+	rowBytes := w * 4
+	if srcStride < rowBytes || len(dst) < rowBytes*h || len(src) < srcStride*(h-1)+rowBytes {
+		return
+	}
+	for y := 0; y < h; y++ {
+		s := src[y*srcStride : y*srcStride+rowBytes]
+		d := dst[y*rowBytes : (y+1)*rowBytes]
+		if !swapRB {
+			copy(d, s)
+			continue
+		}
+		for x := 0; x < rowBytes; x += 4 {
+			d[x+0], d[x+1], d[x+2], d[x+3] = s[x+2], s[x+1], s[x+0], s[x+3]
+		}
+	}
+}

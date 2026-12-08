@@ -628,4 +628,29 @@ class ProtocolModelsTest {
         assertEquals(listOf("and-new", "ios-off", "win-off"), deduped.map { it.id })
         assertEquals("OPPO PME110", deduped.first { it.id == "and-new" }.name)
     }
+
+    @Test fun videoCapsAndHevcH264DecodeWithOmitEmptyTolerance() {
+        val legacyReq = Wire.json.decodeFromString<SessionRequestPayload>(
+            """{"mode":"trusted","capabilities":["screen"],"video_codecs":["vp9","vp8"]}""",
+        )
+        assertEquals(null, legacyReq.videoCaps)
+
+        val richAccept = Wire.json.decodeFromString<SessionAcceptPayload>(
+            """{"accepted":true,"video_codecs":["hevc","av1","h264","vp9"],"video_caps":{"hevc_444":true,"h264_high":true}}""",
+        )
+        assertEquals(listOf("hevc", "av1", "h264", "vp9"), richAccept.videoCodecs)
+        assertEquals(true, richAccept.videoCaps?.hevc444)
+        assertEquals(true, richAccept.videoCaps?.h264High)
+
+        val partialCaps = Wire.json.decodeFromString<VideoCodecCapabilities>("""{"hevc_444":true}""")
+        assertTrue(partialCaps.hevc444)
+        assertFalse(partialCaps.h264High)
+
+        val statusWithCaps = Wire.json.decodeFromString<ControlMessage>(
+            """{"type":"video.status","transport":"hevc-rtp","codec":"hevc","video_caps":{"hevc_444":true}}""",
+        )
+        assertEquals("hevc-rtp", statusWithCaps.transport)
+        assertEquals("hevc", statusWithCaps.codec)
+        assertEquals(true, statusWithCaps.videoCaps?.hevc444)
+    }
 }

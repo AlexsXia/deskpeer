@@ -87,7 +87,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 enum class SessionPhase { CONNECTING, WAITING_APPROVAL, NEGOTIATING, CONNECTED, ENDED, ERROR }
-enum class ResolutionPreset { P720, P1080, NATIVE }
+enum class ResolutionPreset { P720, P1080, P1440, P2160, NATIVE }
 
 data class SessionQuality(
     val fps: Int = 60,
@@ -1670,7 +1670,7 @@ class SessionEngine(
             grouped.getOrPut(codec) { mutableListOf() }.add(capability)
         }
         localVideoCapabilities = grouped
-        localVideoCodecs = listOf(VideoCodec.AV1, VideoCodec.VP9, VideoCodec.VP8).filter { codec ->
+        localVideoCodecs = listOf(VideoCodec.HEVC, VideoCodec.AV1, VideoCodec.H264, VideoCodec.VP9, VideoCodec.VP8).filter { codec ->
             grouped[codec].orEmpty().isNotEmpty()
         }
         Log.i(
@@ -2312,6 +2312,8 @@ class SessionEngine(
         val selectedHeight = when (state.quality.resolution) {
             ResolutionPreset.P720 -> 720
             ResolutionPreset.P1080 -> 1080
+            ResolutionPreset.P1440 -> 1440
+            ResolutionPreset.P2160 -> 2160
             ResolutionPreset.NATIVE -> monitor?.height ?: 1080
         }
         val nativeHeight = monitor?.height?.takeIf { it > 0 } ?: 1080

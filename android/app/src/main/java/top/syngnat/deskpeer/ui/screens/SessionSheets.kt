@@ -541,6 +541,12 @@ fun QualitySheet(
                     SheetChip(stringResource(R.string.quality_1080), quality.resolution == ResolutionPreset.P1080) {
                         onResolution(ResolutionPreset.P1080)
                     }
+                    SheetChip(stringResource(R.string.quality_1440), quality.resolution == ResolutionPreset.P1440) {
+                        onResolution(ResolutionPreset.P1440)
+                    }
+                    SheetChip(stringResource(R.string.quality_2160), quality.resolution == ResolutionPreset.P2160) {
+                        onResolution(ResolutionPreset.P2160)
+                    }
                     SheetChip(stringResource(R.string.quality_native), quality.resolution == ResolutionPreset.NATIVE) {
                         onResolution(ResolutionPreset.NATIVE)
                     }
@@ -572,6 +578,14 @@ fun QualitySheet(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+                val displayCodecs = remember(availableCodecs) {
+                    val negotiated = availableCodecs.filter { it.isRtp }.distinct()
+                    if (negotiated.isNotEmpty()) {
+                        negotiated
+                    } else {
+                        listOf(VideoCodec.HEVC, VideoCodec.AV1, VideoCodec.H264, VideoCodec.VP9, VideoCodec.VP8)
+                    }
+                }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -580,21 +594,21 @@ fun QualitySheet(
                         stringResource(R.string.quality_codec_auto),
                         quality.codec == VideoCodec.AUTO,
                     ) { onCodec(VideoCodec.AUTO) }
-                    SheetChip(
-                        stringResource(R.string.quality_codec_av1),
-                        quality.codec == VideoCodec.AV1,
-                        enabled = VideoCodec.AV1 in availableCodecs,
-                    ) { onCodec(VideoCodec.AV1) }
-                    SheetChip(
-                        stringResource(R.string.quality_codec_vp9),
-                        quality.codec == VideoCodec.VP9,
-                        enabled = VideoCodec.VP9 in availableCodecs,
-                    ) { onCodec(VideoCodec.VP9) }
-                    SheetChip(
-                        stringResource(R.string.quality_codec_vp8),
-                        quality.codec == VideoCodec.VP8,
-                        enabled = VideoCodec.VP8 in availableCodecs,
-                    ) { onCodec(VideoCodec.VP8) }
+                    displayCodecs.forEach { codec ->
+                        val label = when (codec) {
+                            VideoCodec.HEVC -> "HEVC"
+                            VideoCodec.AV1 -> stringResource(R.string.quality_codec_av1)
+                            VideoCodec.H264 -> "H.264"
+                            VideoCodec.VP9 -> stringResource(R.string.quality_codec_vp9)
+                            VideoCodec.VP8 -> stringResource(R.string.quality_codec_vp8)
+                            VideoCodec.AUTO -> stringResource(R.string.quality_codec_auto)
+                        }
+                        SheetChip(
+                            label,
+                            quality.codec == codec,
+                            enabled = codec in availableCodecs,
+                        ) { onCodec(codec) }
+                    }
                 }
                 Spacer(Modifier.height(18.dp))
                 Row(

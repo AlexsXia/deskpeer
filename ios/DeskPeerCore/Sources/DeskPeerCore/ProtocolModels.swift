@@ -49,6 +49,7 @@ public enum Wire {
     public static let controlAgentMode = "agent.mode"
     public static let controlFilesMode = "files.mode"
     public static let controlFileProgress = "file.progress"
+    public static let controlMouseLock = "mouse_lock"
     public static let errorCodeAgentCLI = "agent_cli_failed"
     public static let errorCodeFileTransfer = "file_transfer_failed"
 
@@ -111,6 +112,7 @@ public enum ControlMessageType {
     public static let agentMode = Wire.controlAgentMode
     public static let filesMode = Wire.controlFilesMode
     public static let fileProgress = Wire.controlFileProgress
+    public static let mouseLock = Wire.controlMouseLock
 }
 
 public struct Envelope: Codable, Sendable {
@@ -1145,6 +1147,45 @@ public struct Permissions: Codable, Equatable, Sendable {
     }
 }
 
+public struct VideoCodecCapabilities: Codable, Equatable, Sendable {
+    public var hevc444: Bool
+    public var h264High: Bool
+    public var fec: Bool
+    public var relativeMouse: Bool
+    public var gamepad: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case hevc444 = "hevc_444"
+        case h264High = "h264_high"
+        case fec
+        case relativeMouse = "relative_mouse"
+        case gamepad
+    }
+
+    public init(
+        hevc444: Bool = false,
+        h264High: Bool = false,
+        fec: Bool = false,
+        relativeMouse: Bool = false,
+        gamepad: Bool = false
+    ) {
+        self.hevc444 = hevc444
+        self.h264High = h264High
+        self.fec = fec
+        self.relativeMouse = relativeMouse
+        self.gamepad = gamepad
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        hevc444 = try c.decodeIfPresent(Bool.self, forKey: .hevc444) ?? false
+        h264High = try c.decodeIfPresent(Bool.self, forKey: .h264High) ?? false
+        fec = try c.decodeIfPresent(Bool.self, forKey: .fec) ?? false
+        relativeMouse = try c.decodeIfPresent(Bool.self, forKey: .relativeMouse) ?? false
+        gamepad = try c.decodeIfPresent(Bool.self, forKey: .gamepad) ?? false
+    }
+}
+
 public struct SessionRequestPayload: Codable, Sendable {
     public var mode: String
     public var sessionKind: String?
@@ -1152,6 +1193,7 @@ public struct SessionRequestPayload: Codable, Sendable {
     public var capabilities: [String]
     public var videoCodecs: [String]?
     public var videoCodec: String?
+    public var videoCaps: VideoCodecCapabilities?
     public var transport: String?
     public let turnHost: String?
     public var natType: String?
@@ -1167,6 +1209,7 @@ public struct SessionRequestPayload: Codable, Sendable {
         case turnHost = "turn_host"
         case videoCodecs = "video_codecs"
         case videoCodec = "video_codec"
+        case videoCaps = "video_caps"
         case natType = "nat_type"
         case natPortStep = "nat_port_step"
         case requestedPermissions = "requested_permissions"
@@ -1189,7 +1232,8 @@ public struct SessionRequestPayload: Codable, Sendable {
         requestedPermissions: Permissions? = nil,
         controllerName: String? = nil,
         controllerOS: String? = nil,
-        controllerEmail: String? = nil
+        controllerEmail: String? = nil,
+        videoCaps: VideoCodecCapabilities? = nil
     ) {
         self.mode = mode
         self.sessionKind = sessionKind
@@ -1197,6 +1241,7 @@ public struct SessionRequestPayload: Codable, Sendable {
         self.capabilities = capabilities
         self.videoCodecs = videoCodecs
         self.videoCodec = videoCodec
+        self.videoCaps = videoCaps
         self.transport = transport
         self.turnHost = turnHost
         self.natType = natType
@@ -1215,6 +1260,7 @@ public struct SessionRequestPayload: Codable, Sendable {
         capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities) ?? []
         videoCodecs = try c.decodeIfPresent([String].self, forKey: .videoCodecs)
         videoCodec = try c.decodeIfPresent(String.self, forKey: .videoCodec)
+        videoCaps = try c.decodeIfPresent(VideoCodecCapabilities.self, forKey: .videoCaps)
         transport = try c.decodeIfPresent(String.self, forKey: .transport)
         turnHost = try c.decodeIfPresent(String.self, forKey: .turnHost)
         natType = try c.decodeIfPresent(String.self, forKey: .natType)
@@ -1231,6 +1277,7 @@ public struct SessionAcceptPayload: Codable, Sendable {
     public var reason: String?
     public var videoCodecs: [String]?
     public var videoCodec: String?
+    public var videoCaps: VideoCodecCapabilities?
     public var natType: String?
     public var natPortStep: Int?
     public let headless: Bool
@@ -1241,6 +1288,7 @@ public struct SessionAcceptPayload: Codable, Sendable {
         case sessionKind = "session_kind"
         case videoCodecs = "video_codecs"
         case videoCodec = "video_codec"
+        case videoCaps = "video_caps"
         case natType = "nat_type"
         case natPortStep = "nat_port_step"
     }
@@ -1253,12 +1301,14 @@ public struct SessionAcceptPayload: Codable, Sendable {
         natType: String? = nil,
         natPortStep: Int? = nil,
         headless: Bool = false,
-        sessionKind: String? = nil
+        sessionKind: String? = nil,
+        videoCaps: VideoCodecCapabilities? = nil
     ) {
         self.accepted = accepted
         self.reason = reason
         self.videoCodecs = videoCodecs
         self.videoCodec = videoCodec
+        self.videoCaps = videoCaps
         self.natType = natType
         self.natPortStep = natPortStep
         self.headless = headless
@@ -1283,6 +1333,7 @@ public struct SessionAcceptPayload: Codable, Sendable {
         reason = try c.decodeIfPresent(String.self, forKey: .reason)
         videoCodecs = try c.decodeIfPresent([String].self, forKey: .videoCodecs)
         videoCodec = try c.decodeIfPresent(String.self, forKey: .videoCodec)
+        videoCaps = try c.decodeIfPresent(VideoCodecCapabilities.self, forKey: .videoCaps)
         natType = try c.decodeIfPresent(String.self, forKey: .natType)
         natPortStep = try c.decodeIfPresent(Int.self, forKey: .natPortStep)
         headless = try c.decodeIfPresent(Bool.self, forKey: .headless) ?? false
@@ -1485,7 +1536,9 @@ public struct ControlMessage: Codable, Sendable {
     public var monitors: [MonitorInfo]?
     public var monitorId: Int?
     public var enabled: Bool?
+    public var locked: Bool?
     public var video: VideoSettings?
+    public var videoCaps: VideoCodecCapabilities?
     public var transport: String?
     public var relay: Bool?
     public var codec: String?
@@ -1503,8 +1556,9 @@ public struct ControlMessage: Codable, Sendable {
     public var systemActions: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case type, monitors, enabled, video, transport, relay, codec, codecs, message, code, sent, total, permissions, action
+        case type, monitors, enabled, locked, video, transport, relay, codec, codecs, message, code, sent, total, permissions, action
         case monitorId = "monitor_id"
+        case videoCaps = "video_caps"
         case fileId = "file_id"
         case fileName = "file_name"
         case filePath = "file_path"
@@ -1532,13 +1586,17 @@ public struct ControlMessage: Codable, Sendable {
         total: Int64? = nil,
         permissions: Permissions? = nil,
         action: String? = nil,
-        systemActions: [String]? = nil
+        systemActions: [String]? = nil,
+        locked: Bool? = nil,
+        videoCaps: VideoCodecCapabilities? = nil
     ) {
         self.type = type
         self.monitors = monitors
         self.monitorId = monitorId
         self.enabled = enabled
+        self.locked = locked
         self.video = video
+        self.videoCaps = videoCaps
         self.transport = transport
         self.relay = relay
         self.codec = codec
@@ -1562,7 +1620,9 @@ public struct ControlMessage: Codable, Sendable {
         monitors = try c.decodeIfPresent([MonitorInfo].self, forKey: .monitors)
         monitorId = try c.decodeIfPresent(Int.self, forKey: .monitorId)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled)
+        locked = try c.decodeIfPresent(Bool.self, forKey: .locked)
         video = try c.decodeIfPresent(VideoSettings.self, forKey: .video)
+        videoCaps = try c.decodeIfPresent(VideoCodecCapabilities.self, forKey: .videoCaps)
         transport = try c.decodeIfPresent(String.self, forKey: .transport)
         relay = try c.decodeIfPresent(Bool.self, forKey: .relay)
         codec = try c.decodeIfPresent(String.self, forKey: .codec)

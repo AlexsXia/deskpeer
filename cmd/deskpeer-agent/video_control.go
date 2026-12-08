@@ -14,9 +14,174 @@ import (
 
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/media"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/session"
 )
+
+type nativeVideoControl struct {
+	mu                 sync.RWMutex
+	enc                media.VideoEncoder
+	fp                 videoEncoderFingerprint
+	hasFP              bool
+	intraRefreshFrames int
+	onBitrate          func(int64)
+	desktopSwitch      atomic.Bool
+}
+
+func (c *nativeVideoControl) setActive(enc media.VideoEncoder, fp videoEncoderFingerprint, intraRefreshFrames int, onBitrate func(int64)) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.enc = enc
+	c.fp = fp
+	c.hasFP = true
+	c.intraRefreshFrames = intraRefreshFrames
+	c.onBitrate = onBitrate
+	c.mu.Unlock()
+}
+
+func (c *nativeVideoControl) clearActive(enc media.VideoEncoder) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.enc == enc {
+		c.enc = nil
+		c.hasFP = false
+		c.intraRefreshFrames = 0
+		c.onBitrate = nil
+	}
+	c.mu.Unlock()
+}
+
+func (c *nativeVideoControl) updateFingerprint(fp videoEncoderFingerprint) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.fp = fp
+	c.hasFP = true
+	c.mu.Unlock()
+}
+
+func (c *nativeVideoControl) updateBitrate(fp videoEncoderFingerprint, bps int64) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.fp = fp
+	c.hasFP = true
+	fn := c.onBitrate
+	c.mu.Unlock()
+	if fn != nil {
+		fn(bps)
+	}
+}
+
+func (c *nativeVideoControl) activeFingerprint() (videoEncoderFingerprint, bool) {
+	if c == nil {
+		return videoEncoderFingerprint{}, false
+	}
+	c.mu.RLock()
+	fp := c.fp
+	ok := c.hasFP && c.enc != nil
+	c.mu.RUnlock()
+	return fp, ok
+}
+
+func (c *nativeVideoControl) setBitrate(bps int64, nextFP *videoEncoderFingerprint) error {
+	if c == nil {
+		return media.ErrNativeUnavailable
+	}
+	c.mu.RLock()
+	enc := c.enc
+	if !c.hasFP || enc == nil {
+		c.mu.RUnlock()
+		return media.ErrNativeUnavailable
+	}
+	err := enc.SetBitrate(bps)
+	c.mu.RUnlock()
+	if err != nil {
+		return err
+	}
+	var fn func(int64)
+	c.mu.Lock()
+	if c.enc == enc && c.hasFP {
+		if nextFP != nil {
+			c.fp = *nextFP
+		} else {
+			c.fp.bitrateBps = int(bps)
+		}
+		fn = c.onBitrate
+	}
+	c.mu.Unlock()
+	if fn != nil {
+		fn(bps)
+	}
+	return nil
+}
+
+func (c *nativeVideoControl) forceIDR() error {
+	if c == nil {
+		return media.ErrNativeUnavailable
+	}
+	c.mu.RLock()
+	enc := c.enc
+	if !c.hasFP || enc == nil {
+		c.mu.RUnlock()
+		return media.ErrNativeUnavailable
+	}
+	err := enc.ForceIDR()
+	c.mu.RUnlock()
+	return err
+}
+
+func (c *nativeVideoControl) applyIntraRefresh(periodFrames int) error {
+	if c == nil {
+		return media.ErrNativeUnavailable
+	}
+	c.mu.RLock()
+	enc := c.enc
+	if !c.hasFP || enc == nil {
+		c.mu.RUnlock()
+		return media.ErrNativeUnavailable
+	}
+	err := enc.SetIntraRefresh(periodFrames)
+	c.mu.RUnlock()
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	if c.enc == enc && c.hasFP {
+		c.intraRefreshFrames = periodFrames
+	}
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *nativeVideoControl) intraRefresh() (int, bool) {
+	if c == nil {
+		return 0, false
+	}
+	c.mu.RLock()
+	period := c.intraRefreshFrames
+	ok := c.hasFP && c.enc != nil
+	c.mu.RUnlock()
+	return period, ok
+}
+
+func (c *nativeVideoControl) setIntraRefresh(periodFrames int) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.hasFP && c.enc != nil {
+		c.intraRefreshFrames = periodFrames
+	}
+	c.mu.Unlock()
+}
 
 type sessionTransportState struct {
 	mu           sync.Mutex
@@ -24,12 +189,95 @@ type sessionTransportState struct {
 }
 
 var (
-	errVideoFallbackRequested  = errors.New("video fallback requested")
-	errVideoReconfigure        = errors.New("video reconfigure requested")
-	errVideoCaptureTransient   = errors.New("transient video capture interruption")
+	errVideoFallbackRequested = errors.New("video fallback requested")
+	errVideoReconfigure       = errors.New("video reconfigure requested")
+	errVideoCaptureTransient  = errors.New("transient video capture interruption")
 )
 
+func (s *liveSession) tryApplyNativeDynamicBitrate() bool {
+	if s == nil {
+		return false
+	}
+	activeFP, ok := s.nativeCtrl.activeFingerprint()
+	if !ok {
+		return false
+	}
+	nextFP, fpOK := s.currentVideoEncoderFingerprint()
+	if !fpOK || !nextFP.sameNativeStructuralConfig(activeFP) {
+		return false
+	}
+	if nextFP.bitrateBps == activeFP.bitrateBps {
+		s.syncNativeIntraRefresh(nextFP.fps)
+		return true
+	}
+	if err := s.nativeCtrl.setBitrate(int64(nextFP.bitrateBps), &nextFP); err != nil {
+		return false
+	}
+	s.syncNativeIntraRefresh(nextFP.fps)
+	s.sendVideoPolicy()
+	return true
+}
+
+func (s *liveSession) setNativeBitrate(bps int64) error {
+	if s == nil || bps <= 0 {
+		return errors.New("invalid bitrate")
+	}
+	return s.nativeCtrl.setBitrate(bps, nil)
+}
+
+func (s *liveSession) forceNativeIDR() error {
+	if s == nil {
+		return media.ErrNativeUnavailable
+	}
+	return s.nativeCtrl.forceIDR()
+}
+
+func (s *liveSession) desiredNativeIntraRefreshFrames(fps int) int {
+	if fps <= 0 {
+		fps = 60
+	}
+	period := max(fps*4, 120)
+	if fps >= 60 {
+		period = max(fps*2, 120)
+	}
+	if s != nil {
+		s.bitrateMu.Lock()
+		recentLoss := s.lastLossPct
+		recentAt := s.lastLossAt
+		s.bitrateMu.Unlock()
+		if recentLoss >= 5 && !recentAt.IsZero() && time.Since(recentAt) <= 15*time.Second {
+			period = max(fps, 60)
+		}
+	}
+	return period
+}
+
+func (s *liveSession) syncNativeIntraRefresh(fps int) {
+	if s == nil {
+		return
+	}
+	desired := s.desiredNativeIntraRefreshFrames(fps)
+	current, ok := s.nativeCtrl.intraRefresh()
+	if !ok || current == desired {
+		return
+	}
+	_ = s.setNativeIntraRefresh(desired)
+}
+
+func (s *liveSession) setNativeIntraRefresh(periodFrames int) error {
+	if s == nil {
+		return media.ErrNativeUnavailable
+	}
+	return s.nativeCtrl.applyIntraRefresh(periodFrames)
+}
+
 func (s *liveSession) requestVideoReconfigure() {
+	if s == nil {
+		return
+	}
+	if s.tryApplyNativeDynamicBitrate() {
+		return
+	}
 	if s.videoChanged == nil {
 		return
 	}
@@ -42,12 +290,36 @@ func (s *liveSession) requestVideoReconfigure() {
 // requestUrgentVideoReconfigure requests an immediate encoder restart that
 // skips the 200ms reconfigure quiet window and fingerprint dedup (used for
 // sustained PLI keyframe recovery and Windows desktop/UAC switches).
+// When a native internal/media encoder is active without a desktop switch or
+// structural change, it routes ForceIDR (and any bitrate drop) directly to the
+// active encoder with zero process restart.
 func (s *liveSession) requestUrgentVideoReconfigure() {
 	if s == nil {
 		return
 	}
+	if !s.nativeCtrl.desktopSwitch.Load() {
+		if activeFP, ok := s.nativeCtrl.activeFingerprint(); ok {
+			if nextFP, fpOK := s.currentVideoEncoderFingerprint(); fpOK && nextFP.sameNativeStructuralConfig(activeFP) {
+				if nextFP.bitrateBps != activeFP.bitrateBps {
+					if berr := s.nativeCtrl.setBitrate(int64(nextFP.bitrateBps), &nextFP); berr == nil {
+						s.sendVideoPolicy()
+					}
+				}
+				s.syncNativeIntraRefresh(nextFP.fps)
+				if ferr := s.nativeCtrl.forceIDR(); ferr == nil {
+					return
+				}
+			}
+		}
+	}
 	s.urgentVideoRestart.Store(true)
-	s.requestVideoReconfigure()
+	if s.videoChanged == nil {
+		return
+	}
+	select {
+	case s.videoChanged <- struct{}{}:
+	default:
+	}
 }
 
 // drainVideoChanged consumes any queued reconfigure signal and clears any
@@ -133,6 +405,49 @@ type videoEncoderFingerprint struct {
 	allowNative   bool
 }
 
+func (f videoEncoderFingerprint) sameNativeStructuralConfig(other videoEncoderFingerprint) bool {
+	return f.codec == other.codec &&
+		f.width == other.width &&
+		f.height == other.height &&
+		f.fps == other.fps &&
+		f.chroma444 == other.chroma444 &&
+		f.hideCursor == other.hideCursor &&
+		f.monitorID == other.monitorID &&
+		f.monitorBounds == other.monitorBounds &&
+		f.relay == other.relay &&
+		f.relayCapKbps == other.relayCapKbps &&
+		f.allowNative == other.allowNative
+}
+
+func (s *liveSession) hevc444Negotiated() bool {
+	if s == nil {
+		return false
+	}
+	if s.hevc444TrackNegotiated.Load() {
+		return true
+	}
+	return s.peer == nil && s.localVideoCaps != nil && s.localVideoCaps.HEVC444 &&
+		s.remoteVideoCaps != nil && s.remoteVideoCaps.HEVC444
+}
+
+func (s *liveSession) effectiveSessionChroma444(settings protocol.VideoSettings, codec protocol.VideoCodec, encoder string, relay bool, relayCapKbps int) bool {
+	if codec == protocol.VideoCodecHEVC {
+		if relay && effectiveRelayCapBps(relayCapKbps) < 12_000_000 {
+			return false
+		}
+		if settings.ChromaSubsampling != protocol.ChromaSubsampling444 {
+			return false
+		}
+		if s != nil && s.peer != nil {
+			return s.hevc444TrackNegotiated.Load()
+		}
+		if s != nil && s.hevc444Negotiated() {
+			return true
+		}
+	}
+	return effectiveChroma444WithRelayCap(settings, codec, encoder, relay, relayCapKbps)
+}
+
 func (s *liveSession) currentVideoEncoderFingerprint() (videoEncoderFingerprint, bool) {
 	if s == nil {
 		return videoEncoderFingerprint{}, false
@@ -156,7 +471,7 @@ func (s *liveSession) currentVideoEncoderFingerprint() (videoEncoderFingerprint,
 	if scale <= 0 {
 		scale = 100
 	}
-	chroma444 := effectiveChroma444WithRelayCap(settings, codec, encoder, relay, relayCapKbps)
+	chroma444 := s.effectiveSessionChroma444(settings, codec, encoder, relay, relayCapKbps)
 	bitrateBps := effectiveVideoBitrateForEncoderWithRelayCap(width, height, fps, encoder, chroma444, relay, fileActive, scale, settings.MaxBitrateKbps, relayCapKbps)
 	hideCursor := s.effectiveHideRemoteCursor(settings)
 	encoderSpeed := s.activeEncoderSpeedWithChroma(encoder, settings, width, height, fps, chroma444)
@@ -227,6 +542,7 @@ func (s *liveSession) resetVideoCodecStreamState() {
 	s.videoFrameSent.Store(false)
 	s.videoFrameAt.Store(0)
 	s.videoMidStreamStalls.Store(0)
+	s.disableNativeEncoder.Store(false)
 	s.pliMu.Lock()
 	s.pliBurstCount = 0
 	s.pliWindowStart = time.Time{}

@@ -24,6 +24,67 @@ static int deskpeer_accessibility_trusted(void) {
 	return AXIsProcessTrusted() ? 1 : 0;
 }
 
+static void deskpeer_current_cursor_pos(double *outX, double *outY) {
+	CGEventRef ev = CGEventCreate(NULL);
+	if (ev) {
+		CGPoint pt = CGEventGetLocation(ev);
+		CFRelease(ev);
+		if (outX) *outX = pt.x;
+		if (outY) *outY = pt.y;
+		return;
+	}
+	if (outX) *outX = 0;
+	if (outY) *outY = 0;
+}
+
+static CGEventRef deskpeer_create_relative_mouse_event(double x, double y, double dx, double dy, int heldButton, uint64_t flags) {
+	CGEventType type = kCGEventMouseMoved;
+	CGMouseButton button = kCGMouseButtonLeft;
+	if (heldButton == 0) {
+		type = kCGEventLeftMouseDragged;
+		button = kCGMouseButtonLeft;
+	} else if (heldButton == 1) {
+		type = kCGEventRightMouseDragged;
+		button = kCGMouseButtonRight;
+	} else if (heldButton == 2) {
+		type = kCGEventOtherMouseDragged;
+		button = kCGMouseButtonCenter;
+	}
+	CGEventRef event = CGEventCreateMouseEvent(deskpeer_event_source(), type, CGPointMake(x, y), button);
+	if (!event) {
+		return NULL;
+	}
+	CGEventSetDoubleValueField(event, kCGMouseEventDeltaX, dx);
+	CGEventSetDoubleValueField(event, kCGMouseEventDeltaY, dy);
+	CGEventSetFlags(event, (CGEventFlags)flags);
+	return event;
+}
+
+static void deskpeer_post_relative_mouse(double x, double y, double dx, double dy, int heldButton, uint64_t flags) {
+	CGEventRef event = deskpeer_create_relative_mouse_event(x, y, dx, dy, heldButton, flags);
+	if (event) {
+		CGEventPost(kCGHIDEventTap, event);
+		CFRelease(event);
+	}
+}
+
+static void deskpeer_inspect_relative_mouse_event(double x, double y, double dx, double dy, int heldButton, uint64_t flags,
+	uint32_t *outType, uint64_t *outFlags, double *outDeltaX, double *outDeltaY) {
+	CGEventRef event = deskpeer_create_relative_mouse_event(x, y, dx, dy, heldButton, flags);
+	if (!event) {
+		if (outType) *outType = 0;
+		if (outFlags) *outFlags = 0;
+		if (outDeltaX) *outDeltaX = 0;
+		if (outDeltaY) *outDeltaY = 0;
+		return;
+	}
+	if (outType) *outType = (uint32_t)CGEventGetType(event);
+	if (outFlags) *outFlags = (uint64_t)CGEventGetFlags(event);
+	if (outDeltaX) *outDeltaX = CGEventGetDoubleValueField(event, kCGMouseEventDeltaX);
+	if (outDeltaY) *outDeltaY = CGEventGetDoubleValueField(event, kCGMouseEventDeltaY);
+	CFRelease(event);
+}
+
 static void deskpeer_post_mouse_move(double x, double y, int heldButton, uint64_t flags) {
 	CGEventType type = kCGEventMouseMoved;
 	CGMouseButton button = kCGMouseButtonLeft;
@@ -167,6 +228,7 @@ type darwinInjector struct {
 	lastClickX       float64
 	lastClickY       float64
 	clickState       [3]int64
+	relAcc           relativeMouseAccumulator
 	cachedBounds     image.Rectangle
 	boundsAt         time.Time
 	boundsRefreshing bool
@@ -183,9 +245,20 @@ func (d *darwinInjector) Inject(event Event) error {
 	if err := d.checkAccessibility(); err != nil {
 		return err
 	}
-	switch event.Type {
+	switch event.effectiveKind() {
 	case "mouse":
+		if event.Relative && event.Action == "move" {
+			return d.InjectRelativeMouse(event.DX, event.DY)
+		}
 		return d.injectMouse(event)
+	case KindMouseMove:
+		if event.Relative {
+			return d.InjectRelativeMouse(event.DX, event.DY)
+		}
+		absEv := event
+		absEv.Type = "mouse"
+		absEv.Action = "move"
+		return d.injectMouse(absEv)
 	case "key":
 		return d.injectDarwinKey(event)
 	case "text":
@@ -269,7 +342,7 @@ func (d *darwinInjector) virtualBounds() (image.Rectangle, error) {
 
 func (d *darwinInjector) injectMouse(event Event) error {
 	if event.Action == "wheel" {
-		if event.X >= 0 && event.X <= 1 && event.Y >= 0 && event.Y <= 1 {
+		if !event.Relative && event.X >= 0 && event.X <= 1 && event.Y >= 0 && event.Y <= 1 {
 			if virtual, err := d.virtualBounds(); err == nil {
 				x, y := clampVirtualCoords(virtual, event.X, event.Y)
 				d.mu.Lock()
@@ -292,11 +365,18 @@ func (d *darwinInjector) injectMouse(event Event) error {
 		}
 		return nil
 	}
-	virtual, err := d.virtualBounds()
-	if err != nil {
-		return err
+	var x, y float64
+	if event.Relative {
+		var cx, cy C.double
+		C.deskpeer_current_cursor_pos(&cx, &cy)
+		x, y = float64(cx), float64(cy)
+	} else {
+		virtual, err := d.virtualBounds()
+		if err != nil {
+			return err
+		}
+		x, y = clampVirtualCoords(virtual, event.X, event.Y)
 	}
-	x, y := clampVirtualCoords(virtual, event.X, event.Y)
 	if event.Action == "move" {
 		d.mu.Lock()
 		d.hasLastPos = true
@@ -371,6 +451,69 @@ func activeHeldButton(mask uint32) int {
 	return -1
 }
 
+func (d *darwinInjector) InjectRelativeMouse(dx, dy float64) error {
+	if err := validateRelativeDelta(dx, dy); err != nil {
+		return err
+	}
+	if err := d.checkAccessibility(); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	ix, iy := d.relAcc.Accumulate(dx, dy)
+	if ix == 0 && iy == 0 {
+		d.mu.Unlock()
+		return nil
+	}
+	hasLast := d.hasLastPos
+	curX, curY := d.lastX, d.lastY
+	bounds := d.cachedBounds
+	held := activeHeldButton(d.heldMask)
+	flags := d.modFlags
+	d.mu.Unlock()
+
+	if bounds.Empty() {
+		if vb, err := d.virtualBounds(); err == nil {
+			bounds = vb
+		}
+	}
+	if !hasLast {
+		var cx, cy C.double
+		C.deskpeer_current_cursor_pos(&cx, &cy)
+		curX, curY = float64(cx), float64(cy)
+	}
+	nx := curX + float64(ix)
+	ny := curY + float64(iy)
+	if bounds.Dx() > 0 && bounds.Dy() > 0 {
+		if maxX := float64(bounds.Max.X - 1); nx > maxX {
+			nx = maxX
+		} else if minX := float64(bounds.Min.X); nx < minX {
+			nx = minX
+		}
+		if maxY := float64(bounds.Max.Y - 1); ny > maxY {
+			ny = maxY
+		} else if minY := float64(bounds.Min.Y); ny < minY {
+			ny = minY
+		}
+	}
+
+	d.mu.Lock()
+	d.hasLastPos = true
+	d.lastX = nx
+	d.lastY = ny
+	d.mu.Unlock()
+
+	C.deskpeer_post_relative_mouse(C.double(nx), C.double(ny), C.double(ix), C.double(iy), C.int(held), C.uint64_t(flags))
+	return nil
+}
+
+func darwinInspectCreatedRelativeMouseEvent(x, y, dx, dy float64, held int, flags uint64) (eventType uint32, eventFlags uint64, outDX, outDY float64) {
+	var cType C.uint32_t
+	var cFlags C.uint64_t
+	var cDX, cDY C.double
+	C.deskpeer_inspect_relative_mouse_event(C.double(x), C.double(y), C.double(dx), C.double(dy), C.int(held), C.uint64_t(flags), &cType, &cFlags, &cDX, &cDY)
+	return uint32(cType), uint64(cFlags), float64(cDX), float64(cDY)
+}
+
 func (d *darwinInjector) Reset() {
 	d.mu.Lock()
 	mask := d.heldMask
@@ -384,6 +527,7 @@ func (d *darwinInjector) Reset() {
 	}
 	d.heldKeys = nil
 	d.modFlags = 0
+	d.relAcc.Reset()
 	d.mu.Unlock()
 	if (mask == 0 && len(keysToRelease) == 0) || d.checkAccessibility() != nil {
 		return

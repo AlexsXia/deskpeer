@@ -344,6 +344,7 @@ func (a *app) activateSessionTab(id string) {
 	prev := a.session
 	if prev != nil && prev != next {
 		prev.activeTab.Store(false)
+		prev.hideNativePresenter()
 		prev.sessionWinFocused.Store(false)
 		prev.bitrateSliderDirty = false
 		prev.closeAllSessionPopovers()

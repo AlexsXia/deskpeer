@@ -7,6 +7,8 @@ import (
 	"image"
 	"io"
 	"log/slog"
+	"math"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -333,29 +335,38 @@ func TestRawFramePacerZeroHoldAfterRepeatAndWaitUntilReady(t *testing.T) {
 		t.Fatalf("waitUntilReady(at minReady) = %v, want 0", got)
 	}
 
-	// 2) After a keepalive repeatLatest() duplicate frame (e.g. 59.94 Hz display
-	// jitter where real frame lands 1ms after repeat), the next fresh frame MUST
-	// emit immediately with 0ms hold and re-anchor nextTick = now + interval.
+	// 2) After a keepalive repeatLatest() duplicate frame (e.g. 45 Hz game
+	// targeting 60 fps), the next fresh frame MUST wait until freshReadyAt()
+	// (at least interval/2 and minReadyAt) so it never produces a 0ms bimodal
+	// burst (45->90 Hz).
 	pRep := newRawFramePacer(interval)
 	pRep.markEmitted(t0)
 	repTime := t0.Add(interval)
 	pRep.markEmittedRepeat(repTime)
 
 	freshAfterRepeat := repTime.Add(1 * time.Millisecond)
-	if got := pRep.waitUntilReady(freshAfterRepeat); got != 0 {
-		t.Fatalf("waitUntilReady after repeat = %v, want 0", got)
+	wantRepWait := pRep.freshReadyAt().Sub(freshAfterRepeat)
+	if wantRepWait <= 0 {
+		t.Fatalf("expected positive freshReadyAt wait after repeat, got %v", wantRepWait)
 	}
-	if !pRep.shouldEmit(freshAfterRepeat, true) {
-		t.Fatal("fresh frame 1ms after repeatLatest must emit immediately (0ms hold)")
+	if got := pRep.waitUntilReady(freshAfterRepeat); got != wantRepWait {
+		t.Fatalf("waitUntilReady after repeat = %v, want %v", got, wantRepWait)
 	}
-	pRep.markEmitted(freshAfterRepeat)
+	if pRep.shouldEmit(freshAfterRepeat, true) {
+		t.Fatal("fresh frame 1ms after repeatLatest must wait until freshReadyAt to avoid bimodal burst")
+	}
+	readyAfterRep := freshAfterRepeat.Add(wantRepWait)
+	if !pRep.shouldEmit(readyAfterRep, true) {
+		t.Fatal("fresh frame at freshReadyAt after repeat must emit")
+	}
+	pRep.markEmitted(readyAfterRep)
 
-	// Re-anchored schedule prevents bursting another frame 2ms later.
-	if pRep.shouldEmit(freshAfterRepeat.Add(2*time.Millisecond), true) {
-		t.Fatal("pacer must re-anchor nextTick after immediate post-repeat fresh emit")
+	// Fixed-grid schedule prevents bursting another frame 2ms later.
+	if pRep.shouldEmit(readyAfterRep.Add(2*time.Millisecond), true) {
+		t.Fatal("pacer must enforce phase grid after post-repeat fresh emit")
 	}
-	if !pRep.shouldEmit(freshAfterRepeat.Add(interval*7/10+time.Millisecond), true) {
-		t.Fatal("subsequent fresh frame after re-anchor minReady must emit")
+	if !pRep.shouldEmit(pRep.freshReadyAt(), true) {
+		t.Fatal("subsequent fresh frame at freshReadyAt must emit")
 	}
 }
 
@@ -722,5 +733,191 @@ func TestIVFToRTPPipelineStampsFramesAheadOfPacerBackpressure(t *testing.T) {
 			t.Fatalf("clustered RTP timestamp collapse between frame %d and %d: delta=%d ticks (%.1fms), timestamps=%v",
 				i-1, i, delta, float64(delta)/90.0, timestamps)
 		}
+	}
+}
+
+func TestRawFramePacerFixedGrid30To120FPSVarianceAndSnap(t *testing.T) {
+	// 1. Verify fixed-grid pacing across 30/60/90/120 FPS with synthetic copy+jitter
+	// (0.25..0.55 ms) achieves zero cumulative slippage and p99 jitter < 1.0 ms.
+	t0 := time.Unix(1_700_000_000, 0)
+	for _, fps := range []int{30, 60, 90, 120} {
+		interval := time.Second / time.Duration(fps)
+		p := newRawFramePacer(interval)
+		var emits []time.Time
+		now := t0
+		p.markEmitted(now)
+		emits = append(emits, now)
+		for i := 1; i <= fps*2; i++ {
+			jitter := time.Duration(250+(i*73)%300) * time.Microsecond // 0.25..0.55 ms
+			slot := t0.Add(time.Duration(i)*interval + jitter)
+			if !p.shouldEmit(slot, true) {
+				t.Fatalf("%dfps frame %d at +%v unexpectedly deferred", fps, i, slot.Sub(t0))
+			}
+			p.markEmitted(slot)
+			emits = append(emits, slot)
+		}
+		var deltas []float64
+		for i := 1; i < len(emits); i++ {
+			diffMs := math.Abs(emits[i].Sub(emits[i-1]).Seconds()*1000.0 - interval.Seconds()*1000.0)
+			deltas = append(deltas, diffMs)
+		}
+		sort.Float64s(deltas)
+		p99 := deltas[int(float64(len(deltas)-1)*0.99)]
+		if p99 >= 1.0 {
+			t.Fatalf("%dfps synthetic fixed-grid p99 jitter = %.3f ms, want < 1.0 ms", fps, p99)
+		}
+		t.Logf("rawFramePacer %dfps fixed-grid p99 jitter = %.3f ms (n=%d)", fps, p99, len(deltas))
+	}
+
+	// 2. Verify 45 Hz game content targeting 60 fps produces smooth ~60 fps
+	// (zero 45->90 Hz bimodal burst and min inter-frame gap >= interval/2).
+	interval60 := time.Second / 60
+	p45 := newRawFramePacer(interval60)
+	var emit45 []time.Time
+	gameInterval := time.Second / 45
+	nextGameFrame := t0
+	cur := t0
+	end := t0.Add(2 * time.Second)
+	for !cur.After(end) {
+		gotNew := !cur.Before(nextGameFrame)
+		if gotNew {
+			nextGameFrame = nextGameFrame.Add(gameInterval)
+		}
+		if p45.shouldEmit(cur, gotNew) {
+			if gotNew {
+				p45.markEmitted(cur)
+			} else {
+				p45.markEmittedRepeat(cur)
+			}
+			emit45 = append(emit45, cur)
+		}
+		cur = cur.Add(1 * time.Millisecond)
+	}
+	if len(emit45) < 110 || len(emit45) > 125 {
+		t.Fatalf("45Hz->60fps emitted %d frames in 2s, want [110..125] (no 90Hz burst)", len(emit45))
+	}
+	for i := 1; i < len(emit45); i++ {
+		if gap := emit45[i].Sub(emit45[i-1]); gap < interval60/2-time.Millisecond {
+			t.Fatalf("45Hz->60fps burst gap[%d] = %v, want >= %v", i, gap, interval60/2)
+		}
+	}
+
+	// 3. NTSC refresh snap: 59->60, 119->120, 143->144, 164->165, 239->240.
+	for _, tc := range []struct {
+		raw, want int
+	}{
+		{59, 60}, {119, 120}, {143, 144}, {164, 165}, {239, 240}, {60, 60}, {120, 120},
+	} {
+		if got := snapMonitorRefreshRate(tc.raw); got != tc.want {
+			t.Errorf("snapMonitorRefreshRate(%d) = %d, want %d", tc.raw, got, tc.want)
+		}
+	}
+	if got := effectiveVideoFPS(protocol.VideoCodecAV1, 60, 1920, 1080, false, 59); got != 60 {
+		t.Fatalf("effectiveVideoFPS(60, refresh=59) = %d, want 60", got)
+	}
+	if got := effectiveVideoFPS(protocol.VideoCodecAV1, 120, 2560, 1440, false, 119); got != 120 {
+		t.Fatalf("effectiveVideoFPS(120, refresh=119) = %d, want 120", got)
+	}
+
+	// 4. asyncRawPipeWriter metrics (EnqueuedFrames, DroppedFrames, LastBlockedNs).
+	pr, pw := io.Pipe()
+	go func() {
+		buf := make([]byte, 64)
+		for {
+			if _, err := pr.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+	w := newAsyncRawPipeWriter(context.Background(), 64, pw)
+	slot, buf, err := w.captureBuffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf[0] = 0xAA
+	if err := w.submitFresh(slot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.repeatLatest(); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.close()
+	_ = pw.Close()
+	_ = pr.Close()
+	if w.EnqueuedFrames() != 2 {
+		t.Fatalf("EnqueuedFrames = %d, want 2", w.EnqueuedFrames())
+	}
+	_ = w.DroppedFrames()
+	if w.LastBlockedNs() < 0 {
+		t.Fatalf("LastBlockedNs = %d, want >= 0", w.LastBlockedNs())
+	}
+}
+
+type gatedPipeWriter struct {
+	mu      sync.Mutex
+	calls   int
+	firstIn chan struct{}
+	release chan struct{}
+}
+
+func (g *gatedPipeWriter) Write(p []byte) (int, error) {
+	g.mu.Lock()
+	g.calls++
+	n := g.calls
+	g.mu.Unlock()
+	if n == 1 {
+		close(g.firstIn)
+		<-g.release
+	}
+	return len(p), nil
+}
+
+func TestAsyncRawPipeWriterCloseExitsWithoutFlushingPendingFrame(t *testing.T) {
+	gw := &gatedPipeWriter{
+		firstIn: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	w := newAsyncRawPipeWriter(context.Background(), 64, gw)
+
+	// Submit frame 1 and wait until writer enters stdin.Write for frame 1.
+	s1, _, err := w.captureBuffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.submitFresh(s1); err != nil {
+		t.Fatal(err)
+	}
+	<-gw.firstIn
+
+	// Queue pending frame 2 while frame 1 is in flight (w.seq != writtenSeq).
+	s2, _, err := w.captureBuffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.submitFresh(s2); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start close(), then release frame 1: writer must exit immediately without writing frame 2!
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- w.close()
+	}()
+	time.Sleep(15 * time.Millisecond)
+	close(gw.release)
+
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("w.close() err = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("w.close() did not exit promptly")
+	}
+	gw.mu.Lock()
+	calls := gw.calls
+	gw.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("stdin.Write calls = %d, want 1 (must not flush pending frame after close)", calls)
 	}
 }

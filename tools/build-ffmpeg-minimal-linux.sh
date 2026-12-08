@@ -25,6 +25,9 @@ svtav1_sha256="9223ce06e6172ad41357ed23b3b00f036e03794b86b0e20ea9ccb3f648b8955d"
 dav1d_version="1.5.5"
 dav1d_url="https://code.videolan.org/videolan/dav1d/-/archive/${dav1d_version}/dav1d-${dav1d_version}.tar.bz2"
 dav1d_sha256="afc5378daba30eafd11d7b4f0ec863270d7b175f38393a2e1e0ff76f3a45c8b9"
+ffnvcodec_version="12.1.14.1"
+ffnvcodec_url="https://github.com/FFmpeg/nv-codec-headers/releases/download/n${ffnvcodec_version}/nv-codec-headers-${ffnvcodec_version}.tar.gz"
+ffnvcodec_sha256="043e46265517855f13bcb98b3a225b2761b2a83983b1645fa1d05876f1c3a781"
 jobs="$(nproc 2>/dev/null || echo 4)"
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -36,6 +39,8 @@ svtav1_build="$build_root/svtav1-$arch"
 svtav1_prefix="$svtav1_build/prefix"
 dav1d_build="$build_root/dav1d-$arch"
 dav1d_prefix="$dav1d_build/prefix"
+ffnvcodec_build="$build_root/ffnvcodec-$arch"
+ffnvcodec_prefix="$ffnvcodec_build/prefix"
 ffmpeg_build="$build_root/ffmpeg-$arch"
 
 download_verified() {
@@ -72,10 +77,12 @@ ffmpeg_archive="$source_dir/ffmpeg-$ffmpeg_commit.tar.gz"
 libvpx_archive="$source_dir/libvpx-v1.15.0.tar.gz"
 svtav1_archive="$source_dir/SVT-AV1-v${svtav1_version}.tar.bz2"
 dav1d_archive="$source_dir/dav1d-${dav1d_version}.tar.bz2"
+ffnvcodec_archive="$source_dir/nv-codec-headers-${ffnvcodec_version}.tar.gz"
 download_verified "$ffmpeg_url" "$ffmpeg_archive" "$ffmpeg_sha256"
 download_verified "$libvpx_url" "$libvpx_archive" "$libvpx_sha256"
 download_verified "$svtav1_url" "$svtav1_archive" "$svtav1_sha256"
 download_verified "$dav1d_url" "$dav1d_archive" "$dav1d_sha256"
+download_verified "$ffnvcodec_url" "$ffnvcodec_archive" "$ffnvcodec_sha256"
 
 reset_under_root "$libvpx_build"
 tar -xzf "$libvpx_archive" --strip-components=1 -C "$libvpx_build"
@@ -136,6 +143,34 @@ tar -xjf "$dav1d_archive" --strip-components=1 -C "$dav1d_build"
   ninja -C build install >install.log 2>&1 || { tail -n 100 install.log; exit 1; }
 )
 
+reset_under_root "$ffnvcodec_build"
+tar -xzf "$ffnvcodec_archive" --strip-components=1 -C "$ffnvcodec_build"
+(
+  cd "$ffnvcodec_build"
+  make PREFIX="$ffnvcodec_prefix" install >install.log 2>&1 || { tail -n 100 install.log; exit 1; }
+)
+
+for pkg in libva libva-drm; do
+  if ! pkg-config --exists "$pkg"; then
+    echo "missing required pkg-config package: $pkg" >&2
+    exit 1
+  fi
+done
+va_include_dirs="$(pkg-config --cflags-only-I libva libva-drm | sed 's/-I//g')"
+for hdr in va/va.h va/va_drm.h; do
+  found=0
+  for dir in $va_include_dirs /usr/include; do
+    if [[ -f "$dir/$hdr" ]]; then
+      found=1
+      break
+    fi
+  done
+  if [[ "$found" -ne 1 ]]; then
+    echo "missing required VA-API header: $hdr" >&2
+    exit 1
+  fi
+done
+
 xcb_static_pc="$build_root/xcb-static-pc"
 reset_under_root "$xcb_static_pc"
 cc_bin="${CC:-gcc}"
@@ -185,7 +220,7 @@ reset_under_root "$ffmpeg_build"
 tar -xzf "$ffmpeg_archive" --strip-components=1 -C "$ffmpeg_build"
 (
   cd "$ffmpeg_build"
-  PKG_CONFIG_PATH="$xcb_static_pc:$libvpx_prefix/lib/pkgconfig:$svtav1_prefix/lib/pkgconfig:$dav1d_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
+  PKG_CONFIG_PATH="$xcb_static_pc:$libvpx_prefix/lib/pkgconfig:$svtav1_prefix/lib/pkgconfig:$dav1d_prefix/lib/pkgconfig:$ffnvcodec_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
   ./configure \
     --prefix="$ffmpeg_build/out" \
     --disable-everything \
@@ -204,12 +239,17 @@ tar -xzf "$ffmpeg_archive" --strip-components=1 -C "$ffmpeg_build"
     --enable-libvpx \
     --enable-libsvtav1 \
     --enable-libdav1d \
-    --enable-encoder=libsvtav1,libvpx_vp8,libvpx_vp9,rawvideo,wrapped_avframe,pcm_s16le \
+    --enable-vaapi \
+    --enable-ffnvcodec \
+    --enable-nvenc \
+    --enable-encoder=libsvtav1,libvpx_vp8,libvpx_vp9,rawvideo,wrapped_avframe,pcm_s16le,av1_vaapi,av1_nvenc \
     --enable-decoder=rawvideo,libdav1d,vp8,vp9,av1,bmp,pcm_s16le,pcm_s32le,pcm_f32le \
     --enable-demuxer=rawvideo,ivf,obu,yuv4mpegpipe,pcm_s16le \
     --enable-muxer=ivf,yuv4mpegpipe,rawvideo,pcm_s16le \
     --enable-parser=vp8,vp9,av1 \
-    --enable-filter=scale,format,buffer,buffersink,aresample,hwdownload \
+    --enable-bsf=av1_frame_split,vp9_superframe_split \
+    --enable-hwaccel=av1_vaapi,vp9_vaapi \
+    --enable-filter=scale,format,buffer,buffersink,aresample,hwdownload,hwupload,fps,setpts,scale_vaapi \
     --enable-protocol=pipe,file \
     --disable-iconv \
     --disable-zlib \
@@ -230,7 +270,7 @@ cp "$ffmpeg_build/ffmpeg" "$dest/ffmpeg"
 chmod 755 "$dest/ffmpeg"
 echo "Dynamic dependencies of $dest/ffmpeg:"
 ldd "$dest/ffmpeg"
-unexpected_libs="$(ldd "$dest/ffmpeg" | awk '{print $1}' | sed 's|.*/||' | grep '\.so' | grep -Ev '^(linux-vdso\.so\.|ld-linux|libc\.so\.|libm\.so\.|libpthread\.so\.|libdl\.so\.|librt\.so\.|libgcc_s\.so\.)' || true)"
+unexpected_libs="$(ldd "$dest/ffmpeg" | awk '{print $1}' | sed 's|.*/||' | grep '\.so' | grep -Ev '^(linux-vdso\.so\.|ld-linux|libc\.so\.|libm\.so\.|libpthread\.so\.|libdl\.so\.|librt\.so\.|libgcc_s\.so\.|libva\.so\.|libva-drm\.so\.|libdrm\.so\.)' || true)"
 if [[ -n "$unexpected_libs" ]]; then
   echo "ERROR: $dest/ffmpeg links unexpected shared libraries: $unexpected_libs" >&2
   exit 1
@@ -244,6 +284,8 @@ fi
 if [[ -f "$dav1d_build/COPYING" ]]; then
   cp "$dav1d_build/COPYING" "$dest/DAV1D-LICENSE.txt"
 fi
+sed -n '1,/\*\//p' "$ffnvcodec_build/include/ffnvcodec/nvEncodeAPI.h" > "$dest/FFNVCODEC-LICENSE.txt"
+test -s "$dest/FFNVCODEC-LICENSE.txt"
 cat >"$dest/BUILD.txt" <<EOF
 DeskPeer minimal Linux FFmpeg runtime
 Architecture: $arch
@@ -255,24 +297,37 @@ SVT-AV1 source: https://gitlab.com/AOMediaCodec/SVT-AV1/-/tags/v${svtav1_version
 SVT-AV1 source archive SHA-256: $svtav1_sha256
 dav1d source: https://code.videolan.org/videolan/dav1d/-/tags/${dav1d_version}
 dav1d source archive SHA-256: $dav1d_sha256
-Build: FFmpeg with static libvpx, SVT-AV1, and dav1d; xcbgrab (SHM/xfixes/shape) screen capture, libsvtav1 AV1 and libvpx VP8/VP9 encoders, rawvideo encoder/muxer and hwdownload filter, libdav1d & native VP8/VP9/AV1 decoders, IVF, Y4M, and rawvideo
-License: FFmpeg LGPL-2.1-or-later; libvpx BSD; SVT-AV1 BSD-3-Clause-Clear/AOM-Patent; dav1d BSD-2-Clause
+ffnvcodec source: https://github.com/FFmpeg/nv-codec-headers/releases/tag/n${ffnvcodec_version}
+ffnvcodec source archive SHA-256: $ffnvcodec_sha256
+Build: FFmpeg with static libvpx, SVT-AV1, and dav1d, pinned ffnvcodec headers, and system libva/libva-drm; xcbgrab (SHM/xfixes/shape) screen capture, VA-API & NVENC AV1 encoders, libsvtav1 AV1 and libvpx VP8/VP9 encoders, rawvideo encoder/muxer, hwdownload/hwupload/scale_vaapi/fps/setpts filters, VA-API AV1/VP9 hardware decode, libdav1d & native VP8/VP9/AV1 decoders, IVF/Y4M/rawvideo/PCM muxers & demuxers, and AV1/VP9 bitstream filters
+License: FFmpeg LGPL-2.1-or-later; libvpx BSD; SVT-AV1 BSD-3-Clause-Clear/AOM-Patent; dav1d BSD-2-Clause; ffnvcodec MIT; libva MIT
 EOF
 
 "$dest/ffmpeg" -hide_banner -devices | grep -E 'x11grab|xcbgrab'
 "$dest/ffmpeg" -hide_banner -encoders | grep -F libsvtav1
 "$dest/ffmpeg" -hide_banner -encoders | grep -F libvpx-vp9
 "$dest/ffmpeg" -hide_banner -encoders | grep -F 'libvpx VP8'
+"$dest/ffmpeg" -hide_banner -encoders | grep -E ' av1_vaapi '
+"$dest/ffmpeg" -hide_banner -encoders | grep -E ' av1_nvenc '
 "$dest/ffmpeg" -hide_banner -encoders | grep -E ' rawvideo '
 "$dest/ffmpeg" -hide_banner -decoders | grep -E ' libdav1d '
 "$dest/ffmpeg" -hide_banner -decoders | grep -E ' vp8 '
 "$dest/ffmpeg" -hide_banner -decoders | grep -E ' vp9 '
 "$dest/ffmpeg" -hide_banner -decoders | grep -E ' av1 '
+"$dest/ffmpeg" -hide_banner -hwaccels | grep -Fi vaapi
+"$dest/ffmpeg" -hide_banner -h decoder=vp9 | grep -Fi vaapi
+"$dest/ffmpeg" -hide_banner -h decoder=av1 | grep -Fi vaapi
 "$dest/ffmpeg" -hide_banner -filters | grep -E ' hwdownload '
+"$dest/ffmpeg" -hide_banner -filters | grep -E ' hwupload '
+"$dest/ffmpeg" -hide_banner -filters | grep -E ' scale_vaapi '
+"$dest/ffmpeg" -hide_banner -filters | grep -E ' fps '
+"$dest/ffmpeg" -hide_banner -filters | grep -E ' setpts '
 "$dest/ffmpeg" -hide_banner -muxers | grep -E ' ivf '
 "$dest/ffmpeg" -hide_banner -muxers | grep -E ' yuv4mpegpipe '
 "$dest/ffmpeg" -hide_banner -muxers | grep -E ' rawvideo '
 "$dest/ffmpeg" -hide_banner -muxers | grep -E ' s16le '
+"$dest/ffmpeg" -hide_banner -bsfs | grep -E ' av1_frame_split '
+"$dest/ffmpeg" -hide_banner -bsfs | grep -E ' vp9_superframe_split '
 smoke_ivf="$(mktemp)"
 smoke_y4m="$(mktemp)"
 smoke_nv12="$(mktemp)"

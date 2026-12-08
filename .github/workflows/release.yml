@@ -787,7 +787,9 @@ jobs:
             libxcb-shm0-dev \
             libxcb-xfixes0-dev \
             libxcb-shape0-dev \
-            libxcb-render0-dev
+            libxcb-render0-dev \
+            libva-dev \
+            libdrm-dev
       - name: Build minimal static Linux FFmpeg with AV1, VP9, and VP8
         run: |
           set -euo pipefail
@@ -902,6 +904,10 @@ jobs:
         run: go run ./cmd/deskpeer-buildprep -targets linux/amd64 -linux-ffmpeg-root "$RUNNER_TEMP/linux-ffmpeg"
       - name: Build Linux desktop packages
         run: go tool mygo build -platform linux/amd64 -skip-build-command
+      - name: Install Linux FFmpeg VA-API runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libva2 libva-drm2
       - name: Verify Linux architecture payloads
         env:
           VERSION: ${{ needs.verify.outputs.version }}
@@ -917,11 +923,14 @@ jobs:
           "$ffmpeg" -hide_banner -encoders | grep -F "libsvtav1"
           "$ffmpeg" -hide_banner -encoders | grep -F "libvpx-vp9"
           "$ffmpeg" -hide_banner -encoders | grep -F "libvpx VP8"
+          "$ffmpeg" -hide_banner -encoders | grep -E " av1_vaapi "
+          "$ffmpeg" -hide_banner -encoders | grep -E " av1_nvenc "
           "$ffmpeg" -hide_banner -encoders | grep -E " rawvideo "
           "$ffmpeg" -hide_banner -decoders | grep -E " libdav1d "
           "$ffmpeg" -hide_banner -decoders | grep -E " vp8 "
           "$ffmpeg" -hide_banner -decoders | grep -E " vp9 "
           "$ffmpeg" -hide_banner -decoders | grep -E " av1 "
+          "$ffmpeg" -hide_banner -hwaccels | grep -Fi "vaapi"
           "$ffmpeg" -hide_banner -filters | grep -E " hwdownload "
           "$ffmpeg" -hide_banner -muxers | grep -E " ivf "
           "$ffmpeg" -hide_banner -muxers | grep -E " rawvideo "

@@ -36,6 +36,7 @@ type linuxInjector struct {
 	heldKeys    map[string]bool
 	lastX       float64
 	lastY       float64
+	relAcc      relativeMouseAccumulator
 	wheelAccY   int32
 	wheelAccX   int32
 }
@@ -52,21 +53,73 @@ func (i *linuxInjector) Inject(event Event) error {
 	if err := Validate(event); err != nil {
 		return err
 	}
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	if err := i.ensureLocked(); err != nil {
-		return err
-	}
-	switch event.Type {
+	switch event.effectiveKind() {
 	case "mouse":
+		if event.Relative && event.Action == "move" {
+			return i.InjectRelativeMouse(event.DX, event.DY)
+		}
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		if err := i.ensureLocked(); err != nil {
+			return err
+		}
 		return i.injectMouseLocked(event)
+	case KindMouseMove:
+		if event.Relative {
+			return i.InjectRelativeMouse(event.DX, event.DY)
+		}
+		absEv := event
+		absEv.Type = "mouse"
+		absEv.Action = "move"
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		if err := i.ensureLocked(); err != nil {
+			return err
+		}
+		return i.injectMouseLocked(absEv)
 	case "key":
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		if err := i.ensureLocked(); err != nil {
+			return err
+		}
 		return i.injectKeyLocked(event)
 	case "text":
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		if err := i.ensureLocked(); err != nil {
+			return err
+		}
 		return i.injectTextLocked(event.Text)
 	default:
 		return ErrUnsupported
 	}
+}
+
+func (i *linuxInjector) InjectRelativeMouse(dx, dy float64) error {
+	if err := validateRelativeDelta(dx, dy); err != nil {
+		return err
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	ix, iy := i.relAcc.Accumulate(dx, dy)
+	if ix == 0 && iy == 0 {
+		return nil
+	}
+	if err := i.ensureLocked(); err != nil {
+		return err
+	}
+	return i.fakeLocked(xproto.MotionNotify, 1, clampInt16Delta(ix), clampInt16Delta(iy))
+}
+
+func clampInt16Delta(v int32) int16 {
+	if v > 32767 {
+		return 32767
+	}
+	if v < -32767 {
+		return -32767
+	}
+	return int16(v)
 }
 
 func (i *linuxInjector) ensureLocked() error {
@@ -150,15 +203,18 @@ func (i *linuxInjector) refreshGeometryLocked() error {
 }
 
 func (i *linuxInjector) injectMouseLocked(event Event) error {
-	if err := i.refreshGeometryLocked(); err != nil {
-		return err
-	}
-	if event.Action != "wheel" {
-		i.lastX, i.lastY = clamp01(event.X), clamp01(event.Y)
-	}
-	x, y := i.pointer(event.X, event.Y)
-	if err := i.fakeLocked(xproto.MotionNotify, 0, x, y); err != nil {
-		return err
+	var x, y int16
+	if !event.Relative {
+		if err := i.refreshGeometryLocked(); err != nil {
+			return err
+		}
+		if event.Action != "wheel" {
+			i.lastX, i.lastY = clamp01(event.X), clamp01(event.Y)
+		}
+		x, y = i.pointer(event.X, event.Y)
+		if err := i.fakeLocked(xproto.MotionNotify, 0, x, y); err != nil {
+			return err
+		}
 	}
 	if event.Action == "wheel" {
 		i.wheelAccY += event.Delta
@@ -261,6 +317,7 @@ func (i *linuxInjector) injectKeyLocked(event Event) error {
 func (i *linuxInjector) Reset() {
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	i.relAcc.Reset()
 	if i.conn == nil {
 		clear(i.heldButtons)
 		clear(i.heldCodes)

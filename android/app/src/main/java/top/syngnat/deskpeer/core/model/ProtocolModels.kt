@@ -69,6 +69,7 @@ object Wire {
     const val CONTROL_AGENT_MODE = "agent.mode"
     const val CONTROL_FILES_MODE = "files.mode"
     const val CONTROL_FILE_PROGRESS = "file.progress"
+    const val CONTROL_MOUSE_LOCK = "mouse_lock"
     const val ERROR_CODE_AGENT_CLI = "agent_cli_failed"
     const val ERROR_CODE_FILE_TRANSFER = "file_transfer_failed"
 
@@ -466,6 +467,15 @@ data class ClientHelloPayload(
 )
 
 @Serializable
+data class VideoCodecCapabilities(
+    @SerialName("hevc_444") val hevc444: Boolean = false,
+    @SerialName("h264_high") val h264High: Boolean = false,
+    val fec: Boolean = false,
+    @SerialName("relative_mouse") val relativeMouse: Boolean = false,
+    val gamepad: Boolean = false,
+)
+
+@Serializable
 data class SessionRequestPayload(
     val mode: String,
     @SerialName("session_kind") val sessionKind: String? = null,
@@ -473,6 +483,7 @@ data class SessionRequestPayload(
     val capabilities: List<String>,
     @SerialName("video_codecs") val videoCodecs: List<String>? = null,
     @SerialName("video_codec") val videoCodec: String? = null,
+    @SerialName("video_caps") val videoCaps: VideoCodecCapabilities? = null,
     val transport: String? = null,
     @SerialName("turn_host") val turnHost: String? = null,
     @SerialName("nat_type") val natType: String? = null,
@@ -490,6 +501,7 @@ data class SessionAcceptPayload(
     @SerialName("session_kind") val sessionKind: String? = null,
     @SerialName("video_codecs") val videoCodecs: List<String>? = null,
     @SerialName("video_codec") val videoCodec: String? = null,
+    @SerialName("video_caps") val videoCaps: VideoCodecCapabilities? = null,
     @SerialName("nat_type") val natType: String? = null,
     @SerialName("nat_port_step") val natPortStep: Int? = null,
 ) {
@@ -793,7 +805,9 @@ data class ControlMessage(
     val monitors: List<MonitorInfo>? = null,
     @SerialName("monitor_id") val monitorId: Int? = null,
     val enabled: Boolean? = null,
+    val locked: Boolean? = null,
     val video: VideoSettings? = null,
+    @SerialName("video_caps") val videoCaps: VideoCodecCapabilities? = null,
     val transport: String? = null,
     val codec: String? = null,
     val codecs: List<String>? = null,

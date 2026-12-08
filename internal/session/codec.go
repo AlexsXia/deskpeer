@@ -12,6 +12,15 @@ import (
 
 const PlayoutDelayExtensionURI = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
 
+const (
+	MimeTypeFEC      = "video/x-deskpeer-fec"
+	FECPayloadType   = webrtc.PayloadType(112)
+	HEVCMainFmtp     = "profile-id=1"
+	HEVC444Fmtp      = "profile-id=4"
+	H264HighFmtp     = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640033"
+	H264BaselineFmtp = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
+)
+
 var videoRTCPFeedback = []webrtc.RTCPFeedback{
 	{Type: "goog-remb"},
 	{Type: "transport-cc"},
@@ -47,6 +56,42 @@ func newVideoMediaEngine() (*webrtc.MediaEngine, error) {
 			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeRTX, ClockRate: 90000, SDPFmtpLine: "apt=45"},
 			PayloadType:        46,
 		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH265, ClockRate: 90000, SDPFmtpLine: HEVCMainFmtp, RTCPFeedback: videoRTCPFeedback},
+			PayloadType:        104,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeRTX, ClockRate: 90000, SDPFmtpLine: "apt=104"},
+			PayloadType:        105,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH265, ClockRate: 90000, SDPFmtpLine: HEVC444Fmtp, RTCPFeedback: videoRTCPFeedback},
+			PayloadType:        106,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeRTX, ClockRate: 90000, SDPFmtpLine: "apt=106"},
+			PayloadType:        107,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: H264HighFmtp, RTCPFeedback: videoRTCPFeedback},
+			PayloadType:        108,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeRTX, ClockRate: 90000, SDPFmtpLine: "apt=108"},
+			PayloadType:        109,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: H264BaselineFmtp, RTCPFeedback: videoRTCPFeedback},
+			PayloadType:        110,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeRTX, ClockRate: 90000, SDPFmtpLine: "apt=110"},
+			PayloadType:        111,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: MimeTypeFEC, ClockRate: 90000},
+			PayloadType:        FECPayloadType,
+		},
 	}
 	for _, codec := range codecs {
 		if err := engine.RegisterCodec(codec, webrtc.RTPCodecTypeVideo); err != nil {
@@ -77,7 +122,11 @@ func PlayoutDelayExtensionID(sender *webrtc.RTPSender) uint8 {
 }
 
 func VideoCodecMime(codec protocol.VideoCodec) string {
-	switch codec {
+	switch protocol.NormalizeVideoCodec(codec) {
+	case protocol.VideoCodecHEVC:
+		return webrtc.MimeTypeH265
+	case protocol.VideoCodecH264:
+		return webrtc.MimeTypeH264
 	case protocol.VideoCodecVP9:
 		return webrtc.MimeTypeVP9
 	case protocol.VideoCodecVP8:
@@ -89,46 +138,106 @@ func VideoCodecMime(codec protocol.VideoCodec) string {
 	}
 }
 
-func VideoCodecFmtp(codec protocol.VideoCodec) string {
-	if codec == protocol.VideoCodecVP9 {
-		return "profile-id=0"
+// HEVCFmtpForChroma returns profile-id=4 only when 4:4:4 chroma is explicitly
+// requested, preserving profile-id=1 (Main 4:2:0) as the baseline HEVC track.
+func HEVCFmtpForChroma(chroma444 bool) string {
+	if chroma444 {
+		return HEVC444Fmtp
 	}
-	return ""
+	return HEVCMainFmtp
 }
 
-func VideoCodecParameters(codec protocol.VideoCodec) ([]webrtc.RTPCodecParameters, error) {
-	codec = protocol.NormalizeVideoCodec(codec)
-	var payloadType webrtc.PayloadType
-	var rtxPayloadType webrtc.PayloadType
-	switch codec {
+func VideoCodecFmtp(codec protocol.VideoCodec) string {
+	switch protocol.NormalizeVideoCodec(codec) {
 	case protocol.VideoCodecVP9:
-		payloadType, rtxPayloadType = 98, 99
-	case protocol.VideoCodecVP8:
-		payloadType, rtxPayloadType = 96, 97
-	case protocol.VideoCodecAV1:
-		payloadType, rtxPayloadType = 45, 46
+		return "profile-id=0"
+	case protocol.VideoCodecHEVC:
+		return HEVCMainFmtp
+	case protocol.VideoCodecH264:
+		return H264BaselineFmtp
 	default:
-		return nil, fmt.Errorf("video codec %q is not an RTP codec", codec)
+		return ""
 	}
+}
+
+func rtpCodecWithRTX(mime string, pt webrtc.PayloadType, rtxPT webrtc.PayloadType, fmtp string) []webrtc.RTPCodecParameters {
 	return []webrtc.RTPCodecParameters{
 		{
 			RTPCodecCapability: webrtc.RTPCodecCapability{
-				MimeType:     VideoCodecMime(codec),
+				MimeType:     mime,
 				ClockRate:    90000,
-				SDPFmtpLine:  VideoCodecFmtp(codec),
+				SDPFmtpLine:  fmtp,
 				RTCPFeedback: videoRTCPFeedback,
 			},
-			PayloadType: payloadType,
+			PayloadType: pt,
 		},
 		{
 			RTPCodecCapability: webrtc.RTPCodecCapability{
 				MimeType:    webrtc.MimeTypeRTX,
 				ClockRate:   90000,
-				SDPFmtpLine: fmt.Sprintf("apt=%d", payloadType),
+				SDPFmtpLine: fmt.Sprintf("apt=%d", pt),
 			},
-			PayloadType: rtxPayloadType,
+			PayloadType: rtxPT,
 		},
-	}, nil
+	}
+}
+
+func VideoCodecParameters(codec protocol.VideoCodec) ([]webrtc.RTPCodecParameters, error) {
+	codec = protocol.NormalizeVideoCodec(codec)
+	switch codec {
+	case protocol.VideoCodecVP9:
+		return rtpCodecWithRTX(webrtc.MimeTypeVP9, 98, 99, "profile-id=0"), nil
+	case protocol.VideoCodecVP8:
+		return rtpCodecWithRTX(webrtc.MimeTypeVP8, 96, 97, ""), nil
+	case protocol.VideoCodecAV1:
+		return rtpCodecWithRTX(webrtc.MimeTypeAV1, 45, 46, ""), nil
+	case protocol.VideoCodecHEVC:
+		out := make([]webrtc.RTPCodecParameters, 0, 4)
+		out = append(out, rtpCodecWithRTX(webrtc.MimeTypeH265, 104, 105, HEVCMainFmtp)...)
+		out = append(out, rtpCodecWithRTX(webrtc.MimeTypeH265, 106, 107, HEVC444Fmtp)...)
+		return out, nil
+	case protocol.VideoCodecH264:
+		out := make([]webrtc.RTPCodecParameters, 0, 4)
+		out = append(out, rtpCodecWithRTX(webrtc.MimeTypeH264, 108, 109, H264HighFmtp)...)
+		out = append(out, rtpCodecWithRTX(webrtc.MimeTypeH264, 110, 111, H264BaselineFmtp)...)
+		return out, nil
+	default:
+		return nil, fmt.Errorf("video codec %q is not an RTP codec", codec)
+	}
+}
+
+// VideoCodecParametersWithFmtp returns the codec parameters (including RTX)
+// for a specific FMTP profile when non-empty, or all registered profiles for
+// codec when fmtp is empty.
+func VideoCodecParametersWithFmtp(codec protocol.VideoCodec, fmtp string) ([]webrtc.RTPCodecParameters, error) {
+	params, err := VideoCodecParameters(codec)
+	if err != nil {
+		return nil, err
+	}
+	wantFmtp := strings.TrimSpace(fmtp)
+	if wantFmtp == "" {
+		return params, nil
+	}
+	matchedPTs := make(map[string]bool)
+	out := make([]webrtc.RTPCodecParameters, 0, 2)
+	for _, p := range params {
+		if strings.EqualFold(p.MimeType, webrtc.MimeTypeRTX) {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(p.SDPFmtpLine), wantFmtp) {
+			matchedPTs[fmt.Sprintf("apt=%d", p.PayloadType)] = true
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("unsupported fmtp %q for video codec %q", fmtp, codec)
+	}
+	for _, p := range params {
+		if strings.EqualFold(p.MimeType, webrtc.MimeTypeRTX) && matchedPTs[strings.TrimSpace(p.SDPFmtpLine)] {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 
 // VideoReceiverCodecParameters returns the primary video codec parameters
@@ -148,16 +257,27 @@ func VideoReceiverCodecParameters(codec protocol.VideoCodec) ([]webrtc.RTPCodecP
 	if err != nil {
 		return nil, err
 	}
-	return params[:1], nil
+	out := make([]webrtc.RTPCodecParameters, 0, len(params))
+	for _, p := range params {
+		if strings.EqualFold(p.MimeType, webrtc.MimeTypeRTX) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 func VideoCodecFromMime(mime string) protocol.VideoCodec {
 	switch strings.ToLower(strings.TrimSpace(mime)) {
+	case strings.ToLower(webrtc.MimeTypeH265), "video/hevc":
+		return protocol.VideoCodecHEVC
+	case strings.ToLower(webrtc.MimeTypeH264), "video/avc":
+		return protocol.VideoCodecH264
 	case strings.ToLower(webrtc.MimeTypeVP9):
 		return protocol.VideoCodecVP9
 	case strings.ToLower(webrtc.MimeTypeVP8):
 		return protocol.VideoCodecVP8
-	case strings.ToLower(webrtc.MimeTypeAV1):
+	case strings.ToLower(webrtc.MimeTypeAV1), "video/av1x":
 		return protocol.VideoCodecAV1
 	default:
 		return protocol.VideoCodecAuto
@@ -185,6 +305,9 @@ func VideoCodecsFromSDP(raw string) ([]protocol.VideoCodec, error) {
 				continue
 			}
 			name, _, _ := strings.Cut(encoding, "/")
+			if strings.EqualFold("video/"+name, MimeTypeFEC) {
+				continue
+			}
 			codec := VideoCodecFromMime("video/" + name)
 			if codec == protocol.VideoCodecAuto {
 				continue
@@ -193,7 +316,6 @@ func VideoCodecsFromSDP(raw string) ([]protocol.VideoCodec, error) {
 				seen[codec] = true
 				codecs = append(codecs, codec)
 			}
-			break
 		}
 	}
 	return codecs, nil

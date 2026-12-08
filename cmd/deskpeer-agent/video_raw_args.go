@@ -62,6 +62,11 @@ func videoRawStdinArgsWithRelayCap(
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats",
 		"-probesize", "32", "-analyzeduration", "0",
+	}
+	if isVAAPIEncoder(encoder) {
+		args = append(args, "-vaapi_device", vaapiRenderDevice())
+	}
+	args = append(args,
 		"-f", "rawvideo",
 		"-pixel_format", inputPixelFormat,
 		"-video_size", fmt.Sprintf("%dx%d", srcWidth, srcHeight),
@@ -70,7 +75,7 @@ func videoRawStdinArgsWithRelayCap(
 		"-an",
 		"-vf", vf,
 		"-fps_mode", "passthrough",
-	}
+	)
 	return append(args, videoEncoderArgsWithDimensions(codec, encoder, width, bitrate, fps, chroma444)...)
 }
 
@@ -120,6 +125,9 @@ func videoY4MStdinArgsWithRelayCap(
 		"-hide_banner", "-loglevel", "warning", "-nostats",
 		"-probesize", "32", "-analyzeduration", "0",
 	}
+	if isVAAPIEncoder(encoder) {
+		args = append(args, "-vaapi_device", vaapiRenderDevice())
+	}
 	if encoder != "libsvtav1" {
 		args = append(args, "-use_wallclock_as_timestamps", "1")
 	}
@@ -154,16 +162,18 @@ func startRawPipeEncoder(
 ) (captureProcess, error) {
 	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
 	mediaexec.ConfigureProcess(cmd)
-	stdin, err := cmd.StdinPipe()
+	stdinR, stdinW, err := newRawEncoderStdinPipe()
 	if err != nil {
 		if stopFn != nil {
 			stopFn()
 		}
 		return nil, fmt.Errorf("open ffmpeg stdin: %w", err)
 	}
+	cmd.Stdin = stdinR
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		_ = stdin.Close()
+		_ = stdinR.Close()
+		_ = stdinW.Close()
 		if stopFn != nil {
 			stopFn()
 		}
@@ -171,12 +181,14 @@ func startRawPipeEncoder(
 	}
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
+		_ = stdinR.Close()
+		_ = stdinW.Close()
 		if stopFn != nil {
 			stopFn()
 		}
 		return nil, err
 	}
+	_ = stdinR.Close()
 	pumpDone := make(chan struct{})
 	proc := &rawPipeCaptureProcess{
 		cmd:      cmd,
@@ -187,9 +199,9 @@ func startRawPipeEncoder(
 	}
 	go func() {
 		defer close(pumpDone)
-		defer func() { _ = stdin.Close() }()
+		defer func() { _ = stdinW.Close() }()
 		if pump != nil {
-			proc.pumpErr = pump(stdin)
+			proc.pumpErr = pump(stdinW)
 		}
 	}()
 	return proc, nil

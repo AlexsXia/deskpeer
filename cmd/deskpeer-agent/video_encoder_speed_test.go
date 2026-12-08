@@ -56,15 +56,29 @@ func TestResolveEncoderSpeedManualOverridesAutoAndDowngrades(t *testing.T) {
 }
 
 func TestApplyEncoderSpeedRewritesEncoderKnobs(t *testing.T) {
-	svtBase := videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 12_000_000, 60)
-	if got := strings.Join(applyEncoderSpeed(svtBase, "libsvtav1", protocol.EncoderSpeedQuality), " "); !strings.Contains(got, "-preset 8") {
-		t.Fatalf("svt quality args missing -preset 8: %s", got)
+	// At >= 60 fps, Balanced/Fast unlock preset 11/12 with scm=0:tile-columns=2 for high-motion throughput.
+	svt60Base := videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 12_000_000, 60)
+	if got := strings.Join(applyEncoderSpeed(svt60Base, "libsvtav1", protocol.EncoderSpeedQuality), " "); !strings.Contains(got, "-preset 8") || !strings.Contains(got, "scm=2:") {
+		t.Fatalf("svt 60fps quality args mismatch: %s", got)
 	}
-	if got := strings.Join(applyEncoderSpeed(svtBase, "libsvtav1", protocol.EncoderSpeedBalanced), " "); !strings.Contains(got, "-preset 9") {
-		t.Fatalf("svt balanced args missing -preset 9: %s", got)
+	if got := strings.Join(applyEncoderSpeed(svt60Base, "libsvtav1", protocol.EncoderSpeedBalanced), " "); !strings.Contains(got, "-preset 11") || !strings.Contains(got, "scm=0:") || !strings.Contains(got, "tile-columns=2:") {
+		t.Fatalf("svt 60fps balanced args mismatch: %s", got)
 	}
-	if got := strings.Join(applyEncoderSpeed(svtBase, "libsvtav1", protocol.EncoderSpeedFast), " "); !strings.Contains(got, "-preset 10") {
-		t.Fatalf("svt fast args missing -preset 10: %s", got)
+	if got := strings.Join(applyEncoderSpeed(svt60Base, "libsvtav1", protocol.EncoderSpeedFast), " "); !strings.Contains(got, "-preset 12") || !strings.Contains(got, "scm=0:") {
+		t.Fatalf("svt 60fps fast args mismatch: %s", got)
+	}
+
+	// At 30 fps (< 60 fps), Balanced keeps -preset 9 and Fast uses -preset 10.
+	svt30Base := videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 12_000_000, 30)
+	if got := strings.Join(applyEncoderSpeed(svt30Base, "libsvtav1", protocol.EncoderSpeedBalanced), " "); !strings.Contains(got, "-preset 9") {
+		t.Fatalf("svt 30fps balanced args missing -preset 9: %s", got)
+	}
+	if got := strings.Join(applyEncoderSpeed(svt30Base, "libsvtav1", protocol.EncoderSpeedFast), " "); !strings.Contains(got, "-preset 10") {
+		t.Fatalf("svt 30fps fast args missing -preset 10: %s", got)
+	}
+
+	if !isMotionGamingMode(false, 60) || isMotionGamingMode(true, 60) || isMotionGamingMode(false, 30) {
+		t.Fatal("isMotionGamingMode mismatch")
 	}
 
 	vp9Base := videoEncoderArgs(protocol.VideoCodecVP9, "libvpx-vp9", 12_000_000, 60)

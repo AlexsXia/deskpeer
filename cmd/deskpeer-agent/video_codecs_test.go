@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"syngnat.top/deskpeer/internal/media"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
@@ -17,7 +18,9 @@ func resetVideoCodecSupportCacheForTest(t *testing.T) {
 	origFind := findFFmpegCandidates
 	origProbe := probeFFmpegEncodersFn
 	origProbeHW := probeHardwareEncoderFn
+	origProbeNative := probeNativeEncoderFn
 	origNow := videoCodecNow
+	probeNativeEncoderFn = func(media.Codec, bool) (string, bool) { return "", false }
 	reset := func() {
 		videoCodecSupportMu.Lock()
 		videoCodecSupportLoaded = false
@@ -30,6 +33,7 @@ func resetVideoCodecSupportCacheForTest(t *testing.T) {
 		findFFmpegCandidates = origFind
 		probeFFmpegEncodersFn = origProbe
 		probeHardwareEncoderFn = origProbeHW
+		probeNativeEncoderFn = origProbeNative
 		videoCodecNow = origNow
 		reset()
 	})
@@ -262,5 +266,76 @@ func TestHardwareProbeArgsUseRealisticRuntimeFlagsAndSupportAMF(t *testing.T) {
 				t.Errorf("hardwareProbeArgs(%s) missing %q: %s", tc.encoder, want, joined)
 			}
 		}
+	}
+}
+
+func TestRouteBNativeHEVCAndH264AndFFmpegRefusal(t *testing.T) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("desktop-only video codec detection")
+	}
+	resetVideoCodecSupportCacheForTest(t)
+
+	// 1. FFmpeg encoder arg builders MUST return nil for H.264 / HEVC and any prohibited encoder.
+	for _, tc := range []struct {
+		codec protocol.VideoCodec
+		enc   string
+	}{
+		{protocol.VideoCodecH264, "h264_nvenc"},
+		{protocol.VideoCodecH264, "libx264"},
+		{protocol.VideoCodecHEVC, "hevc_nvenc"},
+		{protocol.VideoCodecHEVC, "libx265"},
+		{protocol.VideoCodecAV1, "h264_amf"},
+		{protocol.VideoCodecVP9, "hevc_videotoolbox"},
+	} {
+		if args := videoEncoderArgsWithDimensions(tc.codec, tc.enc, 1920, 12_000_000, 60, false); args != nil {
+			t.Fatalf("Route B violated: videoEncoderArgsWithDimensions(%s, %s) returned %v, want nil", tc.codec, tc.enc, args)
+		}
+		if args := hardwareProbeArgs(tc.enc); args != nil {
+			t.Fatalf("Route B violated: hardwareProbeArgs(%s) returned %v, want nil", tc.enc, args)
+		}
+		if err := probeHardwareEncoder("ffmpeg", tc.enc); err == nil {
+			t.Fatalf("Route B violated: probeHardwareEncoder(%s) succeeded, want error", tc.enc)
+		}
+	}
+
+	// 2. Native H.264 / HEVC must ALWAYS route via native pipeline (never FFmpeg), even if allowNative=false.
+	for _, codec := range []protocol.VideoCodec{protocol.VideoCodecH264, protocol.VideoCodecHEVC} {
+		if !shouldTryNativeMediaEncode(codec, false) {
+			t.Fatalf("shouldTryNativeMediaEncode(%s, false) = false, want true under Route B", codec)
+		}
+	}
+
+	// 3. When native HEVC (with 4:4:4) and H264 are probed, advertise HEVC -> AV1 -> H264 -> VP9 -> VP8.
+	probeNativeEncoderFn = func(codec media.Codec, chroma444 bool) (string, bool) {
+		switch codec {
+		case media.CodecHEVC:
+			return "nvenc-d3d11", true
+		case media.CodecH264:
+			if !chroma444 {
+				return "nvenc-d3d11", true
+			}
+		}
+		return "", false
+	}
+	findFFmpegCandidates = func() []string { return []string{"/rf/ffmpeg"} }
+	probeFFmpegEncodersFn = func(string) (string, error) {
+		return " V..... libsvtav1 SVT-AV1\n V..... libvpx-vp9 VP9\n V..... libvpx VP8\n", nil
+	}
+	got := detectVideoCodecSupport()
+	want := []protocol.VideoCodec{protocol.VideoCodecHEVC, protocol.VideoCodecAV1, protocol.VideoCodecH264, protocol.VideoCodecVP9, protocol.VideoCodecVP8}
+	if !reflect.DeepEqual(got.codecs, want) {
+		t.Fatalf("codecs with native HEVC+H264 = %v, want %v", got.codecs, want)
+	}
+	if !got.hevc444 {
+		t.Fatal("expected hevc444 = true when native HEVC 444 probes true")
+	}
+
+	// 4. autoVideoCodecForHost falls back to royalty-free AV1/VP9/VP8 when native H264/HEVC unavailable.
+	probeNativeEncoderFn = func(media.Codec, bool) (string, bool) { return "", false }
+	if selected := autoVideoCodecForHost(want, "av1_nvenc", 1920, 1080, 60, 16, "amd64"); selected != protocol.VideoCodecAV1 {
+		t.Fatalf("autoVideoCodecForHost without native H264/HEVC = %s, want av1", selected)
+	}
+	if selected := autoVideoCodecForHost(want, "libsvtav1", 2560, 1440, 60, 8, "amd64"); selected != protocol.VideoCodecVP9 {
+		t.Fatalf("autoVideoCodecForHost 1440p60 SW AV1 without native = %s, want vp9", selected)
 	}
 }

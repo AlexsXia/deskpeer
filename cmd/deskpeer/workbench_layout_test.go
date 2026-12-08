@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,15 +31,8 @@ func newTestWorkbenchApp(t *testing.T, locale string) *app {
 	appSetLocale = func(string) {}
 	appVersion = func() string { return "0.0.64" }
 	appIsDev = func() bool { return false }
-	t.Cleanup(func() {
-		appLocale = prevLocale
-		appChosenLocale = prevChosen
-		appSetLocale = prevSet
-		appVersion = prevVer
-		appIsDev = prevDev
-	})
-	return &app{
-		client:    client.New("https://43.139.148.5"),
+	a := &app{
+		client:    client.New("http://127.0.0.1:0"),
 		user:      client.User{ID: "u-1", Email: "owner@example.com"},
 		activeNav: navWorkspace,
 		selected:  "dev-win-1",
@@ -53,6 +47,15 @@ func newTestWorkbenchApp(t *testing.T, locale string) *app {
 			},
 		},
 	}
+	t.Cleanup(func() {
+		a.quitting.Store(true)
+		appLocale = prevLocale
+		appChosenLocale = prevChosen
+		appSetLocale = prevSet
+		appVersion = prevVer
+		appIsDev = prevDev
+	})
+	return a
 }
 
 func TestWorkbenchConnectButtonVisibleAndDuplicateTURNPillsRemoved(t *testing.T) {
@@ -251,7 +254,21 @@ func TestN4DevicesHideUnattendedPINAndExposeTransportToggle(t *testing.T) {
 			modeName = "list"
 		}
 		t.Run(modeName, func(t *testing.T) {
+			releaseSrv := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				<-releaseSrv
+				var req client.AccountPreferences
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"preferences":       req,
+					"available_presets": []any{},
+				})
+			}))
+			defer srv.Close()
+
 			a := newTestWorkbenchApp(t, "zh-Hans")
+			a.client = client.New(srv.URL)
 			a.accountPrefs.ThemePreset = PresetIDN4
 			a.fleetListView = listMode
 			a.unattendedConnect = true
@@ -276,8 +293,26 @@ func TestN4DevicesHideUnattendedPINAndExposeTransportToggle(t *testing.T) {
 					t.Fatalf("N4 %s own-account device view must not render %q", modeName, forbid)
 				}
 			}
+			var afterClick atomic.Bool
+			updateCh := make(chan func(), 8)
+			a.updateFn = func(fn func()) {
+				if !afterClick.Load() {
+					fn()
+					return
+				}
+				updateCh <- fn
+			}
 			if err := tt.Click("TURN"); err != nil {
+				close(releaseSrv)
 				t.Fatalf("click TURN in N4 %s: %v", modeName, err)
+			}
+			afterClick.Store(true)
+			close(releaseSrv)
+			select {
+			case fn := <-updateCh:
+				fn()
+			case <-time.After(2 * time.Second):
+				t.Fatalf("N4 %s timed out waiting for preference sync callback", modeName)
 			}
 			if a.transportMode != 1 {
 				t.Fatalf("transportMode = %d after clicking TURN in N4 %s, want 1", a.transportMode, modeName)
@@ -384,27 +419,63 @@ func TestTransportSwitchToastDoesNotOverlapConnectCTAIn12TAndN4(t *testing.T) {
 		{name: "n4-devices", preset: PresetIDN4, nav: navFleet, cta: "立即连接"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			releaseSrv := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				<-releaseSrv
+				var req client.AccountPreferences
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"preferences":       req,
+					"available_presets": []any{},
+				})
+			}))
+			defer srv.Close()
+
 			a := newTestWorkbenchApp(t, "zh-Hans")
+			a.client = client.New(srv.URL)
 			a.accountPrefs.ThemePreset = tc.preset
 			a.activeNav = tc.nav
 			tt := ui.NewTesterWith(a.view, 1060, 700, opts)
 
+			var afterClick atomic.Bool
+			updateCh := make(chan func(), 8)
+			a.updateFn = func(fn func()) {
+				if !afterClick.Load() {
+					fn()
+					return
+				}
+				updateCh <- fn
+			}
 			if err := tt.Click("TURN"); err != nil {
+				close(releaseSrv)
 				t.Fatalf("%s click TURN: %v", tc.name, err)
 			}
 			toastRect, ok := tt.Find("已手动为下次会话启用 TURN 中继")
 			if !ok {
+				close(releaseSrv)
 				t.Fatalf("%s missing TURN switch toast; texts=%v", tc.name, tt.Texts())
 			}
 			ctaRect, ok := tt.Find(tc.cta)
 			if !ok {
+				close(releaseSrv)
 				t.Fatalf("%s missing CTA %q; texts=%v", tc.name, tc.cta, tt.Texts())
 			}
 			if rectsOverlap(toastRect, ctaRect) {
+				close(releaseSrv)
 				t.Fatalf("%s toast %+v overlaps Connect CTA %q %+v", tc.name, toastRect, tc.cta, ctaRect)
 			}
 			if detailsRect, ok := tt.Find("设备详情"); ok && rectsOverlap(toastRect, detailsRect) {
+				close(releaseSrv)
 				t.Fatalf("%s toast %+v overlaps 设备详情 %+v", tc.name, toastRect, detailsRect)
+			}
+			afterClick.Store(true)
+			close(releaseSrv)
+			select {
+			case fn := <-updateCh:
+				fn()
+			case <-time.After(2 * time.Second):
+				t.Fatalf("%s timed out waiting for TURN update callback", tc.name)
 			}
 		})
 	}

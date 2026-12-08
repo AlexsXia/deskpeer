@@ -66,8 +66,32 @@ class VideoCodecNegotiationTest {
         assertEquals(VideoCodec.VP8, VideoCodec.fromRtpName("video/vp8"))
         assertEquals(VideoCodec.AV1, VideoCodec.fromRtpName("video/AV1"))
         assertEquals(VideoCodec.AV1, VideoCodec.fromRtpName("AV1X"))
+        assertEquals(VideoCodec.HEVC, VideoCodec.fromRtpName("HEVC"))
+        assertEquals(VideoCodec.HEVC, VideoCodec.fromRtpName("video/H265"))
+        assertEquals(VideoCodec.H264, VideoCodec.fromRtpName("H264"))
+        assertEquals(VideoCodec.H264, VideoCodec.fromRtpName("video/AVC"))
         assertNull(VideoCodec.fromRtpName("RTX"))
-        assertNull(VideoCodec.fromRtpName("H264"))
+        assertNull(VideoCodec.fromRtpName("video/x-deskpeer-fec"))
+    }
+
+    @Test fun hevcAndH264NegotiationOrderAndAliasesWork() {
+        val all = listOf(VideoCodec.VP8, VideoCodec.VP9, VideoCodec.H264, VideoCodec.AV1, VideoCodec.HEVC)
+        assertEquals(
+            listOf(VideoCodec.HEVC, VideoCodec.AV1, VideoCodec.H264, VideoCodec.VP9, VideoCodec.VP8),
+            videoCodecNegotiationOrder(all, all),
+        )
+        assertEquals(VideoCodec.HEVC, automaticVideoCodec(all))
+        assertEquals(VideoCodec.AV1, nextVideoCodecFallback(VideoCodec.HEVC, all))
+        assertEquals(VideoCodec.H264, nextVideoCodecFallback(VideoCodec.AV1, all))
+        assertEquals(VideoCodec.VP9, nextVideoCodecFallback(VideoCodec.H264, all))
+
+        assertEquals(VideoCodec.HEVC, VideoCodec.fromWire("h265"))
+        assertEquals(VideoCodec.HEVC, VideoCodec.fromWire("H.265"))
+        assertEquals(VideoCodec.H264, VideoCodec.fromWire("h.264"))
+        assertEquals(VideoCodec.H264, VideoCodec.fromWire("avc"))
+        assertEquals(VideoCodec.HEVC, VideoCodec.fromTransport("hevc-rtp"))
+        assertEquals(VideoCodec.H264, VideoCodec.fromTransport("h264-rtp"))
+        assertTrue(VideoCodec.HEVC.isRtp && VideoCodec.H264.isRtp)
     }
 
     @Test fun eachMlineKeepsOnlyItsPrimaryCodecAndMatchingRtx() {

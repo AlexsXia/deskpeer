@@ -35,7 +35,10 @@ func TestEffectiveVideoFPSCapsSoftwareCodecs(t *testing.T) {
 		{protocol.VideoCodecVP9, 120, 1280, 720, false, 120},
 		{protocol.VideoCodecVP9, 144, 1920, 1080, false, 120},
 		{protocol.VideoCodecVP9, 120, 1920, 1080, true, 60},
-		{protocol.VideoCodecVP9, 144, 3840, 2160, false, 30},
+		{protocol.VideoCodecVP9, 60, 3840, 2160, false, 60},
+		{protocol.VideoCodecVP9, 90, 3840, 2160, false, 90},
+		{protocol.VideoCodecVP9, 120, 3840, 2160, false, 120},
+		{protocol.VideoCodecVP9, 144, 3840, 2160, false, 120},
 		{protocol.VideoCodecVP9, 60, 2560, 1440, false, 60},
 		{protocol.VideoCodecAV1, 60, 1920, 1080, false, 60},
 	}
@@ -66,10 +69,14 @@ func TestVideoFrameSizeRoundsForYUV420(t *testing.T) {
 	}
 }
 
-func TestVideoFrameSizeForCodecCaps4K(t *testing.T) {
-	width, height := videoFrameSizeForCodec(protocol.VideoSettings{Width: 4096, Height: 2160}, false, protocol.VideoCodecVP9)
-	if width > 2560 || height > 1440 || width%2 != 0 || height%2 != 0 {
-		t.Fatalf("VP9 4K cap = %dx%d, want <= 2560x1440 and even", width, height)
+func TestVideoFrameSizeForCodecAllows4KAndCaps5K(t *testing.T) {
+	width, height := videoFrameSizeForCodec(protocol.VideoSettings{Width: 3840, Height: 2160}, false, protocol.VideoCodecVP9)
+	if width != 3840 || height != 2160 {
+		t.Fatalf("VP9 P2P 4K size = %dx%d, want 3840x2160", width, height)
+	}
+	width, height = videoFrameSizeForCodec(protocol.VideoSettings{Width: 5120, Height: 2880}, false, protocol.VideoCodecVP9)
+	if width > 4096 || height > 2400 || width%2 != 0 || height%2 != 0 {
+		t.Fatalf("VP9 5K cap = %dx%d, want <= 4096x2400 and even", width, height)
 	}
 }
 
@@ -244,10 +251,11 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 	if !strings.Contains(av1Narrow, "scm=2:") || !strings.Contains(av1Narrow, "sharpness=2:buf-sz=600:buf-initial-sz=300:buf-optimal-sz=400:undershoot-pct=95:overshoot-pct=5:max-qp=52:max-intra-bitrate-pct=800:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=30:fps-denom=1") || !strings.Contains(av1Narrow, "-g 600") || strings.Contains(av1Narrow, "lp=") {
 		t.Fatalf("AV1 narrow TURN encoder args = %s", av1Narrow)
 	}
-	// VP9 4:4:4 (profile=1) must omit -aq-mode 3 / -sharpness 2 (which inflate
-	// CBR overshoot +17-33% and cut speed 11-37% on 4:4:4) while keeping -tile-columns 3 at >=2K.
+	// VP9 4:4:4 (profile=1) must omit -aq-mode 3 (which inflates CBR overshoot
+	// and slows down 4:4:4) while keeping -sharpness 2 (verified +0.6..+0.7 dB
+	// sharper without throughput loss) and -tile-columns 3 at >=2K.
 	vp9Sharp444 := strings.Join(videoEncoderArgsWithDimensions(protocol.VideoCodecVP9, "libvpx-vp9", 2560, 32_000_000, 60, true), " ")
-	if !strings.Contains(vp9Sharp444, "-profile:v 1") || !strings.Contains(vp9Sharp444, "-tile-columns 3") || strings.Contains(vp9Sharp444, "-aq-mode 3") || strings.Contains(vp9Sharp444, "-sharpness 2") {
+	if !strings.Contains(vp9Sharp444, "-profile:v 1") || !strings.Contains(vp9Sharp444, "-tile-columns 3") || !strings.Contains(vp9Sharp444, "-sharpness 2") || strings.Contains(vp9Sharp444, "-aq-mode 3") {
 		t.Fatalf("VP9 4:4:4 encoder args unexpected: %s", vp9Sharp444)
 	}
 	// Hardware AV1 1-frame probe must use P2P bitrate (8 Mbps -> 1.6 Mbps VBV),
@@ -264,8 +272,12 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		t.Fatalf("VP9 120fps encoder args missing 20s keyframe interval (-g 2400): %s", vp9At120)
 	}
 	av1At120 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 120), " ")
-	if !strings.Contains(av1At120, "-g 2400") || !strings.Contains(av1At120, "rtc=1:") || !strings.Contains(av1At120, "scm=2:") || !strings.Contains(av1At120, "buf-sz=1000:") || !strings.Contains(av1At120, "fps-num=120:fps-denom=1") {
-		t.Fatalf("AV1 120fps encoder args mismatch: %s", av1At120)
+	if !strings.Contains(av1At120, "-g 2400") || !strings.Contains(av1At120, "-preset 11") || !strings.Contains(av1At120, "rtc=1:") || !strings.Contains(av1At120, "scm=0:pred-struct=1:fast-decode=1:tile-columns=2:tile-rows=1:") || !strings.Contains(av1At120, "buf-sz=1000:") || !strings.Contains(av1At120, "fps-num=120:fps-denom=1") {
+		t.Fatalf("AV1 120fps Gaming/Motion encoder args mismatch: %s", av1At120)
+	}
+	av1SharpAt120 := strings.Join(videoEncoderArgsWithChroma(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 120, true), " ")
+	if !strings.Contains(av1SharpAt120, "-preset 9") || !strings.Contains(av1SharpAt120, "scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:") {
+		t.Fatalf("AV1 120fps SharpText444 encoder args mismatch: %s", av1SharpAt120)
 	}
 	av1Clamped := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 200_000_000, 60), " ")
 	if !strings.Contains(av1Clamped, "-b:v 100000000") {
@@ -427,19 +439,34 @@ func TestApplyVideoSettingsUsesRetinaPixelDimensions(t *testing.T) {
 		t.Fatalf("1080p settings = %dx%d, want 1920x1080", s1080.Width, s1080.Height)
 	}
 
-	// Native settings must exceed logical 1512x982 and preserve retina aspect ratio within codec cap.
+	// Native settings must exceed logical 1512x982 and stream full 3024x1964 retina pixels on P2P.
 	native := ls.applyVideoSettings(&protocol.VideoSettings{FPS: 60, Width: 3024, Height: 1964, Codec: protocol.VideoCodecVP9})
-	if native.Width <= 1512 || native.Height <= 982 {
-		t.Fatalf("native retina settings = %dx%d, want > 1512x982", native.Width, native.Height)
+	if native.Width != 3024 || native.Height != 1964 {
+		t.Fatalf("native retina settings = %dx%d, want 3024x1964", native.Width, native.Height)
 	}
 	cw, ch := videoFrameSizeForCodec(native, false, protocol.VideoCodecVP9)
-	if cw <= 1512 || ch <= 982 || cw > 2560 || ch > 1440 {
-		t.Fatalf("capped retina frame size = %dx%d, want (>1512x982, <=2560x1440)", cw, ch)
+	if cw != 3024 || ch != 1964 {
+		t.Fatalf("P2P retina frame size = %dx%d, want 3024x1964", cw, ch)
 	}
 }
 
 func TestEffectiveVideoBitrateRespectsUserTargetAndBounds(t *testing.T) {
-	// Auto (0) uses resolution baseline.
+	// Auto (0) uses resolution baseline including dedicated 4K tier.
+	if got := effectiveVideoBitrate(3840, 2160, false, false, 100, 0); got != 28_000_000 {
+		t.Fatalf("auto 4K P2P = %d, want 28000000", got)
+	}
+	if got := effectiveVideoBitrateForFPS(3840, 2160, 120, false, false, 100, 0); got != 36_400_000 {
+		t.Fatalf("auto 4K120 P2P = %d, want 36400000", got)
+	}
+	if got := effectiveVideoBitrateForEncoderWithRelayCap(3840, 2160, 60, "av1_nvenc", false, false, false, 100, 100_000, 0); got != 100_000_000 {
+		t.Fatalf("4K60 HW AV1 100M cap = %d, want 100000000", got)
+	}
+	if got := effectiveVideoBitrateForEncoderWithRelayCap(3840, 2160, 60, "libvpx-vp9", true, false, false, 100, 100_000, 0); got != 48_000_000 {
+		t.Fatalf("4K60 VP9 4:4:4 100M cap = %d, want 48000000", got)
+	}
+	if got := effectiveVideoBitrateForEncoderWithRelayCap(3840, 2160, 120, "libvpx-vp9", true, false, false, 100, 100_000, 0); got != 96_000_000 {
+		t.Fatalf("4K120 VP9 4:4:4 100M cap = %d, want 96000000", got)
+	}
 	if got := effectiveVideoBitrate(2560, 1440, false, false, 100, 0); got != 16_000_000 {
 		t.Fatalf("auto 1440p P2P = %d, want 16000000", got)
 	}

@@ -3,8 +3,10 @@ package main
 import (
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
+	"syngnat.top/deskpeer/internal/media"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
@@ -88,30 +90,59 @@ func resolveEncoderSpeedForHostWithChroma(requested string, width, height, fps, 
 	return encoderSpeedOrder[min(len(encoderSpeedOrder)-1, start+max(downgrades, 0))]
 }
 
+func filterRouteBNativeCodecs(codecs []protocol.VideoCodec) []protocol.VideoCodec {
+	out := make([]protocol.VideoCodec, 0, len(codecs))
+	for _, c := range codecs {
+		switch c {
+		case protocol.VideoCodecHEVC:
+			if _, ok := probeNativeEncoderFn(media.CodecHEVC, false); !ok {
+				continue
+			}
+		case protocol.VideoCodecH264:
+			if _, ok := probeNativeEncoderFn(media.CodecH264, false); !ok {
+				continue
+			}
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 // autoVideoCodecForHost selects the best codec when the controller requests
-// "auto". Hardware AV1 (av1_nvenc / av1_qsv / av1_mf) always keeps #1 priority.
-// On software-only hosts (libsvtav1 / libaom-av1), if auto speed would fall to
-// SVT-AV1 preset >= 9 (which disables screen-content tools, losing ~8.2 dB) or
-// pixel rate exceeds 1080p60 (where SVT-AV1's multi-frame thread pipeline
-// queues 65–184 ms), prefer low-latency libvpx-vp9 when available.
+// "auto": prefer native OS/GPU HEVC when confirmed via internal/media, else
+// AV1 (HW or fast SVT-AV1), else native OS/GPU H264 when confirmed, else
+// VP9/VP8. On software-only AV1 hosts (libsvtav1 / libaom-av1), if auto speed
+// would fall to SVT-AV1 preset >= 9 (disabling screen-content tools, losing
+// ~8.2 dB) or pixel rate exceeds 1080p60 (where SVT-AV1's multi-frame thread
+// pipeline queues 65–184 ms), fall back to native H264 (when confirmed) or
+// low-latency libvpx-vp9.
 func autoVideoCodecForHost(
 	codecs []protocol.VideoCodec,
 	av1Encoder string,
 	width, height, fps, cpus int,
 	arch string,
 ) protocol.VideoCodec {
-	chosen := protocol.AutoVideoCodec(codecs)
+	usable := filterRouteBNativeCodecs(codecs)
+	chosen := protocol.AutoVideoCodec(usable)
 	if chosen != protocol.VideoCodecAV1 {
 		return chosen
 	}
-	if !protocol.VideoCodecSupported(protocol.VideoCodecVP9, codecs) {
+	fallbackCodec := chosen
+	switch {
+	case protocol.VideoCodecSupported(protocol.VideoCodecH264, usable):
+		fallbackCodec = protocol.VideoCodecH264
+	case protocol.VideoCodecSupported(protocol.VideoCodecVP9, usable):
+		fallbackCodec = protocol.VideoCodecVP9
+	case protocol.VideoCodecSupported(protocol.VideoCodecVP8, usable):
+		fallbackCodec = protocol.VideoCodecVP8
+	default:
 		return chosen
 	}
 	if av1Encoder == "" || !isSoftwareVideoEncoder(av1Encoder) {
 		return chosen
 	}
 	if av1Encoder == "libaom-av1" {
-		return protocol.VideoCodecVP9
+		return fallbackCodec
 	}
 	if width <= 0 || height <= 0 {
 		return chosen
@@ -121,16 +152,73 @@ func autoVideoCodecForHost(
 	}
 	const ref1080p60 = 1920 * 1080 * 60
 	if int64(width)*int64(height)*int64(fps) > ref1080p60 {
-		return protocol.VideoCodecVP9
+		return fallbackCodec
 	}
 	if svtAV1PresetForSpeed(autoEncoderSpeed(width, height, fps, cpus, arch)) >= 9 {
-		return protocol.VideoCodecVP9
+		return fallbackCodec
 	}
 	return chosen
 }
 
+// autoVideoCodecForHostWithEncoders filters HEVC and H264 to require confirmed
+// native hardware support before applying autoVideoCodecForHost.
+func autoVideoCodecForHostWithEncoders(
+	codecs []protocol.VideoCodec,
+	encoders map[protocol.VideoCodec]string,
+	width, height, fps, cpus int,
+	arch string,
+) protocol.VideoCodec {
+	filtered := make([]protocol.VideoCodec, 0, len(codecs))
+	for _, c := range codecs {
+		if c == protocol.VideoCodecHEVC || c == protocol.VideoCodecH264 {
+			enc := encoders[c]
+			if enc == "" || isSoftwareVideoEncoder(enc) {
+				continue
+			}
+		}
+		filtered = append(filtered, c)
+	}
+	return autoVideoCodecForHost(filtered, encoders[protocol.VideoCodecAV1], width, height, fps, cpus, arch)
+}
+
 func svtAV1PresetForSpeed(speed string) int {
 	return 8 + encoderSpeedIndex(speed)
+}
+
+func svtAV1PresetForSpeedAndFPS(speed string, fps int) int {
+	if fps >= 60 {
+		switch encoderSpeedIndex(speed) {
+		case 0:
+			return 8
+		case 1:
+			return 11
+		default:
+			return 12
+		}
+	}
+	return svtAV1PresetForSpeed(speed)
+}
+
+func extractSVTAV1FPSFromParams(params string) int {
+	for _, tok := range strings.Split(params, ":") {
+		if strings.HasPrefix(tok, "fps-num=") {
+			if v, err := strconv.Atoi(strings.TrimPrefix(tok, "fps-num=")); err == nil && v > 0 {
+				return v
+			}
+		}
+	}
+	return 0
+}
+
+func rewriteSVTAV1MotionParams(params string, motion bool) string {
+	if motion {
+		params = strings.ReplaceAll(params, "scm=2", "scm=0")
+		params = strings.ReplaceAll(params, "tile-columns=1", "tile-columns=2")
+		return params
+	}
+	params = strings.ReplaceAll(params, "scm=0", "scm=2")
+	params = strings.ReplaceAll(params, "tile-columns=2", "tile-columns=1")
+	return params
 }
 
 // shouldSwitchSVTAV1ToVP9OnStepDown reports whether stepping libsvtav1 down to
@@ -165,25 +253,67 @@ func vp8CPUUsedForSpeed(speed string) int {
 }
 
 // applyEncoderSpeed rewrites the speed knob in already-built FFmpeg encoder
-// arguments (built at the "balanced" defaults: SVT-AV1 -preset 9, libvpx-vp9
-// -cpu-used 8, libvpx -cpu-used 10). Other encoders are returned unchanged.
+// arguments (built at the "balanced" defaults: SVT-AV1 -preset 9 or 11 in
+// Gaming/Motion mode, libvpx-vp9 -cpu-used 8, libvpx -cpu-used 10). Only when
+// args were built in Gaming/Motion mode (scm=0 and fps >= 60) does libsvtav1
+// Balanced/Fast unlock preset 11/12 with scm=0:tile-columns=2:tile-rows=1;
+// SharpText (scm=2) and <60 fps streams preserve L-069/L-073 presets 8/9/10 and
+// scm=2. Other encoders are returned unchanged.
 func applyEncoderSpeed(args []string, encoder, speed string) []string {
 	if !encoderHasSpeedLevels(encoder) || speed == "" {
 		return args
 	}
+	out := append([]string(nil), args...)
+	if encoder == "libsvtav1" {
+		fps := 0
+		motionGaming := false
+		for i := 0; i+1 < len(out); i++ {
+			if out[i] == "-svtav1-params" {
+				fps = extractSVTAV1FPSFromParams(out[i+1])
+				motionGaming = strings.Contains(out[i+1], "scm=0") && fps >= 60
+				break
+			}
+		}
+		return rewriteSVTAV1EncoderSpeed(out, speed, fps, motionGaming)
+	}
 	flag, value := "", 0
 	switch encoder {
-	case "libsvtav1":
-		flag, value = "-preset", svtAV1PresetForSpeed(speed)
 	case "libvpx-vp9":
 		flag, value = "-cpu-used", vp9CPUUsedForSpeed(speed)
 	case "libvpx":
 		flag, value = "-cpu-used", vp8CPUUsedForSpeed(speed)
 	}
-	out := append([]string(nil), args...)
 	for i := 0; i+1 < len(out); i++ {
 		if out[i] == flag {
 			out[i+1] = strconv.Itoa(value)
+		}
+	}
+	return out
+}
+
+func applyEncoderSpeedForMode(args []string, encoder, speed string, sharpText444 bool, fps int) []string {
+	if !encoderHasSpeedLevels(encoder) || speed == "" {
+		return args
+	}
+	if encoder != "libsvtav1" {
+		return applyEncoderSpeed(args, encoder, speed)
+	}
+	out := append([]string(nil), args...)
+	return rewriteSVTAV1EncoderSpeed(out, speed, fps, isMotionGamingMode(sharpText444, fps))
+}
+
+func rewriteSVTAV1EncoderSpeed(out []string, speed string, fps int, motionGaming bool) []string {
+	preset := svtAV1PresetForSpeed(speed)
+	if motionGaming {
+		preset = svtAV1PresetForSpeedAndFPS(speed, fps)
+	}
+	useMotionParams := motionGaming && preset >= 11
+	for i := 0; i+1 < len(out); i++ {
+		switch out[i] {
+		case "-preset":
+			out[i+1] = strconv.Itoa(preset)
+		case "-svtav1-params":
+			out[i+1] = rewriteSVTAV1MotionParams(out[i+1], useMotionParams)
 		}
 	}
 	return out

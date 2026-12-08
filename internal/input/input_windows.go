@@ -37,6 +37,7 @@ type windowsInjector struct {
 	heldKeys    map[string]bool
 	lastX       float64
 	lastY       float64
+	relAcc      relativeMouseAccumulator
 
 	workerMu          sync.Mutex
 	tasks             chan inputTask
@@ -179,10 +180,23 @@ func (w *windowsInjector) Inject(event Event) error {
 	if err := Validate(event); err != nil {
 		return err
 	}
-	switch event.Type {
+	switch event.effectiveKind() {
 	case "mouse":
+		if event.Relative && event.Action == "move" {
+			return w.InjectRelativeMouse(event.DX, event.DY)
+		}
 		return w.runOnInputDesktopMode(event.Action == "move", func() error {
 			return w.injectMouseTracked(event)
+		})
+	case KindMouseMove:
+		if event.Relative {
+			return w.InjectRelativeMouse(event.DX, event.DY)
+		}
+		absEv := event
+		absEv.Type = "mouse"
+		absEv.Action = "move"
+		return w.runOnInputDesktopMode(true, func() error {
+			return w.injectMouseTracked(absEv)
 		})
 	case "key":
 		return w.runOnInputDesktop(func() error {
@@ -197,9 +211,33 @@ func (w *windowsInjector) Inject(event Event) error {
 	}
 }
 
+func (w *windowsInjector) InjectRelativeMouse(dx, dy float64) error {
+	if err := validateRelativeDelta(dx, dy); err != nil {
+		return err
+	}
+	w.mu.Lock()
+	ix, iy := w.relAcc.Accumulate(dx, dy)
+	w.mu.Unlock()
+	if ix == 0 && iy == 0 {
+		return nil
+	}
+	return w.runOnInputDesktopMode(true, func() error {
+		return injectRelativeMouseWin(ix, iy)
+	})
+}
+
+func injectRelativeMouseWin(dx, dy int32) error {
+	var mi win.MOUSE_INPUT
+	mi.Type = win.INPUT_MOUSE
+	mi.Mi.Dx = dx
+	mi.Mi.Dy = dy
+	mi.Mi.DwFlags = win.MOUSEEVENTF_MOVE
+	return sendInput(unsafe.Pointer(&mi), unsafe.Sizeof(mi))
+}
+
 func (w *windowsInjector) injectMouseTracked(event Event) error {
 	w.mu.Lock()
-	if event.Action != "wheel" {
+	if !event.Relative && event.Action != "wheel" {
 		w.lastX = clamp01(event.X)
 		w.lastY = clamp01(event.Y)
 	}
@@ -297,6 +335,7 @@ func (w *windowsInjector) Reset() {
 			keys = append(keys, k)
 		}
 		clear(w.heldKeys)
+		w.relAcc.Reset()
 		x, y := w.lastX, w.lastY
 		w.mu.Unlock()
 
@@ -314,17 +353,23 @@ func (w *windowsInjector) Reset() {
 }
 
 func injectMouse(event Event) error {
-	nx := clamp01(event.X)
-	ny := clamp01(event.Y)
-	dx := int32(math.Round(nx * 65535))
-	dy := int32(math.Round(ny * 65535))
+	var nx, ny float64
+	var dx, dy int32
+	var moveFlags uint32
+	if !event.Relative {
+		nx = clamp01(event.X)
+		ny = clamp01(event.Y)
+		dx = int32(math.Round(nx * 65535))
+		dy = int32(math.Round(ny * 65535))
+		moveFlags = win.MOUSEEVENTF_MOVE | win.MOUSEEVENTF_ABSOLUTE | win.MOUSEEVENTF_VIRTUALDESK
+	}
 	var mi win.MOUSE_INPUT
 	mi.Type = win.INPUT_MOUSE
 	mi.Mi.Dx = dx
 	mi.Mi.Dy = dy
 	if event.Action == "wheel" {
 		if event.Delta != 0 {
-			mi.Mi.DwFlags = win.MOUSEEVENTF_MOVE | win.MOUSEEVENTF_ABSOLUTE | win.MOUSEEVENTF_VIRTUALDESK | win.MOUSEEVENTF_WHEEL
+			mi.Mi.DwFlags = moveFlags | win.MOUSEEVENTF_WHEEL
 			mi.Mi.MouseData = uint32(event.Delta)
 			if err := sendInput(unsafe.Pointer(&mi), unsafe.Sizeof(mi)); err != nil {
 				return err
@@ -335,11 +380,14 @@ func injectMouse(event Event) error {
 			hmi.Type = win.INPUT_MOUSE
 			hmi.Mi.Dx = dx
 			hmi.Mi.Dy = dy
-			hmi.Mi.DwFlags = win.MOUSEEVENTF_MOVE | win.MOUSEEVENTF_ABSOLUTE | win.MOUSEEVENTF_VIRTUALDESK | winMouseEventHWheel
+			hmi.Mi.DwFlags = moveFlags | winMouseEventHWheel
 			hmi.Mi.MouseData = uint32(event.DeltaX)
 			if err := sendInput(unsafe.Pointer(&hmi), unsafe.Sizeof(hmi)); err != nil {
 				return err
 			}
+		}
+		if event.Relative {
+			return checkCursorMouseUIPI()
 		}
 		return checkMouseUIPI(nx, ny)
 	}
@@ -351,19 +399,22 @@ func injectMouse(event Event) error {
 		if err != nil {
 			return err
 		}
-		mi.Mi.DwFlags = win.MOUSEEVENTF_MOVE | win.MOUSEEVENTF_ABSOLUTE | win.MOUSEEVENTF_VIRTUALDESK | flag
+		mi.Mi.DwFlags = moveFlags | flag
 	case "up":
 		flag, err := mouseButtonFlag(event.Button, false)
 		if err != nil {
 			return err
 		}
-		mi.Mi.DwFlags = win.MOUSEEVENTF_MOVE | win.MOUSEEVENTF_ABSOLUTE | win.MOUSEEVENTF_VIRTUALDESK | flag
+		mi.Mi.DwFlags = moveFlags | flag
 	}
 	if err := sendInput(unsafe.Pointer(&mi), unsafe.Sizeof(mi)); err != nil {
 		return err
 	}
 	if event.Action == "move" {
 		return nil
+	}
+	if event.Relative {
+		return checkCursorMouseUIPI()
 	}
 	return checkMouseUIPI(nx, ny)
 }
@@ -699,6 +750,20 @@ func checkNonMouseUIPI() error {
 	elevated, _ := foregroundElevatedRect()
 	if elevated {
 		return ErrPrivilegeBlocked
+	}
+	return nil
+}
+
+func checkCursorMouseUIPI() error {
+	elevated, rect := foregroundElevatedRect()
+	if !elevated {
+		return nil
+	}
+	var pt winPoint
+	if ok, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt))); ok != 0 {
+		if pointInRect(pt.X, pt.Y, rect.Left, rect.Top, rect.Right, rect.Bottom) {
+			return ErrPrivilegeBlocked
+		}
 	}
 	return nil
 }

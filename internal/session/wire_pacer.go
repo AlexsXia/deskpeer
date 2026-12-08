@@ -13,11 +13,12 @@ import (
 )
 
 const (
-	videoWirePacerOverheadBytes = 56
-	videoWirePacerBurstPackets  = 2
-	videoWirePacerMTU           = 1160
-	videoWirePacerMinSleep      = time.Millisecond
-	videoWirePacerMaxDebt       = 150 * time.Millisecond
+	videoWirePacerOverheadBytes    = 56
+	videoWirePacerBurstPackets     = 2
+	videoWirePacerMTU              = 1160
+	videoWirePacerMinSleep         = time.Millisecond
+	videoWirePacerMaxDebt          = 150 * time.Millisecond
+	videoWirePacerFECCapDisableBps = 6_000_000
 )
 
 var errVideoWirePacerReset = errors.New("video wire pacer reset")
@@ -151,8 +152,67 @@ func (l *videoWireRateLimiter) scheduleWithPolicy(now time.Time, wireBytes int, 
 	return sendAt, false, l.resetCh, l.wakeCh
 }
 
+// ShouldEmitFEC reports whether outgoing FEC emission is permitted under the
+// active TURN wire rate cap. When a relay wire cap <= 6 Mbps is active, FEC is
+// disabled so it never starves primary video RTP packets.
+func (l *videoWireRateLimiter) ShouldEmitFEC() bool {
+	if l == nil {
+		return true
+	}
+	rateBps := l.rateBps.Load()
+	return rateBps == 0 || rateBps > videoWirePacerFECCapDisableBps
+}
+
+func (l *videoWireRateLimiter) scheduleFEC(now time.Time, wireBytes int) (sendAt time.Time, drop bool, resetCh, wakeCh <-chan struct{}) {
+	if l == nil || wireBytes <= 0 {
+		return now, false, nil, nil
+	}
+	rateBps := l.rateBps.Load()
+	if rateBps <= 0 {
+		return now, false, nil, nil
+	}
+	if rateBps <= videoWirePacerFECCapDisableBps {
+		return now, true, nil, nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rateBps = l.rateBps.Load()
+	if rateBps <= 0 {
+		return now, false, nil, nil
+	}
+	if rateBps <= videoWirePacerFECCapDisableBps {
+		return now, true, nil, nil
+	}
+	if l.debtEnd.Before(now) {
+		l.debtEnd = now
+	}
+	burstWindow := wirePacerBurstWindow(rateBps)
+	pktDur := time.Duration(int64(wireBytes) * 8 * int64(time.Second) / rateBps)
+	sendAt = l.debtEnd.Add(-burstWindow)
+	if sendAt.Before(now) {
+		sendAt = now
+	}
+	if sendAt.Sub(now) >= videoWirePacerMaxDebt || l.debtEnd.Sub(now) >= videoWirePacerMaxDebt {
+		return now, true, nil, nil
+	}
+	l.debtEnd = l.debtEnd.Add(pktDur)
+	return sendAt, false, l.resetCh, l.wakeCh
+}
+
 func (l *videoWireRateLimiter) wait(wireBytes int) (drop bool, err error) {
 	return l.waitWithPolicy(wireBytes, true)
+}
+
+func (l *videoWireRateLimiter) waitFEC(wireBytes int) (drop bool, err error) {
+	if l == nil || l.rateBps.Load() <= 0 || wireBytes <= 0 {
+		return false, nil
+	}
+	now := time.Now()
+	sendAt, drop, resetCh, wakeCh := l.scheduleFEC(now, wireBytes)
+	if drop {
+		return true, nil
+	}
+	return l.sleepUntil(now, sendAt, resetCh, wakeCh)
 }
 
 func (l *videoWireRateLimiter) waitWithPolicy(wireBytes int, droppable bool) (drop bool, err error) {
@@ -164,6 +224,10 @@ func (l *videoWireRateLimiter) waitWithPolicy(wireBytes int, droppable bool) (dr
 	if drop {
 		return true, nil
 	}
+	return l.sleepUntil(now, sendAt, resetCh, wakeCh)
+}
+
+func (l *videoWireRateLimiter) sleepUntil(now, sendAt time.Time, resetCh, wakeCh <-chan struct{}) (drop bool, err error) {
 	wait := sendAt.Sub(now)
 	if wait < videoWirePacerMinSleep {
 		return false, nil
@@ -203,6 +267,7 @@ func (p *videoWirePacerInterceptor) BindLocalStream(info *interceptor.StreamInfo
 	if p.limiter == nil || info == nil || !strings.HasPrefix(strings.ToLower(info.MimeType), "video/") {
 		return writer
 	}
+	isFECStream := info.PayloadType == uint8(FECPayloadType) || strings.EqualFold(info.MimeType, MimeTypeFEC)
 	var seqMu sync.Mutex
 	var hasMaxSeq bool
 	var maxSeq uint16
@@ -223,7 +288,29 @@ func (p *videoWirePacerInterceptor) BindLocalStream(info *interceptor.StreamInfo
 		return false
 	}
 	return interceptor.RTPWriterFunc(func(header *rtp.Header, payload []byte, attributes interceptor.Attributes) (int, error) {
-		retransmit := isRetransmission(header.SequenceNumber)
+		isFEC := isFECStream || (header != nil && header.PayloadType == uint8(FECPayloadType))
+		if isFEC {
+			if p.limiter.rateBps.Load() <= 0 {
+				return writer.Write(header, payload, attributes)
+			}
+			wireBytes := header.MarshalSize() + len(payload) + videoWirePacerOverheadBytes
+			drop, err := p.limiter.waitFEC(wireBytes)
+			if err != nil {
+				return 0, err
+			}
+			if drop {
+				return 0, nil
+			}
+			return writer.Write(header, payload, attributes)
+		}
+		retransmit := false
+		if header != nil {
+			if (info.SSRCRetransmission != 0 && header.SSRC == info.SSRCRetransmission) || (info.SSRC != 0 && header.SSRC != info.SSRC) {
+				retransmit = true
+			} else {
+				retransmit = isRetransmission(header.SequenceNumber)
+			}
+		}
 		if p.limiter.rateBps.Load() <= 0 {
 			return writer.Write(header, payload, attributes)
 		}

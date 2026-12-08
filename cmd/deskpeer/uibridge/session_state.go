@@ -7,51 +7,51 @@ type MonitorOption struct {
 }
 
 type FileTransferCardState struct {
-	Visible   bool
-	Active    bool
-	Direction string
-	FileName  string
-	Detail    string
-	SentBytes int64
+	Visible    bool
+	Active     bool
+	Direction  string
+	FileName   string
+	Detail     string
+	SentBytes  int64
 	TotalBytes int64
-	Tone      ToastTone
+	Tone       ToastTone
 }
 
 type SessionDiagnosticsState struct {
-	Open         bool
-	RTTMs        float64
-	FPS          float64
-	PacketLoss   float64
-	BitrateMbps  float64
-	CodecLabel   string
-	Resolution   string
-	ScaleLabel   string
-	ClarityHint  string
-	PathLabel    string
-	DecodeMode   string
-	RTTHistory   []float64
+	Open        bool
+	RTTMs       float64
+	FPS         float64
+	PacketLoss  float64
+	BitrateMbps float64
+	CodecLabel  string
+	Resolution  string
+	ScaleLabel  string
+	ClarityHint string
+	PathLabel   string
+	DecodeMode  string
+	RTTHistory  []float64
 }
 
 type SessionState struct {
-	Dark              bool
-	HighContrast      bool
-	ReduceMotion      bool
-	DeviceName        string
-	StatusText        string
-	StatusDetail      string
-	CompactMeta       string
-	Connected         bool
-	HasVideoFrame     bool
-	ViewOnly          bool
-	FilesDisabled     bool
-	KeyboardAllowed   bool
-	UIPIWarningText   string
-	ForceRelay        bool
-	FitMode           int // 0=fit, 1=fill
-	QualityPreset     int // legacy alias for SelectedResolutionIdx
-	SelectedFPSIdx    int // 0=30, 1=60, 2=90, 3=120
-	Resolutions       []string
-	SelectedResIdx    int
+	Dark                    bool
+	HighContrast            bool
+	ReduceMotion            bool
+	DeviceName              string
+	StatusText              string
+	StatusDetail            string
+	CompactMeta             string
+	Connected               bool
+	HasVideoFrame           bool
+	ViewOnly                bool
+	FilesDisabled           bool
+	KeyboardAllowed         bool
+	UIPIWarningText         string
+	ForceRelay              bool
+	FitMode                 int // 0=fit, 1=fill
+	QualityPreset           int // legacy alias for SelectedResolutionIdx
+	SelectedFPSIdx          int // 0=30, 1=60, 2=90, 3=120
+	Resolutions             []string
+	SelectedResIdx          int
 	ActiveCodec             string
 	CodecOptions            []string
 	SelectedCodecIdx        int
@@ -64,82 +64,89 @@ type SessionState struct {
 	TURNNodes               []TURNNodeItem
 	TURNProbeBusy           bool
 	ActiveTURNLabel         string
-	BitrateMbps       int
-	BitrateAuto       bool
-	MinBitrateMbps    int
-	MaxBitrateMbps    int
-	MidBitrateMbps    int
-	LinkSpeedLabel    string
-	SharpText444      bool
-	SharpTextDisabled bool
-	AudioEnabled      bool
-	MicEnabled        bool
-	MicSupported      bool
-	MicLabel          string
-	ClipboardSync      bool
-	SwapCmdCtrlVisible bool
-	SwapCmdCtrl        bool
-	PrivacyCurtain     bool
-	PrivacyAvail      bool
-	Monitors          []MonitorOption
-	OpenPopover            string // "", "display", "audio", "actions"
-	Fullscreen             bool
-	FullscreenChromeHidden bool
-	FullscreenChromePeek   bool
-	Diagnostics       SessionDiagnosticsState
-	FileTransfer      FileTransferCardState
-	Files             FileManagerState
-	Terminal          TerminalSessionState
-	Agent             AgentSessionState
-	ToastText         string
-	ToastTone         ToastTone
-	Tabs              SessionTabsState
-	EndOverlay        SessionEndOverlayState
+	BitrateMbps             int
+	BitrateAuto             bool
+	MinBitrateMbps          int
+	MaxBitrateMbps          int
+	MidBitrateMbps          int
+	LinkSpeedLabel          string
+	SharpText444            bool
+	SharpTextDisabled       bool
+	AudioEnabled            bool
+	MicEnabled              bool
+	MicSupported            bool
+	MicLabel                string
+	ClipboardSync           bool
+	SwapCmdCtrlVisible      bool
+	SwapCmdCtrl             bool
+	PrivacyCurtain          bool
+	PrivacyAvail            bool
+	Monitors                []MonitorOption
+	OpenPopover             string // "", "display", "audio", "actions"
+	Fullscreen              bool
+	FullscreenChromeHidden  bool
+	FullscreenChromePeek    bool
+	Diagnostics             SessionDiagnosticsState
+	FileTransfer            FileTransferCardState
+	Files                   FileManagerState
+	Terminal                TerminalSessionState
+	Agent                   AgentSessionState
+	ToastText               string
+	ToastTone               ToastTone
+	Tabs                    SessionTabsState
+	EndOverlay              SessionEndOverlayState
+	RelativeMouseLocked     bool
+	GamepadPassthrough      bool
+	DirectDisplayActive     bool
+	FECEnabled              bool
+	NativeMediaBackend      string
 }
 
 type SessionActions struct {
-	Tr                  func(string) string
-	TogglePopover       func(name string)
-	ClosePopovers       func()
-	SelectMonitor       func(index int)
-	SetFitMode          func(mode int)
-	SnapWindowToAspect  func()
-	SetQualityPreset    func(preset int)
-	SetFPSIdx           func(index int)
-	SetResolutionIdx    func(index int)
-	SetCodec            func(codec string)
-	SetCodecIdx         func(index int)
-	SetEncoderSpeedIdx  func(index int)
-	SetDecoderIdx       func(index int)
-	SelectTURNNode      func(host string)
-	RefreshTURNNodes    func()
-	ChangeBitrate       func(mbps int)
-	CommitBitrate       func(mbps int)
-	ResetBitrateAuto    func()
-	RefreshLinkSpeed    func()
-	ToggleSharpText444  func(bool)
-	ToggleAudio         func(bool)
-	ToggleMic           func(bool)
-	ToggleClipboardSync func(bool)
-	ToggleSwapCmdCtrl   func(bool)
-	TogglePrivacy       func(bool)
-	SendShowAllWindows  func()
-	SendShowDesktop     func()
-	SendCtrlAltDel      func()
-	SendLockScreen      func()
-	SendFile            func()
-	DismissFileTransfer func()
+	Tr                           func(string) string
+	TogglePopover                func(name string)
+	ClosePopovers                func()
+	SelectMonitor                func(index int)
+	SetFitMode                   func(mode int)
+	SnapWindowToAspect           func()
+	SetQualityPreset             func(preset int)
+	SetFPSIdx                    func(index int)
+	SetResolutionIdx             func(index int)
+	SetCodec                     func(codec string)
+	SetCodecIdx                  func(index int)
+	SetEncoderSpeedIdx           func(index int)
+	SetDecoderIdx                func(index int)
+	SelectTURNNode               func(host string)
+	RefreshTURNNodes             func()
+	ChangeBitrate                func(mbps int)
+	CommitBitrate                func(mbps int)
+	ResetBitrateAuto             func()
+	RefreshLinkSpeed             func()
+	ToggleSharpText444           func(bool)
+	ToggleAudio                  func(bool)
+	ToggleMic                    func(bool)
+	ToggleClipboardSync          func(bool)
+	ToggleSwapCmdCtrl            func(bool)
+	TogglePrivacy                func(bool)
+	ToggleRelativeMouse          func(bool)
+	ToggleGamepad                func(bool)
+	SendShowAllWindows           func()
+	SendShowDesktop              func()
+	SendCtrlAltDel               func()
+	SendLockScreen               func()
+	SendFile                     func()
+	DismissFileTransfer          func()
 	ToggleDiagnostics            func()
 	CopyDiagnostics              func()
 	ToggleFullscreen             func()
 	ToggleFullscreenChromeHidden func()
 	SetFullscreenChromePeek      func(bool)
 	ReconnectTURN                func()
-	Disconnect          func()
-	Files               FileManagerActions
-	Terminal            TerminalActions
-	Agent               AgentSessionActions
-	Tabs                SessionTabActions
+	Disconnect                   func()
+	Files                        FileManagerActions
+	Terminal                     TerminalActions
+	Agent                        AgentSessionActions
+	Tabs                         SessionTabActions
 }
 
 func (a SessionActions) Translate(key string) string {
@@ -225,6 +232,12 @@ func (a SessionActions) Safe() SessionActions {
 	}
 	if out.TogglePrivacy == nil {
 		out.TogglePrivacy = func(bool) {}
+	}
+	if out.ToggleRelativeMouse == nil {
+		out.ToggleRelativeMouse = func(bool) {}
+	}
+	if out.ToggleGamepad == nil {
+		out.ToggleGamepad = func(bool) {}
 	}
 	if out.SendShowAllWindows == nil {
 		out.SendShowAllWindows = func() {}

@@ -127,6 +127,10 @@ fun N4QualityDrawerContent(
         Row(horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
             N4StageChip(stringResource(R.string.quality_720), quality.resolution == ResolutionPreset.P720, { onResolution(ResolutionPreset.P720) }, Modifier.weight(1f))
             N4StageChip(stringResource(R.string.quality_1080), quality.resolution == ResolutionPreset.P1080, { onResolution(ResolutionPreset.P1080) }, Modifier.weight(1f))
+            N4StageChip(stringResource(R.string.quality_1440), quality.resolution == ResolutionPreset.P1440, { onResolution(ResolutionPreset.P1440) }, Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
+            N4StageChip(stringResource(R.string.quality_2160), quality.resolution == ResolutionPreset.P2160, { onResolution(ResolutionPreset.P2160) }, Modifier.weight(1f))
             N4StageChip(stringResource(R.string.quality_native), quality.resolution == ResolutionPreset.NATIVE, { onResolution(ResolutionPreset.NATIVE) }, Modifier.weight(1f))
         }
 

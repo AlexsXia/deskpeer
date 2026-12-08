@@ -262,8 +262,9 @@ type SessionRequestPayload struct {
 	Capabilities         []string     `json:"capabilities,omitempty"`
 	RequestedPermissions *Permissions `json:"requested_permissions,omitempty"`
 	MonitorIndex         *int         `json:"monitor_index,omitempty"`
-	VideoCodecs          []VideoCodec `json:"video_codecs,omitempty"`
-	VideoCodec           VideoCodec   `json:"video_codec,omitempty"`
+	VideoCodecs          []VideoCodec            `json:"video_codecs,omitempty"`
+	VideoCodec           VideoCodec              `json:"video_codec,omitempty"`
+	VideoCaps            *VideoCodecCapabilities `json:"video_caps,omitempty"`
 	Transport            string       `json:"transport,omitempty"`
 	TURNHost             string       `json:"turn_host,omitempty"`
 	NATType              string       `json:"nat_type,omitempty"`
@@ -279,8 +280,9 @@ type SessionAcceptPayload struct {
 	Reason       string       `json:"reason,omitempty"`
 	Headless     bool         `json:"headless,omitempty"`
 	SessionKind  string       `json:"session_kind,omitempty"`
-	VideoCodecs  []VideoCodec `json:"video_codecs,omitempty"`
-	VideoCodec   VideoCodec   `json:"video_codec,omitempty"`
+	VideoCodecs  []VideoCodec            `json:"video_codecs,omitempty"`
+	VideoCodec   VideoCodec              `json:"video_codec,omitempty"`
+	VideoCaps    *VideoCodecCapabilities `json:"video_caps,omitempty"`
 	NATType      string       `json:"nat_type,omitempty"`
 	NATPortStep  int          `json:"nat_port_step,omitempty"`
 	Capabilities []string     `json:"capabilities,omitempty"`

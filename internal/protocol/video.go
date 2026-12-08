@@ -12,10 +12,20 @@ type VideoCodec string
 
 const (
 	VideoCodecAuto VideoCodec = "auto"
+	VideoCodecHEVC VideoCodec = "hevc"
+	VideoCodecH264 VideoCodec = "h264"
 	VideoCodecVP9  VideoCodec = "vp9"
 	VideoCodecVP8  VideoCodec = "vp8"
 	VideoCodecAV1  VideoCodec = "av1"
 )
+
+type VideoCodecCapabilities struct {
+	HEVC444       bool `json:"hevc_444,omitempty"`
+	H264High      bool `json:"h264_high,omitempty"`
+	FEC           bool `json:"fec,omitempty"`
+	RelativeMouse bool `json:"relative_mouse,omitempty"`
+	Gamepad       bool `json:"gamepad,omitempty"`
+}
 
 const (
 	ChromaSubsampling420 = "420"
@@ -86,17 +96,52 @@ type ResolutionPreset struct {
 // opt-ins instead of following monitor refresh.
 func DefaultFPS(int) int { return 60 }
 
-func NormalizeVideoCodec(codec VideoCodec) VideoCodec {
-	switch codec {
-	case VideoCodecVP9, VideoCodecVP8, VideoCodecAV1:
-		return codec
+// ParseVideoCodec maps a wire codec name or common alias (case-insensitively)
+// to a canonical VideoCodec constant, returning VideoCodecAuto for unknown values.
+func ParseVideoCodec(value string) VideoCodec {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "hevc", "h265", "h.265":
+		return VideoCodecHEVC
+	case "h264", "h.264", "avc":
+		return VideoCodecH264
+	case "av1":
+		return VideoCodecAV1
+	case "vp9":
+		return VideoCodecVP9
+	case "vp8":
+		return VideoCodecVP8
 	default:
 		return VideoCodecAuto
 	}
 }
 
+func NormalizeVideoCodec(codec VideoCodec) VideoCodec {
+	return ParseVideoCodec(string(codec))
+}
+
+func VideoCodecMime(codec VideoCodec) string {
+	switch ParseVideoCodec(string(codec)) {
+	case VideoCodecHEVC:
+		return "video/H265"
+	case VideoCodecH264:
+		return "video/H264"
+	case VideoCodecAV1:
+		return "video/AV1"
+	case VideoCodecVP9:
+		return "video/VP9"
+	case VideoCodecVP8:
+		return "video/VP8"
+	default:
+		return ""
+	}
+}
+
 func VideoTransport(codec VideoCodec) string {
-	switch codec {
+	switch ParseVideoCodec(string(codec)) {
+	case VideoCodecHEVC:
+		return "hevc-rtp"
+	case VideoCodecH264:
+		return "h264-rtp"
 	case VideoCodecVP9:
 		return "vp9-rtp"
 	case VideoCodecVP8:
@@ -109,7 +154,11 @@ func VideoTransport(codec VideoCodec) string {
 }
 
 func VideoCodecFromTransport(transport string) VideoCodec {
-	switch transport {
+	switch strings.ToLower(strings.TrimSpace(transport)) {
+	case "hevc-rtp":
+		return VideoCodecHEVC
+	case "h264-rtp":
+		return VideoCodecH264
 	case "vp9-rtp":
 		return VideoCodecVP9
 	case "vp8-rtp":
@@ -121,16 +170,28 @@ func VideoCodecFromTransport(transport string) VideoCodec {
 	}
 }
 
+var videoCodecPriorityOrder = []VideoCodec{
+	VideoCodecHEVC,
+	VideoCodecAV1,
+	VideoCodecH264,
+	VideoCodecVP9,
+	VideoCodecVP8,
+}
+
 func VideoCodecFallbackOrder(requested VideoCodec) []VideoCodec {
 	switch NormalizeVideoCodec(requested) {
 	case VideoCodecVP8:
 		return []VideoCodec{VideoCodecVP8}
 	case VideoCodecVP9:
 		return []VideoCodec{VideoCodecVP9, VideoCodecVP8}
+	case VideoCodecH264:
+		return []VideoCodec{VideoCodecH264, VideoCodecVP9, VideoCodecVP8}
 	case VideoCodecAV1:
-		return []VideoCodec{VideoCodecAV1, VideoCodecVP9, VideoCodecVP8}
+		return []VideoCodec{VideoCodecAV1, VideoCodecH264, VideoCodecVP9, VideoCodecVP8}
+	case VideoCodecHEVC:
+		return []VideoCodec{VideoCodecHEVC, VideoCodecAV1, VideoCodecH264, VideoCodecVP9, VideoCodecVP8}
 	default:
-		return []VideoCodec{VideoCodecAV1, VideoCodecVP9, VideoCodecVP8}
+		return []VideoCodec{VideoCodecHEVC, VideoCodecAV1, VideoCodecH264, VideoCodecVP9, VideoCodecVP8}
 	}
 }
 
@@ -144,9 +205,9 @@ func VideoCodecSupported(codec VideoCodec, available []VideoCodec) bool {
 }
 
 // AutoVideoCodec selects the highest-priority mutually supported codec in
-// AV1 -> VP9 -> VP8 order.
+// HEVC -> AV1 -> H264 -> VP9 -> VP8 order.
 func AutoVideoCodec(available []VideoCodec) VideoCodec {
-	for _, codec := range []VideoCodec{VideoCodecAV1, VideoCodecVP9, VideoCodecVP8} {
+	for _, codec := range videoCodecPriorityOrder {
 		if VideoCodecSupported(codec, available) {
 			return codec
 		}
@@ -161,7 +222,7 @@ func NegotiateVideoCodecs(requested VideoCodec, controller, agent []VideoCodec) 
 			available[codec] = true
 		}
 	}
-	out := make([]VideoCodec, 0, 3)
+	out := make([]VideoCodec, 0, len(videoCodecPriorityOrder))
 	for _, codec := range VideoCodecFallbackOrder(requested) {
 		if available[codec] {
 			out = append(out, codec)
@@ -171,10 +232,10 @@ func NegotiateVideoCodecs(requested VideoCodec, controller, agent []VideoCodec) 
 }
 
 // VideoCodecNegotiationOrder advertises every codec both peers can handle in
-// AV1 -> VP9 -> VP8 order.
+// HEVC -> AV1 -> H264 -> VP9 -> VP8 order.
 func VideoCodecNegotiationOrder(controller, agent []VideoCodec) []VideoCodec {
-	out := make([]VideoCodec, 0, 3)
-	for _, codec := range []VideoCodec{VideoCodecAV1, VideoCodecVP9, VideoCodecVP8} {
+	out := make([]VideoCodec, 0, len(videoCodecPriorityOrder))
+	for _, codec := range videoCodecPriorityOrder {
 		if VideoCodecSupported(codec, controller) && VideoCodecSupported(codec, agent) {
 			out = append(out, codec)
 		}
@@ -183,13 +244,26 @@ func VideoCodecNegotiationOrder(controller, agent []VideoCodec) []VideoCodec {
 }
 
 func NextVideoFallback(codec VideoCodec, available []VideoCodec) VideoCodec {
-	switch codec {
-	case VideoCodecAV1:
-		if VideoCodecSupported(VideoCodecVP9, available) {
-			return VideoCodecVP9
+	switch NormalizeVideoCodec(codec) {
+	case VideoCodecHEVC:
+		for _, candidate := range []VideoCodec{VideoCodecAV1, VideoCodecH264, VideoCodecVP9, VideoCodecVP8} {
+			if VideoCodecSupported(candidate, available) {
+				return candidate
+			}
 		}
-		if VideoCodecSupported(VideoCodecVP8, available) {
-			return VideoCodecVP8
+		return VideoCodecAuto
+	case VideoCodecAV1:
+		for _, candidate := range []VideoCodec{VideoCodecH264, VideoCodecVP9, VideoCodecVP8} {
+			if VideoCodecSupported(candidate, available) {
+				return candidate
+			}
+		}
+		return VideoCodecAuto
+	case VideoCodecH264:
+		for _, candidate := range []VideoCodec{VideoCodecVP9, VideoCodecVP8} {
+			if VideoCodecSupported(candidate, available) {
+				return candidate
+			}
 		}
 		return VideoCodecAuto
 	case VideoCodecVP9:

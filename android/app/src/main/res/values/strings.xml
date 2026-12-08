@@ -268,6 +268,8 @@
     <string name="quality_120">120 fps</string>
     <string name="quality_720">720p</string>
     <string name="quality_1080">1080p</string>
+    <string name="quality_1440">2K</string>
+    <string name="quality_2160">4K</string>
     <string name="quality_native">Native</string>
     <string name="quality_hint">Higher frame rates and resolutions use hardware video decoding when available.</string>
 

@@ -4,15 +4,273 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/pion/sdp/v3"
+	"github.com/pion/webrtc/v4"
 
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/consent"
 	"syngnat.top/deskpeer/internal/guestcode"
+	"syngnat.top/deskpeer/internal/input"
+	"syngnat.top/deskpeer/internal/media"
 	"syngnat.top/deskpeer/internal/natprobe"
 	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/session"
 	"syngnat.top/deskpeer/internal/unattended"
+	"syngnat.top/deskpeer/internal/videostream"
 )
+
+type nativeMediaCaps struct {
+	hevc     bool
+	hevc444  bool
+	h264High bool
+}
+
+var (
+	nativeMediaCapsOnce sync.Once
+	cachedNativeCaps    nativeMediaCaps
+)
+
+func probeNativeMediaCapabilities() nativeMediaCaps {
+	if media.IsNativeDisabled() {
+		return nativeMediaCaps{}
+	}
+	nativeMediaCapsOnce.Do(func() {
+		cachedNativeCaps = nativeMediaCaps{
+			hevc:     probeNativeEncoderAvailable(media.CodecHEVC, false),
+			hevc444:  probeNativeEncoderAvailable(media.CodecHEVC, true),
+			h264High: probeNativeEncoderAvailable(media.CodecH264, false),
+		}
+	})
+	return cachedNativeCaps
+}
+
+func probeNativeEncoderAvailable(codec media.Codec, chroma444 bool) bool {
+	enc, err := media.NewVideoEncoder(media.EncoderConfig{
+		Codec:         codec,
+		Width:         256,
+		Height:        256,
+		FPS:           30,
+		BitrateBps:    4_000_000,
+		MaxBitrateBps: 6_000_000,
+		Chroma444:     chroma444,
+		LowLatency:    true,
+	})
+	if err != nil {
+		return false
+	}
+	_ = enc.Close()
+	return true
+}
+
+func filterAndMergeHostVideoCodecs(ffmpegCodecs []protocol.VideoCodec, nativeCaps nativeMediaCaps) []protocol.VideoCodec {
+	out := make([]protocol.VideoCodec, 0, 5)
+	if nativeCaps.hevc {
+		out = append(out, protocol.VideoCodecHEVC)
+	}
+	if protocol.VideoCodecSupported(protocol.VideoCodecAV1, ffmpegCodecs) {
+		out = append(out, protocol.VideoCodecAV1)
+	}
+	if nativeCaps.h264High {
+		out = append(out, protocol.VideoCodecH264)
+	}
+	if protocol.VideoCodecSupported(protocol.VideoCodecVP9, ffmpegCodecs) {
+		out = append(out, protocol.VideoCodecVP9)
+	}
+	if protocol.VideoCodecSupported(protocol.VideoCodecVP8, ffmpegCodecs) {
+		out = append(out, protocol.VideoCodecVP8)
+	}
+	return out
+}
+
+func (a *agent) hostVideoCaps(codecs []protocol.VideoCodec) *protocol.VideoCodecCapabilities {
+	nativeCaps := probeNativeMediaCapabilities()
+	return &protocol.VideoCodecCapabilities{
+		HEVC444:       nativeCaps.hevc444 && protocol.VideoCodecSupported(protocol.VideoCodecHEVC, codecs),
+		H264High:      nativeCaps.h264High && protocol.VideoCodecSupported(protocol.VideoCodecH264, codecs),
+		FEC:           true,
+		RelativeMouse: true,
+		Gamepad:       input.GamepadInjectionSupported(),
+	}
+}
+
+func (a *agent) setSessionPeerVideoCaps(sessionID string, caps *protocol.VideoCodecCapabilities) {
+	if a == nil || sessionID == "" || caps == nil {
+		return
+	}
+	copyCaps := *caps
+	a.approvalMu.Lock()
+	if a.peerVideoCaps == nil {
+		a.peerVideoCaps = make(map[string]*protocol.VideoCodecCapabilities)
+	}
+	a.peerVideoCaps[sessionID] = &copyCaps
+	a.approvalMu.Unlock()
+}
+
+func (s *liveSession) effectiveLocalVideoCaps() *protocol.VideoCodecCapabilities {
+	if s != nil && s.localVideoCaps != nil {
+		return s.localVideoCaps
+	}
+	if s != nil && s.agent != nil {
+		return s.agent.hostVideoCaps(s.snapshotVideoCodecs())
+	}
+	return nil
+}
+
+func hasSDPParamToken(params, token string) bool {
+	for _, part := range strings.Split(params, ";") {
+		if strings.EqualFold(strings.TrimSpace(part), token) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseSDPOfferVideoCaps(rawSDP string) (hevc444, h264High, fec bool) {
+	parsed := &sdp.SessionDescription{}
+	if err := parsed.Unmarshal([]byte(rawSDP)); err != nil {
+		return false, false, false
+	}
+	for _, m := range parsed.MediaDescriptions {
+		if !strings.EqualFold(m.MediaName.Media, "video") || m.MediaName.Port.Value == 0 {
+			continue
+		}
+		ptMime := make(map[string]string)
+		for _, attr := range m.Attributes {
+			if attr.Key != "rtpmap" {
+				continue
+			}
+			pt, enc, ok := strings.Cut(strings.TrimSpace(attr.Value), " ")
+			if !ok {
+				continue
+			}
+			name, _, _ := strings.Cut(enc, "/")
+			mime := strings.ToLower(strings.TrimSpace(name))
+			ptMime[strings.TrimSpace(pt)] = mime
+			if mime == "x-deskpeer-fec" {
+				fec = true
+			}
+		}
+		for _, attr := range m.Attributes {
+			if attr.Key != "fmtp" {
+				continue
+			}
+			pt, params, ok := strings.Cut(strings.TrimSpace(attr.Value), " ")
+			if !ok {
+				continue
+			}
+			switch ptMime[strings.TrimSpace(pt)] {
+			case "h265", "hevc":
+				if hasSDPParamToken(params, session.HEVC444Fmtp) {
+					hevc444 = true
+				}
+			case "h264", "avc":
+				if hasSDPParamToken(params, "profile-level-id=640033") {
+					h264High = true
+				}
+			}
+		}
+	}
+	return hevc444, h264High, fec
+}
+
+func negotiatedVideoTrackFmtp(codec protocol.VideoCodec, localCaps, remoteCaps *protocol.VideoCodecCapabilities, sdpHEVC444, sdpH264High, wantHEVC444 bool) string {
+	switch protocol.NormalizeVideoCodec(codec) {
+	case protocol.VideoCodecHEVC:
+		if wantHEVC444 && localCaps != nil && localCaps.HEVC444 && remoteCaps != nil && remoteCaps.HEVC444 && sdpHEVC444 {
+			return session.HEVC444Fmtp
+		}
+		return session.HEVCMainFmtp
+	case protocol.VideoCodecH264:
+		if localCaps != nil && localCaps.H264High && remoteCaps != nil && remoteCaps.H264High && sdpH264High {
+			return session.H264HighFmtp
+		}
+		return session.H264BaselineFmtp
+	default:
+		return session.VideoCodecFmtp(codec)
+	}
+}
+
+func (ls *liveSession) setupOfferVideoTracks(a *agent, sessionID, offerSDP string) {
+	if ls == nil || ls.peer == nil || a == nil {
+		return
+	}
+	ls.remoteVideoCaps = a.takeSessionPeerVideoCaps(sessionID)
+	support := detectVideoCodecSupportWithLogger(a.log)
+	ffmpeg := support.ffmpegPath
+	if ffmpeg == "" {
+		ffmpeg = a.videoFFmpegPath()
+	}
+	nativeCaps := probeNativeMediaCapabilities()
+	supported := filterAndMergeHostVideoCodecs(support.codecs, nativeCaps)
+	if ffmpeg == "" && !nativeCaps.hevc && !nativeCaps.h264High {
+		a.log.Warn("video disabled: ffmpeg and native video encoders unavailable", "reason", support.probeErr)
+		return
+	}
+	ls.localVideoCaps = a.hostVideoCaps(supported)
+	offered, parseErr := session.VideoCodecsFromSDP(offerSDP)
+	if parseErr != nil {
+		a.log.Warn("parse video codecs from offer", "err", parseErr)
+	}
+	sdpHEVC444, sdpH264High, sdpFEC := parseSDPOfferVideoCaps(offerSDP)
+	ls.videoTracks = make(map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP)
+	ls.videoSenders = make(map[protocol.VideoCodec]*webrtc.RTPSender)
+	ls.videoPacketizers = make(map[protocol.VideoCodec]*videostream.Packetizer)
+	for _, codec := range offered {
+		if !protocol.VideoCodecSupported(codec, supported) {
+			a.log.Warn("video codec offered by controller is not supported; skipping", "codec", codec, "supported", supported)
+			continue
+		}
+		if (codec == protocol.VideoCodecAV1 || codec == protocol.VideoCodecVP9 || codec == protocol.VideoCodecVP8) && ffmpeg == "" {
+			continue
+		}
+		wantHEVC444 := false
+		if vs := ls.videoSettings.Load(); vs != nil && vs.ChromaSubsampling == protocol.ChromaSubsampling444 {
+			wantHEVC444 = true
+		}
+		fmtp := negotiatedVideoTrackFmtp(codec, ls.localVideoCaps, ls.remoteVideoCaps, sdpHEVC444, sdpH264High, wantHEVC444)
+		track, sender, trackErr := ls.peer.AddVideoTrackWithFmtp(codec, fmtp)
+		if trackErr != nil {
+			a.log.Warn("add RTP video track failed; keeping other codecs", "codec", codec, "fmtp", fmtp, "err", trackErr)
+			continue
+		}
+		if codec == protocol.VideoCodecHEVC && fmtp == session.HEVC444Fmtp {
+			ls.hevc444TrackNegotiated.Store(true)
+		}
+		ls.videoTracks[codec] = track
+		ls.videoSenders[codec] = sender
+		ls.videoCodecs = append(ls.videoCodecs, codec)
+		go ls.readVideoRTCP(codec, sender)
+	}
+	if len(ls.videoCodecs) > 0 {
+		if session.ShouldEnableVideoFEC(ls.localVideoCaps, ls.remoteVideoCaps) && sdpFEC {
+			if fecTrack, _, fecErr := ls.peer.AddVideoFECTrack(); fecErr == nil && fecTrack != nil {
+				ls.fecSender = session.NewVideoFECSender(ls.peer, fecTrack)
+			} else if fecErr != nil {
+				a.log.Warn("add RTP video FEC track failed", "err", fecErr)
+			}
+		}
+		ls.setVideoCodec(protocol.AutoVideoCodec(ls.videoCodecs))
+		ls.ffmpegPath = ffmpeg
+		ls.videoRTP.Store(true)
+		a.log.Info("video tracks ready", "codecs", ls.videoCodecs, "ffmpeg", ffmpeg, "fec", ls.fecSender != nil, "hevc444", ls.hevc444TrackNegotiated.Load())
+	} else {
+		a.log.Warn("video disabled: no common RTP codec", "offered", offered, "supported", supported, "reason", support.probeErr)
+	}
+}
+
+func (a *agent) takeSessionPeerVideoCaps(sessionID string) *protocol.VideoCodecCapabilities {
+	if a == nil || sessionID == "" {
+		return nil
+	}
+	a.approvalMu.Lock()
+	caps := a.peerVideoCaps[sessionID]
+	delete(a.peerVideoCaps, sessionID)
+	a.approvalMu.Unlock()
+	return caps
+}
 
 type pendingApproval struct {
 	controllerID          string
@@ -524,9 +782,12 @@ func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error 
 	filesOnly := sessionKind == protocol.SessionKindFiles
 	headless := isHeadlessAgentMode() || agentOnly || shellOnly || filesOnly
 	var codecs []protocol.VideoCodec
+	var videoCaps *protocol.VideoCodecCapabilities
 	if !headless {
 		support := detectVideoCodecSupportWithLogger(a.log)
-		codecs = append([]protocol.VideoCodec(nil), support.codecs...)
+		nativeCaps := probeNativeMediaCapabilities()
+		codecs = filterAndMergeHostVideoCodecs(support.codecs, nativeCaps)
+		videoCaps = a.hostVideoCaps(codecs)
 		if len(codecs) == 0 && a.log != nil {
 			a.log.Warn("session accepted with no RTP video codecs", "session_id", env.SessionID, "reason", support.probeErr)
 		}
@@ -543,6 +804,7 @@ func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error 
 		Accepted:     true,
 		Headless:     headless,
 		VideoCodecs:  codecs,
+		VideoCaps:    videoCaps,
 		Capabilities: a.sessionAcceptCapabilities(),
 	}
 	if agentOnly {
@@ -638,9 +900,11 @@ func (a *agent) cancelApproval(sessionID string) {
 	if sessionID == "" {
 		clear(a.pending)
 		clear(a.autoUnlockTrusted)
+		clear(a.peerVideoCaps)
 	} else {
 		delete(a.pending, sessionID)
 		delete(a.autoUnlockTrusted, sessionID)
+		delete(a.peerVideoCaps, sessionID)
 	}
 	a.approvalMu.Unlock()
 	if sessionID != "" {

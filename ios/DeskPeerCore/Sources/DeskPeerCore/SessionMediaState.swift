@@ -3,12 +3,16 @@ import Foundation
 public enum ResolutionPreset: String, CaseIterable, Equatable, Sendable {
     case p720
     case p1080
+    case p1440
+    case p2160
     case native
 
     public var label: String {
         switch self {
         case .p720: return "720p"
         case .p1080: return "1080p"
+        case .p1440: return "2K"
+        case .p2160: return "4K"
         case .native: return CoreL10n.t("原始分辨率")
         }
     }
@@ -20,6 +24,8 @@ public enum ResolutionPreset: String, CaseIterable, Equatable, Sendable {
         switch self {
         case .p720: maxHeight = 720
         case .p1080: maxHeight = 1080
+        case .p1440: maxHeight = 1440
+        case .p2160: maxHeight = 2160
         case .native: maxHeight = nativeHeight
         }
         let targetHeight = min(maxHeight, nativeHeight)

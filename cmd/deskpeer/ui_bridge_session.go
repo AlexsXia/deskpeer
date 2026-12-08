@@ -23,47 +23,52 @@ type parsedWindowShortcut struct {
 }
 
 type n4SessionCacheKey struct {
-	version        uint64
-	telemetryVer   uint64
-	dark           bool
-	highContrast   bool
-	reduceMotion   bool
+	version                uint64
+	telemetryVer           uint64
+	dark                   bool
+	highContrast           bool
+	reduceMotion           bool
 	fullscreen             bool
 	fullscreenChromeHidden bool
 	fullscreenChromePeek   bool
-	locale         string
-	connected      bool
-	diagOpen       bool
-	openPopover    uint8
-	audioSystem    bool
-	audioMic       bool
-	clipboardSync  bool
-	relayActive    bool
-	chroma444      bool
-	sharpText444   bool
-	swapCmdCtrl    bool
-	renderedFPS    int32
-	hasMeasuredFPS bool
-	status         string
-	toastText      string
-	toastTone      badgeTone
-	stageTitle     string
-	bitrateDirty   bool
-	bitrateDraft   int
-	fitMode        int
-	selectedMon    int
-	videoFPSIdx    int
-	videoResIdx    int
-	encoderSpeed   string
-	turnProbeBusy  bool
-	preferredTURN  string
-	tabsVersion    uint64
-	activeTabID    string
-	closeAllPrompt  bool
-	tabEnded        bool
-	viewportPhysW   int32
-	viewportPhysH   int32
-	fileTransferSeq uint64
+	locale                 string
+	connected              bool
+	diagOpen               bool
+	openPopover            uint8
+	audioSystem            bool
+	audioMic               bool
+	clipboardSync          bool
+	relayActive            bool
+	chroma444              bool
+	sharpText444           bool
+	swapCmdCtrl            bool
+	renderedFPS            int32
+	hasMeasuredFPS         bool
+	status                 string
+	toastText              string
+	toastTone              badgeTone
+	stageTitle             string
+	bitrateDirty           bool
+	bitrateDraft           int
+	fitMode                int
+	selectedMon            int
+	videoFPSIdx            int
+	videoResIdx            int
+	encoderSpeed           string
+	turnProbeBusy          bool
+	preferredTURN          string
+	tabsVersion            uint64
+	activeTabID            string
+	closeAllPrompt         bool
+	tabEnded               bool
+	viewportPhysW          int32
+	viewportPhysH          int32
+	fileTransferSeq        uint64
+	relMouseLocked         bool
+	gamepadOn              bool
+	directDisplay          bool
+	fecEnabled             bool
+	nativeBackend          string
 }
 
 type n4SessionViewCache struct {
@@ -102,8 +107,8 @@ func (cs *controllerSession) markUIStateDirty() {
 
 func (a *app) renderN4SessionView(c *ui.Context) {
 	cs := a.session
-	if cs != nil {
-		cs.commitPendingVideoFrame()
+	if cs != nil && isVideoStageOccluded(cs) {
+		cs.hideNativePresenter()
 	}
 	stageStatus := buildSessionStageStatus(cs, a.status, a.err)
 	st := a.cachedN4SessionState(c, cs, stageStatus)
@@ -152,39 +157,44 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		fullscreen:             isFS,
 		fullscreenChromeHidden: fsHidden,
 		fullscreenChromePeek:   fsPeek,
-		locale:          appLocale(),
-		connected:       cs.mediaConnected.Load(),
-		diagOpen:        diagOpen,
-		openPopover:     openPop,
-		audioSystem:     cs.audioSystemOn.Load(),
-		audioMic:        cs.audioMicOn.Load(),
-		clipboardSync:   cs.clipboardSyncEnabled.Load(),
-		relayActive:     cs.videoRelayActive.Load(),
-		chroma444:       cs.videoChroma444Active.Load(),
-		sharpText444:    cs.sharpText444,
-		swapCmdCtrl:     cs.swapCmdCtrl,
-		renderedFPS:     cs.renderedFPS.Load(),
-		hasMeasuredFPS:  cs.hasMeasuredFPS.Load(),
-		status:          cs.status,
-		toastText:       cs.sessionToastText,
-		toastTone:       cs.sessionToastTone,
-		stageTitle:      stage.Title,
-		bitrateDirty:    cs.bitrateSliderDirty,
-		bitrateDraft:    cs.bitrateSliderDraftMbps,
-		fitMode:         cs.fitMode,
-		selectedMon:     cs.selectedMonitor,
-		videoFPSIdx:     cs.videoFPSIndex,
-		videoResIdx:     cs.videoResolutionIndex,
-		encoderSpeed:    cs.encoderSpeed,
-		turnProbeBusy:   a.turnProbeBusy,
-		preferredTURN:   a.preferredTURNNode(),
-		tabsVersion:     a.tabsVersion.Load(),
-		activeTabID:     a.activeSessionID,
-		closeAllPrompt:  a.sessionClosePromptOpen,
-		tabEnded:        cs.ended.Load(),
-		viewportPhysW:   vpW,
-		viewportPhysH:   vpH,
-		fileTransferSeq: cs.fileTransferSeq(),
+		locale:                 appLocale(),
+		connected:              cs.mediaConnected.Load(),
+		diagOpen:               diagOpen,
+		openPopover:            openPop,
+		audioSystem:            cs.audioSystemOn.Load(),
+		audioMic:               cs.audioMicOn.Load(),
+		clipboardSync:          cs.clipboardSyncEnabled.Load(),
+		relayActive:            cs.videoRelayActive.Load(),
+		chroma444:              cs.videoChroma444Active.Load(),
+		sharpText444:           cs.sharpText444,
+		swapCmdCtrl:            cs.swapCmdCtrl,
+		renderedFPS:            cs.renderedFPS.Load(),
+		hasMeasuredFPS:         cs.hasMeasuredFPS.Load(),
+		status:                 cs.status,
+		toastText:              cs.sessionToastText,
+		toastTone:              cs.sessionToastTone,
+		stageTitle:             stage.Title,
+		bitrateDirty:           cs.bitrateSliderDirty,
+		bitrateDraft:           cs.bitrateSliderDraftMbps,
+		fitMode:                cs.fitMode,
+		selectedMon:            cs.selectedMonitor,
+		videoFPSIdx:            cs.videoFPSIndex,
+		videoResIdx:            cs.videoResolutionIndex,
+		encoderSpeed:           cs.encoderSpeed,
+		turnProbeBusy:          a.turnProbeBusy,
+		preferredTURN:          a.preferredTURNNode(),
+		tabsVersion:            a.tabsVersion.Load(),
+		activeTabID:            a.activeSessionID,
+		closeAllPrompt:         a.sessionClosePromptOpen,
+		tabEnded:               cs.ended.Load(),
+		viewportPhysW:          vpW,
+		viewportPhysH:          vpH,
+		fileTransferSeq:        cs.fileTransferSeq(),
+		relMouseLocked:         cs.isRelativeMouseLocked(),
+		gamepadOn:              cs.isGamepadPassthroughEnabled(),
+		directDisplay:          cs.directDisplayActive(),
+		fecEnabled:             cs.nativeMedia.fecEnabled.Load(),
+		nativeBackend:          cs.nativeMediaBackendSnapshot(),
 	}
 	now := time.Now()
 	if cs.n4Cache.nowFn != nil {
@@ -218,8 +228,29 @@ func (a *app) registerCachedSessionWindowShortcuts(c *ui.Context, cs *controller
 		return
 	}
 	a.registerTabNavigationShortcuts(c, cs)
+	if cs != nil && cs.isRelativeMouseLocked() {
+		c.OnWindowShortcut(0, ui.KeyEscape, func() {
+			if c.ShortcutRepeated() {
+				return
+			}
+			cs.suppressShortcutCode(uint32(ui.CodeEscape))
+			cs.setRelativeMouseLocked(false)
+			cs.markUIStateDirty()
+		})
+	}
 	if cs != nil && (cs.isNonDesktopMode() || cs.isHeadlessMode() || cs.isFileManagerOpen() || cs.ended.Load()) {
 		return
+	}
+	if cs != nil {
+		c.OnWindowShortcut(ui.Ctrl|ui.Alt, ui.KeyG, func() {
+			if c.ShortcutRepeated() || cs.isIMEComposing() {
+				return
+			}
+			cs.suppressShortcutCode(uint32(ui.CodeKeyG))
+			cs.releaseHeldKeys()
+			cs.toggleRelativeMouse()
+			cs.markUIStateDirty()
+		})
 	}
 	rawPrefs := a.localPrefs.Shortcuts
 	enabled := rawPrefs.Enabled == nil || *rawPrefs.Enabled
@@ -360,6 +391,11 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.ClipboardSync = access.Clipboard && cs.clipboardSyncEnabled.Load()
 	st.SwapCmdCtrlVisible = runtime.GOOS == "darwin" || strings.EqualFold(cs.targetPlatform, "darwin") || cs.swapCmdCtrl
 	st.SwapCmdCtrl = cs.swapCmdCtrl
+	st.RelativeMouseLocked = cs.isRelativeMouseLocked()
+	st.GamepadPassthrough = cs.isGamepadPassthroughEnabled()
+	st.DirectDisplayActive = cs.directDisplayActive()
+	st.FECEnabled = cs.nativeMedia.fecEnabled.Load()
+	st.NativeMediaBackend = cs.nativeMediaBackendSnapshot()
 
 	if st.OpenPopover == "display" {
 		for _, m := range cs.monitors {
@@ -644,6 +680,16 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 		ToggleSwapCmdCtrl: func(on bool) {
 			if cs != nil && cs.swapCmdCtrl != on {
 				cs.toggleSwapCmdCtrl()
+			}
+		},
+		ToggleRelativeMouse: func(on bool) {
+			if cs != nil {
+				cs.setRelativeMouseLocked(on)
+			}
+		},
+		ToggleGamepad: func(on bool) {
+			if cs != nil {
+				cs.setGamepadPassthrough(on)
 			}
 		},
 		SendShowAllWindows: func() {

@@ -84,24 +84,26 @@ func pumpDarwinFramesWithSeed(ctx context.Context, stream darwinFrameStream, kee
 			return nil, cerr, cerr
 		}
 		if pendingSlot >= 0 {
-			// Wake promptly at minReady rather than sleeping until nextTick in ReadFrame.
 			if wait := pacer.waitUntilReady(now); wait > 0 {
 				if !sleepContext(ctx, wait) {
 					return nil, nil, nil
 				}
 			}
-			// Non-blocking 0ms peek right at minReady to pick up any newer frame.
-			if _, rerr := stream.ReadFrame(writer.slots[pendingSlot], 0); rerr != nil {
-				if ctx.Err() != nil {
-					return nil, nil, nil
-				}
-				if expectedLocked || capture.ScreenLocked() {
-					cerr := fmt.Errorf("%w: %v", errVideoCaptureTransient, rerr)
-					return nil, cerr, cerr
-				}
-				return nil, rerr, rerr
-			}
 		} else {
+			// Sleep until minReady BEFORE calling ReadFrame so refreshHz > targetFPS
+			// performs at most 1 GPU->CPU readback per emitted frame.
+			if !seededPending {
+				if wait := pacer.waitUntilReady(now); wait > 0 {
+					if !sleepContext(ctx, wait) {
+						return nil, nil, nil
+					}
+					now = time.Now()
+					if lockMonitor.changed(now) {
+						cerr := fmt.Errorf("%w: macOS screen lock state changed", errVideoCaptureTransient)
+						return nil, cerr, cerr
+					}
+				}
+			}
 			slot, buf, werr := writer.captureBuffer()
 			if werr != nil {
 				if ctx.Err() != nil {

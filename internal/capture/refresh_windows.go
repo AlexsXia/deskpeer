@@ -58,7 +58,7 @@ func initEnumMonitorCallback() {
 				int(mi.rcMonitor.Right),
 				int(mi.rcMonitor.Bottom),
 			),
-			refreshRate: rate,
+			refreshRate: snapWindowsRefreshRate(rate),
 		})
 		return 1
 	})
@@ -74,6 +74,23 @@ func enumerateMonitorRefreshRates() []enumeratedMonitor {
 	copy(out, enumMonitorItems)
 	enumMonitorItems = nil
 	return out
+}
+
+func snapWindowsRefreshRate(rate int) int {
+	switch rate {
+	case 59:
+		return 60
+	case 119:
+		return 120
+	case 143:
+		return 144
+	case 164:
+		return 165
+	case 239:
+		return 240
+	default:
+		return rate
+	}
 }
 
 func displayRefreshRates(count int) []int {

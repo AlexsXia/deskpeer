@@ -176,6 +176,7 @@ func (cs *controllerSession) enableFilesMode() {
 	}
 	fm.standalone.Store(true)
 	fm.open.Store(true)
+	cs.hideNativePresenter()
 	cs.permissionsMu.Lock()
 	cs.permissions = protocol.FilesOnlyPermissions()
 	cs.permissionsMu.Unlock()
@@ -203,6 +204,7 @@ func (cs *controllerSession) toggleFileManager() {
 	next := !fm.open.Load()
 	fm.open.Store(next)
 	if next {
+		cs.hideNativePresenter()
 		cs.closeAllSessionPopovers()
 		cs.initLocalFilePaneIfNeeded()
 		if fm.fsSupported.Load() {

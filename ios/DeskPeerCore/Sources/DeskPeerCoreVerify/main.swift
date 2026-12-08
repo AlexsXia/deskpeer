@@ -1741,6 +1741,12 @@ struct DeskPeerCoreVerify {
         expect(p720.width == 1280 && p720.height == 720, "ResolutionPreset.p720 scales 1440p cleanly")
         let p1080 = ResolutionPreset.p1080.targetDimensions(monitorWidth: 3840, monitorHeight: 2160)
         expect(p1080.width == 1920 && p1080.height == 1080, "ResolutionPreset.p1080 scales 4K cleanly")
+        let p1440 = ResolutionPreset.p1440.targetDimensions(monitorWidth: 3840, monitorHeight: 2160)
+        expect(p1440.width == 2560 && p1440.height == 1440, "ResolutionPreset.p1440 scales 4K to 2K cleanly")
+        let p2160 = ResolutionPreset.p2160.targetDimensions(monitorWidth: 3840, monitorHeight: 2160)
+        expect(p2160.width == 3840 && p2160.height == 2160, "ResolutionPreset.p2160 preserves 4K cleanly")
+        let p2160Clamped = ResolutionPreset.p2160.targetDimensions(monitorWidth: 1920, monitorHeight: 1080)
+        expect(p2160Clamped.width == 1920 && p2160Clamped.height == 1080, "ResolutionPreset.p2160 clamps safely to 1080p monitor")
         expect(!SessionMediaPolicy.shouldApplyPolicyFps(videoFrameSeen: true, currentFps: 19), "SessionMediaPolicy preserves measured FPS after first frame")
         expect(SessionMediaPolicy.shouldApplyPolicyFps(videoFrameSeen: false, currentFps: nil), "SessionMediaPolicy accepts initial policy FPS before first frame")
 
@@ -4041,6 +4047,16 @@ struct DeskPeerCoreVerify {
                 remoteWidth: 1920, remoteHeight: 1080, zoomScale: 2.0, panX: 0, panY: 0
             )
             expect(edgePan != nil && edgePan!.0 < 0.0, "2x zoomed cursor near right edge pans viewport negatively")
+
+            // v0.0.72: HEVC/H264 negotiation & video_caps omitempty tolerance
+            let allCodecs: [VideoCodec] = [.vp8, .vp9, .h264, .av1, .hevc]
+            expect(VideoCodecNegotiation.negotiationOrder(local: allCodecs, remote: allCodecs) == [.hevc, .av1, .h264, .vp9, .vp8], "negotiationOrder prioritizes hevc->av1->h264->vp9->vp8")
+            expect(VideoCodec.fromWire("h265") == .hevc && VideoCodec.fromWire("avc") == .h264, "fromWire aliases h265/avc")
+            expect(VideoCodec.fromRtpName("video/H265") == .hevc && VideoCodec.fromRtpName("video/H264") == .h264, "fromRtpName maps H265/H264")
+            let legacyReqCaps = try Wire.decoder.decode(SessionRequestPayload.self, from: Data(#"{"mode":"trusted","video_codecs":["vp9"]}"#.utf8))
+            expect(legacyReqCaps.videoCaps == nil, "SessionRequestPayload tolerates omitted video_caps")
+            let richAcceptCaps = try Wire.decoder.decode(SessionAcceptPayload.self, from: Data(#"{"accepted":true,"video_codecs":["hevc","av1"],"video_caps":{"hevc_444":true}}"#.utf8))
+            expect(richAcceptCaps.videoCaps?.hevc444 == true && richAcceptCaps.videoCaps?.h264High == false, "SessionAcceptPayload decodes partial video_caps with omitempty bool defaults")
         }
     }
 }

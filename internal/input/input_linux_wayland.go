@@ -30,6 +30,7 @@ type waylandInjector struct {
 	heldKeys    map[string]bool
 	lastX       float64
 	lastY       float64
+	relAcc      relativeMouseAccumulator
 	wheelAccY   int32
 	wheelAccX   int32
 }
@@ -38,13 +39,31 @@ func (i *waylandInjector) Inject(event Event) error {
 	if err := Validate(event); err != nil {
 		return err
 	}
-	switch event.Type {
+	switch event.effectiveKind() {
 	case "mouse":
+		if event.Relative && event.Action == "move" {
+			return i.InjectRelativeMouse(event.DX, event.DY)
+		}
+		if event.Relative {
+			return i.injectMouse(event, 0, 0)
+		}
 		width, height, err := i.screen()
 		if err != nil {
 			return err
 		}
 		return i.injectMouse(event, width, height)
+	case KindMouseMove:
+		if event.Relative {
+			return i.InjectRelativeMouse(event.DX, event.DY)
+		}
+		width, height, err := i.screen()
+		if err != nil {
+			return err
+		}
+		absEv := event
+		absEv.Type = "mouse"
+		absEv.Action = "move"
+		return i.injectMouse(absEv, width, height)
 	case "key":
 		return i.injectKey(event)
 	case "text":
@@ -54,10 +73,25 @@ func (i *waylandInjector) Inject(event Event) error {
 	}
 }
 
+func (i *waylandInjector) InjectRelativeMouse(dx, dy float64) error {
+	if err := validateRelativeDelta(dx, dy); err != nil {
+		return err
+	}
+	i.mu.Lock()
+	ix, iy := i.relAcc.Accumulate(dx, dy)
+	i.mu.Unlock()
+	if ix == 0 && iy == 0 {
+		return nil
+	}
+	return waylandRunYdotool("mousemove", "-x", strconv.Itoa(int(ix)), "-y", strconv.Itoa(int(iy)))
+}
+
 func (i *waylandInjector) injectMouse(event Event, width, height int) error {
 	if event.Action == "wheel" {
 		i.mu.Lock()
-		i.lastX, i.lastY = clamp01(event.X), clamp01(event.Y)
+		if !event.Relative {
+			i.lastX, i.lastY = clamp01(event.X), clamp01(event.Y)
+		}
 		i.wheelAccY += event.Delta
 		ticksY := int(i.wheelAccY / 120)
 		i.wheelAccY -= int32(ticksY) * 120
@@ -65,9 +99,11 @@ func (i *waylandInjector) injectMouse(event Event, width, height int) error {
 		ticksX := int(i.wheelAccX / 120)
 		i.wheelAccX -= int32(ticksX) * 120
 		i.mu.Unlock()
-		x, y := waylandAbsoluteCoords(event.X, event.Y, width, height)
-		if err := waylandRunYdotool("mousemove", "--absolute", "-x", strconv.Itoa(x), "-y", strconv.Itoa(y)); err != nil {
-			return err
+		if !event.Relative {
+			x, y := waylandAbsoluteCoords(event.X, event.Y, width, height)
+			if err := waylandRunYdotool("mousemove", "--absolute", "-x", strconv.Itoa(x), "-y", strconv.Itoa(y)); err != nil {
+				return err
+			}
 		}
 		if ticksY == 0 && ticksX == 0 {
 			return nil
@@ -77,7 +113,9 @@ func (i *waylandInjector) injectMouse(event Event, width, height int) error {
 		return waylandRunYdotool("mousemove", "--wheel", "-x", strconv.Itoa(ticksX), "-y", strconv.Itoa(ticksY))
 	}
 	i.mu.Lock()
-	i.lastX, i.lastY = clamp01(event.X), clamp01(event.Y)
+	if !event.Relative {
+		i.lastX, i.lastY = clamp01(event.X), clamp01(event.Y)
+	}
 	btn := strings.ToLower(strings.TrimSpace(event.Button))
 	if btn == "" {
 		btn = "left"
@@ -140,6 +178,7 @@ func (i *waylandInjector) Reset() {
 		keys = append(keys, k)
 	}
 	clear(i.heldKeys)
+	i.relAcc.Reset()
 	x, y := i.lastX, i.lastY
 	i.mu.Unlock()
 
@@ -193,9 +232,11 @@ func waylandAbsoluteCoords(nx, ny float64, width, height int) (int, int) {
 }
 
 func injectWaylandMouse(event Event, width, height int) error {
-	x, y := waylandAbsoluteCoords(event.X, event.Y, width, height)
-	if err := waylandRunYdotool("mousemove", "--absolute", "-x", strconv.Itoa(x), "-y", strconv.Itoa(y)); err != nil {
-		return err
+	if !event.Relative {
+		x, y := waylandAbsoluteCoords(event.X, event.Y, width, height)
+		if err := waylandRunYdotool("mousemove", "--absolute", "-x", strconv.Itoa(x), "-y", strconv.Itoa(y)); err != nil {
+			return err
+		}
 	}
 	if event.Action == "move" {
 		return nil

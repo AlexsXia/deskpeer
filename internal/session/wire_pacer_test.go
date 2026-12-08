@@ -313,3 +313,71 @@ func TestVideoWireRateLimiterNeverDropsPrimaryPacketsWhileDroppingExcessNACK(t *
 		t.Fatalf("written seqs = %v, want [65535 0] (primary kept, excess NACK dropped)", written)
 	}
 }
+
+func TestVideoWirePacerRTXSSRCDoesNotPoisonPrimaryMaxSeq(t *testing.T) {
+	limiter := newVideoWireRateLimiter()
+	defer limiter.Close()
+	limiter.SetRateBps(3_008_000)
+
+	ic, err := (videoWirePacerFactory{limiter: limiter}).NewInterceptor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		primarySSRC uint32 = 0x11112222
+		rtxSSRC     uint32 = 0x33334444
+	)
+	var writtenPrimary []uint16
+	var writtenRTX []uint16
+	writer := ic.BindLocalStream(&interceptor.StreamInfo{
+		MimeType:           "video/VP9",
+		SSRC:               primarySSRC,
+		SSRCRetransmission: rtxSSRC,
+	}, interceptor.RTPWriterFunc(func(header *rtp.Header, payload []byte, attributes interceptor.Attributes) (int, error) {
+		if header.SSRC == primarySSRC {
+			writtenPrimary = append(writtenPrimary, header.SequenceNumber)
+		} else {
+			writtenRTX = append(writtenRTX, header.SequenceNumber)
+		}
+		return len(payload), nil
+	}))
+
+	payload := make([]byte, 1200)
+	saturateDebt := func() {
+		limiter.mu.Lock()
+		limiter.debtEnd = time.Now().Add(videoWirePacerMaxDebt + wirePacerBurstWindow(3_008_000) + 100*time.Millisecond)
+		limiter.mu.Unlock()
+	}
+
+	// Establish primary stream around seq 100..110.
+	for seq := uint16(100); seq <= 110; seq++ {
+		if _, err := writer.Write(&rtp.Header{Version: 2, SSRC: primarySSRC, SequenceNumber: seq}, payload, nil); err != nil {
+			t.Fatalf("primary %d: %v", seq, err)
+		}
+	}
+
+	// Send RTX packet with random seq 20000 under saturated debt: must be treated as
+	// droppable retransmission WITHOUT poisoning primary maxSeq.
+	saturateDebt()
+	if _, err := writer.Write(&rtp.Header{Version: 2, SSRC: rtxSSRC, SequenceNumber: 20000}, payload, nil); err != nil {
+		t.Fatalf("rtx 20000: %v", err)
+	}
+	if len(writtenRTX) != 0 {
+		t.Fatalf("expected excess RTX packet to drop under debt, wrote %v", writtenRTX)
+	}
+
+	// Subsequent primary packets must ALL pass even under saturated debt
+	// (if maxSeq had been poisoned to 20000, 111..200 would have been misclassified as RTX and dropped).
+	limiter.SetRateBps(100_000_000)
+	for _, seq := range []uint16{111, 125, 150, 175, 200} {
+		limiter.mu.Lock()
+		limiter.debtEnd = time.Now().Add(videoWirePacerMaxDebt + wirePacerBurstWindow(100_000_000) + 20*time.Millisecond)
+		limiter.mu.Unlock()
+		if _, err := writer.Write(&rtp.Header{Version: 2, SSRC: primarySSRC, SequenceNumber: seq}, payload, nil); err != nil {
+			t.Fatalf("primary %d after RTX: %v", seq, err)
+		}
+	}
+	if len(writtenPrimary) != 16 {
+		t.Fatalf("writtenPrimary len = %d (%v), want 16 (100..110 + 5 post-RTX primary packets)", len(writtenPrimary), writtenPrimary)
+	}
+}

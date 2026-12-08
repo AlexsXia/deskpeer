@@ -54,13 +54,20 @@ struct N4QualityDrawerContent: View {
             HStack(spacing: N4TokensGen.spaceS2) {
                 N4StageChip(label: "720p", selected: chrome.resolutionPreset == .p720) { onResolution(.p720) }
                 N4StageChip(label: "1080p", selected: chrome.resolutionPreset == .p1080) { onResolution(.p1080) }
+                N4StageChip(label: "2K", selected: chrome.resolutionPreset == .p1440) { onResolution(.p1440) }
+            }
+            HStack(spacing: N4TokensGen.spaceS2) {
+                N4StageChip(label: "4K", selected: chrome.resolutionPreset == .p2160) { onResolution(.p2160) }
                 N4StageChip(label: L10n.t("原生"), selected: chrome.resolutionPreset == .native) { onResolution(.native) }
             }
 
             Text(L10n.t("视频编码格式"))
                 .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                 .foregroundStyle(n4.stageMuted)
-            let codecs = Array(Set([VideoCodec.auto] + chrome.negotiatedVideoCodecs)).sorted { $0.rawValue < $1.rawValue }
+            let codecs: [VideoCodec] = {
+                var seen = Set<VideoCodec>()
+                return ([VideoCodec.auto] + chrome.negotiatedVideoCodecs).filter { seen.insert($0).inserted }
+            }()
             HStack(spacing: N4TokensGen.spaceS2) {
                 ForEach(codecs, id: \.self) { codec in
                     N4StageChip(label: codec.rawValue.uppercased(), selected: chrome.selectedCodecPreference == codec) {

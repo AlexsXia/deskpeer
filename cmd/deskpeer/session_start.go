@@ -199,7 +199,7 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 		guestMode: guestMode, guestClient: sessionClient, forceRelay: forceRelay, p2pOnly: p2pOnly, p2pRetryAttempt: params.attempt,
 		unattendedPIN: pin, userID: userID, startedAt: started, initialShellID: initialShellID, connectCancel: connectCancel,
 		status: initialStatus, agent: newSessionAgentStateForKind(sessionKind), term: newSessionTerminalStateForKind(sessionKind, initialShellID),
-		fileMgr: newSessionFileManager(sessionKind == protocol.SessionKindFiles),
+		fileMgr:         newSessionFileManager(sessionKind == protocol.SessionKindFiles),
 		selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto},
 		preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto,
 		videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver),
@@ -207,8 +207,8 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 		actualPanX: 0.5, actualPanY: 0.5,
 		textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool),
 		lastPointerX: 0.5, lastPointerY: 0.5, sharpText444: a.localPrefs.SharpText444,
-		encoderSpeed: protocol.NormalizeEncoderSpeed(a.localPrefs.EncoderSpeed),
-		swapCmdCtrl: resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform),
+		encoderSpeed:    protocol.NormalizeEncoderSpeed(a.localPrefs.EncoderSpeed),
+		swapCmdCtrl:     resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform),
 		clipboardWakeCh: make(chan struct{}, 1), done: make(chan struct{}),
 		systemPlayer: sysPlayer, micPlayer: micPlayer, previewOwner: previewOwner,
 		decoderMode: normalizeDesktopDecoderMode(a.localPrefs.DecoderMode), hardwareDecodeBlocked: make(map[protocol.VideoCodec]bool),
@@ -219,6 +219,9 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 	cs.clipboardSyncEnabled.Store(requestedPerms.Clipboard && !cs.isNonDesktopMode())
 	cs.permissions = requestedPerms
 	cs.initDesktopBitmap()
+	if !cs.isNonDesktopMode() {
+		cs.initNativePresenterBridge()
+	}
 
 	a.unattendedPassword = ""
 	a.sessionAuthErr = ""
@@ -387,7 +390,13 @@ func (a *app) dialSessionTab(
 	cs.mu.Unlock()
 
 	cs.bindChannels()
-	peer.OnTrack(cs.attachVideoTrack)
+	peer.OnTrack(func(track *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
+		if session.IsFECTrack(track) {
+			cs.attachVideoFECTrack(track)
+			return
+		}
+		cs.attachVideoTrack(track, receiver)
+	})
 	peer.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		log.Printf("session %s peer state: %s", cs.id, state)
 		switch state {
@@ -455,6 +464,10 @@ func (a *app) dialSessionTab(
 	cs.requestMode = requestPayload.Mode
 	cs.mu.Unlock()
 	requestPayload.VideoCodecs = desktopVideoCodecs()
+	if !cs.isNonDesktopMode() {
+		caps := desktopRequestVideoCaps()
+		requestPayload.VideoCaps = &caps
+	}
 	requestPayload.VideoCodec = initialCodec
 	requestPayload.RequestedPermissions = &requestedPerms
 	if initialMonitor >= 0 {

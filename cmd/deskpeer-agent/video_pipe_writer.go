@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // asyncRawPipeWriter decouples large uncompressed BGRA/NV12 stdin pipe writes
@@ -15,15 +17,39 @@ import (
 // This guarantees zero data races, zero missed VBlanks while FFmpeg drains the
 // pipe, and zero extra memcpy when repeating static keepalive frames.
 type asyncRawPipeWriter struct {
-	slots      [3][]byte
-	mu         sync.Mutex
-	cond       *sync.Cond
-	latestSlot int
-	writing    int
-	seq        uint64
-	closed     bool
-	err        error
-	done       chan struct{}
+	slots          [3][]byte
+	mu             sync.Mutex
+	cond           *sync.Cond
+	latestSlot     int
+	writing        int
+	seq            uint64
+	writtenSeq     uint64
+	closed         bool
+	err            error
+	done           chan struct{}
+	enqueuedFrames atomic.Uint64
+	droppedFrames  atomic.Uint64
+	lastBlockedNs  atomic.Int64
+}
+
+type rawPipeWriterObserverContextKey struct{}
+
+func withRawPipeWriterObserver(ctx context.Context, fn func(*asyncRawPipeWriter)) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, rawPipeWriterObserverContextKey{}, fn)
+}
+
+func rawPipeWriterObserverFromContext(ctx context.Context) func(*asyncRawPipeWriter) {
+	if ctx == nil {
+		return nil
+	}
+	fn, _ := ctx.Value(rawPipeWriterObserverContextKey{}).(func(*asyncRawPipeWriter))
+	return fn
 }
 
 func newAsyncRawPipeWriter(ctx context.Context, frameSize int, stdin io.Writer) *asyncRawPipeWriter {
@@ -46,19 +72,24 @@ func newAsyncRawPipeWriter(ctx context.Context, frameSize int, stdin io.Writer) 
 			for !w.closed && w.seq == writtenSeq {
 				w.cond.Wait()
 			}
-			if w.closed && w.seq == writtenSeq {
+			if w.closed {
 				w.mu.Unlock()
 				return
 			}
 			slot := w.latestSlot
 			writtenSeq = w.seq
+			w.writtenSeq = writtenSeq
 			w.writing = slot
 			w.mu.Unlock()
 
 			if slot < 0 {
 				continue
 			}
+			writeStart := time.Now()
 			_, werr := stdin.Write(w.slots[slot])
+			if blockedNs := time.Since(writeStart).Nanoseconds(); blockedNs >= 0 {
+				w.lastBlockedNs.Store(blockedNs)
+			}
 			w.mu.Lock()
 			w.writing = -1
 			if werr != nil {
@@ -74,6 +105,9 @@ func newAsyncRawPipeWriter(ctx context.Context, frameSize int, stdin io.Writer) 
 			w.mu.Unlock()
 		}
 	}()
+	if fn := rawPipeWriterObserverFromContext(ctx); fn != nil {
+		fn(w)
+	}
 	return w
 }
 
@@ -102,8 +136,12 @@ func (w *asyncRawPipeWriter) submitFresh(slot int) error {
 	if w.err != nil {
 		return w.err
 	}
+	if w.seq > w.writtenSeq {
+		w.droppedFrames.Add(1)
+	}
 	w.latestSlot = slot
 	w.seq++
+	w.enqueuedFrames.Add(1)
 	w.cond.Signal()
 	return nil
 }
@@ -118,9 +156,34 @@ func (w *asyncRawPipeWriter) repeatLatest() ([]byte, error) {
 	if w.latestSlot < 0 {
 		return nil, nil
 	}
+	if w.seq > w.writtenSeq {
+		w.droppedFrames.Add(1)
+	}
 	w.seq++
+	w.enqueuedFrames.Add(1)
 	w.cond.Signal()
 	return w.slots[w.latestSlot], nil
+}
+
+func (w *asyncRawPipeWriter) EnqueuedFrames() uint64 {
+	if w == nil {
+		return 0
+	}
+	return w.enqueuedFrames.Load()
+}
+
+func (w *asyncRawPipeWriter) DroppedFrames() uint64 {
+	if w == nil {
+		return 0
+	}
+	return w.droppedFrames.Load()
+}
+
+func (w *asyncRawPipeWriter) LastBlockedNs() int64 {
+	if w == nil {
+		return 0
+	}
+	return w.lastBlockedNs.Load()
 }
 
 // seedLatest pre-populates the latest slot from a warm capture cache without

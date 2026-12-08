@@ -908,14 +908,24 @@ func (p *Peer) AddVideoReceiver(codec protocol.VideoCodec) error {
 }
 
 func (p *Peer) AddVideoTrack(codec protocol.VideoCodec) (*webrtc.TrackLocalStaticRTP, *webrtc.RTPSender, error) {
+	return p.AddVideoTrackWithFmtp(codec, VideoCodecFmtp(codec))
+}
+
+// AddVideoTrackWithFmtp registers a local static RTP video track using the
+// specified SDP fmtp profile line (or VideoCodecFmtp(codec) when fmtp is empty).
+func (p *Peer) AddVideoTrackWithFmtp(codec protocol.VideoCodec, fmtp string) (*webrtc.TrackLocalStaticRTP, *webrtc.RTPSender, error) {
 	mimeType := VideoCodecMime(codec)
 	if mimeType == "" {
 		return nil, nil, fmt.Errorf("unsupported video codec %q", codec)
 	}
+	fmtp = strings.TrimSpace(fmtp)
+	if fmtp == "" {
+		fmtp = VideoCodecFmtp(codec)
+	}
 	track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
 		MimeType:    mimeType,
 		ClockRate:   90000,
-		SDPFmtpLine: VideoCodecFmtp(codec),
+		SDPFmtpLine: fmtp,
 	}, "screen-"+string(codec), "deskpeer")
 	if err != nil {
 		return nil, nil, fmt.Errorf("create %s track: %w", codec, err)
@@ -1126,6 +1136,15 @@ func (p *Peer) SetVideoWireRateCap(bps int) {
 		return
 	}
 	p.wireLimiter.SetRateBps(bps)
+}
+
+// ShouldEmitVideoFEC reports whether FEC emission is permitted under the
+// current TURN wire rate cap (> 6 Mbps or uncapped P2P).
+func (p *Peer) ShouldEmitVideoFEC() bool {
+	if p == nil || p.wireLimiter == nil {
+		return true
+	}
+	return p.wireLimiter.ShouldEmitFEC()
 }
 
 // ResetVideoWirePacer clears accumulated wire pacing debt and wakes any

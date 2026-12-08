@@ -427,6 +427,7 @@ func (cs *controllerSession) cleanupAgentTimers() {
 func (cs *controllerSession) handleAgentModeControl(message protocol.ControlMessage) {
 	if message.Enabled != nil && *message.Enabled {
 		cs.enableAgentMode()
+		cs.hideNativePresenter()
 		cs.updateSessionUI(func() {
 			if cs.status == "" || strings.Contains(cs.status, "waiting for screen") {
 				cs.status = tr("Remote Agent CLI")

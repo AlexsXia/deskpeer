@@ -1349,6 +1349,15 @@ final class DeskPeerCoreTests: XCTestCase {
         let p1080 = ResolutionPreset.p1080.targetDimensions(monitorWidth: 3840, monitorHeight: 2160)
         XCTAssertEqual(p1080.width, 1920)
         XCTAssertEqual(p1080.height, 1080)
+        let p1440 = ResolutionPreset.p1440.targetDimensions(monitorWidth: 3840, monitorHeight: 2160)
+        XCTAssertEqual(p1440.width, 2560)
+        XCTAssertEqual(p1440.height, 1440)
+        let p2160 = ResolutionPreset.p2160.targetDimensions(monitorWidth: 3840, monitorHeight: 2160)
+        XCTAssertEqual(p2160.width, 3840)
+        XCTAssertEqual(p2160.height, 2160)
+        let p2160Clamped = ResolutionPreset.p2160.targetDimensions(monitorWidth: 1920, monitorHeight: 1080)
+        XCTAssertEqual(p2160Clamped.width, 1920)
+        XCTAssertEqual(p2160Clamped.height, 1080)
         let native = ResolutionPreset.native.targetDimensions(monitorWidth: 2560, monitorHeight: 1440)
         XCTAssertEqual(native.width, 2560)
         XCTAssertEqual(native.height, 1440)
@@ -4249,6 +4258,50 @@ final class DeskPeerCoreTests: XCTestCase {
         )
         XCTAssertNotNil(autoPan)
         XCTAssertLessThan(autoPan!.0, 0.0)
+    }
+
+    func testHevcH264NegotiationAndVideoCapsOmitEmpty() throws {
+        let all: [VideoCodec] = [.vp8, .vp9, .h264, .av1, .hevc]
+        XCTAssertEqual(VideoCodecNegotiation.negotiationOrder(local: all, remote: all), [.hevc, .av1, .h264, .vp9, .vp8])
+        XCTAssertEqual(VideoCodecNegotiation.automaticCodec(negotiated: all), .hevc)
+        XCTAssertEqual(VideoCodecNegotiation.nextFallback(active: .hevc, negotiated: all), .av1)
+        XCTAssertEqual(VideoCodecNegotiation.nextFallback(active: .av1, negotiated: all), .h264)
+        XCTAssertEqual(VideoCodecNegotiation.nextFallback(active: .h264, negotiated: all), .vp9)
+
+        XCTAssertEqual(VideoCodec.fromWire("h265"), .hevc)
+        XCTAssertEqual(VideoCodec.fromWire("H.265"), .hevc)
+        XCTAssertEqual(VideoCodec.fromWire("h.264"), .h264)
+        XCTAssertEqual(VideoCodec.fromWire("avc"), .h264)
+        XCTAssertEqual(VideoCodec.fromRtpName("video/H265"), .hevc)
+        XCTAssertEqual(VideoCodec.fromRtpName("video/H264"), .h264)
+        XCTAssertEqual(VideoCodec.fromTransport("hevc-rtp"), .hevc)
+        XCTAssertEqual(VideoCodec.fromTransport("h264-rtp"), .h264)
+
+        let legacyReq = try Wire.decoder.decode(
+            SessionRequestPayload.self,
+            from: Data(#"{"mode":"trusted","video_codecs":["vp9","vp8"]}"#.utf8)
+        )
+        XCTAssertNil(legacyReq.videoCaps)
+
+        let richAccept = try Wire.decoder.decode(
+            SessionAcceptPayload.self,
+            from: Data(#"{"accepted":true,"video_codecs":["hevc","av1","h264"],"video_caps":{"hevc_444":true,"h264_high":true}}"#.utf8)
+        )
+        XCTAssertEqual(richAccept.videoCodecs, ["hevc", "av1", "h264"])
+        XCTAssertEqual(richAccept.videoCaps?.hevc444, true)
+        XCTAssertEqual(richAccept.videoCaps?.h264High, true)
+
+        let partialCaps = try Wire.decoder.decode(VideoCodecCapabilities.self, from: Data(#"{"hevc_444":true}"#.utf8))
+        XCTAssertTrue(partialCaps.hevc444)
+        XCTAssertFalse(partialCaps.h264High)
+
+        let ctrl = try Wire.decoder.decode(
+            ControlMessage.self,
+            from: Data(#"{"type":"video.status","transport":"hevc-rtp","codec":"hevc","video_caps":{"hevc_444":true}}"#.utf8)
+        )
+        XCTAssertEqual(ctrl.transport, "hevc-rtp")
+        XCTAssertEqual(ctrl.codec, "hevc")
+        XCTAssertEqual(ctrl.videoCaps?.hevc444, true)
     }
 
 }

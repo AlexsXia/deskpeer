@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"syngnat.top/deskpeer/internal/media"
 	"syngnat.top/deskpeer/internal/mediaexec"
 	"syngnat.top/deskpeer/internal/protocol"
 )
@@ -40,6 +41,7 @@ var (
 	verifyDesktopHardwareDecoderFn = verifyDesktopHardwareDecoder
 	listDecoderHardwareDevicesFn   = listDecoderHardwareDevices
 	probeDesktopRawVideoMuxerFn    = probeDesktopRawVideoMuxer
+	probeNativeDecoderFn           = media.ProbeNativeDecoder
 )
 
 const (
@@ -69,79 +71,112 @@ func desktopVideoCodecs() []protocol.VideoCodec {
 		desktopVideoCodecsLoaded = true
 		return nil
 	}
+
+	// Route B patent compliance: H.264 and HEVC (including HEVC 4:4:4) are
+	// probed and decoded STRICTLY via OS/GPU native media APIs, never FFmpeg.
+	hevcBackend, hasHEVC := probeNativeDecoderFn(media.CodecHEVC, false)
+	h264Backend, hasH264 := probeNativeDecoderFn(media.CodecH264, false)
+
+	hardware := make(map[protocol.VideoCodec]string)
+	var list []protocol.VideoCodec
+	if hasHEVC {
+		list = append(list, protocol.VideoCodecHEVC)
+		if hevcBackend != "" {
+			hardware[protocol.VideoCodecHEVC] = hevcBackend
+		}
+	}
+
+	var ffmpegCodecs []protocol.VideoCodec
+	hasSoftwareAV1 := false
 	ffmpeg, err := mediaexec.FindFFmpeg()
 	if err != nil {
-		desktopVideoCodecsLoaded = true
+		desktopHasLibdav1d = false
 		desktopHasRawVideo = false
 		desktopRawVideoAtomic.Store(false)
 		desktopRawVideoKnown.Store(true)
-		desktopHardwareDevices = nil
-		return nil
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-decoders")
+		mediaexec.ConfigureProcess(cmd)
+		output, decErr := cmd.CombinedOutput()
+		if decErr != nil {
+			desktopHasLibdav1d = false
+			desktopHasRawVideo = false
+			desktopRawVideoAtomic.Store(false)
+			desktopRawVideoKnown.Store(true)
+		} else {
+			text := string(output)
+			if hasAV1Decoder(text) {
+				ffmpegCodecs = append(ffmpegCodecs, protocol.VideoCodecAV1)
+			}
+			if strings.Contains(text, " vp9 ") {
+				ffmpegCodecs = append(ffmpegCodecs, protocol.VideoCodecVP9)
+			}
+			if strings.Contains(text, " vp8 ") {
+				ffmpegCodecs = append(ffmpegCodecs, protocol.VideoCodecVP8)
+			}
+			desktopHasLibdav1d = strings.Contains(text, " libdav1d ")
+			hasRawVideo := probeDesktopRawVideoMuxerFn(ctx, ffmpeg)
+			desktopHasRawVideo = hasRawVideo
+			desktopRawVideoAtomic.Store(hasRawVideo)
+			desktopRawVideoKnown.Store(true)
+			hasSoftwareAV1 = desktopHasLibdav1d || strings.Contains(text, " libaom-av1 ")
+		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-decoders")
-	mediaexec.ConfigureProcess(cmd)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		desktopVideoCodecsLoaded = true
-		desktopHasRawVideo = false
-		desktopRawVideoAtomic.Store(false)
-		desktopRawVideoKnown.Store(true)
-		desktopHardwareDevices = nil
-		return nil
+
+	if len(ffmpegCodecs) > 0 {
+		var hwMu sync.Mutex
+		var wg sync.WaitGroup
+		for _, codec := range ffmpegCodecs {
+			codec := codec
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				probeCtx, probeCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				device := probeDesktopHardwareDecoder(probeCtx, ffmpeg, codec)
+				probeCancel()
+				if device != "" {
+					hwMu.Lock()
+					hardware[codec] = device
+					hwMu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
 	}
-	text := string(output)
-	var list []protocol.VideoCodec
-	if hasAV1Decoder(text) {
+
+	hasFFmpegAV1 := false
+	hasFFmpegVP9 := false
+	hasFFmpegVP8 := false
+	for _, c := range ffmpegCodecs {
+		switch c {
+		case protocol.VideoCodecAV1:
+			if hasSoftwareAV1 || hardware[protocol.VideoCodecAV1] != "" {
+				hasFFmpegAV1 = true
+			}
+		case protocol.VideoCodecVP9:
+			hasFFmpegVP9 = true
+		case protocol.VideoCodecVP8:
+			hasFFmpegVP8 = true
+		}
+	}
+	if hasFFmpegAV1 {
 		list = append(list, protocol.VideoCodecAV1)
 	}
-	if strings.Contains(text, " vp9 ") {
+	if hasH264 {
+		list = append(list, protocol.VideoCodecH264)
+		if h264Backend != "" {
+			hardware[protocol.VideoCodecH264] = h264Backend
+		}
+	}
+	if hasFFmpegVP9 {
 		list = append(list, protocol.VideoCodecVP9)
 	}
-	if strings.Contains(text, " vp8 ") {
+	if hasFFmpegVP8 {
 		list = append(list, protocol.VideoCodecVP8)
 	}
-	desktopHasLibdav1d = strings.Contains(text, " libdav1d ")
-	hasRawVideo := probeDesktopRawVideoMuxerFn(ctx, ffmpeg)
-	desktopHasRawVideo = hasRawVideo
-	desktopRawVideoAtomic.Store(hasRawVideo)
-	desktopRawVideoKnown.Store(true)
-	hasSoftwareAV1 := desktopHasLibdav1d || strings.Contains(text, " libaom-av1 ")
-	if len(list) == 0 {
-		desktopVideoCodecsList = nil
-		desktopHardwareDevices = nil
-		desktopVideoCodecsLoaded = true
-		return nil
-	}
-	hardware := make(map[protocol.VideoCodec]string)
-	var hwMu sync.Mutex
-	var wg sync.WaitGroup
-	for _, codec := range list {
-		codec := codec
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			probeCtx, probeCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			device := probeDesktopHardwareDecoder(probeCtx, ffmpeg, codec)
-			probeCancel()
-			if device != "" {
-				hwMu.Lock()
-				hardware[codec] = device
-				hwMu.Unlock()
-			}
-		}()
-	}
-	wg.Wait()
-	if !hasSoftwareAV1 && hardware[protocol.VideoCodecAV1] == "" {
-		filtered := list[:0]
-		for _, codec := range list {
-			if codec != protocol.VideoCodecAV1 {
-				filtered = append(filtered, codec)
-			}
-		}
-		list = filtered
-	}
+
 	desktopVideoCodecsList = list
 	desktopHardwareDevices = hardware
 	desktopVideoCodecsLoaded = true
@@ -149,8 +184,13 @@ func desktopVideoCodecs() []protocol.VideoCodec {
 }
 
 func desktopHardwareDecodeDevice(codec protocol.VideoCodec) (string, bool) {
-	if codec == protocol.VideoCodecAuto {
+	switch codec {
+	case protocol.VideoCodecAuto:
 		return "", false
+	case protocol.VideoCodecHEVC:
+		return probeNativeDecoderFn(media.CodecHEVC, false)
+	case protocol.VideoCodecH264:
+		return probeNativeDecoderFn(media.CodecH264, false)
 	}
 	_ = desktopVideoCodecs()
 	desktopVideoCodecsMu.Lock()
@@ -160,6 +200,9 @@ func desktopHardwareDecodeDevice(codec protocol.VideoCodec) (string, bool) {
 }
 
 func listDecoderHardwareDevices(ctx context.Context, ffmpeg string, codec protocol.VideoCodec) []string {
+	if codec == protocol.VideoCodecH264 || codec == protocol.VideoCodecHEVC {
+		return nil
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -177,6 +220,9 @@ func probeDesktopHardwareDecoder(ctx context.Context, ffmpeg string, codec proto
 }
 
 func probeDesktopHardwareDecoderForOS(ctx context.Context, goos, ffmpeg string, codec protocol.VideoCodec) string {
+	if codec == protocol.VideoCodecH264 || codec == protocol.VideoCodecHEVC {
+		return ""
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -257,6 +303,9 @@ func verifyDesktopHardwareDecoder(ctx context.Context, ffmpeg string, codec prot
 }
 
 func verifyDesktopHardwareDecoderWithRawVideo(ctx context.Context, ffmpeg string, codec protocol.VideoCodec, device string, useRawVideo bool) bool {
+	if codec == protocol.VideoCodecH264 || codec == protocol.VideoCodecHEVC {
+		return false
+	}
 	probe := hardwareProbeIVF(codec)
 	if len(probe) == 0 || strings.TrimSpace(ffmpeg) == "" || strings.TrimSpace(device) == "" {
 		return false
@@ -412,6 +461,24 @@ func desktopSupportsRawVideo() bool {
 	has = desktopHasRawVideo
 	desktopVideoCodecsMu.Unlock()
 	return has
+}
+
+func desktopSupportsHEVC444() bool {
+	_, ok := probeNativeDecoderFn(media.CodecHEVC, true)
+	return ok
+}
+
+func desktopHEVC444DecodeDevice() (string, bool) {
+	return probeNativeDecoderFn(media.CodecHEVC, true)
+}
+
+func desktopVideoCodecCapabilities() protocol.VideoCodecCapabilities {
+	_, hasHEVC444 := probeNativeDecoderFn(media.CodecHEVC, true)
+	_, hasH264 := probeNativeDecoderFn(media.CodecH264, false)
+	return protocol.VideoCodecCapabilities{
+		HEVC444:  hasHEVC444,
+		H264High: hasH264,
+	}
 }
 
 func hasAV1Decoder(decoderList string) bool {
