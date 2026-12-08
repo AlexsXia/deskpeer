@@ -56,6 +56,8 @@ func renderAgentChatStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 			}, aAct.NewChat)
 		})
 
+		renderAgentCockpitStrip(c, tok, ag, act, reduceMotion)
+
 		if ag.CatalogLoaded && !hasSelectableAgent(ag.Agents) {
 			kit.Banner(c, tok, icons.Alert,
 				act.Translate("No enabled Agent CLIs available"),
@@ -93,7 +95,9 @@ func renderAgentChatStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 		}
 
 		if ag.ErrorText != "" {
-			kit.Banner(c, tok, icons.ShieldAlert, act.Translate("Agent CLI error"), ag.ErrorText, styles.ToneDanger, nil)
+			kit.Banner(c, tok, icons.ShieldAlert, act.Translate("Agent CLI error"), ag.ErrorText, styles.ToneDanger, func() {
+				kit.IconKeycap(c, tok, icons.Close, act.Translate("Close"), 24, true, false, reduceMotion, aAct.DismissError)
+			})
 		} else if ag.StatusBanner != "" {
 			kit.Banner(c, tok, icons.Info, act.Translate("Status"), ag.StatusBanner, styles.ToneNeutral, nil)
 		}
@@ -159,7 +163,10 @@ func renderAgentMessage(
 		ui.Row(c).Key("msg-"+msg.ID).WidthPercent(100).Justify(ui.End).Children(func() {
 			bubble := ui.Column(c).MaxWidthPercent(76).Padding(11, 14).Gap(6).Radius(styles.RadiusLG)
 			styles.ApplySurface(bubble, tok, styles.SurfacePrimary, false, false).Children(func() {
-				ui.Text(c, msg.Text).FontSize(styles.TextBase).LineHeight(1.45).TextColor(tok.ColorTextOnPrimary).Selectable()
+				renderAgentUserAttachments(c, tok, msg.Attachments)
+				if strings.TrimSpace(msg.Text) != "" {
+					ui.Text(c, msg.Text).FontSize(styles.TextBase).LineHeight(1.45).TextColor(tok.ColorTextOnPrimary).Selectable()
+				}
 			})
 		})
 		return
@@ -197,27 +204,28 @@ func renderAgentMessage(
 			}
 
 			if len(msg.Blocks) > 0 {
-				toolMap := make(map[string]uibridge.AgentToolCardState, len(msg.Tools))
-				for _, tc := range msg.Tools {
-					toolMap[tc.ID] = tc
+				if len(msg.Tools) > 0 {
+					renderAgentGroupedTools(c, tok, msg, act, reduceMotion)
 				}
 				for _, blk := range msg.Blocks {
-					if blk.Kind == "tool" {
-						if tc, ok := toolMap[blk.ToolID]; ok {
-							renderAgentToolCard(c, tok, msg.ID, tc, act, reduceMotion)
-						}
-					} else if strings.TrimSpace(blk.Text) != "" {
+					if blk.Kind != "tool" && strings.TrimSpace(blk.Text) != "" {
 						renderAgentTextSegments(c, tok, blk.Text, act, reduceMotion)
 					}
 				}
 			} else {
-				for _, tc := range msg.Tools {
-					renderAgentToolCard(c, tok, msg.ID, tc, act, reduceMotion)
+				if len(msg.Tools) > 0 {
+					renderAgentGroupedTools(c, tok, msg, act, reduceMotion)
 				}
 				if strings.TrimSpace(msg.Text) != "" {
 					renderAgentTextSegments(c, tok, msg.Text, act, reduceMotion)
 				}
 			}
+
+			renderAgentFileRefsStrip(c, tok, msg.ID, msg.Text, act, reduceMotion)
+			renderAgentApprovalCard(c, tok, msg.Approval, act, reduceMotion)
+			renderAgentArtifactCards(c, tok, msg.Artifacts, act, reduceMotion)
+			renderAgentCheckpointRow(c, tok, msg, act, reduceMotion)
+			renderAgentEscalateHint(c, tok, msg.EscalateHint, act, reduceMotion)
 
 			if strings.TrimSpace(msg.StatusText) != "" {
 				ui.Text(c, msg.StatusText).FontSize(styles.TextSM).TextColor(tok.ColorTextMuted)
@@ -226,7 +234,7 @@ func renderAgentMessage(
 			}
 
 			if msg.ErrorText != "" {
-				kit.Banner(c, tok, icons.Alert, act.Translate("Agent CLI error"), msg.ErrorText, styles.ToneDanger, nil)
+				renderAgentAssistantErrorBanner(c, tok, msg, act, reduceMotion)
 			}
 
 			if meta := formatAgentTurnFooter(msg, act); meta != "" {
@@ -248,26 +256,49 @@ func renderAgentComposer(
 	aAct := act.Agent
 	agentReadyToSend := (!hasOpt || opt.Selectable()) && ag.SelectedAgentID != "" && ag.CurrentCwd != ""
 	kit.Card(c, tok, 12, 14, 10, func() {
-		if hasOpt && len(opt.Modes) > 0 {
-			ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+			if hasOpt && len(opt.Modes) > 0 {
 				ui.Text(c, act.Translate("Agent mode")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextMuted)
 				for _, m := range opt.Modes {
 					modeVal := m
+					modeLabel := uibridge.FormatAgentModeLabel(modeVal, act.Translate)
 					active := ag.SelectedMode == modeVal
 					btnKey := "agent-mode-" + modeVal
 					if active {
-						kit.PrimaryButton(c, tok, modeVal, kit.ButtonOpts{Key: btnKey, Height: 24, Radius: styles.RadiusPill, ReduceMotion: reduceMotion}, func() {
+						kit.PrimaryButton(c, tok, modeLabel, kit.ButtonOpts{Key: btnKey, Height: 24, Radius: styles.RadiusPill, ReduceMotion: reduceMotion}, func() {
 							aAct.SelectMode(modeVal)
 						})
 					} else {
-						kit.KeycapButton(c, tok, modeVal, kit.ButtonOpts{Key: btnKey, Height: 24, Radius: styles.RadiusPill, ReduceMotion: reduceMotion}, func() {
+						kit.KeycapButton(c, tok, modeLabel, kit.ButtonOpts{Key: btnKey, Height: 24, Radius: styles.RadiusPill, ReduceMotion: reduceMotion}, func() {
 							aAct.SelectMode(modeVal)
 						})
 					}
 				}
-			})
-		}
+			}
+			ui.Box(c).Grow(1)
+			renderAgentComposerCockpitTools(c, tok, ag, agentReadyToSend, act, reduceMotion)
+			kit.KeycapButton(c, tok, act.Translate("Attach"), kit.ButtonOpts{
+				Icon:         icons.FileUpload,
+				Height:       24,
+				Radius:       styles.RadiusPill,
+				Disabled:     !agentReadyToSend || ag.Running,
+				ReduceMotion: reduceMotion,
+			}, aAct.PickAttachments)
+			kit.KeycapButton(c, tok, act.Translate("Paste image"), kit.ButtonOpts{
+				Icon:         icons.Clipboard,
+				Height:       24,
+				Radius:       styles.RadiusPill,
+				Disabled:     !agentReadyToSend || ag.Running,
+				ReduceMotion: reduceMotion,
+			}, aAct.PasteClipboardImage)
+		})
 
+		renderAgentSnapshotBanner(c, tok, ag.Cockpit.LatestSnapshot, act, reduceMotion)
+		renderAgentSlashMenu(c, tok, ag.Cockpit, act, reduceMotion)
+		renderAgentAtMenu(c, tok, ag.Cockpit, act, reduceMotion)
+		renderAgentPendingAttachmentsStrip(c, tok, ag.PendingAttachments, act, reduceMotion)
+
+		hasReadyAtt, hasUploadingAtt := hasReadyOrUploadingAttachments(ag.PendingAttachments)
 		draft := ag.Draft
 		ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.End).Children(func() {
 			box := ui.Box(c).Grow(1).MinWidth(0).Padding(8, 12).Radius(styles.RadiusMD)
@@ -288,7 +319,7 @@ func renderAgentComposer(
 						if k.Mods != 0 && k.Mods != ui.Ctrl && k.Mods != ui.Super {
 							return false
 						}
-						if ag.Running || !agentReadyToSend || strings.TrimSpace(k.Text()) == "" {
+						if ag.Running || !agentReadyToSend || hasUploadingAtt || (strings.TrimSpace(k.Text()) == "" && !hasReadyAtt) {
 							return true
 						}
 						if aAct.SubmitDraft(k.Text()) {
@@ -307,7 +338,7 @@ func renderAgentComposer(
 					ReduceMotion: reduceMotion,
 				}, aAct.CancelRun)
 			} else {
-				canSend := strings.TrimSpace(draft) != "" && agentReadyToSend
+				canSend := (strings.TrimSpace(draft) != "" || hasReadyAtt) && !hasUploadingAtt && agentReadyToSend
 				kit.PrimaryButton(c, tok, act.Translate("Send"), kit.ButtonOpts{
 					Icon:         icons.ArrowRight,
 					Height:       38,

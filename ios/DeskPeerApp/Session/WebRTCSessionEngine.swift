@@ -165,6 +165,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     var agentAwaitingFreshCatalog: Bool = false
     var agentPendingListDirsRequestId: String? = nil
     var agentStaleListDirsRequestIds: [String] = []
+    var agentCancelledUploadIds: Set<String> = []
+    let agentArtifactAssembler = AgentArtifactAssembler()
+    let initialCwd: String?
 
     private var localVideoCodecs: [VideoCodec] = []
     private var videoTransceivers: [(transceiver: RTCRtpTransceiver, codec: VideoCodec)] = []
@@ -244,6 +247,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         sessionKind: SessionKind = .desktop,
         initialAgentState: AgentSessionState? = nil,
         initialShellId: String? = nil,
+        initialCwd: String? = nil,
         forceNatRefresh: Bool = false,
         initialStatusDetail: String? = nil,
         preferredTurnNode: String = "",
@@ -300,6 +304,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         self.filesModeFlag = isFiles
         self.agentAwaitingFreshCatalog = isAgent
         self.terminalRequestedShellId = cleanInitialShellId
+        let cleanInitialCwd = initialCwd?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.initialCwd = cleanInitialCwd.isEmpty ? nil : cleanInitialCwd
         self.agentPtyGeneration = restoredAgentState.ptyGeneration
         self.state = SessionUiState(
             targetName: target.name,
@@ -1224,7 +1230,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     requestedPermissions: requestedPermissions,
                     controllerName: guest ? "DeskPeer iOS Guest" : controllerName,
                     controllerOS: "iOS",
-                    controllerEmail: guest ? nil : controllerEmail
+                    controllerEmail: guest ? nil : controllerEmail,
+                    initialCwd: initialCwd
                 )
             )
             try await socket.send(reqEnv)

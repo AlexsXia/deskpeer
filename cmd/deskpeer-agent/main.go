@@ -65,11 +65,16 @@ type agent struct {
 	hostCommandPath  string
 	hostPolicyPath   string
 	hostPolicyMu     sync.Mutex
-	agentPolicyPath  string
-	agentHistoryPath string
-	agentNativeHome  string
-	agentPolicyMu    sync.Mutex
-	agentDetectFn    func(context.Context, agentcli.Policy) []agentcli.DetectedAgent
+	agentPolicyPath   string
+	agentHistoryPath  string
+	agentNativeHome   string
+	agentPolicyMu     sync.Mutex
+	agentTaskMu       sync.Mutex
+	agentTasks        *agentTaskManager
+	agentBgCtx        context.Context
+	agentBgCancel     context.CancelFunc
+	agentDetectFn     func(context.Context, agentcli.Policy) []agentcli.DetectedAgent
+	snapshotCaptureFn func() capture.Backend
 	shellDiscoverFn  func(defaultShellID string) []protocol.ShellProfile
 	terminalStartFn  func(cols, rows int, shellPath string, shellArgs []string) (*terminal.Session, error)
 	curtainMu        sync.Mutex
@@ -296,9 +301,11 @@ type liveSession struct {
 	agentPendingRuns    map[string]context.CancelFunc
 	agentReqSem         chan struct{}
 	agentGuestConvs     map[string]bool
+	agentUploads        *agentUploadStore
 	agentPolicyChkAt    atomic.Int64
 	agentPolicyChkMu    sync.Mutex
 	agentSendMu         sync.Mutex
+	initialCwd          string
 	done             chan struct{}
 	hostStartedAt    atomic.Int64
 
@@ -624,6 +631,7 @@ func run() error {
 		unattendedSem: make(chan struct{}, 2),
 	}
 	defer a.closePrivacyCurtain()
+	defer a.shutdownAgentTaskManager()
 	stopSignals := a.installShutdownCleanup()
 	defer stopSignals()
 	logger.Info("turn settings", "force_turn", a.forceRelay, "turn_ip", os.Getenv("DESKPEER_TURN_IP"))
@@ -1430,6 +1438,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	}
 	cName, cOS, cEmail, cFP := a.peekPendingMeta(env.SessionID, env.DeviceID)
 	monitorIdx := a.peekPendingMonitor(env.SessionID, env.DeviceID)
+	initialCwd := a.peekPendingInitialCwd(env.SessionID, env.DeviceID)
 	agentOnly := sessionKind == protocol.SessionKindAgent
 	shellOnly := sessionKind == protocol.SessionKindShell
 	filesOnly := sessionKind == protocol.SessionKindFiles
@@ -1463,6 +1472,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		agentOnly:             agentOnly,
 		shellOnly:             shellOnly,
 		filesOnly:             filesOnly,
+		initialCwd:            initialCwd,
 		peer:                  peer,
 		iceCreds:              creds,
 		permissions:           permissions,

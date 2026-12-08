@@ -439,6 +439,66 @@ func (s *liveSession) handleAgentMessage(raw []byte) {
 		if !s.enqueueAgentPtyOp(agentPtyOpClose, msg) {
 			s.sendAgentError(msg.RequestID, "", msg.AgentID, "too_many_requests", "too many pending PTY operations")
 		}
+	case protocol.AgentMsgUploadStart:
+		s.handleAgentUploadStart(msg)
+	case protocol.AgentMsgUploadChunk:
+		s.handleAgentUploadChunk(msg)
+	case protocol.AgentMsgUploadFinish:
+		s.handleAgentUploadFinish(msg)
+	case protocol.AgentMsgUploadCancel:
+		s.handleAgentUploadCancel(msg)
+	case protocol.AgentMsgApprovalDecision:
+		s.handleAgentApprovalDecision(msg)
+	case protocol.AgentMsgTaskCancel:
+		s.handleAgentTaskCancel(msg)
+	case protocol.AgentMsgTaskDelete:
+		s.handleAgentTaskDelete(msg)
+	case protocol.AgentMsgGitDiff,
+		protocol.AgentMsgGitRevertFile,
+		protocol.AgentMsgReadFile,
+		protocol.AgentMsgSearchFiles,
+		protocol.AgentMsgHostSnapshot,
+		protocol.AgentMsgDownloadArtifact,
+		protocol.AgentMsgRollbackCheckpoint,
+		protocol.AgentMsgTaskList,
+		protocol.AgentMsgTaskSubscribe,
+		protocol.AgentMsgHandoff,
+		protocol.AgentMsgCrossReview:
+		if !s.tryAcquireAgentReqSlot() {
+			s.sendAgentError(msg.RequestID, "", msg.AgentID, "too_many_requests", "too many concurrent agent requests")
+			return
+		}
+		go func() {
+			defer s.releaseAgentReqSlot()
+			s.dispatchAgentCockpitReq(msg)
+		}()
+	}
+}
+
+func (s *liveSession) dispatchAgentCockpitReq(msg protocol.AgentMessage) {
+	switch msg.Type {
+	case protocol.AgentMsgGitDiff:
+		s.handleAgentGitDiff(msg)
+	case protocol.AgentMsgGitRevertFile:
+		s.handleAgentGitRevertFile(msg)
+	case protocol.AgentMsgReadFile:
+		s.handleAgentReadFile(msg)
+	case protocol.AgentMsgSearchFiles:
+		s.handleAgentSearchFiles(msg)
+	case protocol.AgentMsgHostSnapshot:
+		s.handleAgentHostSnapshot(msg)
+	case protocol.AgentMsgDownloadArtifact:
+		s.handleAgentDownloadArtifact(msg)
+	case protocol.AgentMsgRollbackCheckpoint:
+		s.handleAgentRollbackCheckpoint(msg)
+	case protocol.AgentMsgTaskList:
+		s.handleAgentTaskList(msg)
+	case protocol.AgentMsgTaskSubscribe:
+		s.handleAgentTaskSubscribe(msg)
+	case protocol.AgentMsgHandoff:
+		s.handleAgentHandoff(msg)
+	case protocol.AgentMsgCrossReview:
+		s.handleAgentCrossReview(msg)
 	}
 }
 
@@ -476,6 +536,12 @@ func (s *liveSession) sendAgentCatalog(requestID string, forceRefresh bool) {
 	}
 	canManage := s.canManageAgentRoots()
 	catalog := agentcli.BuildCatalogWithWorkspaces(policy, detected, history, discovered, canManage, canManage)
+	catalog.DefaultApprovalPolicy = protocol.AgentApprovalPolicyBalanced
+	catalog.SupportsSnapshot = !s.isExternalGuest() && !envFlag("DESKPEER_DISABLE_SNAPSHOT")
+	catalog.SupportsTasks = true
+	if !s.isExternalGuest() {
+		catalog.ActiveTasks = s.agent.ensureAgentTaskManager().ListForSession(s.id, false)
+	}
 	s.agentMu.Lock()
 	if requestID == "" && seq < s.agentCatalogSentSeq {
 		s.agentMu.Unlock()
@@ -598,8 +664,7 @@ var (
 )
 
 func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, releaseInFlight func()) {
-	runner := s.ensureAgentRunner()
-	if runner == nil {
+	if s.ensureAgentRunner() == nil {
 		return
 	}
 	runID := strings.TrimSpace(msg.RunID)
@@ -624,6 +689,11 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 		s.sendAgentError(msg.RequestID, runID, msg.AgentID, agentCLIErrorCode(err), err.Error())
 		return
 	}
+	stagedAttachments, err := s.resolveStagedAttachments(msg.AttachmentIDs, realCwd)
+	if err != nil {
+		s.sendAgentError(msg.RequestID, runID, resolvedAgent.ID, "attachment_not_found", err.Error())
+		return
+	}
 	runCtx, cleanupRun, ok := s.beginAgentPendingRun(runID, runGen)
 	if !ok {
 		if releaseInFlight != nil {
@@ -635,6 +705,96 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 		return
 	}
 	defer cleanupRun()
+
+	mgr := s.agent.ensureAgentTaskManager()
+	taskID := strings.TrimSpace(msg.TaskID)
+	if taskID == "" {
+		taskID = runID
+	}
+	taskTitle := strings.TrimSpace(msg.Prompt)
+	if taskTitle == "" && len(stagedAttachments) > 0 {
+		taskTitle = "📎 " + stagedAttachments[0].Name
+	}
+	task, taskCtx, taskErr := mgr.CreateTask(
+		s.agent.backgroundContext(),
+		taskID,
+		resolvedAgent.ID,
+		resolvedAgent.Name,
+		realCwd,
+		msg.ConversationID,
+		taskTitle,
+		msg.Mode,
+		msg.ApprovalPolicy,
+		s.id,
+		s.isExternalGuest(),
+	)
+	if taskErr != nil {
+		s.sendAgentError(msg.RequestID, runID, resolvedAgent.ID, "task_limit", taskErr.Error())
+		return
+	}
+	// Tie explicit cancel/policy revocation on runCtx to taskCtx, while letting
+	// normal WebRTC DataChannel disconnect (s.sessionContext()) detach without
+	// killing trusted host owner background tasks.
+	go func() {
+		select {
+		case <-taskCtx.Done():
+			return
+		case <-runCtx.Done():
+			if s.isExternalGuest() || s.isAgentExplicitlyCancelled(runID, runGen) {
+				if t, ok := mgr.Get(taskID); ok {
+					t.mu.Lock()
+					c := t.cancel
+					t.mu.Unlock()
+					if c != nil {
+						c()
+					}
+				}
+			}
+		}
+	}()
+	_, _, _ = task.AttachSubscriber(s.id, 0, false, s.makeTaskSender())
+
+	if aprReq, need := agentcli.EvaluateRunApproval(msg.ApprovalPolicy, msg.Mode, msg.Prompt); need {
+		task.UpdateStatus(mgr, protocol.AgentTaskStatusAwaitingApproval, "", aprReq)
+		dec, aErr := task.broker.Request(taskCtx, *aprReq, func(req protocol.AgentApprovalRequest) {
+			task.EmitEvent(mgr, protocol.AgentStreamEvent{
+				Kind:     protocol.AgentEventApprovalRequest,
+				Approval: &req,
+			})
+		})
+		if aErr != nil {
+			resolved := *aprReq
+			resolved.Decision = dec
+			task.EmitEvent(mgr, protocol.AgentStreamEvent{
+				Kind:     protocol.AgentEventApprovalResolved,
+				Approval: &resolved,
+			})
+			status := protocol.AgentTaskStatusError
+			if errors.Is(aErr, context.Canceled) {
+				status = protocol.AgentTaskStatusCancelled
+			}
+			if releaseInFlight != nil {
+				releaseInFlight()
+			}
+			s.sendAgentError(msg.RequestID, runID, resolvedAgent.ID, "forbidden", aErr.Error())
+			task.UpdateStatus(mgr, status, aErr.Error(), nil)
+			return
+		}
+		task.UpdateStatus(mgr, protocol.AgentTaskStatusRunning, "", nil)
+	}
+
+	cpID := "cp-" + runID
+	cpCtx, cpCancel := context.WithTimeout(taskCtx, 8*time.Second)
+	var cpObj *agentcli.GitCheckpoint
+	if cp, cpErr := agentcli.CreateGitCheckpoint(cpCtx, realCwd, cpID); cpErr == nil && cp != nil {
+		cp.OwnerSessionID = s.id
+		cp.ExternalGuest = s.isExternalGuest()
+		mgr.checkpoints.Put(cp)
+		cpObj = cp
+	} else {
+		cpID = ""
+	}
+	cpCancel()
 
 	s.addHostAudit("agent", fmt.Sprintf("正在远程使用 Agent CLI（%s）", resolvedAgent.ID))
 	s.publishHostPresence()
@@ -651,11 +811,15 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 			s.recordGuestConvID(convID)
 			return
 		}
+		historyTitle := strings.TrimSpace(msg.Prompt)
+		if historyTitle == "" && len(stagedAttachments) > 0 {
+			historyTitle = "📎 " + stagedAttachments[0].Name
+		}
 		_, _ = agentcli.RecordHistory(historyPath, protocol.AgentHistoryItem{
 			AgentID:        resolvedAgent.ID,
 			Cwd:            realCwd,
 			ConversationID: convID,
-			Title:          msg.Prompt,
+			Title:          historyTitle,
 			UpdatedAt:      time.Now().UTC().Unix(),
 		})
 	}
@@ -678,19 +842,51 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 			select {
 			case <-stopPolicyWatch:
 				return
-			case <-runCtx.Done():
+			case <-taskCtx.Done():
 				return
-			case <-s.done:
+			case <-s.agent.backgroundContext().Done():
 				return
 			case <-ticker.C:
-				if !s.checkAgentRunPolicyCtx(runCtx, msg.RequestID, runID, resolvedAgent.ID, realCwd, &runRevoked, false) {
+				if !s.checkAgentRunPolicyCtx(taskCtx, msg.RequestID, runID, resolvedAgent.ID, realCwd, &runRevoked, false) {
 					return
 				}
 			}
 		}
 	}()
 
-	res, err := runner.RunStream(runCtx, agentcli.StreamRunRequest{
+	if adapter, aErr := agentcli.AdapterFor(resolvedAgent); aErr == nil && adapter.SupportsStream() {
+		if _, _, bErr := adapter.BuildStreamCmd(resolvedAgent, agentcli.CommandRequest{
+			Cwd:            realCwd,
+			Prompt:         msg.Prompt,
+			ConversationID: msg.ConversationID,
+			Mode:           msg.Mode,
+			Model:          msg.Model,
+			Attachments:    stagedAttachments,
+		}); bErr == nil {
+			s.agentMu.Lock()
+			s.agentPtySeq++
+			s.agentPtyCutoffEpoch = s.agentPtySeq
+			s.agentPtyOps = nil
+			oldWriter := s.agentPtyWriter
+			s.agentPtyWriter = nil
+			s.agentPtyActiveEpoch = 0
+			s.agentPtyReqID = ""
+			s.agentPtyAgentID = ""
+			s.agentPtyCwd = ""
+			ptyRunner := s.agentRunner
+			s.agentMu.Unlock()
+			if oldWriter != nil {
+				oldWriter.close()
+			}
+			if ptyRunner != nil {
+				_ = ptyRunner.ClosePTY()
+			}
+		}
+	}
+
+	taskRunner := agentcli.NewRunner()
+	defer taskRunner.Close()
+	res, err := taskRunner.RunStream(taskCtx, agentcli.StreamRunRequest{
 		RunID:          runID,
 		Agent:          resolvedAgent,
 		Cwd:            realCwd,
@@ -699,6 +895,7 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 		ConversationID: msg.ConversationID,
 		Mode:           msg.Mode,
 		Model:          msg.Model,
+		Attachments:    stagedAttachments,
 		OnPTYClosed: func() {
 			s.agentMu.Lock()
 			s.agentPtySeq++
@@ -710,9 +907,13 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 			s.agentPtyReqID = ""
 			s.agentPtyAgentID = ""
 			s.agentPtyCwd = ""
+			ptyRunner := s.agentRunner
 			s.agentMu.Unlock()
 			if oldWriter != nil {
 				oldWriter.close()
+			}
+			if ptyRunner != nil {
+				_ = ptyRunner.ClosePTY()
 			}
 		},
 		OnEvent: func(ev protocol.AgentStreamEvent) {
@@ -726,19 +927,13 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 			if runRevoked.Load() {
 				return
 			}
-			if !s.checkAgentRunPolicyCtx(runCtx, msg.RequestID, runID, resolvedAgent.ID, realCwd, &runRevoked, true) {
+			if !s.checkAgentRunPolicyCtx(taskCtx, msg.RequestID, runID, resolvedAgent.ID, realCwd, &runRevoked, true) {
 				return
 			}
 			if s.isExternalGuest() && ev.Kind == protocol.AgentEventSessionInit && ev.ConversationID != "" {
 				s.recordGuestConvID(ev.ConversationID)
 			}
-			evCopy := ev
-			s.sendAgentMsgCtx(runCtx, protocol.AgentMessage{
-				Type:    protocol.AgentMsgEvent,
-				RunID:   runID,
-				AgentID: resolvedAgent.ID,
-				Event:   &evCopy,
-			})
+			task.EmitEvent(mgr, ev)
 		},
 	})
 	close(stopPolicyWatch)
@@ -748,23 +943,40 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 		if releaseInFlight != nil {
 			releaseInFlight()
 		}
+		status := protocol.AgentTaskStatusError
+		if runRevoked.Load() || (errors.Is(err, context.Canceled) && s.isAgentExplicitlyCancelled(runID, runGen)) {
+			status = protocol.AgentTaskStatusCancelled
+		}
 		if runRevoked.Load() {
-			if !s.isAgentClosed() {
-				s.sendAgentCancelledTurnDone(runID, resolvedAgent.ID, "")
-			}
+			task.EmitEvent(mgr, protocol.AgentStreamEvent{
+				Kind:         protocol.AgentEventTurnDone,
+				Status:       "cancelled",
+				CheckpointID: cpID,
+			})
+			task.UpdateStatus(mgr, status, err.Error(), nil)
 			return
 		}
-		if errors.Is(err, context.Canceled) && s.isAgentRunCancelled(runID, runGen) && !s.isAgentClosed() {
-			s.sendAgentCancelledTurnDone(runID, resolvedAgent.ID, "")
+		if errors.Is(err, context.Canceled) && s.isAgentExplicitlyCancelled(runID, runGen) {
+			task.EmitEvent(mgr, protocol.AgentStreamEvent{
+				Kind:         protocol.AgentEventTurnDone,
+				Status:       "cancelled",
+				CheckpointID: cpID,
+			})
+			task.UpdateStatus(mgr, status, err.Error(), nil)
 			return
 		}
 		s.sendAgentError(msg.RequestID, runID, resolvedAgent.ID, agentCLIErrorCode(err), err.Error())
+		task.UpdateStatus(mgr, status, err.Error(), nil)
 		return
 	}
 
 	if res.ConversationID != "" && (res.ConfirmedConversationID || (!res.Cancelled && res.ExitCode == 0)) {
 		recordConv(res.ConversationID)
 	}
+
+	diffCtx, diffCancel := context.WithTimeout(context.Background(), 6*time.Second)
+	diff, _ := agentcli.GitDiff(diffCtx, realCwd, "")
+	diffCancel()
 
 	turnDoneMu.Lock()
 	finalTurnDone := pendingTurnDone
@@ -773,18 +985,33 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 	if releaseInFlight != nil {
 		releaseInFlight()
 	}
-	if finalTurnDone != nil && !s.isAgentClosed() {
+	if finalTurnDone != nil {
 		if runRevoked.Load() && finalTurnDone.Status == "" {
 			finalTurnDone.Status = "cancelled"
 		}
-		s.sendAgentMsg(protocol.AgentMessage{
-			Type:    protocol.AgentMsgEvent,
-			RunID:   runID,
-			AgentID: resolvedAgent.ID,
-			Event:   finalTurnDone,
+		finalTurnDone.CheckpointID = cpID
+		finalTurnDone.ChangedFiles = diff.TotalFiles
+		finalTurnDone.Additions = diff.TotalAdditions
+		finalTurnDone.Deletions = diff.TotalDeletions
+		finalTurnDone.Artifacts = collectTurnOutputArtifacts(mgr, realCwd, cpObj, diff, s.id, s.isExternalGuest())
+		task.EmitEvent(mgr, *finalTurnDone)
+		if finalTurnDone.Status == "cancelled" || res.Cancelled {
+			task.UpdateStatus(mgr, protocol.AgentTaskStatusCancelled, "", nil)
+		} else if res.ExitCode != 0 {
+			task.UpdateStatus(mgr, protocol.AgentTaskStatusError, finalTurnDone.Error, nil)
+		} else {
+			task.UpdateStatus(mgr, protocol.AgentTaskStatusDone, "", nil)
+		}
+	} else if runRevoked.Load() {
+		task.EmitEvent(mgr, protocol.AgentStreamEvent{
+			Kind:           protocol.AgentEventTurnDone,
+			ConversationID: res.ConversationID,
+			Status:         "cancelled",
+			CheckpointID:   cpID,
 		})
-	} else if runRevoked.Load() && !s.isAgentClosed() {
-		s.sendAgentCancelledTurnDone(runID, resolvedAgent.ID, res.ConversationID)
+		task.UpdateStatus(mgr, protocol.AgentTaskStatusCancelled, "", nil)
+	} else {
+		task.UpdateStatus(mgr, protocol.AgentTaskStatusDone, "", nil)
 	}
 }
 

@@ -1,10 +1,33 @@
 package agentcli
 
 import (
+	"encoding/json"
+	"fmt"
+	"math"
 	"strings"
 
 	"syngnat.top/deskpeer/internal/protocol"
 )
+
+func parseAgyErrorLine(line string) string {
+	const prefix = "AGY_ERROR:"
+	idx := strings.Index(line, prefix)
+	if idx < 0 {
+		return ""
+	}
+	rawJSON := strings.TrimSpace(line[idx+len(prefix):])
+	if !strings.HasPrefix(rawJSON, "{") {
+		return rawJSON
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(rawJSON), &obj); err != nil {
+		return rawJSON
+	}
+	if msg := getString(obj, "short_error", "message", "error", "reason"); msg != "" {
+		return msg
+	}
+	return rawJSON
+}
 
 func (p *StreamParser) parseGemini(obj map[string]any) []protocol.AgentStreamEvent {
 	evType := strings.ToLower(getString(obj, "type"))
@@ -24,6 +47,9 @@ func (p *StreamParser) parseGemini(obj map[string]any) []protocol.AgentStreamEve
 			return nil
 		}
 		text := getString(obj, "content", "text", "delta")
+		if text == "" {
+			text = extractContentText(obj["content"])
+		}
 		if text == "" {
 			return nil
 		}
@@ -101,7 +127,17 @@ func (p *StreamParser) parseGemini(obj map[string]any) []protocol.AgentStreamEve
 				ev,
 			}
 		}
-		return []protocol.AgentStreamEvent{ev}
+		var out []protocol.AgentStreamEvent
+		if !p.emittedText {
+			if finalText := getString(obj, "result", "response"); finalText != "" {
+				out = append(out, protocol.AgentStreamEvent{
+					Kind: protocol.AgentEventTextDelta,
+					Text: finalText,
+				})
+			}
+		}
+		out = append(out, ev)
+		return out
 
 	case "error":
 		return []protocol.AgentStreamEvent{{
@@ -112,47 +148,135 @@ func (p *StreamParser) parseGemini(obj map[string]any) []protocol.AgentStreamEve
 	return nil
 }
 
+func getDurationMs(m map[string]any) int64 {
+	if m == nil {
+		return 0
+	}
+	if ms := getInt64(m, "duration_ms"); ms > 0 {
+		return ms
+	}
+	if raw, ok := m["duration_seconds"]; ok && raw != nil {
+		switch v := raw.(type) {
+		case float64:
+			if v > 0 {
+				return int64(math.Round(v * 1000))
+			}
+		case int64:
+			if v > 0 {
+				return v * 1000
+			}
+		case int:
+			if v > 0 {
+				return int64(v) * 1000
+			}
+		}
+	}
+	return 0
+}
+
 func (p *StreamParser) parseAgy(obj map[string]any) []protocol.AgentStreamEvent {
-	evType := strings.ToLower(getString(obj, "type"))
+	evType := strings.ToLower(getString(obj, "type", "event"))
+	payload := obj
+	hasNested := false
+	switch evType {
+	case "init", "session_init":
+		if nested := getMap(obj, "init"); nested != nil {
+			payload = nested
+			hasNested = true
+		}
+	case "step_update":
+		if nested := getMap(obj, "step_update"); nested != nil {
+			payload = nested
+			hasNested = true
+		}
+	case "result", "turn_done", "done":
+		if nested := getMap(obj, "result"); nested != nil {
+			payload = nested
+			hasNested = true
+		}
+	case "error":
+		if nested := getMap(obj, "error"); nested != nil {
+			payload = nested
+			hasNested = true
+		}
+	}
+
 	cid := getString(obj, "conversation_id", "session_id", "thread_id")
+	if cid == "" && hasNested {
+		cid = getString(payload, "conversation_id", "session_id", "thread_id")
+	}
 	var out []protocol.AgentStreamEvent
 	if cid != "" {
 		_, changed := p.captureConversationID(cid)
 		if changed && evType != "init" && evType != "session_init" && evType != "system" && evType != "result" && evType != "turn_done" && evType != "done" {
+			model := getString(obj, "model")
+			if model == "" && hasNested {
+				model = getString(payload, "model")
+			}
 			out = append(out, protocol.AgentStreamEvent{
 				Kind:           protocol.AgentEventSessionInit,
 				ConversationID: cid,
-				Model:          getString(obj, "model"),
+				Model:          model,
 			})
 		}
 	}
 
 	switch evType {
 	case "init", "session_init", "system":
+		subtype := strings.ToLower(getString(obj, "subtype"))
+		if evType == "system" && subtype != "" && subtype != "init" {
+			return nil
+		}
+		model := getString(obj, "model")
+		if model == "" && hasNested {
+			model = getString(payload, "model")
+		}
 		return []protocol.AgentStreamEvent{{
 			Kind:           protocol.AgentEventSessionInit,
 			ConversationID: p.conversationID,
-			Model:          getString(obj, "model"),
+			Model:          model,
 		}}
 
+	case "stream_event":
+		if inner := getMap(obj, "event"); inner != nil {
+			return append(out, p.parseClaudeStreamEvent(inner)...)
+		}
+		return out
+
+	case "user":
+		if getMap(obj, "message") != nil {
+			return append(out, p.parseClaude(obj)...)
+		}
+		return out
+
 	case "step_update":
-		if thinking := getString(obj, "thinking_delta", "thinking", "thought"); thinking != "" {
+		stepType := strings.ToLower(getString(payload, "step_type"))
+		if stepType == "user_input" {
+			return out
+		}
+		if thinking := getString(payload, "thinking_delta", "thinking", "thought"); thinking != "" {
 			out = append(out, protocol.AgentStreamEvent{
 				Kind: protocol.AgentEventThinkingDelta,
 				Text: thinking,
 			})
 		}
-		if text := getString(obj, "text_delta", "text", "delta"); text != "" {
+		if text := getString(payload, "text_delta", "text", "delta"); text != "" {
 			out = append(out, protocol.AgentStreamEvent{
 				Kind: protocol.AgentEventTextDelta,
 				Text: text,
 			})
 		}
-		if toolInfo := getMap(obj, "tool_info"); toolInfo != nil {
-			out = append(out, p.parseAgyToolInfo(toolInfo)...)
+		if toolInfo := getMap(payload, "tool_info"); toolInfo != nil {
+			fallbackID := ""
+			if stepIdx, ok := getOptionalInt(payload, "step_index"); ok {
+				fallbackID = fmt.Sprintf("step-%d", stepIdx)
+			}
+			fallbackName := getString(payload, "tool_name")
+			fallbackState := getString(payload, "state", "status")
+			out = append(out, p.parseAgyToolInfoWithMeta(toolInfo, fallbackID, fallbackName, fallbackState)...)
 		}
-		if len(out) == 0 {
-			if status := getString(obj, "status", "message"); status != "" {
+		if len(out) == 0 && stepType != "agent_response" {
+			if status := getString(payload, "status", "message"); status != "" {
 				out = append(out, protocol.AgentStreamEvent{
 					Kind:   protocol.AgentEventStatus,
 					Status: status,
@@ -171,6 +295,9 @@ func (p *StreamParser) parseAgy(obj map[string]any) []protocol.AgentStreamEvent 
 		return out
 
 	case "text_delta", "text", "assistant", "message":
+		if evType == "assistant" && getMap(obj, "message") != nil {
+			return append(out, p.parseClaude(obj)...)
+		}
 		if evType == "message" && strings.EqualFold(getString(obj, "role"), "user") {
 			return out
 		}
@@ -229,26 +356,41 @@ func (p *StreamParser) parseAgy(obj map[string]any) []protocol.AgentStreamEvent 
 
 	case "turn_done", "result", "done":
 		p.sawTurnDone = true
-		stats := firstNonNilMap(getMap(obj, "usage"), getMap(obj, "stats"))
-		dur := getInt64(obj, "duration_ms")
+		stats := firstNonNilMap(getMap(payload, "usage"), getMap(payload, "stats"), getMap(obj, "usage"), getMap(obj, "stats"))
+		dur := getDurationMs(payload)
 		if dur == 0 {
-			dur = getInt64(stats, "duration_ms")
+			dur = getDurationMs(stats)
+		}
+		if dur == 0 && hasNested {
+			dur = getDurationMs(obj)
+		}
+		model := getString(payload, "model")
+		if model == "" && hasNested {
+			model = getString(obj, "model")
 		}
 		ev := protocol.AgentStreamEvent{
 			Kind:           protocol.AgentEventTurnDone,
 			ConversationID: p.conversationID,
-			Model:          getString(obj, "model"),
+			Model:          model,
 			DurationMs:     dur,
-			InputTokens:    firstNonZero(getInt(obj, "input_tokens"), getInt(stats, "input_tokens")),
-			OutputTokens:   firstNonZero(getInt(obj, "output_tokens"), getInt(stats, "output_tokens")),
+			InputTokens:    firstNonZero(getInt(payload, "input_tokens"), getInt(stats, "input_tokens")),
+			OutputTokens:   firstNonZero(getInt(payload, "output_tokens"), getInt(stats, "output_tokens")),
 		}
-		if getBool(obj, "is_error") || strings.EqualFold(getString(obj, "status"), "error") || hasErrorField(obj) {
-			errMsg := extractErrorMessage(obj)
+		resStatus := strings.ToLower(getString(payload, "status"))
+		if getBool(payload, "is_error") || resStatus == "error" || resStatus == "failed" || hasErrorField(payload) {
+			errMsg := extractErrorMessage(payload)
 			ev.Error = errMsg
 			out = append(out, protocol.AgentStreamEvent{
 				Kind:  protocol.AgentEventError,
 				Error: errMsg,
 			})
+		} else if !p.emittedText {
+			if finalText := getString(payload, "result", "response", "text"); finalText != "" {
+				out = append(out, protocol.AgentStreamEvent{
+					Kind: protocol.AgentEventTextDelta,
+					Text: finalText,
+				})
+			}
 		}
 		out = append(out, ev)
 		return out
@@ -256,7 +398,7 @@ func (p *StreamParser) parseAgy(obj map[string]any) []protocol.AgentStreamEvent 
 	case "error":
 		out = append(out, protocol.AgentStreamEvent{
 			Kind:  protocol.AgentEventError,
-			Error: extractErrorMessage(obj),
+			Error: extractErrorMessage(payload),
 		})
 		return out
 	}
@@ -271,17 +413,30 @@ func (p *StreamParser) parseAgy(obj map[string]any) []protocol.AgentStreamEvent 
 }
 
 func (p *StreamParser) parseAgyToolInfo(info map[string]any) []protocol.AgentStreamEvent {
+	return p.parseAgyToolInfoWithMeta(info, "", "", "")
+}
+
+func (p *StreamParser) parseAgyToolInfoWithMeta(info map[string]any, fallbackID, fallbackName, fallbackState string) []protocol.AgentStreamEvent {
 	id := getString(info, "tool_id", "id")
+	if id == "" {
+		id = fallbackID
+	}
 	name := getString(info, "tool_name", "name")
+	if name == "" {
+		name = fallbackName
+	}
 	summary := getString(info, "tool_summary", "summary")
 	if summary == "" {
 		summary = summarizeAny(firstNonNil(info["input"], info["parameters"], info["args"]))
 	}
 	output := extractContentText(firstNonNil(info["tool_output"], info["output"], info["result"]))
 	status := strings.ToLower(getString(info, "status", "state"))
+	if status == "" {
+		status = strings.ToLower(strings.TrimSpace(fallbackState))
+	}
 	switch status {
 	case "completed", "done", "success", "succeeded", "failed", "error":
-		success := status != "failed" && status != "error" && !getBool(info, "is_error")
+		success := status != "failed" && status != "error" && !getBool(info, "is_error") && !hasErrorField(info)
 		if s, ok := getOptionalBool(info, "tool_success", "success"); ok {
 			success = s
 		}
@@ -304,7 +459,7 @@ func (p *StreamParser) parseAgyToolInfo(info map[string]any) []protocol.AgentStr
 			ToolSuccess: boolPtr(success),
 		})
 		return evs
-	case "running", "in_progress", "pending", "started", "":
+	case "active", "running", "in_progress", "pending", "started", "":
 		if id != "" && p.seenToolStart[id] {
 			return []protocol.AgentStreamEvent{{
 				Kind:        protocol.AgentEventToolUpdate,

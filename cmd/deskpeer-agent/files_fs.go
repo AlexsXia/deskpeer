@@ -239,6 +239,12 @@ func (s *liveSession) sendFSHello(requestID string) {
 		return
 	}
 	var roots []filetransfer.FSRoot
+	var initialPath string
+	if !s.isExternalGuest() && strings.TrimSpace(s.initialCwd) != "" {
+		if realInit, dErr := validateEscalationDir(s.initialCwd); dErr == nil {
+			initialPath = realInit
+		}
+	}
 	if err := winlock.WithActiveConsoleUserFS(func() error {
 		roots = filetransfer.ListRoots(homeDir, dlDir)
 		return nil
@@ -252,11 +258,24 @@ func (s *liveSession) sendFSHello(requestID string) {
 		})
 		return
 	}
+	if initialPath != "" {
+		label := filepath.Base(initialPath)
+		if label == "" || label == "." || label == string(filepath.Separator) {
+			label = initialPath
+		}
+		roots = append([]filetransfer.FSRoot{{
+			ID:    "workspace",
+			Label: label,
+			Path:  initialPath,
+			Kind:  "quick",
+		}}, roots...)
+	}
 	name := deviceName()
 	_ = s.sendFSMessage(filetransfer.FSMessage{
 		Type:        filetransfer.FSMsgHello,
 		RequestID:   requestID,
 		OK:          true,
+		Path:        initialPath,
 		Platform:    runtime.GOOS,
 		DeviceName:  name,
 		Separator:   string(filepath.Separator),

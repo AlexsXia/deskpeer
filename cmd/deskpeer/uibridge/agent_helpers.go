@@ -1,11 +1,56 @@
 package uibridge
 
 import (
+	"fmt"
 	"math"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 )
+
+// FormatAgentModeLabel returns a concise human-readable label for a CLI mode key.
+func FormatAgentModeLabel(mode string, translate func(string) string) string {
+	tr := translate
+	if tr == nil {
+		tr = func(s string) string { return s }
+	}
+	switch strings.TrimSpace(mode) {
+	case "workspace-write":
+		return tr("Workspace Write")
+	case "read-only":
+		return tr("Read-only")
+	case "approve-for-me", "full-auto":
+		return tr("Auto Approve")
+	case "acceptEdits", "accept-edits":
+		return tr("Accept Edits")
+	case "auto":
+		return tr("Auto")
+	case "plan":
+		return tr("Plan Only")
+	case "dontAsk":
+		return tr("Don't Ask")
+	case "default":
+		return tr("Default")
+	case "auto_edit":
+		return tr("Auto Edit")
+	default:
+		return strings.TrimSpace(mode)
+	}
+}
+
+// FormatCompactFileSize formats a byte count into a short human-readable size label.
+func FormatCompactFileSize(n int64) string {
+	switch {
+	case n >= 1024*1024:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1024.0*1024.0))
+	case n >= 1024:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024.0)
+	case n > 0:
+		return fmt.Sprintf("%d B", n)
+	default:
+		return ""
+	}
+}
 
 // MarkdownSegment represents either a prose paragraph block or a fenced code block.
 type MarkdownSegment struct {

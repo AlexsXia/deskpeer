@@ -3,7 +3,13 @@
 ## 职责与边界
 
 - 负责：
-  - **远程 Agent CLI 模式（`session_kind = "agent"`）**：无画面、无键鼠/音频/自由 Shell，经 WebRTC 可靠 `agent` DataChannel 与被控端白名单 AI CLI（`claude`、`codex`、`gemini`、`agy`、`custom`）交互，支持流式对话、受限原版 CLI PTY、允许工作目录白名单与同账号一键 `add_root`、原生工作区/历史发现与会话续聊。
+  - **远程 Agent CLI 模式（`session_kind = "agent"`）**：无画面、无键鼠/音频/自由 Shell，经 WebRTC 可靠 `agent` DataChannel 与被控端白名单 AI CLI（`claude`、`codex`、`gemini`、`agy`、`custom`）交互，支持：
+    - 结构化行动流、工作区实时 Git Diff（`git_diff`）、单文件还原（`git_revert_file`）、有界代码预览（`read_file`）与 `@` 模糊文件检索（`search_files`）；
+    - 多模态双向输入输出：分片上传暂存（`.deskpeer-attachments`）、按需宿主机屏幕快照（`host_snapshot`，同步暂存为可用附件并分片回传）及产物分片下载（`download_artifact`）；
+    - 分级护盾审批（`balanced` / `safe_auto` / `strict` + `approval_request` / `approval_decision`）与无污染每轮 Git 时光机检查点（`git stash create` + 未跟踪快照清单 + `rollback_checkpoint`）；
+    - 宿主机持久化后台任务引擎（`AgentTaskManager`）：断连保活、单调 `seq` 增量回放（`task_subscribe` / `since_seq`）与多任务看板（`task_list` / `task_cancel` / `task_delete`）；
+    - 多 Agent 接力（`agent_handoff`）与对抗式交叉审查（`agent_cross_review` -> `review_result`）；
+    - 无缝升级（`initial_cwd` / `cwd` 透传至同设备 `desktop` / `files` / `shell` 会话）。
   - **远程 Shell 模式（`session_kind = "shell"`）**：无画面、无键鼠/音频/文件传输，经 WebRTC 可靠 `terminal` DataChannel 提供交互式系统 Shell 终端，自动探测本机可用 Shell（Windows 含 PowerShell 7 `pwsh`、Windows PowerShell、CMD、Git Bash、WSL；macOS/Linux 含 zsh、bash、fish、sh），支持宿主机设置与同账号远端配置默认 Shell 及会话内按白名单 ID 实时切换 Shell。
 - 不负责：
   - 图形桌面视频流、鼠标/键盘注入、音频采集、隐私黑屏与屏幕自动解锁/锁屏（由桌面模式与媒体/输入子系统负责；`agent` 与 `shell` 会话中桌面控制指令为严格 no-op）。
@@ -13,10 +19,10 @@
 - 协议与权限：
   - `internal/protocol/messages.go`（`SessionKindDesktop` / `SessionKindAgent` / `SessionKindShell`、`NormalizeSessionKind`、`CapabilityAgentCLI`、`CapabilityShell`）
   - `internal/protocol/permissions.go`（`AgentOnlyPermissions()`、`ShellOnlyPermissions()`、`HeadlessPermissions()`）
-  - `internal/protocol/agent_cli.go`、`internal/protocol/terminal.go`（`ShellProfile`、`TerminalMessage`、`TerminalMsgShells`、`TerminalMsgSetDefault`）
+  - `internal/protocol/agent_cli.go`、`internal/protocol/agent_cli_cockpit.go`、`internal/protocol/terminal.go`（`ShellProfile`、`TerminalMessage`、`TerminalMsgShells`、`TerminalMsgSetDefault`）
   - 移动端镜像：`android/.../core/model/ProtocolModels.kt`、`ios/DeskPeerCore/Sources/DeskPeerCore/ProtocolModels.swift`
 - 宿主机配置与状态文件：
-  - Agent CLI 策略与历史：`agent-cli-policy.json`、`agent-cli-sessions.json`（`internal/agentcli/policy.go`、`history.go`）
+  - Agent CLI 策略、历史与后台任务元数据：`agent-cli-policy.json`、`agent-cli-sessions.json`、`agent-cli-tasks.json`（`internal/agentcli/policy.go`、`history.go`、`cmd/deskpeer-agent/agent_cli_tasks.go`）
   - 宿主机默认 Shell 与活跃会话/审批状态：`host-policy.json`（`DefaultShell`）、`host-session.json`、`host-approval.json`（`internal/hostsession/`）
 - 唯一写入点：
   - 策略修改：`internal/agentcli.SavePolicy`（桌面设置页写前重读磁盘合并，被控端处理 `add_root`）、`internal/hostsession.SavePolicy`（桌面设置页与被控端处理同账号 `TerminalMsgSetDefault`）；Windows `LocalSystem` 下统一经 `winlock.WithActiveConsoleUserFS` 模拟配对控制台用户令牌并拒绝重解析点。
@@ -38,6 +44,7 @@
 
 - **权限与审批隔离**：
   - `agent` 仅授予 `AgentCLI: true`；`shell` 仅授予 `Clipboard: true, Terminal: true`；两者均设 `Headless: true` 且零视频轨。
+  - **附件暂存与 CLI 能力自适应**：Agent 附件通过 `agent` DataChannel 的 `upload_start`/`upload_chunk`/`upload_finish`/`upload_ack`/`upload_cancel` 分片传输（`32 KiB` 分片、SHA-256 校验、单文件 ≤ `20 MiB`、每条消息 ≤ 8 个），宿主机在 `WithActiveConsoleUserFS` 与 `RejectReparsePointPath` 下写入 `<realCwd>/.deskpeer-attachments/`；`AgentMsgRun` 仅传 `attachment_ids`，宿主机永不信任客户端路径并校验工作区一致，会话结束自动清理暂存文件。`internal/agentcli` 通过缓存的 `--help` 探测自适应上游 CLI 标志变化（如 `codex-cli 0.174+` 用 `--approve-for-me` 替代已移除的 `--full-auto`），并为支持原生图片的 CLI（如 Codex `-i`）直传图片。
   - 外部访客发起 `shell` 必须经宿主机人工弹窗确认，禁止信任免审批提权，且 `can_manage_shells = false`（不可修改宿主机 `default_shell`）；对 `agent` 与 `shell` 选择「仅查看（`ViewOnly`）」均 fail-closed 拒绝。
 - **Windows `LocalSystem` 安全边界**：
   - 绝不以 `NT AUTHORITY\SYSTEM` 执行 Agent CLI、版本探测或远程 Shell；启动前必须经 `winlock.VerifyActiveConsoleUserSID` 校验活动控制台用户 SID 等于 SCM 可信 `OwnerSID`，再经 `CreateProcessAsUser` + Job Object 降权运行；进程内读写用户目录亦经 `ImpersonateLoggedOnUser` + `RejectReparsePointPath`。

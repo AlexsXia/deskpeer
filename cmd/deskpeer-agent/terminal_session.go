@@ -364,11 +364,25 @@ func (s *liveSession) execTerminalOpen(op termOp) {
 		_ = oldSess.Close()
 	}
 
-	startFn := startLocalTerminalSession
-	if s.agent != nil && s.agent.terminalStartFn != nil {
-		startFn = s.agent.terminalStartFn
+	targetCwd := ""
+	if !s.isExternalGuest() {
+		cand := strings.TrimSpace(msg.Cwd)
+		if cand == "" {
+			cand = strings.TrimSpace(s.initialCwd)
+		}
+		if cand != "" {
+			if realDir, dErr := validateEscalationDir(cand); dErr == nil {
+				targetCwd = realDir
+			}
+		}
 	}
-	sess, err := startFn(cols, rows, profile.Path, args)
+
+	var sess *terminal.Session
+	if s.agent != nil && s.agent.terminalStartFn != nil {
+		sess, err = s.agent.terminalStartFn(cols, rows, profile.Path, args)
+	} else {
+		sess, err = startLocalTerminalSessionInDir(cols, rows, profile.Path, args, targetCwd)
+	}
 	if err != nil {
 		_ = s.sendTerminalMsg(protocol.TerminalMessage{
 			Type:      protocol.TerminalMsgError,
@@ -408,6 +422,7 @@ func (s *liveSession) execTerminalOpen(op termOp) {
 		RequestID:       reqID,
 		ShellID:         profile.ID,
 		Shell:           profile.Path,
+		Cwd:             targetCwd,
 		DefaultShell:    defaultShell,
 		Shells:          profiles,
 		CanManageShells: s.canManageShells(),

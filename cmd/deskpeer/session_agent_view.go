@@ -298,9 +298,13 @@ func (cs *controllerSession) renderLegacyAgentStage(c *ui.Context, p palette) {
 		if st.HistoryOpen {
 			cs.renderLegacyAgentHistory(c, p, st)
 		}
+		cs.renderLegacyAgentCockpitPanels(c, p, st)
 
 		if st.ErrorText != "" && !st.DirPickerOpen && !st.HistoryOpen {
-			ui.Text(c, st.ErrorText).FontSize(11.5).TextColor(p.Danger)
+			ui.Row(c).WidthPercent(100).Padding(6, 10).Gap(8).Radius(8).Background(p.DangerSoft).Border(1, p.DangerBorder).AlignItems(ui.Center).Shrink(0).Children(func() {
+				ui.Text(c, st.ErrorText).FontSize(11.5).TextColor(p.Danger).Grow(1)
+				sessionToolButton(c, p, tr("Close"), false, false, false, cs.dismissAgentError).Height(22)
+			})
 		} else if st.StatusBanner != "" {
 			ui.Text(c, st.StatusBanner).FontSize(11.5).TextColor(p.TextMuted)
 		}
@@ -308,6 +312,7 @@ func (cs *controllerSession) renderLegacyAgentStage(c *ui.Context, p palette) {
 		if st.ViewMode == 1 {
 			cs.renderLegacyAgentPTYBody(c, p, st)
 		} else {
+			cs.renderLegacyAgentCockpitBar(c, p, st)
 			cs.renderLegacyAgentChatBody(c, p, st)
 		}
 	})
@@ -484,8 +489,21 @@ func (cs *controllerSession) renderLegacyAgentChatBody(c *ui.Context, p palette,
 				m := msg
 				if m.Role == "user" {
 					ui.Row(c).Key("legacy-msg-"+m.ID).WidthPercent(100).Justify(ui.End).Children(func() {
-						ui.Column(c).MaxWidthPercent(78).Padding(8, 12).Radius(10).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).Children(func() {
-							ui.Text(c, m.Text).FontSize(12.5).LineHeight(1.45).TextColor(p.Text).Selectable()
+						ui.Column(c).MaxWidthPercent(78).Padding(8, 12).Gap(5).Radius(10).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).Children(func() {
+							if len(m.Attachments) > 0 {
+								ui.Row(c).WidthPercent(100).Gap(5).Wrap().Children(func() {
+									for _, att := range m.Attachments {
+										tag := "📎 " + att.Name
+										if att.IsImage {
+											tag = "🖼 " + att.Name
+										}
+										pillBadge(c, p, tag, badgeNeutral)
+									}
+								})
+							}
+							if strings.TrimSpace(m.Text) != "" {
+								ui.Text(c, m.Text).FontSize(12.5).LineHeight(1.45).TextColor(p.Text).Selectable()
+							}
 						})
 					})
 					continue
@@ -505,20 +523,52 @@ func (cs *controllerSession) renderLegacyAgentChatBody(c *ui.Context, p palette,
 			break
 		}
 	}
-	if hasOpt && len(activeOpt.Modes) > 0 {
-		ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+	agentReadyToSend := (!hasOpt || activeOpt.Selectable()) && st.SelectedAgentID != "" && st.CurrentCwd != ""
+	ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+		if hasOpt && len(activeOpt.Modes) > 0 {
 			tText(c, "Mode").FontSize(11).FontWeight(600).TextColor(p.TextMuted)
 			for _, mv := range activeOpt.Modes {
 				modeVal := mv
-				sessionToolButton(c, p, modeVal, st.SelectedMode == modeVal, false, false, func() {
+				modeLabel := uibridge.FormatAgentModeLabel(modeVal, tr)
+				sessionToolButton(c, p, modeLabel, st.SelectedMode == modeVal, false, false, func() {
 					cs.selectAgentMode(modeVal)
 				}).Height(22)
 			}
+		}
+		ui.Box(c).Grow(1)
+		sessionToolButton(c, p, tr("Attach"), false, false, !agentReadyToSend || st.Running, cs.chooseAgentAttachments).Height(22)
+		sessionToolButton(c, p, tr("Paste image"), false, false, !agentReadyToSend || st.Running, cs.pasteAgentClipboardImage).Height(22)
+	})
+
+	var hasReadyAtt, hasUploadingAtt bool
+	cs.renderLegacyAgentComposerExtras(c, p, st)
+	if len(st.PendingAttachments) > 0 {
+		ui.ScrollHorizontal(c).WidthPercent(100).Height(28).Scrollbars(false).Shrink(0).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Height(28).Children(func() {
+				for _, item := range st.PendingAttachments {
+					att := item
+					if att.Uploading {
+						hasUploadingAtt = true
+					}
+					if att.Ready && att.ErrorText == "" {
+						hasReadyAtt = true
+					}
+					lbl := att.Name
+					if att.Uploading {
+						lbl = fmt.Sprintf("%s (%d%%)", att.Name, int(att.Progress*100))
+					} else if att.ErrorText != "" {
+						lbl = att.Name + " · " + tr("Failed")
+					}
+					ui.Row(c).Key("legacy-patt-"+att.ID).Padding(2, 8).Gap(5).Radius(12).Background(p.CardBG).Border(1, p.Border).AlignItems(ui.Center).Shrink(0).Children(func() {
+						ui.Text(c, lbl).FontSize(10.5).TextColor(p.Text).SingleLine().TruncateMiddle().MaxWidth(180)
+						sessionToolButton(c, p, "×", false, false, false, func() { cs.removeAgentAttachment(att.ID) }).Height(18)
+					})
+				}
+			})
 		})
 	}
 
 	draft := st.Draft
-	agentReadyToSend := (!hasOpt || activeOpt.Selectable()) && st.SelectedAgentID != "" && st.CurrentCwd != ""
 	ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.End).Shrink(0).Children(func() {
 		ui.Box(c).Grow(1).MinWidth(0).Padding(6, 10).Radius(6).Background(p.CardBG).Border(1, p.Border).Children(func() {
 			ta := ui.TextAreaBase(c, &draft).
@@ -537,7 +587,7 @@ func (cs *controllerSession) renderLegacyAgentChatBody(c *ui.Context, p palette,
 					if k.Mods != 0 && k.Mods != ui.Ctrl && k.Mods != ui.Super {
 						return false
 					}
-					if st.Running || !agentReadyToSend || strings.TrimSpace(k.Text()) == "" {
+					if st.Running || !agentReadyToSend || hasUploadingAtt || (strings.TrimSpace(k.Text()) == "" && !hasReadyAtt) {
 						return true
 					}
 					if cs.submitAgentDraft(k.Text()) {
@@ -552,7 +602,7 @@ func (cs *controllerSession) renderLegacyAgentChatBody(c *ui.Context, p palette,
 		if st.Running {
 			dangerButton(c, p, "Stop", nil, false, cs.cancelAgentRun).Height(34)
 		} else {
-			disabled := strings.TrimSpace(draft) == "" || !agentReadyToSend
+			disabled := (strings.TrimSpace(draft) == "" && !hasReadyAtt) || hasUploadingAtt || !agentReadyToSend
 			primaryButton(c, p, "Send", nil, disabled, cs.sendAgentPrompt).Height(34)
 		}
 	})
@@ -586,34 +636,38 @@ func (cs *controllerSession) renderLegacyAssistantMessage(c *ui.Context, p palet
 			}
 		}
 		if len(m.Blocks) > 0 {
-			toolMap := make(map[string]uibridge.AgentToolCardState, len(m.Tools))
-			for _, tc := range m.Tools {
-				toolMap[tc.ID] = tc
+			if len(m.Tools) > 0 {
+				cs.renderLegacyAgentGroupedTools(c, p, m)
 			}
 			for _, blk := range m.Blocks {
-				if blk.Kind == "tool" {
-					if tc, ok := toolMap[blk.ToolID]; ok {
-						cs.renderLegacyAgentToolCard(c, p, m.ID, tc)
-					}
-				} else if strings.TrimSpace(blk.Text) != "" {
+				if blk.Kind != "tool" && strings.TrimSpace(blk.Text) != "" {
 					cs.renderLegacyAgentMessageBody(c, p, blk.Text)
 				}
 			}
 		} else {
-			for _, tool := range m.Tools {
-				cs.renderLegacyAgentToolCard(c, p, m.ID, tool)
+			if len(m.Tools) > 0 {
+				cs.renderLegacyAgentGroupedTools(c, p, m)
 			}
 			if strings.TrimSpace(m.Text) != "" {
 				cs.renderLegacyAgentMessageBody(c, p, m.Text)
 			}
 		}
+		cs.renderLegacyAgentMessageExtras(c, p, m)
 		if strings.TrimSpace(m.StatusText) != "" {
 			ui.Text(c, m.StatusText).FontSize(11.5).TextColor(p.TextMuted)
 		} else if m.Streaming && strings.TrimSpace(m.Text) == "" && len(m.Tools) == 0 && strings.TrimSpace(m.Thinking) == "" {
 			ui.Text(c, tr("Waiting for agent output…")).FontSize(11.5).TextColor(p.TextMuted)
 		}
 		if m.ErrorText != "" {
-			ui.Text(c, m.ErrorText).FontSize(11.5).TextColor(p.Danger)
+			ui.Column(c).WidthPercent(100).Padding(8, 10).Gap(6).Radius(6).Background(p.DangerSoft).Border(1, p.DangerBorder).Children(func() {
+				ui.Text(c, m.ErrorText).FontSize(11.5).TextColor(p.Danger).Selectable()
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					sessionToolButton(c, p, tr("Copy"), false, false, false, func() { cs.copyAgentText(m.ErrorText) }).Height(22)
+					if !m.Streaming {
+						sessionToolButton(c, p, tr("Retry"), true, false, false, func() { cs.retryAgentMessage(m.ID) }).Height(22)
+					}
+				})
+			})
 		}
 		if meta := formatLegacyAgentTurnFooter(m); meta != "" {
 			ui.Text(c, meta).FontSize(10.5).TextColor(p.TextMuted)

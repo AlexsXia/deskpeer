@@ -5,10 +5,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.serialization.decodeFromString
+import top.syngnat.deskpeer.core.model.AgentApprovalRequest
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
 import top.syngnat.deskpeer.core.model.AgentMessage
+import top.syngnat.deskpeer.core.model.AgentReviewFinding
 import top.syngnat.deskpeer.core.model.TerminalMessage
 import top.syngnat.deskpeer.core.model.Wire
+import java.security.MessageDigest
 import kotlin.math.min
 
 internal class AgentSessionController(
@@ -22,7 +25,12 @@ internal class AgentSessionController(
     private val promptTooLargeErrorMessage: () -> String = { "Message exceeds the single-frame limit (58 KB)." },
     private val workspaceRequiredErrorMessage: () -> String = { "Select an allowed workspace directory first." },
     private val agentUnavailableErrorMessage: () -> String = { "Selected Agent CLI is not available." },
+    private val attachmentTooLargeErrorMessage: () -> String = { "Attachment exceeds the 20 MB limit." },
+    private val attachmentLimitErrorMessage: () -> String = { "You can attach up to 8 files per message." },
+    private val attachmentsUploadingErrorMessage: () -> String = { "Wait for attachments to finish uploading before sending." },
+    private val agentBufferedAmount: () -> Long = { 0L },
     private val resolveErrorCode: (String?) -> String? = { null },
+    private val onApprovalRequested: ((AgentApprovalRequest) -> Unit)? = null,
 ) {
     private val lock = Any()
     private val stateFlow = MutableStateFlow(AgentStreamReducer.fromSnapshot(initialSnapshot))
@@ -45,6 +53,9 @@ internal class AgentSessionController(
     private var pendingListDirsRequestId: String? = null
     private var pendingAddRootRequestId: String? = null
     private var pendingAddRootPath: String? = null
+    private val cancelledUploadIds = HashSet<String>()
+    private val artifactAssembler = AgentArtifactAssembler()
+    private var lastSnapshotRequestId: String? = null
 
     fun exportSnapshot(): AgentSessionSnapshot = AgentStreamReducer.toSnapshot(stateFlow.value)
 
@@ -95,6 +106,9 @@ internal class AgentSessionController(
         if (shouldOpenPty) {
             openPtyInternal(cur)
         }
+        if (cur.catalogLoaded && cur.supportsTasks && cur.activeTaskId.isNotBlank()) {
+            subscribeTask(cur.activeTaskId, cur.lastTaskSeq)
+        }
     }
 
     fun onChannelClosed() {
@@ -110,6 +124,8 @@ internal class AgentSessionController(
             pendingListDirsRequestId = null
             pendingAddRootRequestId = null
             pendingAddRootPath = null
+            lastSnapshotRequestId = null
+            artifactAssembler.clear()
         }
         val err = channelClosedErrorMessage()
         stateFlow.update { AgentStreamReducer.onChannelClosed(it, err) }
@@ -182,6 +198,17 @@ internal class AgentSessionController(
                     }
                 }
                 stateFlow.update { it.copy(ptyOpening = false, ptyReady = false, error = err) }
+            }
+            Wire.AGENT_MSG_UPLOAD_START,
+            Wire.AGENT_MSG_UPLOAD_CHUNK,
+            Wire.AGENT_MSG_UPLOAD_FINISH,
+            -> {
+                val failedUploadId = msg.uploadId
+                if (!failedUploadId.isNullOrBlank()) {
+                    stateFlow.update { AgentStreamReducer.onAttachmentUploadFailed(it, failedUploadId, err) }
+                } else {
+                    stateFlow.update { it.copy(error = err) }
+                }
             }
             else -> {
                 stateFlow.update { it.copy(error = err) }
@@ -395,6 +422,9 @@ internal class AgentSessionController(
                         }
                     }
                 }
+                if (next.supportsTasks && next.activeTaskId.isNotBlank() && prev.activeTaskId == next.activeTaskId) {
+                    subscribeTask(next.activeTaskId, next.lastTaskSeq)
+                }
             }
             Wire.AGENT_MSG_DIRS -> {
                 val accepted = synchronized(lock) {
@@ -423,10 +453,16 @@ internal class AgentSessionController(
                 stateFlow.update {
                     AgentStreamReducer.reduce(it, msg, genericErrorMessage(), resolveErrorCode)
                 }
-                if (msg.event?.kind?.trim()?.lowercase() == Wire.AGENT_EVENT_TURN_DONE) {
+                val kind = msg.event?.kind?.trim()?.lowercase()
+                if (kind == Wire.AGENT_EVENT_APPROVAL_REQUEST) {
+                    msg.event?.approval?.let { req -> onApprovalRequested?.invoke(req) }
+                } else if (kind == Wire.AGENT_EVENT_TURN_DONE) {
                     refreshHistory()
                 }
             }
+            Wire.AGENT_MSG_ARTIFACT_META -> handleArtifactMeta(msg)
+            Wire.AGENT_MSG_ARTIFACT_CHUNK -> handleArtifactChunk(msg)
+            Wire.AGENT_MSG_ARTIFACT_DONE -> handleArtifactDone(msg)
             Wire.AGENT_MSG_ERROR -> {
                 val match = synchronized(lock) {
                     val incomingReq = msg.requestId?.takeIf { it.isNotBlank() }
@@ -499,6 +535,13 @@ internal class AgentSessionController(
                 stateFlow.update {
                     AgentStreamReducer.reduce(it, msg, genericErrorMessage(), resolveErrorCode)
                 }
+                val lowerType = msg.type.trim().lowercase()
+                if ((lowerType == Wire.AGENT_MSG_GIT_REVERT_RESULT || lowerType == Wire.AGENT_MSG_ROLLBACK_RESULT) &&
+                    msg.ok != false &&
+                    stateFlow.value.gitDiff != null
+                ) {
+                    requestGitDiff()
+                }
             }
         }
     }
@@ -550,6 +593,9 @@ internal class AgentSessionController(
         val changed = !pathsEqual(trimmed, prev.selectedCwd)
         if (changed && prev.isRunning) {
             cancelAgentRun()
+        }
+        if (changed) {
+            cancelPendingUploadsOnHost(prev.pendingAttachments)
         }
         val next = stateFlow.updateAndGet { AgentStreamReducer.onSelectWorkspace(it, trimmed) }
         if (changed && (next.interactionMode == AgentInteractionMode.PTY || synchronized(lock) { ptyOpenActive } || prev.ptyExited)) {
@@ -603,12 +649,187 @@ internal class AgentSessionController(
         )
     }
 
-    fun sendAgentPrompt(prompt: String): Boolean {
+    fun uploadAgentAttachment(name: String, mimeType: String, bytes: ByteArray): String? {
+        if (isClosed()) return null
+        if (bytes.size.toLong() > Wire.AGENT_MAX_ATTACHMENT_BYTES) {
+            stateFlow.update { it.copy(error = attachmentTooLargeErrorMessage()) }
+            return null
+        }
+        val cur = stateFlow.value
+        val cwd = cur.selectedCwd.trim()
+        if (cwd.isEmpty()) {
+            stateFlow.update { it.copy(error = workspaceRequiredErrorMessage()) }
+            return null
+        }
+        if (cur.pendingAttachments.size >= Wire.AGENT_MAX_ATTACHMENTS_PER_RUN) {
+            stateFlow.update { it.copy(error = attachmentLimitErrorMessage()) }
+            return null
+        }
+        if (!isChannelOpen()) {
+            stateFlow.update { it.copy(error = channelClosedErrorMessage()) }
+            return null
+        }
+        val safeName = sanitizeAttachmentFileName(name)
+        val cleanMime = mimeType.trim()
+        val isImage = isImageAttachmentFile(safeName, cleanMime)
+        val uploadId = Wire.newId()
+        val item = AgentAttachmentItem(
+            id = uploadId,
+            name = safeName,
+            mimeType = cleanMime,
+            size = bytes.size.toLong(),
+            isImage = isImage,
+            uploading = true,
+            progress = 0f,
+            ready = false,
+        )
+        stateFlow.update { AgentStreamReducer.onAttachmentUploadStarted(it, item) }
+
+        val started = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_UPLOAD_START,
+                requestId = Wire.newId(),
+                uploadId = uploadId,
+                cwd = cwd,
+                fileName = safeName,
+                mimeType = cleanMime.ifEmpty { null },
+                size = bytes.size.toLong(),
+            ),
+        )
+        if (!started) {
+            stateFlow.update {
+                AgentStreamReducer.onAttachmentUploadFailed(it, uploadId, channelClosedErrorMessage())
+            }
+            return null
+        }
+
+        val digest = MessageDigest.getInstance("SHA-256")
+        var offset = 0
+        val total = bytes.size
+        while (offset < total) {
+            if (isClosed() || isUploadCancelled(uploadId)) {
+                return null
+            }
+            waitUploadBackpressure(uploadId)
+            if (isClosed() || isUploadCancelled(uploadId)) {
+                return null
+            }
+            val end = min(total, offset + Wire.AGENT_MAX_UPLOAD_CHUNK)
+            val slice = bytes.copyOfRange(offset, end)
+            digest.update(slice)
+            val sent = sendMessage(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_UPLOAD_CHUNK,
+                    uploadId = uploadId,
+                    offset = offset.toLong(),
+                    data = AgentMessage.encodeUploadData(slice),
+                ),
+            )
+            if (!sent) {
+                stateFlow.update {
+                    AgentStreamReducer.onAttachmentUploadFailed(it, uploadId, channelClosedErrorMessage())
+                }
+                return null
+            }
+            offset = end
+            val progress = if (total > 0) offset.toFloat() / total.toFloat() else 1f
+            stateFlow.update { AgentStreamReducer.onAttachmentUploadProgress(it, uploadId, progress) }
+        }
+
+        if (isClosed() || isUploadCancelled(uploadId)) {
+            return null
+        }
+        val sha256Hex = digest.digest().joinToString(separator = "") { b -> "%02x".format(b) }
+        val finished = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_UPLOAD_FINISH,
+                requestId = Wire.newId(),
+                uploadId = uploadId,
+                sha256 = sha256Hex,
+            ),
+        )
+        if (!finished) {
+            stateFlow.update {
+                AgentStreamReducer.onAttachmentUploadFailed(it, uploadId, channelClosedErrorMessage())
+            }
+            return null
+        }
+        return uploadId
+    }
+
+    fun removeAgentAttachment(uploadId: String) {
+        val trimmed = uploadId.trim()
+        if (trimmed.isEmpty()) return
+        synchronized(lock) {
+            cancelledUploadIds.add(trimmed)
+        }
+        stateFlow.update { AgentStreamReducer.onAttachmentRemoved(it, trimmed) }
+        if (!isClosed() && isChannelOpen()) {
+            sendMessage(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_UPLOAD_CANCEL,
+                    requestId = Wire.newId(),
+                    uploadId = trimmed,
+                ),
+            )
+        }
+    }
+
+    fun retryAgentMessage(messageId: String): Boolean {
         if (isClosed()) return false
-        val trimmed = prompt.trim()
-        if (trimmed.isEmpty()) return false
         val cur = stateFlow.value
         if (cur.isRunning) return false
+        val idx = cur.messages.indexOfFirst { it.id == messageId }
+        if (idx < 0) return false
+        val target = cur.messages[idx]
+        val userMsg = when {
+            target.role == AgentMessageRole.USER -> target
+            !target.runId.isNullOrBlank() -> cur.messages.lastOrNull {
+                it.role == AgentMessageRole.USER && it.runId == target.runId
+            }
+            else -> cur.messages.take(idx).lastOrNull { it.role == AgentMessageRole.USER }
+        } ?: return false
+        val reuseAttachments = userMsg.attachments.filter { it.id.isNotBlank() }
+        return sendAgentPromptInternal(
+            prompt = userMsg.text,
+            overrideAttachments = reuseAttachments,
+        )
+    }
+
+    private fun waitUploadBackpressure(uploadId: String) {
+        val deadline = System.currentTimeMillis() + 3000L
+        while (!isClosed() && isChannelOpen() && !isUploadCancelled(uploadId) && agentBufferedAmount() > 256L * 1024L) {
+            if (System.currentTimeMillis() >= deadline) return
+            try {
+                Thread.sleep(10L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return
+            }
+        }
+    }
+
+    fun sendAgentPrompt(prompt: String): Boolean = sendAgentPromptInternal(prompt, overrideAttachments = null)
+
+    private fun sendAgentPromptInternal(
+        prompt: String,
+        overrideAttachments: List<AgentAttachmentItem>?,
+    ): Boolean {
+        if (isClosed()) return false
+        val trimmed = prompt.trim()
+        val cur = stateFlow.value
+        if (cur.isRunning) return false
+        val pendingBeforeSend = cur.pendingAttachments
+        val attachmentsToSend = if (overrideAttachments != null) {
+            overrideAttachments
+        } else {
+            if (cur.hasUploadingAttachments) {
+                stateFlow.update { it.copy(error = attachmentsUploadingErrorMessage()) }
+                return false
+            }
+            cur.pendingAttachments.filter { it.ready && it.error.isNullOrBlank() }
+        }
+        if (trimmed.isEmpty() && attachmentsToSend.isEmpty()) return false
         val selected = cur.selectedAgent
         if (selected == null || !selected.isSelectable) {
             stateFlow.update {
@@ -620,6 +841,7 @@ internal class AgentSessionController(
             stateFlow.update { it.copy(error = workspaceRequiredErrorMessage()) }
             return false
         }
+        val attachmentIds = attachmentsToSend.map { it.id }.filter { it.isNotBlank() }
         val runId = Wire.newId()
         val msg = AgentMessage(
             type = Wire.AGENT_MSG_RUN,
@@ -630,6 +852,8 @@ internal class AgentSessionController(
             prompt = trimmed,
             conversationId = cur.conversationId.ifEmpty { null },
             mode = cur.selectedMode.ifEmpty { null },
+            approvalPolicy = cur.approvalPolicy.ifEmpty { null },
+            attachmentIds = attachmentIds.takeIf { it.isNotEmpty() },
         )
         val payload = encodeChecked(msg)
         if (payload == null) {
@@ -640,11 +864,20 @@ internal class AgentSessionController(
             stateFlow.update { it.copy(error = channelClosedErrorMessage()) }
             return false
         }
-        stateFlow.update { AgentStreamReducer.onPromptSubmitted(it, runId, trimmed) }
+        stateFlow.update {
+            AgentStreamReducer.onPromptSubmitted(
+                state = it,
+                runId = runId,
+                prompt = trimmed,
+                attachments = attachmentsToSend,
+                clearPendingAttachments = overrideAttachments == null,
+            )
+        }
         if (!sendRaw(payload)) {
             stateFlow.update { curState ->
                 curState.copy(
                     messages = curState.messages.filterNot { it.runId == runId },
+                    pendingAttachments = if (overrideAttachments == null) pendingBeforeSend else curState.pendingAttachments,
                     activeRunId = if (curState.activeRunId == runId) null else curState.activeRunId,
                     error = channelClosedErrorMessage(),
                 )
@@ -736,6 +969,7 @@ internal class AgentSessionController(
         if (prev.isRunning) {
             cancelAgentRun()
         }
+        cancelPendingUploadsOnHost(prev.pendingAttachments)
         closePtyInternal()
         terminalScreen.reset()
         val next = stateFlow.updateAndGet {
@@ -759,6 +993,7 @@ internal class AgentSessionController(
         if (stateFlow.value.isRunning) {
             cancelAgentRun()
         }
+        cancelPendingUploadsOnHost(stateFlow.value.pendingAttachments)
         closePtyInternal()
         terminalScreen.reset()
         val next = stateFlow.updateAndGet {
@@ -864,6 +1099,409 @@ internal class AgentSessionController(
         }
         if (!wasOpen) return null
         return encodeChecked(AgentMessage(type = Wire.AGENT_MSG_PTY_CLOSE))
+    }
+
+    fun setApprovalPolicy(policy: String) {
+        if (isClosed()) return
+        stateFlow.update { it.copy(approvalPolicy = normalizeApprovalPolicy(policy)) }
+    }
+
+    fun sendApprovalDecision(
+        approvalId: String,
+        decision: String,
+        taskId: String? = null,
+        runId: String? = null,
+    ): Boolean {
+        if (isClosed() || approvalId.isBlank()) return false
+        if (!isChannelOpen()) {
+            stateFlow.update { it.copy(error = channelClosedErrorMessage()) }
+            return false
+        }
+        val cur = stateFlow.value
+        val resolvedTaskId = taskId?.takeIf { it.isNotBlank() } ?: cur.activeTaskId.ifBlank { null }
+        val resolvedRunId = runId?.takeIf { it.isNotBlank() } ?: cur.activeRunId
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_APPROVAL_DECISION,
+                requestId = Wire.newId(),
+                taskId = resolvedTaskId,
+                runId = resolvedRunId,
+                approvalId = approvalId,
+                decision = decision,
+            ),
+        )
+        if (sent) {
+            stateFlow.update { st ->
+                st.copy(
+                    messages = st.messages.map { msg ->
+                        if (msg.pendingApproval?.id == approvalId) msg.copy(pendingApproval = null) else msg
+                    },
+                )
+            }
+        }
+        return sent
+    }
+
+    fun requestGitDiff(path: String? = null, checkpointId: String? = null): Boolean {
+        if (isClosed()) return false
+        val cwd = stateFlow.value.selectedCwd.trim()
+        if (cwd.isEmpty()) {
+            stateFlow.update { it.copy(error = workspaceRequiredErrorMessage()) }
+            return false
+        }
+        if (!isChannelOpen()) {
+            stateFlow.update { it.copy(error = channelClosedErrorMessage()) }
+            return false
+        }
+        stateFlow.update { it.copy(gitDiffLoading = true, error = null) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_GIT_DIFF,
+                requestId = Wire.newId(),
+                cwd = cwd,
+                path = path?.takeIf { it.isNotBlank() },
+                checkpointId = checkpointId?.takeIf { it.isNotBlank() },
+            ),
+        )
+        if (!sent) {
+            stateFlow.update { it.copy(gitDiffLoading = false, error = channelClosedErrorMessage()) }
+        }
+        return sent
+    }
+
+    fun revertGitFile(path: String, checkpointId: String? = null): Boolean {
+        if (isClosed() || path.isBlank()) return false
+        val cwd = stateFlow.value.selectedCwd.trim()
+        if (cwd.isEmpty() || !isChannelOpen()) return false
+        stateFlow.update { it.copy(revertingPath = path, error = null) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_GIT_REVERT_FILE,
+                requestId = Wire.newId(),
+                cwd = cwd,
+                path = path,
+                checkpointId = checkpointId?.takeIf { it.isNotBlank() },
+            ),
+        )
+        if (!sent) {
+            stateFlow.update { it.copy(revertingPath = null, error = channelClosedErrorMessage()) }
+        }
+        return sent
+    }
+
+    fun rollbackCheckpoint(checkpointId: String): Boolean {
+        if (isClosed() || checkpointId.isBlank()) return false
+        val cwd = stateFlow.value.selectedCwd.trim()
+        if (cwd.isEmpty() || !isChannelOpen()) return false
+        stateFlow.update { it.copy(rollingBackCheckpointId = checkpointId, error = null) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_ROLLBACK_CHECKPOINT,
+                requestId = Wire.newId(),
+                cwd = cwd,
+                checkpointId = checkpointId,
+            ),
+        )
+        if (!sent) {
+            stateFlow.update { it.copy(rollingBackCheckpointId = null, error = channelClosedErrorMessage()) }
+        }
+        return sent
+    }
+
+    fun readWorkspaceFile(path: String, startLine: Int = 1, maxLines: Int = 200): Boolean {
+        if (isClosed() || path.isBlank()) return false
+        val cwd = stateFlow.value.selectedCwd.trim()
+        if (cwd.isEmpty() || !isChannelOpen()) return false
+        stateFlow.update { it.copy(filePreviewLoading = true, error = null) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_READ_FILE,
+                requestId = Wire.newId(),
+                cwd = cwd,
+                path = path,
+                startLine = startLine.coerceAtLeast(1),
+                maxLines = maxLines.coerceIn(1, Wire.AGENT_MAX_FILE_PREVIEW_LINES),
+            ),
+        )
+        if (!sent) {
+            stateFlow.update { it.copy(filePreviewLoading = false, error = channelClosedErrorMessage()) }
+        }
+        return sent
+    }
+
+    fun clearFilePreview() {
+        stateFlow.update { it.copy(filePreview = null, filePreviewLoading = false) }
+    }
+
+    fun searchWorkspaceFiles(query: String, limit: Int = 30): Boolean {
+        if (isClosed()) return false
+        val cwd = stateFlow.value.selectedCwd.trim()
+        if (cwd.isEmpty() || !isChannelOpen()) return false
+        stateFlow.update { it.copy(fileSearchQuery = query, fileSearchLoading = true) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_SEARCH_FILES,
+                requestId = Wire.newId(),
+                cwd = cwd,
+                query = query,
+                limit = limit.coerceIn(1, Wire.AGENT_MAX_SEARCH_FILES_LIMIT),
+            ),
+        )
+        if (!sent) {
+            stateFlow.update { it.copy(fileSearchLoading = false) }
+        }
+        return sent
+    }
+
+    fun requestHostSnapshot(monitorId: Int? = null, maxWidth: Int = 1280): Boolean {
+        if (isClosed() || !isChannelOpen()) return false
+        val reqId = Wire.newId()
+        synchronized(lock) { lastSnapshotRequestId = reqId }
+        stateFlow.update { it.copy(snapshotLoading = true, error = null) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_HOST_SNAPSHOT,
+                requestId = reqId,
+                cwd = stateFlow.value.selectedCwd.ifBlank { null },
+                monitorId = monitorId,
+                maxWidth = maxWidth,
+            ),
+        )
+        if (!sent) {
+            stateFlow.update { it.copy(snapshotLoading = false, error = channelClosedErrorMessage()) }
+        }
+        return sent
+    }
+
+    fun downloadArtifact(artifactId: String? = null, path: String? = null): Boolean {
+        if (isClosed() || !isChannelOpen()) return false
+        if (artifactId.isNullOrBlank() && path.isNullOrBlank()) return false
+        val artId = artifactId?.takeIf { it.isNotBlank() }
+        if (artId != null) {
+            stateFlow.update { st ->
+                val existing = st.messages.flatMap { it.artifacts }.firstOrNull { it.id == artId }
+                if (existing != null) {
+                    st.copy(downloadedArtifacts = st.downloadedArtifacts + (artId to AgentArtifactDownload(artifact = existing, downloading = true)))
+                } else {
+                    st
+                }
+            }
+        }
+        return sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_DOWNLOAD_ARTIFACT,
+                requestId = Wire.newId(),
+                cwd = stateFlow.value.selectedCwd.ifBlank { null },
+                artifactId = artId,
+                path = path?.takeIf { it.isNotBlank() },
+            ),
+        )
+    }
+
+    fun attachHostSnapshot(): Boolean {
+        val snap = stateFlow.value.pendingHostSnapshot ?: return false
+        val attId = snap.attachment?.id?.takeIf { it.isNotBlank() }
+            ?: snap.artifact.attachmentId.takeIf { it.isNotBlank() }
+            ?: return false
+        val attName = snap.attachment?.name?.ifBlank { snap.artifact.name } ?: snap.artifact.name.ifBlank { "snapshot.png" }
+        val attMime = snap.attachment?.mimeType?.ifBlank { snap.artifact.mimeType } ?: snap.artifact.mimeType.ifBlank { "image/png" }
+        val item = AgentAttachmentItem(
+            id = attId,
+            name = attName,
+            mimeType = attMime,
+            size = snap.artifact.size.takeIf { it > 0L } ?: snap.bytes.size.toLong(),
+            isImage = true,
+            relPath = snap.attachment?.relPath ?: snap.artifact.relPath,
+            uploading = false,
+            progress = 1f,
+            ready = true,
+        )
+        stateFlow.update { st ->
+            if (st.pendingAttachments.size >= Wire.AGENT_MAX_ATTACHMENTS_PER_RUN) {
+                st.copy(error = attachmentLimitErrorMessage())
+            } else {
+                st.copy(
+                    pendingAttachments = st.pendingAttachments.filterNot { it.id == attId } + item,
+                    pendingHostSnapshot = null,
+                    error = null,
+                )
+            }
+        }
+        return true
+    }
+
+    fun clearPendingHostSnapshot() {
+        stateFlow.update { it.copy(pendingHostSnapshot = null, snapshotLoading = false) }
+    }
+
+    fun refreshTasks(): Boolean {
+        if (isClosed() || !isChannelOpen()) return false
+        stateFlow.update { it.copy(tasksLoading = true) }
+        val sent = sendMessage(AgentMessage(type = Wire.AGENT_MSG_TASK_LIST, requestId = Wire.newId()))
+        if (!sent) stateFlow.update { it.copy(tasksLoading = false) }
+        return sent
+    }
+
+    fun subscribeTask(taskId: String, sinceSeq: Long = 0L): Boolean {
+        if (isClosed() || taskId.isBlank() || !isChannelOpen()) return false
+        val cur = stateFlow.value
+        val switchingTask = cur.activeTaskId.isNotBlank() && cur.activeTaskId != taskId
+        if (switchingTask) {
+            stateFlow.update {
+                it.copy(
+                    activeTaskId = taskId,
+                    activeRunId = null,
+                    messages = emptyList(),
+                    lastTaskSeq = 0L,
+                    error = null,
+                )
+            }
+        }
+        return sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_TASK_SUBSCRIBE,
+                requestId = Wire.newId(),
+                taskId = taskId,
+                sinceSeq = sinceSeq.coerceAtLeast(0L),
+            ),
+        )
+    }
+
+    fun cancelTask(taskId: String): Boolean {
+        if (isClosed() || taskId.isBlank() || !isChannelOpen()) return false
+        return sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_TASK_CANCEL,
+                requestId = Wire.newId(),
+                taskId = taskId,
+            ),
+        )
+    }
+
+    fun deleteTask(taskId: String): Boolean {
+        if (isClosed() || taskId.isBlank() || !isChannelOpen()) return false
+        return sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_TASK_DELETE,
+                requestId = Wire.newId(),
+                taskId = taskId,
+            ),
+        )
+    }
+
+    fun handoffAgent(targetAgentId: String, prompt: String? = null): Boolean {
+        if (isClosed() || targetAgentId.isBlank()) return false
+        val cur = stateFlow.value
+        val cwd = cur.selectedCwd.trim()
+        if (cwd.isEmpty()) {
+            stateFlow.update { it.copy(error = workspaceRequiredErrorMessage()) }
+            return false
+        }
+        if (!isChannelOpen()) {
+            stateFlow.update { it.copy(error = channelClosedErrorMessage()) }
+            return false
+        }
+        stateFlow.update { it.copy(handoffLoading = true, error = null) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_HANDOFF,
+                requestId = Wire.newId(),
+                agentId = targetAgentId,
+                sourceTaskId = cur.activeTaskId.ifBlank { null },
+                sourceAgentId = cur.selectedAgentId.ifBlank { null },
+                conversationId = cur.conversationId.ifBlank { null },
+                cwd = cwd,
+                prompt = prompt?.trim()?.takeIf { it.isNotEmpty() },
+                approvalPolicy = cur.approvalPolicy.ifBlank { null },
+            ),
+        )
+        if (!sent) {
+            stateFlow.update { it.copy(handoffLoading = false, error = channelClosedErrorMessage()) }
+        }
+        return sent
+    }
+
+    fun crossReview(reviewerAgentId: String? = null, prompt: String? = null): Boolean {
+        if (isClosed()) return false
+        val cur = stateFlow.value
+        val cwd = cur.selectedCwd.trim()
+        if (cwd.isEmpty()) {
+            stateFlow.update { it.copy(error = workspaceRequiredErrorMessage()) }
+            return false
+        }
+        if (!isChannelOpen()) {
+            stateFlow.update { it.copy(error = channelClosedErrorMessage()) }
+            return false
+        }
+        stateFlow.update { it.copy(reviewLoading = true, error = null) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_CROSS_REVIEW,
+                requestId = Wire.newId(),
+                cwd = cwd,
+                agentId = reviewerAgentId?.takeIf { it.isNotBlank() },
+                sourceAgentId = cur.selectedAgentId.ifBlank { null },
+                prompt = prompt?.trim()?.takeIf { it.isNotEmpty() },
+            ),
+        )
+        if (!sent) {
+            stateFlow.update { it.copy(reviewLoading = false, error = channelClosedErrorMessage()) }
+        }
+        return sent
+    }
+
+    fun clearReviewResult() {
+        stateFlow.update { it.copy(reviewResult = null, reviewLoading = false) }
+    }
+
+    fun fixReviewFindings(findings: List<AgentReviewFinding>): Boolean {
+        val prompt = buildReviewFixPrompt(findings)
+        if (prompt.isEmpty()) return false
+        return sendAgentPrompt(prompt)
+    }
+
+    private fun handleArtifactMeta(msg: AgentMessage) {
+        val dl = synchronized(lock) { artifactAssembler.onMeta(msg) } ?: return
+        val isSnap = synchronized(lock) {
+            !msg.requestId.isNullOrBlank() && msg.requestId == lastSnapshotRequestId
+        } || dl.artifact.kind.equals("snapshot", ignoreCase = true)
+        stateFlow.update { st ->
+            val nextMap = st.downloadedArtifacts + (dl.artifact.id to dl)
+            if (isSnap) {
+                st.copy(pendingHostSnapshot = dl, downloadedArtifacts = nextMap)
+            } else {
+                st.copy(downloadedArtifacts = nextMap)
+            }
+        }
+    }
+
+    private fun handleArtifactChunk(msg: AgentMessage) {
+        val errDl = synchronized(lock) { artifactAssembler.onChunk(msg) } ?: return
+        stateFlow.update { st ->
+            val nextMap = st.downloadedArtifacts + (errDl.artifact.id to errDl)
+            val isSnap = st.pendingHostSnapshot?.artifact?.id == errDl.artifact.id
+            st.copy(
+                downloadedArtifacts = nextMap,
+                pendingHostSnapshot = if (isSnap) errDl else st.pendingHostSnapshot,
+                snapshotLoading = if (isSnap) false else st.snapshotLoading,
+                error = errDl.error ?: st.error,
+            )
+        }
+    }
+
+    private fun handleArtifactDone(msg: AgentMessage) {
+        val dl = synchronized(lock) { artifactAssembler.onDone(msg) } ?: return
+        stateFlow.update { st ->
+            val nextMap = st.downloadedArtifacts + (dl.artifact.id to dl)
+            val isSnap = st.pendingHostSnapshot?.artifact?.id == dl.artifact.id ||
+                dl.artifact.kind.equals("snapshot", ignoreCase = true)
+            st.copy(
+                downloadedArtifacts = nextMap,
+                pendingHostSnapshot = if (isSnap) dl else st.pendingHostSnapshot,
+                snapshotLoading = if (isSnap) false else st.snapshotLoading,
+                error = dl.error ?: st.error,
+            )
+        }
     }
 
     private fun resetAndClosePtyState() {
@@ -981,6 +1619,26 @@ internal class AgentSessionController(
         }
     }
 
+    private fun isUploadCancelled(uploadId: String): Boolean =
+        synchronized(lock) { uploadId in cancelledUploadIds }
+
+    private fun cancelPendingUploadsOnHost(attachments: List<AgentAttachmentItem>) {
+        if (attachments.isEmpty()) return
+        synchronized(lock) {
+            attachments.forEach { cancelledUploadIds.add(it.id) }
+        }
+        if (isClosed() || !isChannelOpen()) return
+        attachments.forEach { att ->
+            sendMessage(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_UPLOAD_CANCEL,
+                    requestId = Wire.newId(),
+                    uploadId = att.id,
+                ),
+            )
+        }
+    }
+
     private fun sendMessage(msg: AgentMessage): Boolean {
         if (isClosed() || !isChannelOpen()) return false
         val payload = encodeChecked(msg) ?: return false
@@ -993,4 +1651,29 @@ internal class AgentSessionController(
         if (bytes.size > Wire.AGENT_MAX_MESSAGE_BYTES) return null
         return bytes
     }
+}
+
+private val AGENT_IMAGE_EXTS = setOf(
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "tif", "tiff", "avif", "svg",
+)
+
+internal fun sanitizeAttachmentFileName(raw: String): String {
+    val base = raw.substringAfterLast('/').substringAfterLast('\\').trim()
+    val sb = StringBuilder(base.length)
+    for (ch in base) {
+        if (ch.code < 0x20 || ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|') {
+            sb.append('_')
+        } else {
+            sb.append(ch)
+        }
+    }
+    val cleaned = sb.toString().trim().trim('.')
+    if (cleaned.isEmpty()) return "attachment"
+    return if (cleaned.length > 120) cleaned.take(120) else cleaned
+}
+
+internal fun isImageAttachmentFile(name: String, mimeType: String): Boolean {
+    if (mimeType.trim().lowercase().startsWith("image/")) return true
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return ext in AGENT_IMAGE_EXTS
 }

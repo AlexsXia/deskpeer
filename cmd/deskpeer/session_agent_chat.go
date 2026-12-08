@@ -5,11 +5,16 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
 func (cs *controllerSession) handleAgentStreamEvent(runID string, ev *protocol.AgentStreamEvent) {
+	cs.handleAgentStreamEventWithMeta("", runID, 0, ev)
+}
+
+func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string, msgSeq int64, ev *protocol.AgentStreamEvent) {
 	as := cs.ensureAgentState()
 	if as == nil || ev == nil {
 		return
@@ -18,6 +23,7 @@ func (cs *controllerSession) handleAgentStreamEvent(runID string, ev *protocol.A
 	throttle := false
 	requestHistory := false
 	trimmedRunID := strings.TrimSpace(runID)
+	trimmedTaskID := strings.TrimSpace(taskID)
 
 	as.mu.Lock()
 	if trimmedRunID != "" && as.isRunDiscardedLocked(trimmedRunID) {
@@ -25,6 +31,15 @@ func (cs *controllerSession) handleAgentStreamEvent(runID string, ev *protocol.A
 		return
 	}
 	msg := as.ensureAssistantMessageLocked(trimmedRunID)
+	ck := as.ensureCockpitLocked()
+	seq := ev.Seq
+	if seq == 0 {
+		seq = msgSeq
+	}
+	tid := nonEmptyString(trimmedTaskID, nonEmptyString(ck.activeTaskID, trimmedRunID))
+	if seq > 0 && tid != "" && seq > ck.taskSeqs[tid] {
+		ck.taskSeqs[tid] = seq
+	}
 	switch ev.Kind {
 	case protocol.AgentEventSessionInit:
 		if strings.TrimSpace(ev.ConversationID) != "" {
@@ -79,8 +94,69 @@ func (cs *controllerSession) handleAgentStreamEvent(runID string, ev *protocol.A
 		}
 		msg.statusText = txt
 		as.statusBanner = txt
+	case protocol.AgentEventApprovalRequest:
+		if ev.Approval != nil {
+			msg.approval = &uibridge.AgentApprovalState{
+				ID:        ev.Approval.ID,
+				TaskID:    tid,
+				RunID:     trimmedRunID,
+				Action:    ev.Approval.Action,
+				Title:     ev.Approval.Title,
+				Detail:    ev.Approval.Detail,
+				Risk:      ev.Approval.Risk,
+				Reason:    ev.Approval.Reason,
+				ExpiresAt: ev.Approval.ExpiresAt,
+				Decision:  ev.Approval.Decision,
+			}
+			as.chatScrollSeq++
+		}
+	case protocol.AgentEventApprovalResolved:
+		if ev.Approval != nil && msg.approval != nil && msg.approval.ID == ev.Approval.ID {
+			msg.approval.Decision = ev.Approval.Decision
+			as.chatScrollSeq++
+		}
 	case protocol.AgentEventTurnDone:
 		msg.streaming = false
+		if strings.TrimSpace(ev.CheckpointID) != "" {
+			msg.checkpointID = strings.TrimSpace(ev.CheckpointID)
+		}
+		if ev.ChangedFiles > 0 {
+			msg.changedFiles = ev.ChangedFiles
+		}
+		if ev.Additions > 0 {
+			msg.additions = ev.Additions
+		}
+		if ev.Deletions > 0 {
+			msg.deletions = ev.Deletions
+		}
+		if len(ev.Artifacts) > 0 {
+			for _, art := range ev.Artifacts {
+				artState := uibridge.AgentArtifactState{
+					ID:           art.ID,
+					Name:         art.Name,
+					MimeType:     art.MimeType,
+					Size:         art.Size,
+					Sha256:       art.Sha256,
+					IsImage:      art.IsImage,
+					RelPath:      art.RelPath,
+					Kind:         art.Kind,
+					Width:        art.Width,
+					Height:       art.Height,
+					AttachmentID: art.AttachmentID,
+				}
+				msg.artifacts = append(msg.artifacts, artState)
+				if _, exists := ck.artifactsByID[art.ID]; !exists && strings.TrimSpace(art.ID) != "" {
+					ck.artifactsByID[art.ID] = &agentArtifactDownload{state: artState}
+				}
+			}
+		}
+		if ev.EscalateHint != nil {
+			msg.escalateHint = &uibridge.AgentEscalateHintState{
+				Target: ev.EscalateHint.Target,
+				Cwd:    ev.EscalateHint.Cwd,
+				Reason: ev.EscalateHint.Reason,
+			}
+		}
 		cancelled := strings.EqualFold(strings.TrimSpace(ev.Status), "cancelled")
 		if cancelled {
 			msg.statusText = tr("Cancelled")
@@ -420,9 +496,16 @@ func (cs *controllerSession) setAgentDraft(val string) {
 	as.mu.Lock()
 	as.draft = val
 	as.mu.Unlock()
+	cs.updateAgentComposerMenus(val)
 }
 
 func (cs *controllerSession) submitAgentDraft(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	switch strings.ToLower(trimmed) {
+	case "/diff", "/test", "/undo", "/status", "/screenshot", "/review", "/handoff":
+		cs.selectAgentSlashCommand(trimmed)
+		return true
+	}
 	cs.setAgentDraft(text)
 	return cs.sendAgentPromptResult()
 }
@@ -438,8 +521,46 @@ func (cs *controllerSession) sendAgentPromptResult() bool {
 	}
 	as.mu.Lock()
 	prompt := strings.TrimSpace(as.draft)
+	as.mu.Unlock()
+	return cs.sendAgentPromptWith(prompt, nil, true)
+}
+
+func (cs *controllerSession) sendAgentPromptWith(
+	rawPrompt string,
+	overrideAttachments []uibridge.AgentAttachmentState,
+	usePendingComposer bool,
+) bool {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return false
+	}
+	prompt := strings.TrimSpace(rawPrompt)
+	as.mu.Lock()
 	desc := findAgentDescriptor(as.agents, as.selectedAgentID)
-	if prompt == "" || as.activeRunID != "" || as.selectedAgentID == "" || as.currentCwd == "" || (desc != nil && !agentDescriptorSelectable(*desc)) {
+	var readyIDs []string
+	var readyStates []uibridge.AgentAttachmentState
+	if usePendingComposer {
+		for _, att := range as.pendingAttachments {
+			if att.uploading {
+				as.errText = tr("Wait for attachments to finish uploading before sending.")
+				as.mu.Unlock()
+				cs.updateSessionUI(func() {})
+				return false
+			}
+			if att.ready && att.errText == "" {
+				readyIDs = append(readyIDs, att.id)
+				readyStates = append(readyStates, att.toBridge())
+			}
+		}
+	} else {
+		for _, att := range overrideAttachments {
+			if strings.TrimSpace(att.ID) != "" {
+				readyIDs = append(readyIDs, att.ID)
+				readyStates = append(readyStates, att)
+			}
+		}
+	}
+	if (prompt == "" && len(readyIDs) == 0) || as.activeRunID != "" || as.selectedAgentID == "" || as.currentCwd == "" || (desc != nil && !agentDescriptorSelectable(*desc)) {
 		as.mu.Unlock()
 		return false
 	}
@@ -448,17 +569,21 @@ func (cs *controllerSession) sendAgentPromptResult() bool {
 	cwd := as.currentCwd
 	convID := as.conversationID
 	mode := as.selectedMode
+	policy := as.ensureCockpitLocked().approvalPolicy
 	sendFn := as.sendFn
 	as.mu.Unlock()
 
 	msg := protocol.AgentMessage{
 		Type:           protocol.AgentMsgRun,
 		RunID:          runID,
+		TaskID:         runID,
 		AgentID:        agentID,
 		Cwd:            cwd,
 		Prompt:         prompt,
 		ConversationID: convID,
 		Mode:           mode,
+		ApprovalPolicy: policy,
+		AttachmentIDs:  readyIDs,
 	}
 	wire, err := cs.validateAgentMsgWire(msg, sendFn)
 	if err != nil {
@@ -474,15 +599,24 @@ func (cs *controllerSession) sendAgentPromptResult() bool {
 		as.mu.Unlock()
 		return false
 	}
-	as.draft = ""
+	if usePendingComposer {
+		as.draft = ""
+		as.pendingAttachments = nil
+	}
+	ck := as.ensureCockpitLocked()
+	ck.slashMenuOpen = false
+	ck.atMenuOpen = false
+	ck.activeTaskID = runID
 	as.errText = ""
 	as.statusBanner = ""
 	as.activeRunID = runID
 	as.msgSeq++
 	as.messages = append(as.messages, &agentChatMessage{
-		id:   fmt.Sprintf("u-%d", as.msgSeq),
-		role: "user",
-		text: prompt,
+		id:          fmt.Sprintf("u-%d", as.msgSeq),
+		runID:       runID,
+		role:        "user",
+		text:        prompt,
+		attachments: readyStates,
 	})
 	as.msgSeq++
 	as.messages = append(as.messages, &agentChatMessage{
@@ -509,11 +643,12 @@ func (cs *controllerSession) sendAgentPromptResult() bool {
 		if as.activeRunID == runID {
 			as.activeRunID = ""
 		}
-		as.errText = sendErr.Error()
 		if m := as.findMessageByRunLocked(runID); m != nil {
 			m.streaming = false
 			m.errorText = sendErr.Error()
 			settleRunningToolsLocked(m, "error")
+		} else {
+			as.errText = sendErr.Error()
 		}
 		as.mu.Unlock()
 		cs.updateSessionUI(func() {})

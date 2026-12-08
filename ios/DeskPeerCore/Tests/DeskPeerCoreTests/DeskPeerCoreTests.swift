@@ -3969,4 +3969,302 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(deduped.first?.name, "OPPO PME110")
     }
 
+    func testAgentAttachmentsWireReducerAndNonDuplicatedRunErrors() throws {
+        // 1. Wire round-trip & Go omitempty decode
+        let ackMsg = AgentMessage(
+            type: AgentMessage.typeUploadAck,
+            uploadId: "up-1",
+            attachment: AgentAttachment(
+                id: "up-1",
+                name: "bug.png",
+                mimeType: "image/png",
+                size: 2048,
+                isImage: true,
+                relPath: ".deskpeer-attachments/up-1_bug.png"
+            )
+        )
+        let encoded = try Wire.encoder.encode(ackMsg)
+        let decoded = try Wire.decoder.decode(AgentMessage.self, from: encoded)
+        XCTAssertEqual(decoded, ackMsg)
+
+        let minimalAtt = try Wire.decoder.decode(
+            AgentAttachment.self,
+            from: Data(#"{"id":"a1","name":"notes.txt"}"#.utf8)
+        )
+        XCTAssertEqual(minimalAtt.id, "a1")
+        XCTAssertEqual(minimalAtt.name, "notes.txt")
+        XCTAssertEqual(minimalAtt.size, 0)
+        XCTAssertFalse(minimalAtt.isImage)
+
+        // 2. Upload lifecycle -> ack -> attachment-only prompt -> non-duplicated run error
+        var st = AgentSessionState(
+            catalogLoaded: true,
+            agents: [AgentDescriptor(id: "codex", name: "Codex", available: true, supportsStream: true, supportsPty: true, modes: ["approve-for-me"], defaultMode: "approve-for-me")],
+            allowedRoots: ["/work/repo"],
+            selectedAgentId: "codex",
+            selectedCwd: "/work/repo",
+            selectedMode: "approve-for-me"
+        )
+        st = AgentStreamReducer.beginAttachmentUpload(
+            state: st,
+            item: AgentAttachmentItem(id: "up-1", name: "bug.png", mimeType: "image/png", size: 2048, isImage: true, uploading: true, progress: 0)
+        )
+        XCTAssertTrue(st.hasUploadingAttachments)
+        XCTAssertFalse(st.canSendPrompt)
+
+        st = AgentStreamReducer.updateAttachmentProgress(state: st, uploadId: "up-1", progress: 0.5)
+        XCTAssertEqual(st.pendingAttachments.first?.progress ?? 0, 0.5, accuracy: 0.001)
+
+        st = AgentStreamReducer.reduce(state: st, message: ackMsg)
+        XCTAssertFalse(st.hasUploadingAttachments)
+        XCTAssertTrue(st.hasReadyAttachments)
+        XCTAssertTrue(st.canSendPrompt)
+
+        let ready = st.pendingAttachments
+        st = AgentStreamReducer.appendUserPrompt(state: st, runId: "run-1", prompt: "", attachments: ready)
+        XCTAssertTrue(st.pendingAttachments.isEmpty)
+        XCTAssertEqual(st.messages.first?.attachments.count, 1)
+
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindError, text: "agent exited with code 2")
+            )
+        )
+        XCTAssertNil(st.errorBanner)
+        XCTAssertEqual(st.messages.last?.error, "agent exited with code 2")
+
+        // 3. Upload-scoped error marks pending item failed; helper checks
+        st = AgentStreamReducer.beginAttachmentUpload(
+            state: st,
+            item: AgentAttachmentItem(id: "up-2", name: "big.bin", uploading: true)
+        )
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(type: AgentMessage.typeError, error: "too big", errorCode: "attachment_too_large", uploadId: "up-2")
+        )
+        XCTAssertFalse(st.pendingAttachments.first?.uploading ?? true)
+        XCTAssertNotNil(st.pendingAttachments.first?.error)
+        XCTAssertEqual(AgentModeLabel.localized(for: "full-auto"), "自动审批")
+        XCTAssertEqual(AgentModeLabel.localized(for: "dontAsk"), "免确认")
+        XCTAssertEqual(AgentModeLabel.localized(for: "auto_edit"), "自动编辑")
+        // Retry with clearPendingAttachments: false preserves unrelated composer attachments.
+        st = AgentStreamReducer.beginAttachmentUpload(
+            state: st,
+            item: AgentAttachmentItem(id: "up-3", name: "keep.txt", ready: true)
+        )
+        st = AgentStreamReducer.appendUserPrompt(
+            state: st,
+            runId: "run-retry",
+            prompt: "retry me",
+            attachments: [],
+            clearPendingAttachments: false
+        )
+        XCTAssertTrue(st.pendingAttachments.contains(where: { $0.id == "up-3" }))
+        XCTAssertEqual(AgentAttachmentHelper.sanitizeFileName("../a:b?.png"), "a_b_.png")
+        XCTAssertTrue(AgentAttachmentHelper.isImage(name: "shot.PNG", mimeType: ""))
+        for code in ["attachment_too_large", "attachment_limit", "attachment_not_found", "upload_failed", "upload_not_found", "upload_exists"] {
+            XCTAssertNotEqual(AgentErrorText.localized(code: code, fallback: "RAW"), "RAW")
+        }
+    }
+
+    func testCockpitWireOmitemptyDecodingAndRoundTrip() throws {
+        // Minimal omitempty payloads must decode safely with defaults (L-002).
+        let minDiff = try Wire.decoder.decode(AgentGitDiff.self, from: Data("{}".utf8))
+        XCTAssertFalse(minDiff.isGitRepo)
+        XCTAssertEqual(minDiff.files, [])
+
+        let minPreview = try Wire.decoder.decode(AgentFilePreview.self, from: Data("{\"path\":\"a.swift\"}".utf8))
+        XCTAssertEqual(minPreview.path, "a.swift")
+        XCTAssertEqual(minPreview.startLine, 1)
+
+        let minTask = try Wire.decoder.decode(AgentTaskSummary.self, from: Data("{\"task_id\":\"t1\",\"agent_id\":\"codex\",\"cwd\":\"/repo\",\"status\":\"running\"}".utf8))
+        XCTAssertEqual(minTask.taskId, "t1")
+        XCTAssertEqual(minTask.changedFiles, 0)
+        XCTAssertNil(minTask.pendingApproval)
+
+        let minReview = try Wire.decoder.decode(AgentReviewResult.self, from: Data("{\"reviewer_agent_id\":\"claude\"}".utf8))
+        XCTAssertEqual(minReview.reviewerAgentId, "claude")
+        XCTAssertEqual(minReview.findings, [])
+
+        // SessionRequestPayload initial_cwd + TerminalMessage cwd round-trip
+        let req = SessionRequestPayload(mode: Wire.modeTrusted, sessionKind: Wire.sessionKindFiles, capabilities: [Wire.capabilityFiles], initialCwd: "/work/repo")
+        let reqWire = try Wire.encoder.encode(req)
+        XCTAssertTrue((String(data: reqWire, encoding: .utf8) ?? "").contains("\"initial_cwd\":\"/work/repo\""))
+        let reqDecoded = try Wire.decoder.decode(SessionRequestPayload.self, from: reqWire)
+        XCTAssertEqual(reqDecoded.initialCwd, "/work/repo")
+
+        let termOpen = TerminalMessage(type: TerminalMessage.typeOpen, cols: 100, rows: 30, requestId: "r1", cwd: "/work/repo")
+        let termDecoded = try Wire.decoder.decode(TerminalMessage.self, from: try Wire.encoder.encode(termOpen))
+        XCTAssertEqual(termDecoded.cwd, "/work/repo")
+
+        // AgentMessage cockpit types & sub-structs
+        let diffPayload = Data("""
+        {"type":"git_diff_result","git_diff":{"is_git_repo":true,"branch":"main","total_files":1,"total_additions":2,"total_deletions":1,"files":[{"path":"src/app.swift","status":"M","additions":2,"deletions":1,"hunks":[{"header":"@@ -1,2 +1,3 @@","old_start":1,"new_start":1,"lines":["+let x = 1","-let x = 0"]}]}]}}
+        """.utf8)
+        let diffMsg = try Wire.decoder.decode(AgentMessage.self, from: diffPayload)
+        XCTAssertEqual(diffMsg.type, AgentMessage.typeGitDiffResult)
+        XCTAssertEqual(diffMsg.gitDiff?.branch, "main")
+        XCTAssertEqual(diffMsg.gitDiff?.files.first?.hunks.first?.lines.count, 2)
+    }
+
+    func testCockpitReducerApprovalReplayHandoffAndHelpers() throws {
+        var st = AgentSessionState(
+            catalogLoaded: true,
+            agents: [
+                AgentDescriptor(id: "codex", name: "Codex", available: true, supportsStream: true),
+                AgentDescriptor(id: "claude", name: "Claude", available: true, supportsStream: true),
+            ],
+            allowedRoots: ["/work/repo"],
+            selectedAgentId: "codex",
+            selectedCwd: "/work/repo",
+            supportsSnapshot: true,
+            supportsTasks: true
+        )
+        st = AgentStreamReducer.appendUserPrompt(state: st, runId: "r1", prompt: "Fix bug")
+        st.activeTaskId = "t1"
+
+        // Approval request & resolved
+        let req = AgentApprovalRequest(id: "ap-1", action: "shell", title: "Run rm", risk: AgentCockpitPolicy.riskHigh)
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "r1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindApprovalRequest, seq: 1, approval: req),
+                taskId: "t1"
+            )
+        )
+        XCTAssertEqual(st.pendingApproval?.id, "ap-1")
+        XCTAssertEqual(st.messages.last?.approval?.id, "ap-1")
+        XCTAssertEqual(st.lastSeq, 1)
+
+        var resolvedReq = req
+        resolvedReq.decision = AgentCockpitPolicy.approvalAllowOnce
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "r1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindApprovalResolved, seq: 2, approval: resolvedReq),
+                taskId: "t1"
+            )
+        )
+        XCTAssertNil(st.pendingApproval)
+        XCTAssertEqual(st.messages.last?.approval?.decision, AgentCockpitPolicy.approvalAllowOnce)
+
+        // Turn done with checkpoint, artifacts, escalate hint
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "r1",
+                event: AgentStreamEvent(
+                    kind: AgentStreamEvent.kindTurnDone,
+                    seq: 3,
+                    checkpointId: "cp-1",
+                    changedFiles: 2,
+                    additions: 10,
+                    deletions: 3,
+                    artifacts: [AgentArtifact(id: "art-1", name: "chart.png", isImage: true)],
+                    escalateHint: AgentEscalateHint(target: "desktop", cwd: "/work/repo", reason: "Check UI")
+                ),
+                taskId: "t1"
+            )
+        )
+        XCTAssertEqual(st.messages.last?.checkpointId, "cp-1")
+        XCTAssertEqual(st.messages.last?.changedFiles, 2)
+        XCTAssertEqual(st.messages.last?.artifacts.first?.id, "art-1")
+        XCTAssertEqual(st.messages.last?.escalateHint?.target, "desktop")
+
+        // Duplicate replay seq <= 3 must be ignored
+        let beforeText = st.messages.last?.text ?? ""
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "r1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "DUP", seq: 2),
+                taskId: "t1",
+                replay: true
+            )
+        )
+        XCTAssertEqual(st.messages.last?.text ?? "", beforeText)
+
+        // Handoff result switches active agent & appends streaming message
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeHandoffResult,
+                runId: "r2",
+                agentId: "claude",
+                cwd: "/work/repo",
+                prompt: "Continue review",
+                taskId: "t2",
+                task: AgentTaskSummary(taskId: "t2", runId: "r2", agentId: "claude", cwd: "/work/repo", status: AgentCockpitPolicy.taskStatusRunning)
+            )
+        )
+        XCTAssertEqual(st.selectedAgentId, "claude")
+        XCTAssertEqual(st.activeTaskId, "t2")
+        XCTAssertEqual(st.activeRunId, "r2")
+        XCTAssertEqual(st.tasks.first?.taskId, "t2")
+
+        // Slash, @ query, and file:line parser
+        XCTAssertEqual(AgentSlashCommand.matching("/di").map(\.rawValue), ["/diff"])
+        XCTAssertEqual(AgentSlashCommand.activeAtQuery(in: "check @AppView"), "AppView")
+        XCTAssertEqual(AgentSlashCommand.replacingActiveAtQuery(in: "check @AppView", with: "ios/AppViewModel.swift"), "check @ios/AppViewModel.swift ")
+        let refs = AgentFileLinkParser.extractReferences(from: "See ios/DeskPeerApp/AppViewModel.swift:42 and README.md")
+        XCTAssertEqual(refs.first?.path, "ios/DeskPeerApp/AppViewModel.swift")
+        XCTAssertEqual(refs.first?.line, 42)
+        let explicitRef = AgentFileReference(path: "ios/DeskPeerApp/AppViewModel.swift", line: 99)
+        XCTAssertEqual(explicitRef.displayLabel, "ios/DeskPeerApp/AppViewModel.swift:99")
+
+        // Catalog refresh preserves user-selected approvalPolicy when catalogLoaded == true
+        st.approvalPolicy = AgentCockpitPolicy.approvalPolicyStrict
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeCatalog,
+                catalog: AgentCatalog(
+                    agents: st.agents,
+                    allowedRoots: ["/work/repo"],
+                    defaultAgentId: "codex",
+                    defaultCwd: "/work/repo",
+                    defaultApprovalPolicy: AgentCockpitPolicy.approvalPolicySafeAuto
+                )
+            )
+        )
+        XCTAssertEqual(st.approvalPolicy, AgentCockpitPolicy.approvalPolicyStrict)
+
+        // Artifact assembler SHA-256 verification
+        let assembler = AgentArtifactAssembler()
+        let rawBytes = Data("hello-png".utf8)
+        let b64 = rawBytes.base64EncodedString()
+        assembler.begin(
+            artifactId: "snap-1",
+            artifact: AgentArtifact(id: "snap-1", name: "snap.png", mimeType: "image/png", isImage: true, kind: "snapshot", attachmentId: "att-1"),
+            attachment: AgentAttachment(id: "att-1", name: "snap.png", mimeType: "image/png", size: Int64(rawBytes.count), isImage: true)
+        )
+        XCTAssertTrue(assembler.appendChunk(artifactId: "snap-1", encodedData: b64))
+        let badRes = assembler.finish(artifactId: "snap-1", expectedSha256: "0000")
+        if case .success = badRes {
+            XCTFail("Expected SHA-256 mismatch failure")
+        }
+
+        assembler.begin(
+            artifactId: "snap-2",
+            artifact: AgentArtifact(id: "snap-2", name: "snap.png", mimeType: "image/png", isImage: true, kind: "snapshot", attachmentId: "att-2"),
+            attachment: AgentAttachment(id: "att-2", name: "snap.png", mimeType: "image/png", size: Int64(rawBytes.count), isImage: true)
+        )
+        XCTAssertTrue(assembler.appendChunk(artifactId: "snap-2", encodedData: b64))
+        let okRes = assembler.finish(artifactId: "snap-2", expectedSha256: nil)
+        guard case .success(let art) = okRes else {
+            return XCTFail("Expected artifact success")
+        }
+        XCTAssertEqual(art.data, rawBytes)
+        XCTAssertTrue(art.toAttachmentItem().ready)
+    }
+
 }

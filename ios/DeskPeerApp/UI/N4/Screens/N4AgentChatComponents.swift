@@ -5,6 +5,15 @@ import UIKit
 struct N4AgentMessageRow: View {
     @Environment(\.n4Palette) private var n4
     let message: AgentChatMessage
+    let downloadedArtifacts: [String: AgentDownloadedArtifact]
+    let canRetry: Bool
+    let onRetry: () -> Void
+    let onOpenFile: (String, Int) -> Void
+    let onApprovalDecision: (String, String) -> Void
+    let onRollbackCheckpoint: (String) -> Void
+    let onOpenDiff: () -> Void
+    let onDownloadArtifact: (AgentArtifact) -> Void
+    let onEscalateHint: (AgentEscalateHint) -> Void
 
     @State private var thinkingExpanded: Bool = false
 
@@ -20,13 +29,20 @@ struct N4AgentMessageRow: View {
         let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusLg, style: .continuous)
         return HStack {
             Spacer(minLength: 44)
-            Text(message.text)
-                .font(.system(size: N4TokensGen.textBase))
-                .foregroundStyle(n4.stageAccentText)
-                .textSelection(.enabled)
-                .padding(.horizontal, N4TokensGen.spaceS3)
-                .padding(.vertical, N4TokensGen.spaceS2)
-                .background(n4.stageAccent, in: shape)
+            VStack(alignment: .leading, spacing: 6) {
+                if !message.attachments.isEmpty {
+                    N4AgentMessageAttachments(attachments: message.attachments)
+                }
+                if !message.text.isEmpty {
+                    Text(message.text)
+                        .font(.system(size: N4TokensGen.textBase))
+                        .foregroundStyle(n4.stageAccentText)
+                        .textSelection(.enabled)
+                }
+            }
+            .padding(.horizontal, N4TokensGen.spaceS3)
+            .padding(.vertical, N4TokensGen.spaceS2)
+            .background(n4.stageAccent, in: shape)
         }
     }
 
@@ -96,20 +112,60 @@ struct N4AgentMessageRow: View {
                 }
             }
 
-            if let err = message.error, !err.isEmpty {
-                let errShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(n4.stageDanger)
-                    Text(err)
-                        .font(.system(size: N4TokensGen.textXs))
-                        .foregroundStyle(n4.stageDanger)
-                        .textSelection(.enabled)
+            let fileRefs = message.isStreaming ? [] : AgentFileLinkParser.extractReferences(from: message.text)
+            if !fileRefs.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(fileRefs) { ref in
+                            Button {
+                                onOpenFile(ref.path, ref.line ?? 1)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "doc.text.magnifyingglass")
+                                        .font(.system(size: 10, weight: .semibold))
+                                    Text(ref.displayLabel)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(n4.stageAccent)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(n4.stageAccent.opacity(0.14), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
-                .padding(N4TokensGen.spaceS2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(n4.stageDanger.opacity(0.14), in: errShape)
+            }
+
+            if let approval = message.approval {
+                N4AgentApprovalCard(approval: approval) { decision in
+                    onApprovalDecision(approval.id, decision)
+                }
+            }
+
+            if !message.artifacts.isEmpty {
+                N4AgentArtifactsStrip(
+                    artifacts: message.artifacts,
+                    downloaded: downloadedArtifacts,
+                    onDownload: onDownloadArtifact
+                )
+            }
+
+            if !message.checkpointId.isEmpty {
+                checkpointChip
+            }
+
+            if let hint = message.escalateHint {
+                escalateChip(hint)
+            }
+
+            if let err = message.error, !err.isEmpty {
+                N4AgentErrorCard(
+                    errorText: err,
+                    canRetry: canRetry && !message.isStreaming,
+                    onRetry: onRetry
+                )
             }
 
             if !message.isStreaming && hasMeta {
@@ -120,6 +176,66 @@ struct N4AgentMessageRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(n4.stageSurface, in: shape)
         .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
+    }
+
+    private var checkpointChip: some View {
+        let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
+        return HStack(spacing: 6) {
+            Image(systemName: "clock.arrow.2.circlepath")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(n4.stageAccent)
+            if message.changedFiles > 0 {
+                Text(L10n.f("%ld 文件", message.changedFiles))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(n4.stageText)
+            }
+            if message.additions > 0 || message.deletions > 0 {
+                Text("+\(message.additions) -\(message.deletions)")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(n4.stageMuted)
+            }
+            Spacer()
+            Button(action: onOpenDiff) {
+                Text(L10n.t("查看差异"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(n4.stageAccent)
+            }
+            .buttonStyle(.plain)
+            Button {
+                onRollbackCheckpoint(message.checkpointId)
+            } label: {
+                Text(L10n.t("撤销本轮"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(n4.stageWarning)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(n4.stageWarning.opacity(0.16), in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, N4TokensGen.spaceS2)
+        .padding(.vertical, 6)
+        .background(n4.stageRaised, in: shape)
+        .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
+    }
+
+    private func escalateChip(_ hint: AgentEscalateHint) -> some View {
+        Button {
+            onEscalateHint(hint)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.up.forward.app")
+                    .font(.system(size: 12, weight: .semibold))
+                Text(hint.reason.isEmpty ? L10n.f("切换到 %@", hint.target) : hint.reason)
+                    .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(n4.stageAccent)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(n4.stageAccent.opacity(0.14), in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private var thinkingCard: some View {
@@ -250,54 +366,6 @@ private struct N4AgentToolCard: View {
         }
         .padding(N4TokensGen.spaceS2)
         .background(n4.stageRaised, in: shape)
-        .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
-    }
-}
-
-private struct N4AgentCodeBlockCard: View {
-    @Environment(\.n4Palette) private var n4
-    let language: String
-    let code: String
-    @State private var copied: Bool = false
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(language.isEmpty ? "code" : language)
-                    .font(.system(size: N4TokensGen.textXs, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(n4.stageMuted)
-                Spacer()
-                Button {
-                    UIPasteboard.general.string = code
-                    copied = true
-                    Task {
-                        try? await Task.sleep(nanoseconds: 1_500_000_000)
-                        copied = false
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 11))
-                        Text(copied ? L10n.t("已复制") : L10n.t("复制")).font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                    }
-                    .foregroundStyle(copied ? n4.stageAccent : n4.stageText)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, N4TokensGen.spaceS2)
-            .padding(.vertical, 6)
-            .background(n4.stageRaised)
-
-            ScrollView(.horizontal, showsIndicators: true) {
-                Text(code)
-                    .font(.system(size: N4TokensGen.textXs, design: .monospaced))
-                    .foregroundStyle(n4.stageText)
-                    .textSelection(.enabled)
-                    .padding(N4TokensGen.spaceS2)
-            }
-            .background(n4.stageBg)
-        }
-        .clipShape(shape)
         .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
     }
 }

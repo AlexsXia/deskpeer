@@ -1160,6 +1160,7 @@ public struct SessionRequestPayload: Codable, Sendable {
     public var controllerName: String?
     public var controllerOS: String?
     public var controllerEmail: String?
+    public var initialCwd: String?
 
     enum CodingKeys: String, CodingKey {
         case mode, unattended, capabilities, transport
@@ -1173,6 +1174,7 @@ public struct SessionRequestPayload: Codable, Sendable {
         case controllerName = "controller_name"
         case controllerOS = "controller_os"
         case controllerEmail = "controller_email"
+        case initialCwd = "initial_cwd"
     }
 
     public init(
@@ -1189,7 +1191,8 @@ public struct SessionRequestPayload: Codable, Sendable {
         requestedPermissions: Permissions? = nil,
         controllerName: String? = nil,
         controllerOS: String? = nil,
-        controllerEmail: String? = nil
+        controllerEmail: String? = nil,
+        initialCwd: String? = nil
     ) {
         self.mode = mode
         self.sessionKind = sessionKind
@@ -1205,6 +1208,7 @@ public struct SessionRequestPayload: Codable, Sendable {
         self.controllerName = controllerName
         self.controllerOS = controllerOS
         self.controllerEmail = controllerEmail
+        self.initialCwd = initialCwd
     }
 
     public init(from decoder: Decoder) throws {
@@ -1223,6 +1227,7 @@ public struct SessionRequestPayload: Codable, Sendable {
         controllerName = try c.decodeIfPresent(String.self, forKey: .controllerName)
         controllerOS = try c.decodeIfPresent(String.self, forKey: .controllerOS)
         controllerEmail = try c.decodeIfPresent(String.self, forKey: .controllerEmail)
+        initialCwd = try c.decodeIfPresent(String.self, forKey: .initialCwd)
     }
 }
 
@@ -1235,6 +1240,7 @@ public struct SessionAcceptPayload: Codable, Sendable {
     public var natPortStep: Int?
     public let headless: Bool
     public let sessionKind: String?
+    public let initialCwd: String?
 
     enum CodingKeys: String, CodingKey {
         case accepted, reason, headless
@@ -1243,6 +1249,7 @@ public struct SessionAcceptPayload: Codable, Sendable {
         case videoCodec = "video_codec"
         case natType = "nat_type"
         case natPortStep = "nat_port_step"
+        case initialCwd = "initial_cwd"
     }
 
     public init(
@@ -1253,7 +1260,8 @@ public struct SessionAcceptPayload: Codable, Sendable {
         natType: String? = nil,
         natPortStep: Int? = nil,
         headless: Bool = false,
-        sessionKind: String? = nil
+        sessionKind: String? = nil,
+        initialCwd: String? = nil
     ) {
         self.accepted = accepted
         self.reason = reason
@@ -1263,6 +1271,7 @@ public struct SessionAcceptPayload: Codable, Sendable {
         self.natPortStep = natPortStep
         self.headless = headless
         self.sessionKind = sessionKind
+        self.initialCwd = initialCwd
     }
 
     public var isAgentSession: Bool {
@@ -1287,6 +1296,7 @@ public struct SessionAcceptPayload: Codable, Sendable {
         natPortStep = try c.decodeIfPresent(Int.self, forKey: .natPortStep)
         headless = try c.decodeIfPresent(Bool.self, forKey: .headless) ?? false
         sessionKind = try c.decodeIfPresent(String.self, forKey: .sessionKind)
+        initialCwd = try c.decodeIfPresent(String.self, forKey: .initialCwd)
     }
 }
 
@@ -1669,13 +1679,14 @@ public struct TerminalMessage: Codable, Equatable, Sendable {
     public let error: String?
     public let requestId: String?
     public let shellId: String?
+    public let cwd: String?
     public let defaultShell: String?
     public let shells: [ShellProfile]?
     public let canManageShells: Bool?
     public let errorCode: String?
 
     enum CodingKeys: String, CodingKey {
-        case type, data, cols, rows, code, shell, error, shells
+        case type, data, cols, rows, code, shell, error, shells, cwd
         case requestId = "request_id"
         case shellId = "shell_id"
         case defaultShell = "default_shell"
@@ -1693,6 +1704,7 @@ public struct TerminalMessage: Codable, Equatable, Sendable {
         error: String? = nil,
         requestId: String? = nil,
         shellId: String? = nil,
+        cwd: String? = nil,
         defaultShell: String? = nil,
         shells: [ShellProfile]? = nil,
         canManageShells: Bool? = nil,
@@ -1707,6 +1719,7 @@ public struct TerminalMessage: Codable, Equatable, Sendable {
         self.error = error
         self.requestId = requestId
         self.shellId = shellId
+        self.cwd = cwd
         self.defaultShell = defaultShell
         self.shells = shells
         self.canManageShells = canManageShells
@@ -1724,6 +1737,7 @@ public struct TerminalMessage: Codable, Equatable, Sendable {
         error = try c.decodeIfPresent(String.self, forKey: .error)
         requestId = try c.decodeIfPresent(String.self, forKey: .requestId)
         shellId = try c.decodeIfPresent(String.self, forKey: .shellId)
+        cwd = try c.decodeIfPresent(String.self, forKey: .cwd)
         defaultShell = try c.decodeIfPresent(String.self, forKey: .defaultShell)
         shells = try c.decodeIfPresent([ShellProfile].self, forKey: .shells)
         canManageShells = try c.decodeIfPresent(Bool.self, forKey: .canManageShells)
@@ -1800,6 +1814,16 @@ public enum AgentPolicy {
     public static let maxMessageBytes = 58 * 1024
     public static let maxPtyChunk = 42 * 1024
     public static let maxEventTextBytes = 40 * 1024
+    public static let maxUploadChunk = 32 * 1024
+    public static let maxAttachmentBytes: Int64 = 20 * 1024 * 1024
+    public static let maxAttachmentsPerRun = 8
+
+    public static func encodeUploadData(_ raw: Data) -> String {
+        if raw.isEmpty {
+            return ""
+        }
+        return raw.base64EncodedString()
+    }
 
     public static func encodePtyData(_ raw: Data) -> String {
         if raw.isEmpty {
@@ -2009,6 +2033,10 @@ public struct AgentCatalog: Codable, Equatable, Sendable {
     public var recentSessions: [AgentHistoryItem]
     public var discoveredWorkspaces: [AgentDiscoveredWorkspace]
     public var canManageRoots: Bool
+    public var defaultApprovalPolicy: String
+    public var supportsSnapshot: Bool
+    public var supportsTasks: Bool
+    public var activeTasks: [AgentTaskSummary]
 
     enum CodingKeys: String, CodingKey {
         case agents
@@ -2018,6 +2046,10 @@ public struct AgentCatalog: Codable, Equatable, Sendable {
         case recentSessions = "recent_sessions"
         case discoveredWorkspaces = "discovered_workspaces"
         case canManageRoots = "can_manage_roots"
+        case defaultApprovalPolicy = "default_approval_policy"
+        case supportsSnapshot = "supports_snapshot"
+        case supportsTasks = "supports_tasks"
+        case activeTasks = "active_tasks"
     }
 
     public init(
@@ -2027,7 +2059,11 @@ public struct AgentCatalog: Codable, Equatable, Sendable {
         defaultCwd: String = "",
         recentSessions: [AgentHistoryItem] = [],
         discoveredWorkspaces: [AgentDiscoveredWorkspace] = [],
-        canManageRoots: Bool = false
+        canManageRoots: Bool = false,
+        defaultApprovalPolicy: String = "",
+        supportsSnapshot: Bool = false,
+        supportsTasks: Bool = false,
+        activeTasks: [AgentTaskSummary] = []
     ) {
         self.agents = agents
         self.allowedRoots = allowedRoots
@@ -2036,6 +2072,10 @@ public struct AgentCatalog: Codable, Equatable, Sendable {
         self.recentSessions = recentSessions
         self.discoveredWorkspaces = discoveredWorkspaces
         self.canManageRoots = canManageRoots
+        self.defaultApprovalPolicy = defaultApprovalPolicy
+        self.supportsSnapshot = supportsSnapshot
+        self.supportsTasks = supportsTasks
+        self.activeTasks = activeTasks
     }
 
     public init(from decoder: Decoder) throws {
@@ -2047,6 +2087,10 @@ public struct AgentCatalog: Codable, Equatable, Sendable {
         recentSessions = try c.decodeIfPresent([AgentHistoryItem].self, forKey: .recentSessions) ?? []
         discoveredWorkspaces = try c.decodeIfPresent([AgentDiscoveredWorkspace].self, forKey: .discoveredWorkspaces) ?? []
         canManageRoots = try c.decodeIfPresent(Bool.self, forKey: .canManageRoots) ?? false
+        defaultApprovalPolicy = try c.decodeIfPresent(String.self, forKey: .defaultApprovalPolicy) ?? ""
+        supportsSnapshot = try c.decodeIfPresent(Bool.self, forKey: .supportsSnapshot) ?? false
+        supportsTasks = try c.decodeIfPresent(Bool.self, forKey: .supportsTasks) ?? false
+        activeTasks = try c.decodeIfPresent([AgentTaskSummary].self, forKey: .activeTasks) ?? []
     }
 }
 
@@ -2058,6 +2102,8 @@ public struct AgentStreamEvent: Codable, Equatable, Sendable {
     public static let kindToolUpdate = "tool_update"
     public static let kindToolEnd = "tool_end"
     public static let kindStatus = "status"
+    public static let kindApprovalRequest = "approval_request"
+    public static let kindApprovalResolved = "approval_resolved"
     public static let kindTurnDone = "turn_done"
     public static let kindError = "error"
 
@@ -2076,9 +2122,17 @@ public struct AgentStreamEvent: Codable, Equatable, Sendable {
     public var outputTokens: Int
     public var exitCode: Int
     public var error: String
+    public var seq: Int64
+    public var checkpointId: String
+    public var changedFiles: Int
+    public var additions: Int
+    public var deletions: Int
+    public var approval: AgentApprovalRequest?
+    public var artifacts: [AgentArtifact]
+    public var escalateHint: AgentEscalateHint?
 
     enum CodingKeys: String, CodingKey {
-        case kind, text, model, status, error
+        case kind, text, model, status, error, seq, additions, deletions, approval, artifacts
         case conversationId = "conversation_id"
         case toolId = "tool_id"
         case toolName = "tool_name"
@@ -2089,6 +2143,9 @@ public struct AgentStreamEvent: Codable, Equatable, Sendable {
         case inputTokens = "input_tokens"
         case outputTokens = "output_tokens"
         case exitCode = "exit_code"
+        case checkpointId = "checkpoint_id"
+        case changedFiles = "changed_files"
+        case escalateHint = "escalate_hint"
     }
 
     public init(
@@ -2106,7 +2163,15 @@ public struct AgentStreamEvent: Codable, Equatable, Sendable {
         inputTokens: Int = 0,
         outputTokens: Int = 0,
         exitCode: Int = 0,
-        error: String = ""
+        error: String = "",
+        seq: Int64 = 0,
+        checkpointId: String = "",
+        changedFiles: Int = 0,
+        additions: Int = 0,
+        deletions: Int = 0,
+        approval: AgentApprovalRequest? = nil,
+        artifacts: [AgentArtifact] = [],
+        escalateHint: AgentEscalateHint? = nil
     ) {
         self.kind = kind
         self.text = text
@@ -2123,6 +2188,14 @@ public struct AgentStreamEvent: Codable, Equatable, Sendable {
         self.outputTokens = outputTokens
         self.exitCode = exitCode
         self.error = error
+        self.seq = seq
+        self.checkpointId = checkpointId
+        self.changedFiles = changedFiles
+        self.additions = additions
+        self.deletions = deletions
+        self.approval = approval
+        self.artifacts = artifacts
+        self.escalateHint = escalateHint
     }
 
     public init(from decoder: Decoder) throws {
@@ -2142,6 +2215,56 @@ public struct AgentStreamEvent: Codable, Equatable, Sendable {
         outputTokens = try c.decodeIfPresent(Int.self, forKey: .outputTokens) ?? 0
         exitCode = try c.decodeIfPresent(Int.self, forKey: .exitCode) ?? 0
         error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
+        seq = try c.decodeIfPresent(Int64.self, forKey: .seq) ?? 0
+        checkpointId = try c.decodeIfPresent(String.self, forKey: .checkpointId) ?? ""
+        changedFiles = try c.decodeIfPresent(Int.self, forKey: .changedFiles) ?? 0
+        additions = try c.decodeIfPresent(Int.self, forKey: .additions) ?? 0
+        deletions = try c.decodeIfPresent(Int.self, forKey: .deletions) ?? 0
+        approval = try c.decodeIfPresent(AgentApprovalRequest.self, forKey: .approval)
+        artifacts = try c.decodeIfPresent([AgentArtifact].self, forKey: .artifacts) ?? []
+        escalateHint = try c.decodeIfPresent(AgentEscalateHint.self, forKey: .escalateHint)
+    }
+}
+
+public struct AgentAttachment: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public var mimeType: String
+    public var size: Int64
+    public var isImage: Bool
+    public var relPath: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, size
+        case mimeType = "mime_type"
+        case isImage = "is_image"
+        case relPath = "rel_path"
+    }
+
+    public init(
+        id: String = "",
+        name: String = "",
+        mimeType: String = "",
+        size: Int64 = 0,
+        isImage: Bool = false,
+        relPath: String = ""
+    ) {
+        self.id = id
+        self.name = name
+        self.mimeType = mimeType
+        self.size = size
+        self.isImage = isImage
+        self.relPath = relPath
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        mimeType = try c.decodeIfPresent(String.self, forKey: .mimeType) ?? ""
+        size = try c.decodeIfPresent(Int64.self, forKey: .size) ?? 0
+        isImage = try c.decodeIfPresent(Bool.self, forKey: .isImage) ?? false
+        relPath = try c.decodeIfPresent(String.self, forKey: .relPath) ?? ""
     }
 }
 
@@ -2162,6 +2285,38 @@ public struct AgentMessage: Codable, Equatable, Sendable {
     public static let typePtyResize = "pty_resize"
     public static let typePtyClose = "pty_close"
     public static let typePtyExit = "pty_exit"
+    public static let typeUploadStart = "upload_start"
+    public static let typeUploadChunk = "upload_chunk"
+    public static let typeUploadFinish = "upload_finish"
+    public static let typeUploadAck = "upload_ack"
+    public static let typeUploadCancel = "upload_cancel"
+    public static let typeGitDiff = "git_diff"
+    public static let typeGitDiffResult = "git_diff_result"
+    public static let typeGitRevertFile = "git_revert_file"
+    public static let typeGitRevertResult = "git_revert_result"
+    public static let typeReadFile = "read_file"
+    public static let typeFilePreview = "file_preview"
+    public static let typeSearchFiles = "search_files"
+    public static let typeSearchFilesResult = "search_files_result"
+    public static let typeHostSnapshot = "host_snapshot"
+    public static let typeDownloadArtifact = "download_artifact"
+    public static let typeArtifactMeta = "artifact_meta"
+    public static let typeArtifactChunk = "artifact_chunk"
+    public static let typeArtifactDone = "artifact_done"
+    public static let typeApprovalDecision = "approval_decision"
+    public static let typeRollbackCheckpoint = "rollback_checkpoint"
+    public static let typeRollbackResult = "rollback_result"
+    public static let typeTaskList = "task_list"
+    public static let typeTaskListResult = "task_list_result"
+    public static let typeTaskSubscribe = "task_subscribe"
+    public static let typeTaskSubscribed = "task_subscribed"
+    public static let typeTaskCancel = "task_cancel"
+    public static let typeTaskDelete = "task_delete"
+    public static let typeTaskUpdate = "task_update"
+    public static let typeHandoff = "agent_handoff"
+    public static let typeHandoffResult = "agent_handoff_result"
+    public static let typeCrossReview = "agent_cross_review"
+    public static let typeReviewResult = "review_result"
     public static let typeError = "error"
 
     public var type: String
@@ -2182,16 +2337,77 @@ public struct AgentMessage: Codable, Equatable, Sendable {
     public var cols: Int?
     public var rows: Int?
     public var exitCode: Int?
+    public var uploadId: String?
+    public var fileName: String?
+    public var mimeType: String?
+    public var size: Int64?
+    public var offset: Int64?
+    public var sha256: String?
+    public var attachment: AgentAttachment?
+    public var attachmentIds: [String]?
+    public var taskId: String?
+    public var seq: Int64?
+    public var sinceSeq: Int64?
+    public var replay: Bool?
+    public var path: String?
+    public var query: String?
+    public var startLine: Int?
+    public var maxLines: Int?
+    public var limit: Int?
+    public var monitorId: Int?
+    public var maxWidth: Int?
+    public var checkpointId: String?
+    public var approvalPolicy: String?
+    public var approvalId: String?
+    public var decision: String?
+    public var artifactId: String?
+    public var sourceTaskId: String?
+    public var sourceAgentId: String?
+    public var ok: Bool?
+    public var message: String?
+    public var truncated: Bool?
+    public var lastSeq: Int64?
+    public var gitDiff: AgentGitDiff?
+    public var filePreview: AgentFilePreview?
+    public var files: [AgentFileMatch]?
+    public var artifact: AgentArtifact?
+    public var tasks: [AgentTaskSummary]?
+    public var task: AgentTaskSummary?
+    public var review: AgentReviewResult?
+    public var restoredFiles: [String]?
+    public var removedFiles: [String]?
     public var error: String?
     public var errorCode: String?
 
     enum CodingKeys: String, CodingKey {
-        case type, cwd, prompt, mode, model, refresh, catalog, dirs, event, sessions, data, cols, rows, error
+        case type, cwd, prompt, mode, model, refresh, catalog, dirs, event, sessions, data, cols, rows, size, offset, sha256, attachment, replay, path, query, limit, decision, ok, message, truncated, files, artifact, tasks, task, review, error
         case requestId = "request_id"
         case runId = "run_id"
         case agentId = "agent_id"
         case conversationId = "conversation_id"
         case exitCode = "exit_code"
+        case uploadId = "upload_id"
+        case fileName = "file_name"
+        case mimeType = "mime_type"
+        case attachmentIds = "attachment_ids"
+        case taskId = "task_id"
+        case seq
+        case sinceSeq = "since_seq"
+        case startLine = "start_line"
+        case maxLines = "max_lines"
+        case monitorId = "monitor_id"
+        case maxWidth = "max_width"
+        case checkpointId = "checkpoint_id"
+        case approvalPolicy = "approval_policy"
+        case approvalId = "approval_id"
+        case artifactId = "artifact_id"
+        case sourceTaskId = "source_task_id"
+        case sourceAgentId = "source_agent_id"
+        case lastSeq = "last_seq"
+        case gitDiff = "git_diff"
+        case filePreview = "file_preview"
+        case restoredFiles = "restored_files"
+        case removedFiles = "removed_files"
         case errorCode = "error_code"
     }
 
@@ -2214,6 +2430,45 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         cols: Int? = nil,
         rows: Int? = nil,
         exitCode: Int? = nil,
+        uploadId: String? = nil,
+        fileName: String? = nil,
+        mimeType: String? = nil,
+        size: Int64? = nil,
+        offset: Int64? = nil,
+        sha256: String? = nil,
+        attachment: AgentAttachment? = nil,
+        attachmentIds: [String]? = nil,
+        taskId: String? = nil,
+        seq: Int64? = nil,
+        sinceSeq: Int64? = nil,
+        replay: Bool? = nil,
+        path: String? = nil,
+        query: String? = nil,
+        startLine: Int? = nil,
+        maxLines: Int? = nil,
+        limit: Int? = nil,
+        monitorId: Int? = nil,
+        maxWidth: Int? = nil,
+        checkpointId: String? = nil,
+        approvalPolicy: String? = nil,
+        approvalId: String? = nil,
+        decision: String? = nil,
+        artifactId: String? = nil,
+        sourceTaskId: String? = nil,
+        sourceAgentId: String? = nil,
+        ok: Bool? = nil,
+        message: String? = nil,
+        truncated: Bool? = nil,
+        lastSeq: Int64? = nil,
+        gitDiff: AgentGitDiff? = nil,
+        filePreview: AgentFilePreview? = nil,
+        files: [AgentFileMatch]? = nil,
+        artifact: AgentArtifact? = nil,
+        tasks: [AgentTaskSummary]? = nil,
+        task: AgentTaskSummary? = nil,
+        review: AgentReviewResult? = nil,
+        restoredFiles: [String]? = nil,
+        removedFiles: [String]? = nil,
         error: String? = nil,
         errorCode: String? = nil
     ) {
@@ -2235,6 +2490,45 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         self.cols = cols
         self.rows = rows
         self.exitCode = exitCode
+        self.uploadId = uploadId
+        self.fileName = fileName
+        self.mimeType = mimeType
+        self.size = size
+        self.offset = offset
+        self.sha256 = sha256
+        self.attachment = attachment
+        self.attachmentIds = attachmentIds
+        self.taskId = taskId
+        self.seq = seq
+        self.sinceSeq = sinceSeq
+        self.replay = replay
+        self.path = path
+        self.query = query
+        self.startLine = startLine
+        self.maxLines = maxLines
+        self.limit = limit
+        self.monitorId = monitorId
+        self.maxWidth = maxWidth
+        self.checkpointId = checkpointId
+        self.approvalPolicy = approvalPolicy
+        self.approvalId = approvalId
+        self.decision = decision
+        self.artifactId = artifactId
+        self.sourceTaskId = sourceTaskId
+        self.sourceAgentId = sourceAgentId
+        self.ok = ok
+        self.message = message
+        self.truncated = truncated
+        self.lastSeq = lastSeq
+        self.gitDiff = gitDiff
+        self.filePreview = filePreview
+        self.files = files
+        self.artifact = artifact
+        self.tasks = tasks
+        self.task = task
+        self.review = review
+        self.restoredFiles = restoredFiles
+        self.removedFiles = removedFiles
         self.error = error
         self.errorCode = errorCode
     }
@@ -2259,6 +2553,45 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         cols = try c.decodeIfPresent(Int.self, forKey: .cols)
         rows = try c.decodeIfPresent(Int.self, forKey: .rows)
         exitCode = try c.decodeIfPresent(Int.self, forKey: .exitCode)
+        uploadId = try c.decodeIfPresent(String.self, forKey: .uploadId)
+        fileName = try c.decodeIfPresent(String.self, forKey: .fileName)
+        mimeType = try c.decodeIfPresent(String.self, forKey: .mimeType)
+        size = try c.decodeIfPresent(Int64.self, forKey: .size)
+        offset = try c.decodeIfPresent(Int64.self, forKey: .offset)
+        sha256 = try c.decodeIfPresent(String.self, forKey: .sha256)
+        attachment = try c.decodeIfPresent(AgentAttachment.self, forKey: .attachment)
+        attachmentIds = try c.decodeIfPresent([String].self, forKey: .attachmentIds)
+        taskId = try c.decodeIfPresent(String.self, forKey: .taskId)
+        seq = try c.decodeIfPresent(Int64.self, forKey: .seq)
+        sinceSeq = try c.decodeIfPresent(Int64.self, forKey: .sinceSeq)
+        replay = try c.decodeIfPresent(Bool.self, forKey: .replay)
+        path = try c.decodeIfPresent(String.self, forKey: .path)
+        query = try c.decodeIfPresent(String.self, forKey: .query)
+        startLine = try c.decodeIfPresent(Int.self, forKey: .startLine)
+        maxLines = try c.decodeIfPresent(Int.self, forKey: .maxLines)
+        limit = try c.decodeIfPresent(Int.self, forKey: .limit)
+        monitorId = try c.decodeIfPresent(Int.self, forKey: .monitorId)
+        maxWidth = try c.decodeIfPresent(Int.self, forKey: .maxWidth)
+        checkpointId = try c.decodeIfPresent(String.self, forKey: .checkpointId)
+        approvalPolicy = try c.decodeIfPresent(String.self, forKey: .approvalPolicy)
+        approvalId = try c.decodeIfPresent(String.self, forKey: .approvalId)
+        decision = try c.decodeIfPresent(String.self, forKey: .decision)
+        artifactId = try c.decodeIfPresent(String.self, forKey: .artifactId)
+        sourceTaskId = try c.decodeIfPresent(String.self, forKey: .sourceTaskId)
+        sourceAgentId = try c.decodeIfPresent(String.self, forKey: .sourceAgentId)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok)
+        message = try c.decodeIfPresent(String.self, forKey: .message)
+        truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated)
+        lastSeq = try c.decodeIfPresent(Int64.self, forKey: .lastSeq)
+        gitDiff = try c.decodeIfPresent(AgentGitDiff.self, forKey: .gitDiff)
+        filePreview = try c.decodeIfPresent(AgentFilePreview.self, forKey: .filePreview)
+        files = try c.decodeIfPresent([AgentFileMatch].self, forKey: .files)
+        artifact = try c.decodeIfPresent(AgentArtifact.self, forKey: .artifact)
+        tasks = try c.decodeIfPresent([AgentTaskSummary].self, forKey: .tasks)
+        task = try c.decodeIfPresent(AgentTaskSummary.self, forKey: .task)
+        review = try c.decodeIfPresent(AgentReviewResult.self, forKey: .review)
+        restoredFiles = try c.decodeIfPresent([String].self, forKey: .restoredFiles)
+        removedFiles = try c.decodeIfPresent([String].self, forKey: .removedFiles)
         error = try c.decodeIfPresent(String.self, forKey: .error)
         errorCode = try c.decodeIfPresent(String.self, forKey: .errorCode)
     }

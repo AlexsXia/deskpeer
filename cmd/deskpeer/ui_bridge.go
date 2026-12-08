@@ -35,8 +35,10 @@ func (a *app) selectThemePreset(presetID string) {
 
 func (a *app) resolveDarkMode(c *ui.Context) bool {
 	dark := false
-	if base := c.Theme(); base != nil {
-		dark = base.Dark
+	if c != nil {
+		if base := c.Theme(); base != nil {
+			dark = base.Dark
+		}
 	}
 	switch a.appearance {
 	case appearanceLight:

@@ -538,7 +538,7 @@ func (a *app) showHostSessionOverlay() {
 		return
 	}
 	a.ensureHostSessionOverlayWindow()
-	a.hostSessionWin.Update(func() {})
+	a.syncHostOverlayWindowTheme()
 	if !a.hostOverlayVisible {
 		a.hostSessionWin.ShowInactive()
 		a.hostOverlayVisible = true

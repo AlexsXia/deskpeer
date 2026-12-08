@@ -75,6 +75,14 @@ object Wire {
     const val AGENT_MAX_MESSAGE_BYTES = 58 * 1024
     const val AGENT_MAX_PTY_CHUNK = 42 * 1024
     const val AGENT_MAX_EVENT_TEXT_BYTES = 40 * 1024
+    const val AGENT_MAX_UPLOAD_CHUNK = 32 * 1024
+    const val AGENT_MAX_ATTACHMENT_BYTES = 20L * 1024L * 1024L
+    const val AGENT_MAX_ATTACHMENTS_PER_RUN = 8
+    const val AGENT_MAX_ARTIFACT_CHUNK = 32 * 1024
+    const val AGENT_MAX_ARTIFACT_BYTES = 20L * 1024L * 1024L
+    const val AGENT_MAX_FILE_PREVIEW_BYTES = 36 * 1024
+    const val AGENT_MAX_FILE_PREVIEW_LINES = 400
+    const val AGENT_MAX_SEARCH_FILES_LIMIT = 100
 
     const val AGENT_MSG_CATALOG = "catalog"
     const val AGENT_MSG_ADD_ROOT = "add_root"
@@ -92,6 +100,38 @@ object Wire {
     const val AGENT_MSG_PTY_RESIZE = "pty_resize"
     const val AGENT_MSG_PTY_CLOSE = "pty_close"
     const val AGENT_MSG_PTY_EXIT = "pty_exit"
+    const val AGENT_MSG_UPLOAD_START = "upload_start"
+    const val AGENT_MSG_UPLOAD_CHUNK = "upload_chunk"
+    const val AGENT_MSG_UPLOAD_FINISH = "upload_finish"
+    const val AGENT_MSG_UPLOAD_ACK = "upload_ack"
+    const val AGENT_MSG_UPLOAD_CANCEL = "upload_cancel"
+    const val AGENT_MSG_GIT_DIFF = "git_diff"
+    const val AGENT_MSG_GIT_DIFF_RESULT = "git_diff_result"
+    const val AGENT_MSG_GIT_REVERT_FILE = "git_revert_file"
+    const val AGENT_MSG_GIT_REVERT_RESULT = "git_revert_result"
+    const val AGENT_MSG_READ_FILE = "read_file"
+    const val AGENT_MSG_FILE_PREVIEW = "file_preview"
+    const val AGENT_MSG_SEARCH_FILES = "search_files"
+    const val AGENT_MSG_SEARCH_FILES_RESULT = "search_files_result"
+    const val AGENT_MSG_HOST_SNAPSHOT = "host_snapshot"
+    const val AGENT_MSG_DOWNLOAD_ARTIFACT = "download_artifact"
+    const val AGENT_MSG_ARTIFACT_META = "artifact_meta"
+    const val AGENT_MSG_ARTIFACT_CHUNK = "artifact_chunk"
+    const val AGENT_MSG_ARTIFACT_DONE = "artifact_done"
+    const val AGENT_MSG_APPROVAL_DECISION = "approval_decision"
+    const val AGENT_MSG_ROLLBACK_CHECKPOINT = "rollback_checkpoint"
+    const val AGENT_MSG_ROLLBACK_RESULT = "rollback_result"
+    const val AGENT_MSG_TASK_LIST = "task_list"
+    const val AGENT_MSG_TASK_LIST_RESULT = "task_list_result"
+    const val AGENT_MSG_TASK_SUBSCRIBE = "task_subscribe"
+    const val AGENT_MSG_TASK_SUBSCRIBED = "task_subscribed"
+    const val AGENT_MSG_TASK_CANCEL = "task_cancel"
+    const val AGENT_MSG_TASK_DELETE = "task_delete"
+    const val AGENT_MSG_TASK_UPDATE = "task_update"
+    const val AGENT_MSG_HANDOFF = "agent_handoff"
+    const val AGENT_MSG_HANDOFF_RESULT = "agent_handoff_result"
+    const val AGENT_MSG_CROSS_REVIEW = "agent_cross_review"
+    const val AGENT_MSG_REVIEW_RESULT = "review_result"
     const val AGENT_MSG_ERROR = "error"
 
     const val AGENT_EVENT_SESSION_INIT = "session_init"
@@ -101,8 +141,38 @@ object Wire {
     const val AGENT_EVENT_TOOL_UPDATE = "tool_update"
     const val AGENT_EVENT_TOOL_END = "tool_end"
     const val AGENT_EVENT_STATUS = "status"
+    const val AGENT_EVENT_APPROVAL_REQUEST = "approval_request"
+    const val AGENT_EVENT_APPROVAL_RESOLVED = "approval_resolved"
     const val AGENT_EVENT_TURN_DONE = "turn_done"
     const val AGENT_EVENT_ERROR = "error"
+
+    const val AGENT_APPROVAL_POLICY_BALANCED = "balanced"
+    const val AGENT_APPROVAL_POLICY_SAFE_AUTO = "safe_auto"
+    const val AGENT_APPROVAL_POLICY_STRICT = "strict"
+
+    const val AGENT_APPROVAL_ALLOW_ONCE = "allow_once"
+    const val AGENT_APPROVAL_ALLOW_SESSION = "allow_session"
+    const val AGENT_APPROVAL_DENY = "deny"
+
+    const val AGENT_RISK_LOW = "low"
+    const val AGENT_RISK_MEDIUM = "medium"
+    const val AGENT_RISK_HIGH = "high"
+
+    const val AGENT_TASK_STATUS_RUNNING = "running"
+    const val AGENT_TASK_STATUS_AWAITING_APPROVAL = "awaiting_approval"
+    const val AGENT_TASK_STATUS_DONE = "done"
+    const val AGENT_TASK_STATUS_ERROR = "error"
+    const val AGENT_TASK_STATUS_CANCELLED = "cancelled"
+
+    const val AGENT_REVIEW_SEVERITY_CRITICAL = "critical"
+    const val AGENT_REVIEW_SEVERITY_HIGH = "high"
+    const val AGENT_REVIEW_SEVERITY_MEDIUM = "medium"
+    const val AGENT_REVIEW_SEVERITY_LOW = "low"
+    const val AGENT_REVIEW_SEVERITY_INFO = "info"
+
+    const val AGENT_ESCALATE_DESKTOP = "desktop"
+    const val AGENT_ESCALATE_FILES = "files"
+    const val AGENT_ESCALATE_SHELL = "shell"
 
     const val TERMINAL_MSG_OPEN = "open"
     const val TERMINAL_MSG_READY = "ready"
@@ -480,6 +550,7 @@ data class SessionRequestPayload(
     @SerialName("requested_permissions") val requestedPermissions: Permissions? = null,
     @SerialName("controller_name") val controllerName: String? = null,
     @SerialName("controller_os") val controllerOs: String? = null,
+    @SerialName("initial_cwd") val initialCwd: String? = null,
 )
 
 @Serializable
@@ -492,6 +563,7 @@ data class SessionAcceptPayload(
     @SerialName("video_codec") val videoCodec: String? = null,
     @SerialName("nat_type") val natType: String? = null,
     @SerialName("nat_port_step") val natPortStep: Int? = null,
+    @SerialName("initial_cwd") val initialCwd: String? = null,
 ) {
     val isShellSession: Boolean
         get() = SessionKind.normalize(sessionKind) == SessionKind.SHELL
@@ -645,6 +717,137 @@ data class AgentHistoryItem(
 )
 
 @Serializable
+data class AgentGitDiffHunk(
+    val header: String = "",
+    @SerialName("old_start") val oldStart: Int = 0,
+    @SerialName("old_lines") val oldLines: Int = 0,
+    @SerialName("new_start") val newStart: Int = 0,
+    @SerialName("new_lines") val newLines: Int = 0,
+    val lines: List<String> = emptyList(),
+)
+
+@Serializable
+data class AgentGitFileDiff(
+    val path: String = "",
+    @SerialName("old_path") val oldPath: String = "",
+    val status: String = "",
+    val additions: Int = 0,
+    val deletions: Int = 0,
+    val binary: Boolean = false,
+    val truncated: Boolean = false,
+    val hunks: List<AgentGitDiffHunk> = emptyList(),
+)
+
+@Serializable
+data class AgentGitDiff(
+    @SerialName("is_git_repo") val isGitRepo: Boolean = false,
+    val branch: String = "",
+    @SerialName("head_sha") val headSha: String = "",
+    @SerialName("total_files") val totalFiles: Int = 0,
+    @SerialName("total_additions") val totalAdditions: Int = 0,
+    @SerialName("total_deletions") val totalDeletions: Int = 0,
+    val truncated: Boolean = false,
+    val files: List<AgentGitFileDiff> = emptyList(),
+)
+
+@Serializable
+data class AgentFilePreview(
+    val path: String = "",
+    val content: String = "",
+    @SerialName("start_line") val startLine: Int = 0,
+    @SerialName("end_line") val endLine: Int = 0,
+    @SerialName("total_lines") val totalLines: Int = 0,
+    val size: Long = 0L,
+    val truncated: Boolean = false,
+    val binary: Boolean = false,
+    val language: String = "",
+)
+
+@Serializable
+data class AgentFileMatch(
+    val path: String = "",
+    val name: String = "",
+    val size: Long = 0L,
+    val score: Int = 0,
+)
+
+@Serializable
+data class AgentArtifact(
+    val id: String = "",
+    val name: String = "",
+    @SerialName("mime_type") val mimeType: String = "",
+    val size: Long = 0L,
+    val sha256: String = "",
+    @SerialName("is_image") val isImage: Boolean = false,
+    @SerialName("rel_path") val relPath: String = "",
+    val kind: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+    @SerialName("attachment_id") val attachmentId: String = "",
+)
+
+@Serializable
+data class AgentApprovalRequest(
+    val id: String = "",
+    val action: String = "",
+    val title: String = "",
+    val detail: String = "",
+    val risk: String = "",
+    val reason: String = "",
+    @SerialName("expires_at") val expiresAt: Long = 0L,
+    val decision: String = "",
+)
+
+@Serializable
+data class AgentTaskSummary(
+    @SerialName("task_id") val taskId: String = "",
+    @SerialName("run_id") val runId: String = "",
+    @SerialName("agent_id") val agentId: String = "",
+    @SerialName("agent_name") val agentName: String = "",
+    val cwd: String = "",
+    @SerialName("conversation_id") val conversationId: String = "",
+    val title: String = "",
+    val status: String = "",
+    val mode: String = "",
+    @SerialName("approval_policy") val approvalPolicy: String = "",
+    @SerialName("changed_files") val changedFiles: Int = 0,
+    @SerialName("checkpoint_id") val checkpointId: String = "",
+    @SerialName("last_seq") val lastSeq: Long = 0L,
+    @SerialName("created_at") val createdAt: Long = 0L,
+    @SerialName("updated_at") val updatedAt: Long = 0L,
+    val error: String = "",
+    @SerialName("pending_approval") val pendingApproval: AgentApprovalRequest? = null,
+)
+
+@Serializable
+data class AgentReviewFinding(
+    val id: String = "",
+    val severity: String = "",
+    val file: String = "",
+    val line: Int = 0,
+    val title: String = "",
+    val detail: String = "",
+    val suggestion: String = "",
+)
+
+@Serializable
+data class AgentReviewResult(
+    @SerialName("reviewer_agent_id") val reviewerAgentId: String = "",
+    @SerialName("reviewer_agent_name") val reviewerAgentName: String = "",
+    val summary: String = "",
+    @SerialName("raw_output") val rawOutput: String = "",
+    @SerialName("duration_ms") val durationMs: Long = 0L,
+    val findings: List<AgentReviewFinding> = emptyList(),
+)
+
+@Serializable
+data class AgentEscalateHint(
+    val target: String = "",
+    val cwd: String = "",
+    val reason: String = "",
+)
+
+@Serializable
 data class AgentCatalog(
     val agents: List<AgentDescriptor> = emptyList(),
     @SerialName("allowed_roots") val allowedRoots: List<String> = emptyList(),
@@ -653,6 +856,10 @@ data class AgentCatalog(
     @SerialName("recent_sessions") val recentSessions: List<AgentHistoryItem> = emptyList(),
     @SerialName("discovered_workspaces") val discoveredWorkspaces: List<AgentDiscoveredWorkspace> = emptyList(),
     @SerialName("can_manage_roots") val canManageRoots: Boolean = false,
+    @SerialName("default_approval_policy") val defaultApprovalPolicy: String = "",
+    @SerialName("supports_snapshot") val supportsSnapshot: Boolean = false,
+    @SerialName("supports_tasks") val supportsTasks: Boolean = false,
+    @SerialName("active_tasks") val activeTasks: List<AgentTaskSummary> = emptyList(),
 )
 
 @Serializable
@@ -679,6 +886,24 @@ data class AgentStreamEvent(
     @SerialName("output_tokens") val outputTokens: Int = 0,
     @SerialName("exit_code") val exitCode: Int = 0,
     val error: String = "",
+    val seq: Long = 0L,
+    @SerialName("checkpoint_id") val checkpointId: String = "",
+    @SerialName("changed_files") val changedFiles: Int = 0,
+    val additions: Int = 0,
+    val deletions: Int = 0,
+    val approval: AgentApprovalRequest? = null,
+    val artifacts: List<AgentArtifact> = emptyList(),
+    @SerialName("escalate_hint") val escalateHint: AgentEscalateHint? = null,
+)
+
+@Serializable
+data class AgentAttachment(
+    val id: String = "",
+    val name: String = "",
+    @SerialName("mime_type") val mimeType: String = "",
+    val size: Long = 0L,
+    @SerialName("is_image") val isImage: Boolean = false,
+    @SerialName("rel_path") val relPath: String = "",
 )
 
 @Serializable
@@ -700,6 +925,45 @@ data class AgentMessage(
     val cols: Int? = null,
     val rows: Int? = null,
     @SerialName("exit_code") val exitCode: Int? = null,
+    @SerialName("upload_id") val uploadId: String? = null,
+    @SerialName("file_name") val fileName: String? = null,
+    @SerialName("mime_type") val mimeType: String? = null,
+    val size: Long? = null,
+    val offset: Long? = null,
+    val sha256: String? = null,
+    val attachment: AgentAttachment? = null,
+    @SerialName("attachment_ids") val attachmentIds: List<String>? = null,
+    @SerialName("task_id") val taskId: String? = null,
+    val seq: Long? = null,
+    @SerialName("since_seq") val sinceSeq: Long? = null,
+    val replay: Boolean? = null,
+    val path: String? = null,
+    val query: String? = null,
+    @SerialName("start_line") val startLine: Int? = null,
+    @SerialName("max_lines") val maxLines: Int? = null,
+    val limit: Int? = null,
+    @SerialName("monitor_id") val monitorId: Int? = null,
+    @SerialName("max_width") val maxWidth: Int? = null,
+    @SerialName("checkpoint_id") val checkpointId: String? = null,
+    @SerialName("approval_policy") val approvalPolicy: String? = null,
+    @SerialName("approval_id") val approvalId: String? = null,
+    val decision: String? = null,
+    @SerialName("artifact_id") val artifactId: String? = null,
+    @SerialName("source_task_id") val sourceTaskId: String? = null,
+    @SerialName("source_agent_id") val sourceAgentId: String? = null,
+    val ok: Boolean? = null,
+    val message: String? = null,
+    val truncated: Boolean? = null,
+    @SerialName("last_seq") val lastSeq: Long? = null,
+    @SerialName("git_diff") val gitDiff: AgentGitDiff? = null,
+    @SerialName("file_preview") val filePreview: AgentFilePreview? = null,
+    val files: List<AgentFileMatch>? = null,
+    val artifact: AgentArtifact? = null,
+    val tasks: List<AgentTaskSummary>? = null,
+    val task: AgentTaskSummary? = null,
+    val review: AgentReviewResult? = null,
+    @SerialName("restored_files") val restoredFiles: List<String>? = null,
+    @SerialName("removed_files") val removedFiles: List<String>? = null,
     val error: String? = null,
     @SerialName("error_code") val errorCode: String? = null,
     @SerialName("refresh") val refresh: Boolean? = null,
@@ -707,6 +971,25 @@ data class AgentMessage(
     companion object {
         fun encodePtyData(raw: ByteArray): String =
             if (raw.isEmpty()) "" else Base64.getEncoder().encodeToString(raw)
+
+        fun encodeUploadData(raw: ByteArray): String =
+            if (raw.isEmpty()) "" else Base64.getEncoder().encodeToString(raw)
+
+        fun encodeArtifactData(raw: ByteArray): String =
+            if (raw.isEmpty()) "" else Base64.getEncoder().encodeToString(raw)
+
+        fun decodeArtifactData(encoded: String?): ByteArray {
+            if (encoded.isNullOrEmpty()) return ByteArray(0)
+            val approxDecoded = (encoded.length.toLong() * 3L) / 4L
+            if (approxDecoded > Wire.AGENT_MAX_ARTIFACT_CHUNK + 4L) {
+                throw IllegalArgumentException("agent artifact chunk exceeds ${Wire.AGENT_MAX_ARTIFACT_CHUNK} bytes")
+            }
+            val raw = Base64.getDecoder().decode(encoded)
+            if (raw.size > Wire.AGENT_MAX_ARTIFACT_CHUNK) {
+                throw IllegalArgumentException("agent artifact chunk exceeds ${Wire.AGENT_MAX_ARTIFACT_CHUNK} bytes")
+            }
+            return raw
+        }
 
         fun decodePtyData(encoded: String?): ByteArray {
             if (encoded.isNullOrEmpty()) return ByteArray(0)
@@ -744,6 +1027,7 @@ data class TerminalMessage(
     @SerialName("default_shell") val defaultShell: String? = null,
     val shells: List<ShellProfile>? = null,
     @SerialName("can_manage_shells") val canManageShells: Boolean? = null,
+    val cwd: String? = null,
     val error: String? = null,
     @SerialName("error_code") val errorCode: String? = null,
 ) {

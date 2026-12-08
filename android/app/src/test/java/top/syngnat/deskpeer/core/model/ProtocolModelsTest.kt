@@ -613,4 +613,93 @@ class ProtocolModelsTest {
         assertEquals(listOf("and-new", "ios-off", "win-off"), deduped.map { it.id })
         assertEquals("OPPO PME110", deduped.first { it.id == "and-new" }.name)
     }
+
+    @Test fun agentCockpitModelsDecodeOmitEmptyAndFullPayloads() {
+        // Minimal omitted payloads (Go omitempty safety per L-002)
+        val minCatalog = Wire.json.decodeFromString<AgentCatalog>("""{}""")
+        assertEquals("", minCatalog.defaultApprovalPolicy)
+        assertFalse(minCatalog.supportsSnapshot)
+        assertFalse(minCatalog.supportsTasks)
+        assertTrue(minCatalog.activeTasks.isEmpty())
+
+        val minDiff = Wire.json.decodeFromString<AgentGitDiff>("""{}""")
+        assertFalse(minDiff.isGitRepo)
+        assertTrue(minDiff.files.isEmpty())
+
+        val minFileDiff = Wire.json.decodeFromString<AgentGitFileDiff>("""{"path":"a.kt","status":"M"}""")
+        assertEquals("a.kt", minFileDiff.path)
+        assertEquals("M", minFileDiff.status)
+        assertTrue(minFileDiff.hunks.isEmpty())
+
+        val minPreview = Wire.json.decodeFromString<AgentFilePreview>("""{"path":"a.kt"}""")
+        assertEquals("a.kt", minPreview.path)
+        assertEquals(0, minPreview.startLine)
+
+        val minApproval = Wire.json.decodeFromString<AgentApprovalRequest>("""{"id":"ap-1","action":"bash","title":"Run rm"}""")
+        assertEquals("ap-1", minApproval.id)
+        assertEquals("", minApproval.risk)
+
+        val minTask = Wire.json.decodeFromString<AgentTaskSummary>("""{"task_id":"t-1","agent_id":"claude","cwd":"/repo","status":"running"}""")
+        assertEquals("t-1", minTask.taskId)
+        assertEquals(0L, minTask.lastSeq)
+        assertEquals(null, minTask.pendingApproval)
+
+        val minReview = Wire.json.decodeFromString<AgentReviewResult>("""{"reviewer_agent_id":"codex"}""")
+        assertEquals("codex", minReview.reviewerAgentId)
+        assertTrue(minReview.findings.isEmpty())
+
+        // Full round-trip
+        val fullMsg = AgentMessage(
+            type = Wire.AGENT_MSG_TASK_SUBSCRIBED,
+            taskId = "t-1",
+            lastSeq = 12L,
+            truncated = false,
+            task = AgentTaskSummary(
+                taskId = "t-1",
+                runId = "r-1",
+                agentId = "claude",
+                agentName = "Claude Code",
+                cwd = "/repo",
+                status = Wire.AGENT_TASK_STATUS_AWAITING_APPROVAL,
+                approvalPolicy = Wire.AGENT_APPROVAL_POLICY_STRICT,
+                changedFiles = 3,
+                checkpointId = "cp-9",
+                lastSeq = 12L,
+                pendingApproval = AgentApprovalRequest(
+                    id = "ap-9",
+                    action = "git_push",
+                    title = "Push to origin",
+                    risk = Wire.AGENT_RISK_HIGH,
+                ),
+            ),
+        )
+        val encoded = Wire.json.encodeToString(AgentMessage.serializer(), fullMsg)
+        val decoded = Wire.json.decodeFromString<AgentMessage>(encoded)
+        assertEquals(Wire.AGENT_MSG_TASK_SUBSCRIBED, decoded.type)
+        assertEquals(12L, decoded.lastSeq)
+        assertEquals("cp-9", decoded.task?.checkpointId)
+        assertEquals("ap-9", decoded.task?.pendingApproval?.id)
+
+        // Artifact base64 chunk encode/decode
+        val sample = "hello-artifact".toByteArray(Charsets.UTF_8)
+        val b64 = AgentMessage.encodeArtifactData(sample)
+        assertEquals("hello-artifact", String(AgentMessage.decodeArtifactData(b64), Charsets.UTF_8))
+
+        // Escalation initial_cwd in SessionRequestPayload / TerminalMessage
+        val reqJson = Wire.json.encodeToString(
+            SessionRequestPayload.serializer(),
+            SessionRequestPayload(
+                mode = Wire.MODE_TRUSTED,
+                sessionKind = SessionKind.SHELL,
+                capabilities = listOf(Wire.CAPABILITY_SHELL),
+                initialCwd = "/repo/sub",
+            ),
+        )
+        assertTrue(reqJson.contains("\"initial_cwd\":\"/repo/sub\""))
+        val termJson = Wire.json.encodeToString(
+            TerminalMessage.serializer(),
+            TerminalMessage(type = Wire.TERMINAL_MSG_OPEN, cwd = "/repo/sub"),
+        )
+        assertTrue(termJson.contains("\"cwd\":\"/repo/sub\""))
+    }
 }

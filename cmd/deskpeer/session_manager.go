@@ -863,6 +863,7 @@ type sessionStartParams struct {
 	initialStatus   string
 	unattended      bool
 	sessionKind     string
+	initialCwd      string
 	replaceTabID    string
 	forceGuestMode  bool
 	guestLocalID    string

@@ -200,12 +200,27 @@ func (p *StreamParser) parseCodexItem(item map[string]any, phase string) []proto
 		}
 
 	case "error":
+		msg := strings.TrimSpace(extractErrorMessage(item))
+		if msg == "" || isBenignCodexWarningItem(msg) {
+			return nil
+		}
+		// Codex emits non-fatal notices (e.g. missing optional attachment or
+		// feature warnings) as item.completed {type:"error"} while continuing
+		// the turn. Surface them as transient status rather than fatal
+		// AgentEventError so clients do not abort/discard the live stream.
+		p.lastNotice = msg
 		return []protocol.AgentStreamEvent{{
-			Kind:  protocol.AgentEventError,
-			Error: extractErrorMessage(item),
+			Kind:   protocol.AgentEventStatus,
+			Status: msg,
 		}}
 	}
 	return nil
+}
+
+func isBenignCodexWarningItem(msg string) bool {
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "under-development features enabled") ||
+		strings.Contains(lower, "suppress_unstable_features_warning")
 }
 
 func (p *StreamParser) codexDelta(id, full string) string {

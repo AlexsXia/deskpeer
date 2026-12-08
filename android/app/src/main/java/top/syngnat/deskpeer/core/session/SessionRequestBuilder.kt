@@ -83,6 +83,7 @@ internal fun buildSessionRequestPayload(
     sessionKind: String? = null,
     controllerName: String? = null,
     controllerOs: String? = null,
+    initialCwd: String? = null,
     encryptPin: (normalizedPin: String, targetKey: String, context: String) -> String = { normalizedPin, targetKey, context ->
         runCatching { Wire.json.decodeFromString<PublicKeyBundle>(targetKey) }
             .getOrElse { throw IllegalArgumentException("Target device encryption key is invalid") }
@@ -121,6 +122,7 @@ internal fun buildSessionRequestPayload(
     }
     val cleanControllerName = controllerName?.trim()?.takeIf { it.isNotEmpty() }
     val cleanControllerOs = controllerOs?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanInitialCwd = initialCwd?.trim()?.takeIf { it.isNotEmpty() }
     val normalizedPin = pin?.filter(Char::isDigit)?.take(6)?.takeIf { pin.isNotBlank() }
     if (normalizedPin.isNullOrBlank()) {
         return SessionRequestPayload(
@@ -136,6 +138,7 @@ internal fun buildSessionRequestPayload(
             requestedPermissions = effectivePermissions,
             controllerName = cleanControllerName,
             controllerOs = cleanControllerOs,
+            initialCwd = cleanInitialCwd,
         )
     }
     if (normalizedPin.length != 6) {
@@ -159,5 +162,6 @@ internal fun buildSessionRequestPayload(
         requestedPermissions = effectivePermissions,
         controllerName = cleanControllerName,
         controllerOs = cleanControllerOs,
+        initialCwd = cleanInitialCwd,
     )
 }

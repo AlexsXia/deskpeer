@@ -89,9 +89,10 @@ type DetectedAgent struct {
 	DefaultModel     string   `json:"default_model,omitempty"`
 	Custom           bool     `json:"custom,omitempty"`
 	CustomMode       string   `json:"custom_mode,omitempty"`
-	PromptArgs       []string `json:"prompt_args,omitempty"`
-	PTYArgs          []string `json:"pty_args,omitempty"`
-	ExtraArgs        []string `json:"extra_args,omitempty"`
+	PromptArgs       []string        `json:"prompt_args,omitempty"`
+	PTYArgs          []string        `json:"pty_args,omitempty"`
+	ExtraArgs        []string        `json:"extra_args,omitempty"`
+	Capabilities     CLICapabilities `json:"-"`
 }
 
 // ToDescriptor converts a DetectedAgent into the wire protocol descriptor sent
@@ -149,6 +150,7 @@ func ClearDetectionCache() {
 	discoveryCache = discoveryCacheEntry{}
 	discoveryInFlight = nil
 	discoveryCacheMu.Unlock()
+	ClearCapabilitiesCache()
 }
 
 // InvalidateDetectCache invalidates the cached agent detection result so the
@@ -250,9 +252,7 @@ func DetectCached(ctx context.Context, policy Policy, forceRefresh bool) []Detec
 // policy, searching both PATH and standard per-platform user bin directories.
 func DetectWithPolicy(ctx context.Context, policy Policy) []DetectedAgent {
 	searchDirs := candidateSearchDirs()
-	return detectWithSearchDirsFor(ctx, policy, searchDirs, runtime.GOOS, func(c context.Context, binPath string) (string, bool) {
-		return probeBinaryVersionInDirs(c, binPath, searchDirs)
-	})
+	return detectWithSearchDirsFor(ctx, policy, searchDirs, runtime.GOOS, nil)
 }
 
 type versionProber func(ctx context.Context, binPath string) (string, bool)
@@ -265,7 +265,9 @@ func detectWithSearchDirsFor(ctx context.Context, policy Policy, searchDirs []st
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	probeCapabilities := false
 	if prober == nil {
+		probeCapabilities = true
 		prober = func(c context.Context, binPath string) (string, bool) {
 			return probeBinaryVersionInDirs(c, binPath, searchDirs)
 		}
@@ -304,7 +306,7 @@ func detectWithSearchDirsFor(ctx context.Context, policy Policy, searchDirs []st
 		go func(tk task) {
 			defer wg.Done()
 			if tk.builtIn != nil {
-				results[tk.idx] = detectBuiltIn(ctx, *tk.builtIn, tk.cfg, searchDirs, goos, prober)
+				results[tk.idx] = detectBuiltIn(ctx, *tk.builtIn, tk.cfg, searchDirs, goos, prober, probeCapabilities)
 			} else if tk.cfg != nil {
 				results[tk.idx] = detectCustom(ctx, *tk.cfg, searchDirs, goos, prober)
 			}
@@ -314,7 +316,7 @@ func detectWithSearchDirsFor(ctx context.Context, policy Policy, searchDirs []st
 	return results
 }
 
-func detectBuiltIn(ctx context.Context, spec builtInSpec, cfg *AgentConfig, searchDirs []string, goos string, prober versionProber) DetectedAgent {
+func detectBuiltIn(ctx context.Context, spec builtInSpec, cfg *AgentConfig, searchDirs []string, goos string, prober versionProber, probeCapabilities bool) DetectedAgent {
 	agent := DetectedAgent{
 		ID:             spec.ID,
 		Name:           spec.Name,
@@ -367,6 +369,11 @@ func detectBuiltIn(ctx context.Context, spec builtInSpec, cfg *AgentConfig, sear
 			agent.Version = verOrReason
 			agent.Available = true
 			agent.StatusReason = ""
+			if probeCapabilities && spec.ID == KindCodex {
+				if caps := probeAgentCapabilitiesInDirs(ctx, spec.ID, cand, searchDirs, goos); caps.Probed {
+					ApplyCLICapabilities(&agent, caps)
+				}
+			}
 			break
 		}
 		if firstFailedPath == "" {

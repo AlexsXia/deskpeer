@@ -93,7 +93,7 @@ func renderAgentTopBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 
 		if len(ag.Agents) > 0 {
 			kit.VerticalDivider(c, tok, 22)
-			ui.ScrollHorizontal(c).Shrink(1).MinWidth(0).MaxWidth(360).Height(32).Scrollbars(false).Children(func() {
+			ui.ScrollHorizontal(c).Shrink(1).MinWidth(0).MaxWidth(280).Height(32).Scrollbars(false).Children(func() {
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Height(32).Children(func() {
 					for _, opt := range ag.Agents {
 						item := opt

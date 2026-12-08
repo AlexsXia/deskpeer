@@ -27,6 +27,9 @@ type StreamParser struct {
 	sawJSON                 bool
 	sawPlainText            bool
 	sawTurnDone             bool
+	emittedText             bool
+	lastError               string
+	lastNotice              string
 	conversationID          string
 	confirmedConversationID bool
 	claudeStreamedText      bool
@@ -71,6 +74,30 @@ func (p *StreamParser) SawTurnDone() bool {
 	return p.sawTurnDone
 }
 
+// LastError returns the latest error text observed in parsed stream events.
+func (p *StreamParser) LastError() string {
+	return p.lastError
+}
+
+// LastNotice returns the latest non-fatal warning/error notice observed in the
+// stream (used only as a fallback if the CLI exits non-zero without stderr or a
+// fatal error event).
+func (p *StreamParser) LastNotice() string {
+	return p.lastNotice
+}
+
+func (p *StreamParser) trackParsedEvents(events []protocol.AgentStreamEvent) []protocol.AgentStreamEvent {
+	for _, ev := range events {
+		if ev.Kind == protocol.AgentEventTextDelta && ev.Text != "" {
+			p.emittedText = true
+		}
+		if ev.Kind == protocol.AgentEventError && strings.TrimSpace(ev.Error) != "" {
+			p.lastError = strings.TrimSpace(ev.Error)
+		}
+	}
+	return events
+}
+
 // ParseLine parses a single untruncated line (without trailing newline) from CLI stdout.
 func (p *StreamParser) ParseLine(rawLine string) []protocol.AgentStreamEvent {
 	return p.ParseLineWithMeta(rawLine, false)
@@ -101,7 +128,17 @@ func (p *StreamParser) ParseLineWithMeta(rawLine string, truncated bool) []proto
 	}
 
 	if !strings.HasPrefix(trimmed, "{") {
+		if p.kind == KindAgy && strings.HasPrefix(trimmed, "AGY_ERROR:") {
+			if msg := parseAgyErrorLine(trimmed); msg != "" {
+				p.lastError = msg
+				return []protocol.AgentStreamEvent{{
+					Kind:  protocol.AgentEventError,
+					Error: msg,
+				}}
+			}
+		}
 		p.sawPlainText = true
+		p.emittedText = true
 		return []protocol.AgentStreamEvent{{
 			Kind: protocol.AgentEventTextDelta,
 			Text: line + "\n",
@@ -111,6 +148,7 @@ func (p *StreamParser) ParseLineWithMeta(rawLine string, truncated bool) []proto
 	var obj map[string]any
 	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil || obj == nil {
 		p.sawPlainText = true
+		p.emittedText = true
 		return []protocol.AgentStreamEvent{{
 			Kind: protocol.AgentEventTextDelta,
 			Text: line + "\n",
@@ -120,15 +158,15 @@ func (p *StreamParser) ParseLineWithMeta(rawLine string, truncated bool) []proto
 
 	switch p.kind {
 	case KindClaude:
-		return p.parseClaude(obj)
+		return p.trackParsedEvents(p.parseClaude(obj))
 	case KindCodex:
-		return p.parseCodex(obj)
+		return p.trackParsedEvents(p.parseCodex(obj))
 	case KindGemini:
-		return p.parseGemini(obj)
+		return p.trackParsedEvents(p.parseGemini(obj))
 	case KindAgy:
-		return p.parseAgy(obj)
+		return p.trackParsedEvents(p.parseAgy(obj))
 	default:
-		return p.parseGenericJSON(obj, line)
+		return p.trackParsedEvents(p.parseGenericJSON(obj, line))
 	}
 }
 
@@ -474,7 +512,11 @@ func summarizeAny(val any) string {
 		if len(v) == 0 {
 			return ""
 		}
-		for _, k := range []string{"command", "cmd", "file_path", "path", "pattern", "query", "url"} {
+		for _, k := range []string{
+			"command", "CommandLine", "cmd",
+			"file_path", "TargetFile", "AbsolutePath", "DirectoryPath", "Path", "path",
+			"pattern", "Query", "query", "Url", "url",
+		} {
 			if s := getString(v, k); s != "" {
 				text = s
 				break

@@ -38,12 +38,14 @@ internal class TerminalSessionController(
     private val sendRaw: (ByteArray) -> Boolean,
     private val postDelayedMain: (Long, () -> Unit) -> Unit,
     initialShellId: String? = null,
+    initialCwd: String? = null,
     private val genericErrorMessage: () -> String = { "Remote terminal error." },
     private val resolveErrorCode: (String?) -> String? = { null },
     private val onStateChanged: (TerminalSessionState) -> Unit = {},
 ) {
     private val lock = Any()
     private val initialTrimmedShellId = initialShellId?.trim().orEmpty()
+    private val initialTrimmedCwd = initialCwd?.trim().orEmpty()
     private val stateFlow = MutableStateFlow(
         TerminalSessionState(shellId = initialTrimmedShellId),
     )
@@ -105,6 +107,7 @@ internal class TerminalSessionController(
                 cols = params.cols,
                 rows = params.rows,
                 shellId = params.shellId.ifBlank { null },
+                cwd = initialTrimmedCwd.ifBlank { null },
             ),
         )
         if (!sent) {
@@ -263,6 +266,7 @@ internal class TerminalSessionController(
                 cols = params.cols,
                 rows = params.rows,
                 shellId = trimmed.ifBlank { null },
+                cwd = initialTrimmedCwd.ifBlank { null },
             ),
         )
         if (!sent) {

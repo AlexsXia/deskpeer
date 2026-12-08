@@ -272,6 +272,7 @@ type SessionRequestPayload struct {
 	ControllerOS         string       `json:"controller_os,omitempty"`
 	ControllerEmail      string       `json:"controller_email,omitempty"`
 	ControllerPublicKey  string       `json:"controller_public_key,omitempty"`
+	InitialCwd           string       `json:"initial_cwd,omitempty"`
 }
 
 type SessionAcceptPayload struct {
@@ -279,6 +280,7 @@ type SessionAcceptPayload struct {
 	Reason       string       `json:"reason,omitempty"`
 	Headless     bool         `json:"headless,omitempty"`
 	SessionKind  string       `json:"session_kind,omitempty"`
+	InitialCwd   string       `json:"initial_cwd,omitempty"`
 	VideoCodecs  []VideoCodec `json:"video_codecs,omitempty"`
 	VideoCodec   VideoCodec   `json:"video_codec,omitempty"`
 	NATType      string       `json:"nat_type,omitempty"`
