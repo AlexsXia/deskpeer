@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.72
+
+### 中文
+
+- **新增**：远程 AI 助手支持图片与文件附件上传、桌面剪贴板直接粘贴图片，以及手机端发送前圈画标注与语音输入，轻松把截图与日志交给本机 AI 助手排查。
+- **新增**：远程 AI 助手全面升级为掌上本地 AI 驾驶舱，内置实时代码差异查看与单文件还原、对话内文件路径一键预览、斜杠快捷指令与工作区文件快速检索、窥屏快照及输出产物预览下载。
+- **新增**：远程 AI 助手支持安全分级审批与每轮自动快照撤销、宿主机后台持久化多任务看板（手机息屏或断网重连后自动增量续传），以及多助手任务交接、交叉代码审查与一键无缝切换桌面、文件或终端。
+- **优化**：放大桌面被控端侧边悬浮窗与展开面板字号及触控区，全面跟随当前浅色、深色与主题风格实时切换，在高分屏下更清晰易辨。
+- **修复**：修复新版 AI 助手命令行工具因参数变更导致首句即报错的问题，改进多款本机 AI 工具的流式输出解析，并消除单轮报错重复弹窗与重试清空草稿的问题。
+
+### English
+
+- **New**: Remote AI Agent sessions now support uploading images and files, pasting images straight from the desktop clipboard, plus pre-send image annotation and voice dictation on mobile.
+- **New**: Upgraded Remote AI Agent into a local AI cockpit with live code diff and single-file revert, clickable file previews, slash and workspace autocomplete, host snapshots, and artifact preview.
+- **New**: Added graded approvals with one-click turn rollback, persistent host background tasks with automatic reconnect replay, multi-agent handoff and cross-review, and one-tap switching to Desktop, Files, or Shell.
+- **Improved**: Enlarged the host floating dock and expanded control panel with crisper typography, now dynamically matching your active Light, Dark, and theme preset across all appearances.
+- **Fixed**: Fixed immediate startup errors on newer AI CLI versions via automatic capability adaptation, improved live streaming output parsing across supported local agents, and eliminated duplicate error banners and draft loss on retry.
+
 ## 0.0.71
 
 ### 中文
