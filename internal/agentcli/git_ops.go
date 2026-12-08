@@ -62,6 +62,24 @@ func resolveGitBinary() (string, error) {
 	return resolved, nil
 }
 
+func stripGitRepoOverrideEnv(env []string) []string {
+	out := make([]string, 0, len(env)+2)
+	for _, kv := range env {
+		key, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		switch strings.ToUpper(key) {
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+			"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+			"GIT_PREFIX", "GIT_SUPER_PREFIX", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT":
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+}
+
 func runGitCommand(ctx context.Context, realCwd string, args ...string) (string, string, int, error) {
 	cleanCwd := stripWindowsVerbatimPrefix(strings.TrimSpace(realCwd))
 	if cleanCwd == "" || !filepath.IsAbs(cleanCwd) {
@@ -80,9 +98,13 @@ func runGitCommand(ctx context.Context, realCwd string, args ...string) (string,
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(context.Background(), maxGitCommandTimeout)
 		defer cancel()
+	} else if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, maxGitCommandTimeout)
+		defer cancel()
 	}
 	fullArgs := append([]string{"-C", cleanCwd}, args...)
-	env := append(terminal.SanitizeChildEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	env := stripGitRepoOverrideEnv(terminal.SanitizeChildEnv(os.Environ()))
 	proc, err := startStreamProcess(gitBin, fullArgs, cleanCwd, env)
 	if err != nil {
 		return "", "", -1, err
@@ -103,10 +125,12 @@ func runGitCommand(ctx context.Context, realCwd string, args ...string) (string,
 	go func() {
 		defer close(outDone)
 		_, _ = io.Copy(&stdoutBuf, io.LimitReader(proc.Stdout(), maxGitOutputBytes))
+		_, _ = io.Copy(io.Discard, proc.Stdout())
 	}()
 	go func() {
 		defer close(errDone)
 		_, _ = io.Copy(&stderrBuf, io.LimitReader(proc.Stderr(), 64*1024))
+		_, _ = io.Copy(io.Discard, proc.Stderr())
 	}()
 	<-outDone
 	<-errDone

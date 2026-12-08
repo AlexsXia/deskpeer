@@ -217,17 +217,35 @@ func TestCockpitGitDiffAndCheckpointViaAgentCLI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("git", "-C", realDir, "init")
-	if out, err := cmd.CombinedOutput(); err != nil {
+	cleanGitEnv := func() []string {
+		var out []string
+		for _, kv := range os.Environ() {
+			key, _, _ := strings.Cut(kv, "=")
+			switch strings.ToUpper(key) {
+			case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+				"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+				"GIT_PREFIX", "GIT_SUPER_PREFIX", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT":
+				continue
+			}
+			out = append(out, kv)
+		}
+		return out
+	}()
+	runTestGit := func(args ...string) ([]byte, error) {
+		c := exec.Command("git", append([]string{"-C", realDir}, args...)...)
+		c.Env = cleanGitEnv
+		return c.CombinedOutput()
+	}
+	if out, err := runTestGit("init"); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
-	_ = exec.Command("git", "-C", realDir, "config", "user.email", "a@b.c").Run()
-	_ = exec.Command("git", "-C", realDir, "config", "user.name", "A").Run()
+	_, _ = runTestGit("config", "user.email", "a@b.c")
+	_, _ = runTestGit("config", "user.name", "A")
 	if err := os.WriteFile(filepath.Join(realDir, "hello.txt"), []byte("v1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_ = exec.Command("git", "-C", realDir, "add", "hello.txt").Run()
-	_ = exec.Command("git", "-C", realDir, "commit", "-m", "init").Run()
+	_, _ = runTestGit("add", "hello.txt")
+	_, _ = runTestGit("commit", "-m", "init")
 
 	cp, err := agentcli.CreateGitCheckpoint(context.Background(), realDir, "cp-test")
 	if err != nil || cp == nil {

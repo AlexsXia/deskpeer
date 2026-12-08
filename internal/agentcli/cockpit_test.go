@@ -82,6 +82,7 @@ func TestGitDiffRevertAndCheckpointTimeMachine(t *testing.T) {
 	runGit := func(args ...string) {
 		t.Helper()
 		cmd := exec.Command("git", append([]string{"-C", realDir}, args...)...)
+		cmd.Env = stripGitRepoOverrideEnv(os.Environ())
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v failed: %v\n%s", args, err, out)
@@ -225,17 +226,22 @@ func TestGitDiffAndReviewResultStrictlyUnder56KiB(t *testing.T) {
 	if _, err := exec.LookPath("git"); err == nil {
 		dir := t.TempDir()
 		realDir, _ := filepath.EvalSymlinks(dir)
-		_ = exec.Command("git", "-C", realDir, "init").Run()
-		_ = exec.Command("git", "-C", realDir, "config", "user.email", "a@b.c").Run()
-		_ = exec.Command("git", "-C", realDir, "config", "user.name", "A").Run()
+		runCleanGit := func(args ...string) {
+			cmd := exec.Command("git", append([]string{"-C", realDir}, args...)...)
+			cmd.Env = stripGitRepoOverrideEnv(os.Environ())
+			_ = cmd.Run()
+		}
+		runCleanGit("init")
+		runCleanGit("config", "user.email", "a@b.c")
+		runCleanGit("config", "user.name", "A")
 		var big1, big2 strings.Builder
 		for i := 0; i < 1500; i++ {
 			fmt.Fprintf(&big1, "old line %d padding padding padding padding padding\n", i)
 			fmt.Fprintf(&big2, "new line %d padding padding padding padding padding\n", i)
 		}
 		_ = os.WriteFile(filepath.Join(realDir, "big.txt"), []byte(big1.String()), 0o600)
-		_ = exec.Command("git", "-C", realDir, "add", "big.txt").Run()
-		_ = exec.Command("git", "-C", realDir, "commit", "-m", "init").Run()
+		runCleanGit("add", "big.txt")
+		runCleanGit("commit", "-m", "init")
 		_ = os.WriteFile(filepath.Join(realDir, "big.txt"), []byte(big2.String()), 0o600)
 
 		diff, err := GitDiff(context.Background(), realDir, "")
