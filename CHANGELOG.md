@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.70
+
+### 中文
+
+- **新增**：桌面端全屏远控支持一键「隐藏顶栏」进入无边满屏，并通过顶部常驻展开把手、顶边悬停与快捷键确保随时可恢复或退出。
+- **新增**：手机端虚拟鼠标面板底部新增一体化「指针滑动控制区」，支持单指滑动移动指针、轻点左键及多指按住拖拽。
+- **优化**：开启手机虚拟指针模式后，自动隐藏左侧黑边按住左/右键并隐藏 Windows / macOS / Linux 被控端系统光标，彻底消除双指针重叠。
+- **优化**：第二轮全链路音视频清晰度与丝滑度升级，显著缩短画质重配切换耗时，降低桌面端高帧率渲染占用，并提升 Android 与 iOS 高刷及缩放画面锐度。
+- **修复**：修复桌面端最小化误触发画质回退、Android 软件解码黑屏、iOS 短暂切后台后硬解失效及弱网突发卡顿等问题。
+
+### English
+
+- **New**: Desktop fullscreen sessions can now hide the top tab bar and toolbar for edge-to-edge viewing, with a persistent top grab handle, top-edge hover, and shortcuts for fail-safe reveal.
+- **New**: Mobile Virtual Mouse now integrates a bottom pointer trackpad inside the floating mouse pad for single-thumb aiming, tap-to-click, and multi-touch drag.
+- **Improved**: Virtual Mouse mode automatically hides the side-edge hold L/R capsule and hides the remote OS cursor across Windows, macOS, and Linux hosts to eliminate duplicate cursors.
+- **Improved**: Second-round streaming clarity and fluidity upgrade with faster reconfigures, lower desktop CPU usage at 60–120Hz, native 120Hz Android sync, and zero-copy Metal zoom on iOS.
+- **Fixed**: Fixed desktop decoder false fallback while minimized, Android blank screen in software decode mode, iOS hardware-decode loss after brief backgrounding, and burst stalls.
+
 ## 0.0.69
 
 ### 中文
