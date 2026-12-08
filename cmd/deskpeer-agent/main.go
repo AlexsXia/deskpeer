@@ -340,12 +340,16 @@ type liveSession struct {
 	lastFileProgSent    atomic.Int64
 	clipboardBatch      filetransfer.ClipboardBatch
 	sendFilesMu         sync.Mutex
-	relayTransport       atomic.Bool
-	relayMaxBitrateKbps  atomic.Int32
-	iceCreds             client.ICECredentials
-	videoSettings        atomic.Pointer[protocol.VideoSettings]
-	videoSettingsMon     atomic.Int32 // monitor ID the stored videoSettings were normalized for
-	videoChanged         chan struct{}
+	relayTransport         atomic.Bool
+	relayTransportDetected atomic.Bool
+	relayMaxBitrateKbps    atomic.Int32
+	transportState         sessionTransportState
+	captureCache           sessionVideoCaptureCache
+	iceCreds               client.ICECredentials
+	videoSettings          atomic.Pointer[protocol.VideoSettings]
+	videoSettingsMon       atomic.Int32 // monitor ID the stored videoSettings were normalized for
+	videoChanged           chan struct{}
+	urgentVideoRestart     atomic.Bool
 	videoBitrateScale    atomic.Uint32
 	lastBitrateChange    atomic.Int64
 	bitrateMu            sync.Mutex
@@ -370,6 +374,7 @@ type liveSession struct {
 	videoSenders        map[protocol.VideoCodec]*webrtc.RTPSender
 	videoPacketizers    map[protocol.VideoCodec]*videostream.Packetizer
 	videoCodec             atomic.Value
+	requestedVideoCodec    atomic.Value
 	videoCodecs            []protocol.VideoCodec
 	videoPolicyMu          sync.Mutex
 	activeCaptureBackend   atomic.Value
@@ -487,6 +492,9 @@ func main() {
 		if errors.Is(err, errAgentAlreadyRunning) {
 			os.Exit(agentExitAlreadyRunning)
 		}
+		if errors.Is(err, errAgentAuthExit) {
+			os.Exit(agentExitAuthExpired)
+		}
 		os.Exit(1)
 	}
 }
@@ -541,18 +549,26 @@ func run() error {
 		}
 		return err
 	}
+	sessionPath := sessionstore.DefaultPath()
+	var sessionIndependent atomic.Bool
+	sessionIndependent.Store(savedSession.Independent)
+	authGuard := newAgentAuthFailureGuard(agentMaxConsecutiveAuthFailures)
+
 	c := client.New(baseURL)
 	persistSession := func() {
 		access, refresh, expiresAt := c.Session()
 		if refresh == "" {
 			return
 		}
-		saved := sessionstore.Session{RefreshToken: refresh}
+		saved := sessionstore.Session{
+			RefreshToken: refresh,
+			Independent:  sessionIndependent.Load(),
+		}
 		if access != "" && expiresAt.After(time.Now().Add(30*time.Second)) {
 			saved.AccessToken = access
 			saved.AccessExpiresAt = expiresAt.UTC()
 		}
-		if err := sessionstore.SaveSession(sessionstore.DefaultPath(), saved); err != nil {
+		if err := sessionstore.SaveSession(sessionPath, saved); err != nil {
 			logger.Warn("save agent session", "err", err)
 		} else {
 			healServiceDataDirIfSystem(logger)
@@ -560,7 +576,24 @@ func run() error {
 	}
 	var refreshMu sync.Mutex
 	refreshAuth := func(ctx context.Context, force bool) error {
-		return refreshAgentSession(ctx, c, &refreshMu, sessionstore.DefaultPath(), force, email, password, persistSession, agentRefreshRetryDelay)
+		return refreshAgentSessionWithHooks(
+			ctx,
+			c,
+			&refreshMu,
+			sessionPath,
+			force,
+			email,
+			password,
+			persistSession,
+			agentRefreshRetryDelay,
+			func(loaded sessionstore.Session) {
+				sessionIndependent.Store(loaded.Independent)
+			},
+			func() {
+				authGuard.RecordSuccess()
+				clearServiceAuthExpiredIfSystem()
+			},
+		)
 	}
 	ensureAuth := func(ctx context.Context) error {
 		return refreshAuth(ctx, false)
@@ -582,19 +615,29 @@ func run() error {
 		if err != nil {
 			cancel()
 			logger.Error("restore session failed", "err", err)
+			if isAgentPermanentAuthError(err) {
+				recordServiceAuthExpiredIfSystem(logger, sessionPath, err)
+				return fmt.Errorf("%w: restore agent session: %w", errAgentAuthExit, err)
+			}
 			return fmt.Errorf("restore agent session: %w", err)
 		}
 	} else {
 		user, err = c.Login(loginCtx, email, password)
 		if err == nil {
 			persistSession()
+			clearServiceAuthExpiredIfSystem()
 		}
 	}
 	cancel()
 	if err != nil {
 		logger.Error("authentication failed", "err", err)
+		if isAgentPermanentAuthError(err) {
+			recordServiceAuthExpiredIfSystem(logger, sessionPath, err)
+			return fmt.Errorf("%w: authenticate: %w", errAgentAuthExit, err)
+		}
 		return fmt.Errorf("authenticate: %w", err)
 	}
+	clearServiceAuthExpiredIfSystem()
 	logger.Info("signed in", "user", user.Email)
 
 	releaseLock, err := acquireInstanceLockWithLogger(identityPath(), logger)
@@ -636,7 +679,21 @@ func run() error {
 	defer stopSignals()
 	logger.Info("turn settings", "force_turn", a.forceRelay, "turn_ip", os.Getenv("DESKPEER_TURN_IP"))
 	deviceID, err := a.ensureDevice(context.Background())
+	if err != nil && agentAuthInvalid(err) {
+		forceCtx, forceCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		refErr := refreshAuth(forceCtx, true)
+		forceCancel()
+		if refErr == nil {
+			deviceID, err = a.ensureDevice(context.Background())
+		} else {
+			err = refErr
+		}
+	}
 	if err != nil {
+		if isAgentPermanentAuthError(err) {
+			recordServiceAuthExpiredIfSystem(logger, sessionPath, err)
+			return fmt.Errorf("%w: %w", errAgentAuthExit, err)
+		}
 		return err
 	}
 	logger.Info("device ready", "device_id", deviceID, "name", deviceName(), "role", a.desiredDeviceRole())
@@ -644,21 +701,38 @@ func run() error {
 		a.warmUpNATProbeAsync()
 	}
 
+	wsCtx, wsCancel := context.WithCancel(context.Background())
+	defer wsCancel()
 	guestCtx, guestCancel := context.WithCancel(context.Background())
 	defer guestCancel()
+	var yielding atomic.Bool
+	var authExpired atomic.Bool
+	triggerAuthExpiredShutdown := func() {
+		if authExpired.CompareAndSwap(false, true) {
+			guestCancel()
+			wsCancel()
+			a.endSession("")
+			if sc := a.signalConn(); sc != nil {
+				_ = sc.Close()
+			}
+		}
+	}
 	guestRefresh := make(chan struct{}, 1)
 	if !wolOnly {
 		go a.runGuestCodeLoop(guestCtx, deviceID, func(ctx context.Context) (client.GuestCode, error) {
 			if err := ensureAuth(ctx); err != nil {
+				if exitNow, count := authGuard.RecordFailure(err, sessionPath); exitNow {
+					logger.Error("guest code refresh permanently unauthorized; releasing lock and exiting",
+						"consecutive_401", count, "exit_code", agentExitAuthExpired, "err", err)
+					recordServiceAuthExpiredIfSystem(logger, sessionPath, err)
+					triggerAuthExpiredShutdown()
+				}
 				return client.GuestCode{}, err
 			}
 			return a.client.CreateGuestCode(ctx, deviceID)
 		}, guestRefresh)
 	}
 
-	wsCtx, wsCancel := context.WithCancel(context.Background())
-	defer wsCancel()
-	var yielding atomic.Bool
 	if shouldWatchInstanceLockYield(winlock.IsRunningAsSystem()) {
 		lockPath := instanceLockPath(identityPath())
 		go func() {
@@ -687,128 +761,66 @@ func run() error {
 		if yielding.Load() {
 			return errAgentAlreadyRunning
 		}
+		if authExpired.Load() {
+			return errAgentAuthExit
+		}
 		return wsCtx.Err()
 	}
 	if !wolOnly {
 		go a.watchHostCommands(wsCtx)
 	}
-	backoff := time.Second
-	for {
-		if wsCtx.Err() != nil {
-			return yieldExitErr()
-		}
-		refreshCtx, refreshCancel := context.WithTimeout(wsCtx, 20*time.Second)
-		if err := ensureAuth(refreshCtx); err != nil {
-			refreshCancel()
-			if wsCtx.Err() != nil {
-				return yieldExitErr()
+	return runAccountSignalLoop(accountSignalLoopConfig{
+		ctx:         wsCtx,
+		sessionPath: sessionPath,
+		ensureAuth:  ensureAuth,
+		refreshAuth: refreshAuth,
+		dialSignal:  c.DialSignal,
+		sendHello: func(ctx context.Context, ws *client.SignalConn) error {
+			a.setSignalConn(ws)
+			helloCaps := a.helloCapabilitiesForRun()
+			hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", deviceID, "", protocol.ClientHelloPayload{
+				Platform: runtime.GOOS, DeviceName: deviceName(), Capabilities: helloCaps,
+			})
+			if err != nil {
+				return err
 			}
-			logger.Warn("token refresh failed", "err", err)
-			if !sleepAgentContext(wsCtx, backoff) {
-				return yieldExitErr()
+			return ws.Send(ctx, hello)
+		},
+		listen: func(ctx context.Context, ws *client.SignalConn) error {
+			return a.listen(ctx, ws)
+		},
+		onConnected: func(ctx context.Context, ws *client.SignalConn) (context.Context, context.CancelFunc) {
+			writeAgentRuntimeStatus(true, deviceID)
+			logger.Info("agent online", "device_id", deviceID)
+			select {
+			case guestRefresh <- struct{}{}:
+			default:
 			}
-			if backoff < 30*time.Second {
-				backoff *= 2
+			connCtx, connCancel := context.WithCancel(ctx)
+			if !wolOnly {
+				a.warmUpNATProbeAsync()
+				go a.keepNATProbeWarm(connCtx)
 			}
-			continue
-		}
-		refreshCancel()
-		ws, err := c.DialSignal(wsCtx)
-		if err != nil {
-			if wsCtx.Err() != nil {
-				return yieldExitErr()
-			}
-			logger.Warn("connect signal failed", "err", err)
-			if agentAuthInvalid(err) {
-				forceCtx, forceCancel := context.WithTimeout(wsCtx, 20*time.Second)
-				refErr := refreshAuth(forceCtx, true)
-				forceCancel()
-				if refErr == nil {
-					backoff = time.Second
-					continue
-				}
-				logger.Warn("force token refresh after signal 401 failed", "err", refErr)
-			}
-			if !sleepAgentContext(wsCtx, backoff) {
-				return yieldExitErr()
-			}
-			if backoff < 30*time.Second {
-				backoff *= 2
-			}
-			continue
-		}
-		a.setSignalConn(ws)
-		helloCaps := a.helloCapabilitiesForRun()
-		hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", deviceID, "", protocol.ClientHelloPayload{
-			Platform: runtime.GOOS, DeviceName: deviceName(), Capabilities: helloCaps,
-		})
-		if err == nil {
-			err = ws.Send(wsCtx, hello)
-		}
-		if err != nil {
+			go a.keepSignalAlive(connCtx, connCancel, ws)
+			return connCtx, connCancel
+		},
+		onDisconnected: func(ws *client.SignalConn, connCancel context.CancelFunc) {
+			writeAgentRuntimeStatus(false, deviceID)
 			a.setSignalConn(nil)
-			_ = ws.Close()
-			if wsCtx.Err() != nil {
-				return yieldExitErr()
+			if connCancel != nil {
+				connCancel()
 			}
-			logger.Warn("register signal connection failed", "err", err)
-			if agentAuthInvalid(err) {
-				forceCtx, forceCancel := context.WithTimeout(wsCtx, 20*time.Second)
-				refErr := refreshAuth(forceCtx, true)
-				forceCancel()
-				if refErr == nil {
-					backoff = time.Second
-					continue
-				}
-				logger.Warn("force token refresh after signal hello 401 failed", "err", refErr)
+			if ws != nil {
+				_ = ws.Close()
 			}
-			if !sleepAgentContext(wsCtx, backoff) {
-				return yieldExitErr()
-			}
-			if backoff < 30*time.Second {
-				backoff *= 2
-			}
-			continue
-		}
-		connectedAt := time.Now()
-		writeAgentRuntimeStatus(true, deviceID)
-		logger.Info("agent online", "device_id", deviceID)
-		select {
-		case guestRefresh <- struct{}{}:
-		default:
-		}
-		connCtx, connCancel := context.WithCancel(wsCtx)
-		if !wolOnly {
-			a.warmUpNATProbeAsync()
-			go a.keepNATProbeWarm(connCtx)
-		}
-		go a.keepSignalAlive(connCtx, connCancel, ws)
-		err = a.listen(connCtx, ws)
-		writeAgentRuntimeStatus(false, deviceID)
-		a.setSignalConn(nil)
-		connCancel()
-		_ = ws.Close()
-		if wsCtx.Err() != nil {
-			return yieldExitErr()
-		}
-		if agentAuthInvalid(err) {
-			forceCtx, forceCancel := context.WithTimeout(wsCtx, 20*time.Second)
-			if refErr := refreshAuth(forceCtx, true); refErr != nil {
-				logger.Warn("force token refresh after signal listen 401 failed", "err", refErr)
-			}
-			forceCancel()
-		}
-		var conflict bool
-		backoff, conflict = nextSignalBackoff(backoff, time.Since(connectedAt), err)
-		if conflict {
-			logger.Warn("signal connection rejected/replaced by server; backing off", "backoff", backoff, "err", err)
-		} else {
-			logger.Warn("signal disconnected; reconnecting", "backoff", backoff, "err", err)
-		}
-		if !sleepAgentContext(wsCtx, backoff) {
-			return yieldExitErr()
-		}
-	}
+		},
+		authGuard: authGuard,
+		onAuthExpired: func(error) {
+			triggerAuthExpiredShutdown()
+		},
+		yieldExitErr: yieldExitErr,
+		logger:       logger,
+	})
 }
 
 func (a *agent) keepSignalAlive(ctx context.Context, connCancel context.CancelFunc, ws *client.SignalConn) {
@@ -1120,70 +1132,7 @@ func refreshAgentSession(
 	persistSession func(),
 	retryDelay time.Duration,
 ) error {
-	if mu != nil {
-		mu.Lock()
-		defer mu.Unlock()
-	}
-	if !force && c.AccessValid(time.Now(), 30*time.Second) {
-		return nil
-	}
-	if retryDelay <= 0 {
-		retryDelay = agentRefreshRetryDelay
-	}
-	currentAccess, currentRefresh, _ := c.Session()
-	if sessionPath != "" {
-		if latest, loadErr := sessionstore.LoadSession(sessionPath); loadErr == nil {
-			if adopted, err := tryAdoptAgentDiskSession(ctx, c, latest, currentAccess); err != nil {
-				return err
-			} else if adopted {
-				return nil
-			}
-			if latest.RefreshToken != "" && latest.RefreshToken != currentRefresh {
-				c.SetSession("", latest.RefreshToken, time.Time{})
-				currentRefresh = latest.RefreshToken
-			}
-		}
-	}
-	if err := c.Refresh(ctx); err == nil {
-		if persistSession != nil {
-			persistSession()
-		}
-		return nil
-	}
-	if sessionPath != "" {
-		for attempt := 0; attempt < 3; attempt++ {
-			if err := sleepWithContext(ctx, retryDelay); err != nil {
-				return err
-			}
-			latest, loadErr := sessionstore.LoadSession(sessionPath)
-			if loadErr != nil || latest.RefreshToken == "" || latest.RefreshToken == currentRefresh {
-				continue
-			}
-			currentRefresh = latest.RefreshToken
-			if adopted, err := tryAdoptAgentDiskSession(ctx, c, latest, currentAccess); err != nil {
-				return err
-			} else if adopted {
-				return nil
-			}
-			c.SetSession("", latest.RefreshToken, time.Time{})
-			if err := c.Refresh(ctx); err == nil {
-				if persistSession != nil {
-					persistSession()
-				}
-				return nil
-			}
-		}
-	}
-	if password == "" {
-		return errors.New("agent session expired")
-	}
-	if _, err := c.Login(ctx, email, password); err != nil {
-		return err
-	}
-	if persistSession != nil {
-		persistSession()
-	}
-	return nil
+	return refreshAgentSessionWithHooks(ctx, c, mu, sessionPath, force, email, password, persistSession, retryDelay, nil, nil)
 }
 
 func tryAdoptAgentDiskSession(ctx context.Context, c *client.Client, latest sessionstore.Session, skipAccess string) (bool, error) {
@@ -1311,7 +1260,8 @@ func (a *agent) discardICEPrefetch(sessionID string) {
 
 func agentAuthInvalid(err error) bool {
 	var httpErr *client.HTTPError
-	return errors.As(err, &httpErr) && httpErr.Status == http.StatusUnauthorized
+	return errors.As(err, &httpErr) && (httpErr.Status == http.StatusUnauthorized ||
+		(httpErr.Status == http.StatusBadRequest && httpErr.Code == "invalid_refresh_token"))
 }
 
 func offerFailureReason(err error) string {
@@ -1500,6 +1450,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if nodeCap := client.TURNNodeMaxKbps(creds, turnHost); nodeCap > 0 {
 		ls.relayMaxBitrateKbps.Store(int32(nodeCap))
 	}
+	ls.syncPeerVideoWireRateCap()
 
 	peer.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		a.log.Info("peer state", "state", state.String())
@@ -1513,6 +1464,9 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	})
 	peer.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
 		a.log.Info("ice state", "state", state.String())
+		if state == webrtc.ICEConnectionStateConnected || state == webrtc.ICEConnectionStateCompleted {
+			go ls.tryApplySelectedCandidatePair(peer)
+		}
 	})
 	sendICEInit := func(init webrtc.ICECandidateInit) {
 		init = session.PrioritizeICECandidateInit(init)
@@ -2028,7 +1982,8 @@ func (s *liveSession) handleControl(data []byte) {
 					Codec:             prev.Codec,
 					MaxBitrateKbps:    prev.MaxBitrateKbps,
 					ChromaSubsampling: prev.ChromaSubsampling,
-					HideRemoteCursor:  prev.HideRemoteCursor,
+					HideRemoteCursor:      prev.HideRemoteCursor,
+					ForceHideRemoteCursor: prev.ForceHideRemoteCursor,
 					EncoderSpeed:      prev.EncoderSpeed,
 				}
 			} else if codec := s.currentVideoCodec(); codec != "" && codec != protocol.VideoCodecAuto {
@@ -2662,7 +2617,9 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 	if len(s.videoCodecs) > 0 {
 		active := prevCodec
 		requested := normalized.Codec
-		if normalized.ChromaSubsampling == protocol.ChromaSubsampling444 &&
+		s.requestedVideoCodec.Store(requested)
+		if requested == protocol.VideoCodecAuto &&
+			normalized.ChromaSubsampling == protocol.ChromaSubsampling444 &&
 			(!relay || effectiveRelayCapBps(relayCapKbps) >= 12_000_000) &&
 			protocol.VideoCodecSupported(protocol.VideoCodecVP9, s.videoCodecs) {
 			requested = protocol.VideoCodecVP9

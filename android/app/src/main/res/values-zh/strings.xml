@@ -167,6 +167,15 @@
     <string name="control_mode_virtual_mouse">鼠标指针</string>
     <string name="show_mouse_buttons_title">显示鼠标按键</string>
     <string name="show_mouse_buttons_hint">在鼠标指针模式下显示可拖动的左键、滚轮、右键与拖拽锁悬浮面板。</string>
+    <string name="show_edge_mouse_buttons_title">侧边黑边左右键</string>
+    <string name="show_edge_mouse_buttons_hint">触控模式横屏时在左侧黑边显示按住左键与按住右键，开启指针模式时自动隐藏。</string>
+    <string name="edge_mouse_hold_tag">按住</string>
+    <string name="edge_mouse_hold_left_short">左键</string>
+    <string name="edge_mouse_hold_right_short">右键</string>
+    <string name="edge_mouse_hold_left_desc">按住鼠标左键</string>
+    <string name="edge_mouse_hold_right_desc">按住鼠标右键</string>
+    <string name="edge_mouse_held_state">已按下</string>
+    <string name="edge_mouse_idle_state">未按下</string>
     <string name="virtual_mouse_pad_title">虚拟鼠标</string>
     <string name="virtual_mouse_drag_handle">拖动虚拟鼠标面板</string>
     <string name="virtual_mouse_drag_lock">切换左键拖拽锁</string>
@@ -176,6 +185,8 @@
     <string name="virtual_mouse_left_button">虚拟鼠标左键</string>
     <string name="virtual_mouse_right_button">虚拟鼠标右键</string>
     <string name="virtual_mouse_scroll_wheel">虚拟鼠标滚轮</string>
+    <string name="virtual_mouse_trackpad_hint">滑动移动指针 · 轻点左键</string>
+    <string name="virtual_mouse_trackpad_desc">虚拟鼠标滑动控制区</string>
     <string name="session_tool_rotate">旋转</string>
     <string name="session_tool_all_windows">展开所有窗口</string>
     <string name="session_tool_show_desktop">显示桌面</string>

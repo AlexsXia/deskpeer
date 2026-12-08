@@ -9,14 +9,20 @@ import (
 	"syngnat.top/deskpeer/internal/session"
 )
 
-const cursorShapePollInterval = 33 * time.Millisecond
+const cursorShapePollInterval = 16 * time.Millisecond
 
 func (s *liveSession) effectiveHideRemoteCursor(settings protocol.VideoSettings) bool {
-	return s != nil && settings.HideRemoteCursor && input.CurrentCursorShapeSupported()
+	if s == nil {
+		return false
+	}
+	if settings.ForceHideRemoteCursor {
+		return true
+	}
+	return settings.HideRemoteCursor && input.CurrentCursorShapeSupported()
 }
 
 func (s *liveSession) runCursorShapeSync(ctx context.Context) {
-	if s == nil {
+	if s == nil || !input.CurrentCursorShapeSupported() {
 		return
 	}
 	runCursorShapeSyncWith(ctx, cursorShapePollInterval, input.CurrentCursorShape, func(shape string) {

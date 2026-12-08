@@ -189,7 +189,7 @@ func fallbackWaylandMonitors() []Monitor {
 		ID:          0,
 		Name:        "Wayland display",
 		Bounds:      image.Rect(0, 0, width, height),
-		RefreshRate: 60,
+		RefreshRate: 0,
 		Primary:     true,
 	}}
 }
@@ -220,7 +220,7 @@ func parseWaylandMonitorSpec(spec string) []Monitor {
 			ID:          len(monitors),
 			Name:        "Wayland display " + strconv.Itoa(len(monitors)+1),
 			Bounds:      image.Rect(values[0], values[1], values[0]+values[2], values[1]+values[3]),
-			RefreshRate: 60,
+			RefreshRate: 0,
 			Primary:     len(monitors) == 0,
 		})
 	}
@@ -231,7 +231,7 @@ func refreshRateAt(rates []int, index int) int {
 	if index >= 0 && index < len(rates) && rates[index] > 0 {
 		return rates[index]
 	}
-	return 60
+	return 0
 }
 // DefaultMonitor returns the primary monitor if one is marked, otherwise the
 // first available monitor.

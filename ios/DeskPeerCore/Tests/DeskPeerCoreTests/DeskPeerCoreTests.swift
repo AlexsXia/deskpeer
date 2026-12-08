@@ -335,6 +335,37 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(clamped.x, 32, accuracy: 0.01)
         XCTAssertEqual(clamped.y, 270, accuracy: 0.01)
 
+        XCTAssertTrue(
+            FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                isLandscape: true, canControlMouse: true, keyboardOpen: false,
+                showEdgeMouseButtons: true, portraitSplitDeckVisible: false,
+                stageWidth: 852, stageHeight: 393
+            )
+        )
+        XCTAssertFalse(
+            FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                isLandscape: false, canControlMouse: true, keyboardOpen: false,
+                showEdgeMouseButtons: true, portraitSplitDeckVisible: false,
+                stageWidth: 393, stageHeight: 852
+            )
+        )
+        XCTAssertFalse(
+            FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                isLandscape: true, canControlMouse: true, keyboardOpen: true,
+                showEdgeMouseButtons: true, portraitSplitDeckVisible: false,
+                stageWidth: 852, stageHeight: 393
+            )
+        )
+        XCTAssertFalse(
+            FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                isLandscape: true, canControlMouse: true, keyboardOpen: false,
+                showEdgeMouseButtons: true, portraitSplitDeckVisible: false,
+                stageWidth: 852, stageHeight: 393, isVirtualMouse: true
+            )
+        )
+        XCTAssertTrue(FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight: true))
+        XCTAssertFalse(FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight: false))
+
         XCTAssertEqual(DecoderMode.fromPref(nil), .auto)
         XCTAssertEqual(DecoderMode.fromPref("unknown"), .auto)
         XCTAssertEqual(DecoderMode.fromPref("HARDWARE"), .hardware)
@@ -532,6 +563,16 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertNotNil(pt)
         XCTAssertEqual(pt?.x ?? 0, 540, accuracy: 0.5)
         XCTAssertEqual(pt?.y ?? 0, 230, accuracy: 0.5)
+
+        let zeroDelta = VirtualMouseMath.padTrackpadNormalizedDelta(dx: 10, dy: 10, padWidth: 0, padHeight: 82, sensitivity: 1.0)
+        XCTAssertEqual(zeroDelta.dx, 0, accuracy: 0.0001)
+        XCTAssertEqual(zeroDelta.dy, 0, accuracy: 0.0001)
+        let d1 = VirtualMouseMath.padTrackpadNormalizedDelta(dx: 200, dy: 82, padWidth: 200, padHeight: 82, sensitivity: 1.0)
+        XCTAssertEqual(d1.dx, 1.0 / 1.15, accuracy: 0.001)
+        XCTAssertEqual(d1.dy, 1.0 / 1.35, accuracy: 0.001)
+        let d2 = VirtualMouseMath.padTrackpadNormalizedDelta(dx: 100, dy: -41, padWidth: 200, padHeight: 82, sensitivity: 2.0)
+        XCTAssertEqual(d2.dx, d1.dx, accuracy: 0.001)
+        XCTAssertEqual(d2.dy, -d1.dy, accuracy: 0.001)
     }
 
     func testAppUpdateCheckerReleaseParsingAndFormatting() throws {
@@ -3967,6 +4008,247 @@ final class DeskPeerCoreTests: XCTestCase {
         let deduped = Device.filterVisibleDevices([selfPhone, deskCtrl, androidOld, androidOff, iosOff, winOff], selfControllerId: "self-1")
         XCTAssertEqual(deduped.map(\.id), ["and-off", "ios-off", "win-off"])
         XCTAssertEqual(deduped.first?.name, "OPPO PME110")
+    }
+
+    func testMobileMediaCrAutoCodecAndVideoToolboxRecoveryAndGestures() {
+        let autoDecision = VideoCodecNegotiation.resolveAutoVideoStatusDecision(
+            reported: .vp9,
+            negotiated: [.av1, .vp9, .vp8]
+        )
+        XCTAssertEqual(autoDecision?.activateCodec, .vp9)
+        XCTAssertEqual(autoDecision?.preserveAutoPreference, true)
+        XCTAssertEqual(autoDecision?.emitFallbackWarning, false)
+        XCTAssertNil(autoDecision?.sendCodecOverride)
+
+        var resets = 0
+        var kfFails = 0
+        XCTAssertEqual(
+            VideoToolboxErrorPolicy.classify(
+                status: VideoToolboxErrorPolicy.videoDecoderReferenceMissingErr,
+                isKeyframe: false,
+                consecutiveResetFailures: &resets,
+                consecutiveKeyframeFailures: &kfFails
+            ),
+            .requestKeyframe
+        )
+        XCTAssertEqual(
+            VideoToolboxErrorPolicy.classify(
+                status: VideoToolboxErrorPolicy.codecBadDataErr,
+                isKeyframe: false,
+                consecutiveResetFailures: &resets,
+                consecutiveKeyframeFailures: &kfFails
+            ),
+            .requestKeyframe
+        )
+        XCTAssertEqual(resets, 0)
+        XCTAssertEqual(kfFails, 0)
+        XCTAssertEqual(
+            VideoToolboxErrorPolicy.classify(
+                status: VideoToolboxErrorPolicy.videoDecoderReferenceMissingErr,
+                isKeyframe: true,
+                consecutiveResetFailures: &resets,
+                consecutiveKeyframeFailures: &kfFails
+            ),
+            .resetSessionAndRequestKeyframe
+        )
+        XCTAssertEqual(
+            VideoToolboxErrorPolicy.classify(
+                status: VideoToolboxErrorPolicy.codecBadDataErr,
+                isKeyframe: true,
+                consecutiveResetFailures: &resets,
+                consecutiveKeyframeFailures: &kfFails
+            ),
+            .resetSessionAndRequestKeyframe
+        )
+        XCTAssertEqual(
+            VideoToolboxErrorPolicy.classify(
+                status: VideoToolboxErrorPolicy.codecBadDataErr,
+                isKeyframe: true,
+                consecutiveResetFailures: &resets,
+                consecutiveKeyframeFailures: &kfFails
+            ),
+            .permanentFailure
+        )
+
+        let layout4x = TouchGestureMath.zoomedMetalRendererLayout(
+            viewWidth: 390,
+            viewHeight: 844,
+            zoomScale: 4.0,
+            panX: 0,
+            panY: 0,
+            screenScale: 3.0
+        )
+        XCTAssertEqual(layout4x.width, 1560, accuracy: 0.01)
+        XCTAssertEqual(layout4x.height, 3376, accuracy: 0.01)
+        XCTAssertLessThanOrEqual(layout4x.height * layout4x.contentScaleFactor, 4096.5)
+
+        XCTAssertEqual(TouchGestureMath.twoFingerScrollStepPt, 9.0)
+        XCTAssertEqual(TouchGestureMath.classifyTwoFingerIntent(centroidDistPt: 16, spanDeltaPt: 2), .scroll)
+        XCTAssertEqual(TouchGestureMath.classifyTwoFingerIntent(centroidDistPt: 4, spanDeltaPt: 22), .zoom)
+        let (sdx, sdy) = TouchGestureMath.splitDeckNormalizedDelta(dxPt: 20, dyPt: 20, padWidthPt: 390, padHeightPt: 146, sensitivity: 1.0)
+        XCTAssertEqual(sdx, sdy, accuracy: 1e-9)
+
+        let vp9LimitedBytes: [UInt8] = [0x82, 0x49, 0x83, 0x42, 0x40, 0x77, 0xF0, 0x43, 0x70, 0x00]
+        let parsedVp9 = VideoCodecConfigParser.parseVP9Keyframe(Data(vp9LimitedBytes))
+        XCTAssertEqual(parsedVp9?.colourPrimaries, 1)
+        XCTAssertEqual(parsedVp9?.transferCharacteristics, 1)
+        XCTAssertEqual(parsedVp9?.matrixCoefficients, 1)
+        XCTAssertEqual(parsedVp9?.fullRange, false)
+
+        var dedup = PointerMoveDeduplicator()
+        XCTAssertTrue(dedup.shouldSend(x: 0.5, y: 0.5, remoteWidth: 1920, remoteHeight: 1080))
+        XCTAssertFalse(dedup.shouldSend(x: 0.5001, y: 0.5001, remoteWidth: 1920, remoteHeight: 1080))
+        XCTAssertTrue(dedup.shouldSend(x: 0.501, y: 0.5, remoteWidth: 1920, remoteHeight: 1080))
+    }
+
+    func testRound2VideoToolboxLifecycleGateMetalUvCropFieldTrialAndVp9ColorSpaces() {
+        // P0-3: VideoToolboxLifecycleGate suppresses decode while backgrounded and requests keyframe on resume
+        var gate = VideoToolboxLifecycleGate()
+        XCTAssertEqual(gate.preDecode(isKeyframe: false), .proceed)
+        XCTAssertTrue(gate.setBackgrounded(true))
+        XCTAssertFalse(gate.setBackgrounded(true)) // idempotent
+        XCTAssertEqual(gate.preDecode(isKeyframe: true), .dropWhileBackgrounded)
+        XCTAssertEqual(gate.preDecode(isKeyframe: false), .dropWhileBackgrounded)
+        XCTAssertFalse(gate.setBackgrounded(false))
+        XCTAssertTrue(gate.needsKeyframeAfterResume)
+        XCTAssertEqual(gate.preDecode(isKeyframe: false), .requestKeyframeAfterResume)
+        XCTAssertEqual(gate.preDecode(isKeyframe: true), .proceed)
+        XCTAssertFalse(gate.needsKeyframeAfterResume)
+        XCTAssertEqual(gate.preDecode(isKeyframe: false), .proceed)
+
+        // P0-3: configureSession failures retry via VideoToolboxErrorPolicy before permanent failure
+        var cfgResets = 0
+        var cfgKfFails = 0
+        XCTAssertEqual(
+            VideoToolboxErrorPolicy.classifyConfigureFailure(
+                status: VideoToolboxErrorPolicy.invalidSessionErr,
+                consecutiveResetFailures: &cfgResets,
+                consecutiveKeyframeFailures: &cfgKfFails
+            ),
+            .resetSessionAndRequestKeyframe
+        )
+        XCTAssertEqual(
+            VideoToolboxErrorPolicy.classifyConfigureFailure(
+                status: VideoToolboxErrorPolicy.invalidSessionErr,
+                consecutiveResetFailures: &cfgResets,
+                consecutiveKeyframeFailures: &cfgKfFails
+            ),
+            .resetSessionAndRequestKeyframe
+        )
+        XCTAssertEqual(
+            VideoToolboxErrorPolicy.classifyConfigureFailure(
+                status: VideoToolboxErrorPolicy.invalidSessionErr,
+                consecutiveResetFailures: &cfgResets,
+                consecutiveKeyframeFailures: &cfgKfFails
+            ),
+            .permanentFailure
+        )
+
+        // P1-1: Custom Metal UV-crop matches RemoteViewport.mapZoomedLocalToRemote pixel-for-pixel
+        let crop1x = TouchGestureMath.computeMetalViewportCrop(
+            viewWidth: 390,
+            viewHeight: 844,
+            frameWidth: 1920,
+            frameHeight: 1080,
+            zoomScale: 1.0,
+            panX: 0,
+            panY: 0
+        )
+        XCTAssertNotNil(crop1x)
+        XCTAssertEqual(crop1x!.u0, 0.0, accuracy: 1e-6)
+        XCTAssertEqual(crop1x!.u1, 1.0, accuracy: 1e-6)
+        XCTAssertEqual(crop1x!.v0, 0.0, accuracy: 1e-6)
+        XCTAssertEqual(crop1x!.v1, 1.0, accuracy: 1e-6)
+        XCTAssertEqual(crop1x!.ndcLeft, -1.0, accuracy: 1e-6)
+        XCTAssertEqual(crop1x!.ndcRight, 1.0, accuracy: 1e-6)
+
+        let crop2x = TouchGestureMath.computeMetalViewportCrop(
+            viewWidth: 390,
+            viewHeight: 844,
+            frameWidth: 1920,
+            frameHeight: 1080,
+            zoomScale: 2.0,
+            panX: 0,
+            panY: 0
+        )
+        XCTAssertNotNil(crop2x)
+        XCTAssertEqual(crop2x!.u0, 0.25, accuracy: 1e-4)
+        XCTAssertEqual(crop2x!.u1, 0.75, accuracy: 1e-4)
+        XCTAssertEqual(crop2x!.v0, 0.0, accuracy: 1e-4)
+        XCTAssertEqual(crop2x!.v1, 1.0, accuracy: 1e-4)
+
+        // Verify zoomed + panned UV matches RemoteViewport.mapZoomedLocalToRemote at screen center
+        let cropZoomPan = TouchGestureMath.computeMetalViewportCrop(
+            viewWidth: 390,
+            viewHeight: 844,
+            frameWidth: 1920,
+            frameHeight: 1080,
+            zoomScale: 3.0,
+            panX: -80,
+            panY: 40
+        )!
+        let centerMapped = RemoteViewport.mapZoomedLocalToRemote(
+            localX: 195,
+            localY: 422,
+            viewWidth: 390,
+            viewHeight: 844,
+            remoteWidth: 1920,
+            remoteHeight: 1080,
+            zoomScale: 3.0,
+            panX: -80,
+            panY: 40
+        )!
+        let tX = (0.0 - cropZoomPan.ndcLeft) / (cropZoomPan.ndcRight - cropZoomPan.ndcLeft)
+        let tY = (cropZoomPan.ndcTop - 0.0) / (cropZoomPan.ndcTop - cropZoomPan.ndcBottom)
+        let sampledU = cropZoomPan.u0 + tX * (cropZoomPan.u1 - cropZoomPan.u0)
+        let sampledV = cropZoomPan.v0 + tY * (cropZoomPan.v1 - cropZoomPan.v0)
+        XCTAssertEqual(sampledU, centerMapped.x, accuracy: 1e-5)
+        XCTAssertEqual(sampledV, centerMapped.y, accuracy: 1e-5)
+
+        // P1-2: ZeroPlayoutDelay field trial syntax
+        XCTAssertEqual(VideoCodecNegotiation.zeroPlayoutDelayFieldTrialKey, "WebRTC-ZeroPlayoutDelay")
+        XCTAssertEqual(VideoCodecNegotiation.zeroPlayoutDelayFieldTrialValue, "min_pacing:0ms,max_decode_queue_size:4")
+
+        // P2-3: VP9 CS_SMPTE_170 (colorSpace=3) and CS_BT_2020 (colorSpace=5)
+        let vp9Smpte170: [UInt8] = [0x82, 0x49, 0x83, 0x42, 0x60, 0x77, 0xF0, 0x43, 0x70, 0x00]
+        let parsedSmpte170 = VideoCodecConfigParser.parseVP9Keyframe(Data(vp9Smpte170))
+        XCTAssertEqual(parsedSmpte170?.colourPrimaries, 6)
+        XCTAssertEqual(parsedSmpte170?.transferCharacteristics, 6)
+        XCTAssertEqual(parsedSmpte170?.matrixCoefficients, 6)
+
+        let vp9Bt2020: [UInt8] = [0x82, 0x49, 0x83, 0x42, 0xA0, 0x77, 0xF0, 0x43, 0x70, 0x00]
+        let parsedBt2020 = VideoCodecConfigParser.parseVP9Keyframe(Data(vp9Bt2020))
+        XCTAssertEqual(parsedBt2020?.colourPrimaries, 9)
+        XCTAssertEqual(parsedBt2020?.transferCharacteristics, 14)
+        XCTAssertEqual(parsedBt2020?.matrixCoefficients, 9)
+
+        // P2-4: Zoomed cursor edge auto-pan
+        XCTAssertNil(
+            TouchGestureMath.autoPanForZoomedCursor(
+                normalizedX: 0.95,
+                normalizedY: 0.5,
+                viewWidth: 390,
+                viewHeight: 844,
+                remoteWidth: 1920,
+                remoteHeight: 1080,
+                zoomScale: 1.0,
+                panX: 0,
+                panY: 0
+            )
+        )
+        let autoPan = TouchGestureMath.autoPanForZoomedCursor(
+            normalizedX: 0.95,
+            normalizedY: 0.5,
+            viewWidth: 390,
+            viewHeight: 844,
+            remoteWidth: 1920,
+            remoteHeight: 1080,
+            zoomScale: 2.0,
+            panX: 0,
+            panY: 0
+        )
+        XCTAssertNotNil(autoPan)
+        XCTAssertLessThan(autoPan!.0, 0.0)
     }
 
     func testAgentAttachmentsWireReducerAndNonDuplicatedRunErrors() throws {

@@ -53,6 +53,7 @@ func TestSaveLoadSession(t *testing.T) {
 		AccessToken:     "access-token-value",
 		RefreshToken:    "refresh-token-value",
 		AccessExpiresAt: time.Now().UTC().Add(10 * time.Minute).Truncate(time.Second),
+		Independent:     true,
 	}
 	if err := SaveSession(path, want); err != nil {
 		t.Fatal(err)
@@ -61,7 +62,7 @@ func TestSaveLoadSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.AccessToken != want.AccessToken || got.RefreshToken != want.RefreshToken || !got.AccessExpiresAt.Equal(want.AccessExpiresAt) {
+	if got.AccessToken != want.AccessToken || got.RefreshToken != want.RefreshToken || !got.AccessExpiresAt.Equal(want.AccessExpiresAt) || !got.Independent {
 		t.Fatalf("session = %#v, want %#v", got, want)
 	}
 }

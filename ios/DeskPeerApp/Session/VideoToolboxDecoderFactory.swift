@@ -10,10 +10,6 @@ private let vtCodecTypeVP9: CMVideoCodecType = 0x76703039 // 'vp09'
 private let webRTCCodecOK = 0
 private let webRTCCodecOKRequestKeyframe = 4 // WEBRTC_VIDEO_CODEC_OK_REQUEST_KEYFRAME
 private let webRTCCodecError = -1
-private let vtInvalidSessionErr: OSStatus = -12903
-private let vtVideoDecoderBadDataErr: OSStatus = -12909
-private let vtVideoDecoderMalfunctionErr: OSStatus = -12911
-private let maxConsecutiveVTSessionResets = 3
 
 /// `RTCVideoDecoderFactory` with three explicit modes:
 /// - auto: hardware-first and seamless software fallback
@@ -22,10 +18,24 @@ private let maxConsecutiveVTSessionResets = 3
 final class DeskPeerVideoDecoderFactory: NSObject, RTCVideoDecoderFactory {
     private let mode: DecoderMode
     private let baseFactory = RTCDefaultVideoDecoderFactory()
+    private let stateLock = NSLock()
+    private var isBackgrounded = false
+    private let activeDecoders = NSHashTable<VideoToolboxStreamDecoder>.weakObjects()
 
     init(mode: DecoderMode = .auto) {
         self.mode = mode
         super.init()
+    }
+
+    func setBackgrounded(_ backgrounded: Bool) {
+        let decoders: [VideoToolboxStreamDecoder]
+        stateLock.lock()
+        isBackgrounded = backgrounded
+        decoders = activeDecoders.allObjects
+        stateLock.unlock()
+        for decoder in decoders {
+            decoder.setBackgrounded(backgrounded)
+        }
     }
 
     static func hardwareSupportedCodecs() -> Set<VideoCodec> {
@@ -48,17 +58,22 @@ final class DeskPeerVideoDecoderFactory: NSObject, RTCVideoDecoderFactory {
         case .software:
             return baseFactory.createDecoder(info)
         case .hardware:
-            return Self.makeHardwareDecoder(info)
+            return makeHardwareDecoder(info)
         case .auto:
             let fallback = baseFactory.createDecoder(info)
-            guard let primary = Self.makeHardwareDecoder(info) else { return fallback }
+            guard let primary = makeHardwareDecoder(info) else { return fallback }
             return fallback.map { DeskPeerFallbackVideoDecoder(primary: primary, fallback: $0) } ?? primary
         }
     }
 
-    private static func makeHardwareDecoder(_ info: RTCVideoCodecInfo) -> RTCVideoDecoder? {
-        guard let kind = hardwareKind(info) else { return nil }
-        return VideoToolboxStreamDecoder(kind: kind)
+    private func makeHardwareDecoder(_ info: RTCVideoCodecInfo) -> RTCVideoDecoder? {
+        guard let kind = Self.hardwareKind(info) else { return nil }
+        stateLock.lock()
+        let bg = isBackgrounded
+        let decoder = VideoToolboxStreamDecoder(kind: kind, initiallyBackgrounded: bg)
+        activeDecoders.add(decoder)
+        stateLock.unlock()
+        return decoder
     }
 
     private static func hardwareKind(_ info: RTCVideoCodecInfo) -> VideoToolboxCodecKind? {
@@ -109,17 +124,35 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
     private var configuredWidth: Int = 0
     private var configuredHeight: Int = 0
     private var configuredBox: Data?
+    private var configuredPrimaries: UInt8 = 1
+    private var configuredTransfer: UInt8 = 1
+    private var configuredMatrix: UInt8 = 1
+    private var configuredFullRange: Bool = false
+    private var lifecycleGate: VideoToolboxLifecycleGate
     private var failed = false
     private var consecutiveResetFailures = 0
+    private var consecutiveKeyframeFailures = 0
 
-    init(kind: VideoToolboxCodecKind) {
+    init(kind: VideoToolboxCodecKind, initiallyBackgrounded: Bool = false) {
         self.kind = kind
+        self.lifecycleGate = VideoToolboxLifecycleGate(isBackgrounded: initiallyBackgrounded)
         super.init()
     }
 
     deinit {
         lock.lock()
         tearDownSessionLocked()
+        lock.unlock()
+    }
+
+    func setBackgrounded(_ backgrounded: Bool) {
+        lock.lock()
+        if lifecycleGate.setBackgrounded(backgrounded) {
+            tearDownSessionLocked()
+        } else if !backgrounded && !failed {
+            consecutiveResetFailures = 0
+            consecutiveKeyframeFailures = 0
+        }
         lock.unlock()
     }
 
@@ -133,6 +166,8 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
         lock.lock()
         failed = false
         consecutiveResetFailures = 0
+        consecutiveKeyframeFailures = 0
+        lifecycleGate.resetForStartOrRelease()
         lock.unlock()
         return webRTCCodecOK
     }
@@ -143,6 +178,8 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
         callback = nil
         failed = false
         consecutiveResetFailures = 0
+        consecutiveKeyframeFailures = 0
+        lifecycleGate.resetForStartOrRelease()
         lock.unlock()
         return webRTCCodecOK
     }
@@ -160,28 +197,61 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
         let payload = encodedImage.buffer
         guard !payload.isEmpty else { return webRTCCodecError }
 
+        let isKeyframe = encodedImage.frameType == .videoFrameKey
+
         lock.lock()
         if failed {
             lock.unlock()
             return webRTCCodecError
         }
 
-        if encodedImage.frameType == .videoFrameKey || session == nil {
+        switch lifecycleGate.preDecode(isKeyframe: isKeyframe) {
+        case .dropWhileBackgrounded:
+            if session != nil {
+                tearDownSessionLocked()
+            }
+            lock.unlock()
+            return webRTCCodecOK
+        case .requestKeyframeAfterResume:
+            lock.unlock()
+            return webRTCCodecOKRequestKeyframe
+        case .proceed:
+            break
+        }
+
+        if isKeyframe || session == nil {
             if let header = parseConfigHeader(payload) {
                 let needsReconfigure = session == nil ||
                     configuredWidth != header.width ||
                     configuredHeight != header.height ||
-                    configuredBox != header.configBox
+                    configuredBox != header.configBox ||
+                    configuredPrimaries != header.colourPrimaries ||
+                    configuredTransfer != header.transferCharacteristics ||
+                    configuredMatrix != header.matrixCoefficients ||
+                    configuredFullRange != header.fullRange
                 if needsReconfigure {
-                    guard configureSessionLocked(
-                        width: header.width,
-                        height: header.height,
-                        atomName: header.configAtomName,
-                        configBox: header.configBox
-                    ) else {
-                        failed = true
-                        lock.unlock()
-                        return webRTCCodecError
+                    let configureStatus = configureSessionLocked(header: header)
+                    if configureStatus != noErr {
+                        if lifecycleGate.isBackgrounded {
+                            tearDownSessionLocked()
+                            lock.unlock()
+                            return webRTCCodecOK
+                        }
+                        let decision = VideoToolboxErrorPolicy.classifyConfigureFailure(
+                            status: Int32(configureStatus),
+                            consecutiveResetFailures: &consecutiveResetFailures,
+                            consecutiveKeyframeFailures: &consecutiveKeyframeFailures
+                        )
+                        tearDownSessionLocked()
+                        switch decision {
+                        case .requestKeyframe, .resetSessionAndRequestKeyframe:
+                            lock.unlock()
+                            return webRTCCodecOKRequestKeyframe
+                        case .permanentFailure:
+                            failed = true
+                            lock.unlock()
+                            return webRTCCodecError
+                        }
                     }
                 }
             }
@@ -276,24 +346,32 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
             let errStatus = (callStatus != noErr) ? callStatus : decodeStatus
             lock.lock()
             defer { lock.unlock() }
-            if errStatus == vtInvalidSessionErr || errStatus == vtVideoDecoderMalfunctionErr {
-                consecutiveResetFailures += 1
+            if lifecycleGate.isBackgrounded {
                 tearDownSessionLocked()
-                if consecutiveResetFailures < maxConsecutiveVTSessionResets {
-                    return webRTCCodecOKRequestKeyframe
-                }
+                return webRTCCodecOK
+            }
+            let decision = VideoToolboxErrorPolicy.classify(
+                status: Int32(errStatus),
+                isKeyframe: isKeyframe,
+                consecutiveResetFailures: &consecutiveResetFailures,
+                consecutiveKeyframeFailures: &consecutiveKeyframeFailures
+            )
+            switch decision {
+            case .requestKeyframe:
+                return webRTCCodecOKRequestKeyframe
+            case .resetSessionAndRequestKeyframe:
+                tearDownSessionLocked()
+                return webRTCCodecOKRequestKeyframe
+            case .permanentFailure:
+                tearDownSessionLocked()
                 failed = true
                 return webRTCCodecError
             }
-            if errStatus == vtVideoDecoderBadDataErr && encodedImage.frameType != .videoFrameKey {
-                return webRTCCodecOKRequestKeyframe
-            }
-            failed = true
-            return webRTCCodecError
         }
 
         lock.lock()
         consecutiveResetFailures = 0
+        consecutiveKeyframeFailures = 0
         lock.unlock()
         return webRTCCodecOK
     }
@@ -307,28 +385,42 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
         }
     }
 
-    private func configureSessionLocked(width: Int, height: Int, atomName: String, configBox: Data) -> Bool {
+    private func configureSessionLocked(header: ParsedVideoFrameHeader) -> OSStatus {
         tearDownSessionLocked()
 
-        let atoms: [String: Data] = [atomName: configBox]
-        let extensions: [CFString: Any] = [
-            kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: atoms as NSDictionary
+        let atoms: [String: Data] = [header.configAtomName: header.configBox]
+        var extensions: [CFString: Any] = [
+            kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: atoms as NSDictionary,
+            kCMFormatDescriptionExtension_FullRangeVideo: (header.fullRange ? kCFBooleanTrue : kCFBooleanFalse) as Any
         ]
+        if let primaries = Self.cmColorPrimaries(for: header.colourPrimaries) {
+            extensions[kCMFormatDescriptionExtension_ColorPrimaries] = primaries
+        }
+        if let transfer = Self.cmTransferFunction(for: header.transferCharacteristics) {
+            extensions[kCMFormatDescriptionExtension_TransferFunction] = transfer
+        }
+        if let matrix = Self.cmYCbCrMatrix(for: header.matrixCoefficients) {
+            extensions[kCMFormatDescriptionExtension_YCbCrMatrix] = matrix
+        }
+
         var fmt: CMVideoFormatDescription?
         let fmtStatus = CMVideoFormatDescriptionCreate(
             allocator: kCFAllocatorDefault,
             codecType: kind.cmCodecType,
-            width: Int32(width),
-            height: Int32(height),
+            width: Int32(header.width),
+            height: Int32(header.height),
             extensions: extensions as CFDictionary,
             formatDescriptionOut: &fmt
         )
         guard fmtStatus == noErr, let fmt else {
-            return false
+            return fmtStatus != noErr ? fmtStatus : OSStatus(VideoToolboxErrorPolicy.invalidSessionErr)
         }
 
+        let pixelFormat: OSType = header.fullRange
+            ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         let destinationAttrs: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: NSNumber(value: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+            kCVPixelBufferPixelFormatTypeKey: NSNumber(value: pixelFormat),
             kCVPixelBufferMetalCompatibilityKey: kCFBooleanTrue as Any
         ]
         var newSession: VTDecompressionSession?
@@ -341,16 +433,63 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
             decompressionSessionOut: &newSession
         )
         guard sessStatus == noErr, let newSession else {
-            return false
+            return sessStatus != noErr ? sessStatus : OSStatus(VideoToolboxErrorPolicy.invalidSessionErr)
         }
 
         VTSessionSetProperty(newSession, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         formatDescription = fmt
         session = newSession
-        configuredWidth = width
-        configuredHeight = height
-        configuredBox = configBox
-        return true
+        configuredWidth = header.width
+        configuredHeight = header.height
+        configuredBox = header.configBox
+        configuredPrimaries = header.colourPrimaries
+        configuredTransfer = header.transferCharacteristics
+        configuredMatrix = header.matrixCoefficients
+        configuredFullRange = header.fullRange
+        return noErr
+    }
+
+    private static func cmColorPrimaries(for code: UInt8) -> CFString? {
+        switch code {
+        case 1, 2:
+            return kCMFormatDescriptionColorPrimaries_ITU_R_709_2
+        case 5, 6:
+            return kCMFormatDescriptionColorPrimaries_SMPTE_C
+        case 9:
+            return kCMFormatDescriptionColorPrimaries_ITU_R_2020
+        case 12:
+            return kCMFormatDescriptionColorPrimaries_P3_D65
+        default:
+            return nil
+        }
+    }
+
+    private static func cmTransferFunction(for code: UInt8) -> CFString? {
+        switch code {
+        case 1, 2, 6, 14, 15:
+            return kCMFormatDescriptionTransferFunction_ITU_R_709_2
+        case 13:
+            return kCMFormatDescriptionTransferFunction_sRGB
+        case 16:
+            return kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ
+        case 18:
+            return kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG
+        default:
+            return nil
+        }
+    }
+
+    private static func cmYCbCrMatrix(for code: UInt8) -> CFString? {
+        switch code {
+        case 1, 2:
+            return kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2
+        case 5, 6:
+            return kCMFormatDescriptionYCbCrMatrix_ITU_R_601_4
+        case 9:
+            return kCMFormatDescriptionYCbCrMatrix_ITU_R_2020
+        default:
+            return nil
+        }
     }
 
     private func tearDownSessionLocked() {

@@ -6,13 +6,149 @@ public struct ParsedVideoFrameHeader: Equatable, Sendable {
     public let height: Int
     public let configBox: Data
     public let configAtomName: String
+    public let colourPrimaries: UInt8
+    public let transferCharacteristics: UInt8
+    public let matrixCoefficients: UInt8
+    public let fullRange: Bool
 
-    public init(isKeyframe: Bool, width: Int, height: Int, configBox: Data, configAtomName: String) {
+    public init(
+        isKeyframe: Bool,
+        width: Int,
+        height: Int,
+        configBox: Data,
+        configAtomName: String,
+        colourPrimaries: UInt8 = 1,
+        transferCharacteristics: UInt8 = 1,
+        matrixCoefficients: UInt8 = 1,
+        fullRange: Bool = false
+    ) {
         self.isKeyframe = isKeyframe
         self.width = width
         self.height = height
         self.configBox = configBox
         self.configAtomName = configAtomName
+        self.colourPrimaries = colourPrimaries
+        self.transferCharacteristics = transferCharacteristics
+        self.matrixCoefficients = matrixCoefficients
+        self.fullRange = fullRange
+    }
+}
+
+public enum VideoToolboxDecodeGateAction: Equatable, Sendable {
+    case dropWhileBackgrounded
+    case requestKeyframeAfterResume
+    case proceed
+}
+
+/// Thread-safe (caller-locked) lifecycle gate preventing VideoToolbox calls while the
+/// iOS app is backgrounded/resigning active, and cleanly requesting a keyframe on resume.
+public struct VideoToolboxLifecycleGate: Equatable, Sendable {
+    public private(set) var isBackgrounded: Bool
+    public private(set) var needsKeyframeAfterResume: Bool = false
+
+    public init(isBackgrounded: Bool = false) {
+        self.isBackgrounded = isBackgrounded
+    }
+
+    /// Returns `true` when transitioning into background and the caller should tear down
+    /// its active `VTDecompressionSession`.
+    @discardableResult
+    public mutating func setBackgrounded(_ backgrounded: Bool) -> Bool {
+        if backgrounded {
+            let shouldTearDown = !isBackgrounded
+            isBackgrounded = true
+            return shouldTearDown
+        }
+        if isBackgrounded {
+            isBackgrounded = false
+            needsKeyframeAfterResume = true
+        }
+        return false
+    }
+
+    public mutating func preDecode(isKeyframe: Bool) -> VideoToolboxDecodeGateAction {
+        if isBackgrounded {
+            return .dropWhileBackgrounded
+        }
+        if needsKeyframeAfterResume {
+            if isKeyframe {
+                needsKeyframeAfterResume = false
+                return .proceed
+            }
+            return .requestKeyframeAfterResume
+        }
+        return .proceed
+    }
+
+    public mutating func resetForStartOrRelease() {
+        needsKeyframeAfterResume = false
+    }
+}
+
+public enum VideoToolboxDecodeErrorDecision: Equatable, Sendable {
+    case requestKeyframe
+    case resetSessionAndRequestKeyframe
+    case permanentFailure
+}
+
+/// Classifies VideoToolbox decode errors into recoverable keyframe-request vs
+/// session-reset vs permanent software-fallback decisions.
+public enum VideoToolboxErrorPolicy {
+    public static let invalidSessionErr: Int32 = -12903
+    public static let videoDecoderBadDataErr: Int32 = -12909
+    public static let videoDecoderMalfunctionErr: Int32 = -12911
+    public static let videoDecoderReferenceMissingErr: Int32 = -17694
+    public static let codecBadDataErr: Int32 = -8969
+    public static let maxConsecutiveSessionResets = 3
+    public static let maxConsecutiveKeyframeFailures = 3
+
+    public static func isRecoverableNonKeyframeStatus(_ status: Int32) -> Bool {
+        status == videoDecoderReferenceMissingErr ||
+            status == codecBadDataErr ||
+            status == videoDecoderBadDataErr
+    }
+
+    public static func classifyConfigureFailure(
+        status: Int32,
+        consecutiveResetFailures: inout Int,
+        consecutiveKeyframeFailures: inout Int
+    ) -> VideoToolboxDecodeErrorDecision {
+        classify(
+            status: status,
+            isKeyframe: true,
+            consecutiveResetFailures: &consecutiveResetFailures,
+            consecutiveKeyframeFailures: &consecutiveKeyframeFailures
+        )
+    }
+
+    public static func classify(
+        status: Int32,
+        isKeyframe: Bool,
+        consecutiveResetFailures: inout Int,
+        consecutiveKeyframeFailures: inout Int
+    ) -> VideoToolboxDecodeErrorDecision {
+        if status == invalidSessionErr || status == videoDecoderMalfunctionErr {
+            consecutiveResetFailures += 1
+            if consecutiveResetFailures < maxConsecutiveSessionResets {
+                return .resetSessionAndRequestKeyframe
+            }
+            return .permanentFailure
+        }
+        if !isKeyframe && isRecoverableNonKeyframeStatus(status) {
+            return .requestKeyframe
+        }
+        if isKeyframe {
+            consecutiveKeyframeFailures += 1
+            if consecutiveKeyframeFailures < maxConsecutiveKeyframeFailures {
+                return .resetSessionAndRequestKeyframe
+            }
+            return .permanentFailure
+        }
+        consecutiveResetFailures += 1
+        if consecutiveResetFailures < maxConsecutiveSessionResets {
+            return .resetSessionAndRequestKeyframe
+        }
+        return .permanentFailure
     }
 }
 
@@ -101,10 +237,14 @@ public enum VideoCodecConfigParser {
         let transferCharacteristics: UInt8
         let matrixCoefficients: UInt8
         switch colorSpace {
-        case 1: // BT.601
+        case 1, 3: // BT.601 (CS_BT_601) / SMPTE-170M (CS_SMPTE_170)
             colourPrimaries = 6
             transferCharacteristics = 6
             matrixCoefficients = 6
+        case 5: // BT.2020 (CS_BT_2020)
+            colourPrimaries = 9
+            transferCharacteristics = 14
+            matrixCoefficients = 9
         case 7: // RGB / sRGB
             colourPrimaries = 1
             transferCharacteristics = 13
@@ -131,7 +271,11 @@ public enum VideoCodecConfigParser {
             width: width,
             height: height,
             configBox: vpcc,
-            configAtomName: "vpcC"
+            configAtomName: "vpcC",
+            colourPrimaries: colourPrimaries,
+            transferCharacteristics: transferCharacteristics,
+            matrixCoefficients: matrixCoefficients,
+            fullRange: fullRange != 0
         )
     }
 
@@ -324,15 +468,19 @@ public enum VideoCodecConfigParser {
         var subsamplingX = 1
         var subsamplingY = 1
         var chromaSamplePos = 0
+        var fullRange = false
         if monoChrome == 1 {
-            guard reader.skipBits(1) else { return nil } // color_range
+            guard let colorRange = reader.readBits(1) else { return nil }
+            fullRange = (colorRange == 1)
             subsamplingX = 1
             subsamplingY = 1
         } else if colorPrimaries == 1 && transferCharacteristics == 13 && matrixCoefficients == 0 {
+            fullRange = true
             subsamplingX = 0
             subsamplingY = 0
         } else {
-            guard reader.skipBits(1) else { return nil } // color_range
+            guard let colorRange = reader.readBits(1) else { return nil }
+            fullRange = (colorRange == 1)
             if seqProfile == 0 {
                 subsamplingX = 1
                 subsamplingY = 1
@@ -392,7 +540,11 @@ public enum VideoCodecConfigParser {
             width: width,
             height: height,
             configBox: av1c,
-            configAtomName: "av1C"
+            configAtomName: "av1C",
+            colourPrimaries: UInt8(colorPrimaries & 0xFF),
+            transferCharacteristics: UInt8(transferCharacteristics & 0xFF),
+            matrixCoefficients: UInt8(matrixCoefficients & 0xFF),
+            fullRange: fullRange
         )
     }
 

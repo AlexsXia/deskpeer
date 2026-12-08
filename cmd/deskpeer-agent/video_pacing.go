@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/pion/rtp"
+
+	"syngnat.top/deskpeer/internal/videostream"
 )
 
 // RTP pacing.
@@ -66,6 +68,10 @@ const (
 	// (2x P2P drain so 20-30 Mbps home broadband uplinks stay 0% drop-tail).
 	rtpLargeFrameWireBytes = 120 * 1024
 	rtpLargeFramePackets   = 100
+	// rtpCatchupMaxRateBps bounds P2P/wide-relay catch-up pacing when an
+	// oversized keyframe crosses frameDeadline so tail packets drain smoothly
+	// instead of dumping at line rate into home router uplinks.
+	rtpCatchupMaxRateBps = 40_000_000
 )
 
 // rtpStreamPacer is a stateful inter-frame leaky-bucket wire pacer. Unlike
@@ -73,36 +79,43 @@ const (
 // pacing on <= 4-packet frames, and ignored SRTP/TURN/UDP/IP wire overhead),
 // rtpStreamPacer bounds continuous wire rate across consecutive frames.
 type rtpStreamPacer struct {
-	rateBps           int
-	largeFrameRateBps int
-	burstWindow       time.Duration
-	maxBacklog        time.Duration
-	debtEnd           time.Time
-	largeBurstActive  bool
+	rateBps              int
+	largeFrameRateBps    int
+	burstWindow          time.Duration
+	maxBacklog           time.Duration
+	largeFrameMaxBacklog time.Duration
+	tightRelay           bool
+	debtEnd              time.Time
+	largeBurstActive     bool
+	timer                *time.Timer
 }
 
 func rtpStreamPacingRateBps(targetBps, relayNodeMaxKbps int, relay bool) int {
-	if isTightRelayPacing(targetBps, relay) {
+	if relay {
 		relayCapBps := effectiveRelayCapBps(relayNodeMaxKbps)
 		wireCeiling := max(minVideoBitrateBps, relayCapBps*rtpRelayWireCeilingNum/rtpRelayWireCeilingDen)
-		targetRate := max(rtpRelayMinPacingBps, targetBps*128/100)
-		// Never pace above wireCeiling (94%) on tight TURN relays: exceeding
-		// the node's session cap (e.g. 3.2 Mbps coturn max-bps) triggers
-		// immediate policer tail drops. Auto targets (72%) drain at 1.28x
-		// (~92% of relayCapBps) and explicit presets (capped at 80%) drain at
-		// wireCeiling (94%), giving genuine headroom above +5% CBR overshoot
-		// plus ~10% wire framing so rtpSendQueue never pegs full during drag.
-		wireFloor := max(minVideoBitrateBps, targetBps*108/100)
-		return min(wireCeiling, max(wireFloor, targetRate))
+		if isTightRelayPacingForCap(relayNodeMaxKbps, relay) {
+			targetRate := max(rtpRelayMinPacingBps, targetBps*128/100)
+			// Never pace above wireCeiling (94%) on TURN relays: exceeding the
+			// node's session cap (e.g. 3.2 Mbps coturn max-bps) triggers
+			// immediate policer tail drops. Auto targets (72%) drain at 1.28x
+			// (~92% of relayCapBps) and explicit presets (capped at 80%) drain at
+			// wireCeiling (94%), giving genuine headroom above +5% CBR overshoot
+			// plus ~10% wire framing so rtpSendQueue never pegs full during drag.
+			wireFloor := max(minVideoBitrateBps, targetBps*108/100)
+			return min(wireCeiling, max(wireFloor, targetRate))
+		}
+		rate := max(rtpMinPacingBps, targetBps*rtpPacingFactorNum/rtpPacingFactorDen)
+		if relayCapBps > 0 && rate > wireCeiling {
+			return wireCeiling
+		}
+		return rate
 	}
-	if !relay {
-		return max(rtpMinPacingBps, targetBps*rtpP2PPacingFactorNum/rtpP2PPacingFactorDen)
-	}
-	return max(rtpMinPacingBps, targetBps*rtpPacingFactorNum/rtpPacingFactorDen)
+	return max(rtpMinPacingBps, targetBps*rtpP2PPacingFactorNum/rtpP2PPacingFactorDen)
 }
 
 func newRTPStreamPacer(targetBps, relayNodeMaxKbps, fps int, relay bool) *rtpStreamPacer {
-	tightRelay := isTightRelayPacing(targetBps, relay)
+	tightRelay := isTightRelayPacingForCap(relayNodeMaxKbps, relay)
 	rateBps := rtpStreamPacingRateBps(targetBps, relayNodeMaxKbps, relay)
 	largeRateBps := rateBps
 	if !relay {
@@ -112,13 +125,16 @@ func newRTPStreamPacer(targetBps, relayNodeMaxKbps, fps int, relay bool) *rtpStr
 	if tightRelay {
 		burstPkts = rtpRelayBurstPackets
 	}
-	burstBytes := burstPkts * (1200 + rtpWireOverheadBytes)
+	burstBytes := burstPkts * (videostream.RTPMTU + rtpWireOverheadBytes)
 	burstWindow := time.Duration(int64(burstBytes) * 8 * int64(time.Second) / int64(rateBps))
+	maxBacklog := rtpFrameSendWindowCap(fps, tightRelay)
 	return &rtpStreamPacer{
-		rateBps:           rateBps,
-		largeFrameRateBps: largeRateBps,
-		burstWindow:       burstWindow,
-		maxBacklog:        rtpFrameSendWindowCap(fps, tightRelay),
+		rateBps:              rateBps,
+		largeFrameRateBps:    largeRateBps,
+		burstWindow:          burstWindow,
+		maxBacklog:           maxBacklog,
+		largeFrameMaxBacklog: max(maxBacklog, rtpRelayFrameSendWindowCap),
+		tightRelay:           tightRelay,
 	}
 }
 
@@ -180,6 +196,17 @@ func (p *rtpStreamPacer) schedulePacket(now time.Time, wireBytes int) time.Time 
 	return p.schedulePacketAtRate(now, wireBytes, p.rateBps)
 }
 
+func (p *rtpStreamPacer) frameBacklogCap() time.Duration {
+	if p == nil {
+		return 0
+	}
+	backlogCap := p.maxBacklog
+	if p.largeBurstActive && p.largeFrameMaxBacklog > backlogCap {
+		backlogCap = p.largeFrameMaxBacklog
+	}
+	return backlogCap
+}
+
 func (p *rtpStreamPacer) schedulePacketAtRate(now time.Time, wireBytes, rateBps int) time.Time {
 	if p == nil || rateBps <= 0 || wireBytes <= 0 {
 		return now
@@ -192,33 +219,119 @@ func (p *rtpStreamPacer) schedulePacketAtRate(now time.Time, wireBytes, rateBps 
 	if sendAt.Before(now) {
 		sendAt = now
 	}
-	maxSendAt := now.Add(p.maxBacklog)
-	if sendAt.After(maxSendAt) {
+	backlogCap := p.frameBacklogCap()
+	maxSendAt := now.Add(backlogCap)
+	if backlogCap > 0 && sendAt.After(maxSendAt) {
 		sendAt = maxSendAt
 	}
 	p.debtEnd = p.debtEnd.Add(pktDur)
-	maxDebtEnd := maxSendAt.Add(p.burstWindow)
-	if p.debtEnd.After(maxDebtEnd) {
-		p.debtEnd = maxDebtEnd
+	if backlogCap > 0 {
+		maxDebtEnd := maxSendAt.Add(p.burstWindow)
+		if p.debtEnd.After(maxDebtEnd) {
+			p.debtEnd = maxDebtEnd
+		}
 	}
 	return sendAt
 }
 
+// sleep waits for wait using a reusable timer on p (avoiding per-packet timer
+// heap allocations) and returns early if ctx is canceled.
+func (p *rtpStreamPacer) sleep(ctx context.Context, wait time.Duration) error {
+	if wait <= 0 {
+		return ctx.Err()
+	}
+	if p.timer == nil {
+		p.timer = time.NewTimer(wait)
+	} else {
+		if !p.timer.Stop() {
+			select {
+			case <-p.timer.C:
+			default:
+			}
+		}
+		p.timer.Reset(wait)
+	}
+	select {
+	case <-ctx.Done():
+		if !p.timer.Stop() {
+			select {
+			case <-p.timer.C:
+			default:
+			}
+		}
+		return ctx.Err()
+	case <-p.timer.C:
+		return nil
+	}
+}
+
+// stop releases the reusable timer owned by p.
+func (p *rtpStreamPacer) stop() {
+	if p == nil || p.timer == nil {
+		return
+	}
+	if !p.timer.Stop() {
+		select {
+		case <-p.timer.C:
+		default:
+		}
+	}
+}
+
+func rtpCatchupPacingRateBps(rateBps int) int {
+	if rateBps <= 0 {
+		return rtpCatchupMaxRateBps
+	}
+	doubled := rateBps * 2
+	if doubled > rtpCatchupMaxRateBps {
+		return max(rateBps, rtpCatchupMaxRateBps)
+	}
+	return doubled
+}
+
 func (p *rtpStreamPacer) writeFrame(ctx context.Context, packets []*rtp.Packet, write func(*rtp.Packet) error) error {
-	rateBps := p.selectFrameRateBps(time.Now(), packets)
+	frameStart := time.Now()
+	rateBps := p.selectFrameRateBps(frameStart, packets)
+	var frameDeadline time.Time
+	// Enforce a frame-level catch-up transition on P2P and wide relays so a
+	// single oversized frame drains smoothly at a bounded catch-up rate
+	// (min(rate*2, 40 Mbps)) instead of cliff-dumping tail packets at line rate.
+	// Tight TURN relays stay strictly wire-rate paced so tail packets never
+	// burst past coturn's 20 KB token bucket.
+	if !p.tightRelay {
+		if capWindow := p.frameBacklogCap(); capWindow > 0 {
+			frameDeadline = frameStart.Add(capWindow)
+		}
+	}
+	catchupActive := false
+	catchupRateBps := rtpCatchupPacingRateBps(rateBps)
 	for _, packet := range packets {
 		if packet == nil {
 			continue
 		}
 		now := time.Now()
-		sendAt := p.schedulePacketAtRate(now, packet.MarshalSize()+rtpWireOverheadBytes, rateBps)
+		activeRate := rateBps
+		if catchupActive {
+			activeRate = catchupRateBps
+		} else if !frameDeadline.IsZero() && !now.Before(frameDeadline) {
+			catchupActive = true
+			activeRate = catchupRateBps
+			maxCarry := now.Add(p.burstWindow)
+			if p.debtEnd.After(maxCarry) {
+				p.debtEnd = maxCarry
+			}
+		}
+		wireBytes := packet.MarshalSize() + rtpWireOverheadBytes
+		sendAt := p.schedulePacketAtRate(now, wireBytes, activeRate)
+		if !catchupActive && !frameDeadline.IsZero() && sendAt.After(frameDeadline) {
+			catchupActive = true
+			activeRate = catchupRateBps
+			p.debtEnd = frameDeadline
+			sendAt = p.schedulePacketAtRate(now, wireBytes, activeRate)
+		}
 		if wait := sendAt.Sub(now); wait >= rtpPacingMinSleep {
-			timer := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
+			if err := p.sleep(ctx, wait); err != nil {
+				return err
 			}
 		}
 		if err := write(packet); err != nil {
@@ -226,6 +339,14 @@ func (p *rtpStreamPacer) writeFrame(ctx context.Context, packets []*rtp.Packet, 
 		}
 	}
 	return nil
+}
+
+func isTightRelayPacingForCap(relayNodeMaxKbps int, relay bool) bool {
+	if !relay {
+		return false
+	}
+	relayCapBps := effectiveRelayCapBps(relayNodeMaxKbps)
+	return relayCapBps > 0 && relayCapBps <= 6_000_000
 }
 
 func isTightRelayPacing(targetBps int, relay bool) bool {
@@ -264,7 +385,11 @@ func rtpFrameSendWindowForPackets(frameBytes, packetCount, targetBps, fps int, r
 		rate = min(rate, max(rtpMinPacingBps, targetBps*rtpPacingFactorNum/rtpPacingFactorDen))
 	}
 	window := time.Duration(int64(frameBytes) * 8 * int64(time.Second) / int64(rate))
-	return min(window, rtpFrameSendWindowCap(fps, tightRelay))
+	capWindow := rtpFrameSendWindowCap(fps, tightRelay)
+	if !tightRelay && (frameBytes > rtpLargeFrameWireBytes || packetCount > rtpLargeFramePackets) {
+		capWindow = max(capWindow, rtpRelayFrameSendWindowCap)
+	}
+	return min(window, capWindow)
 }
 
 // rtpFrameSendOffsets returns, for every packet of a frame, the offset from

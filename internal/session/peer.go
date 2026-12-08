@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/ice/v4"
@@ -40,49 +41,165 @@ type Options struct {
 }
 
 const (
-	defaultICEMaxBindingRequests  uint16 = 120
-	defaultICEDisconnectedTimeout        = 12 * time.Second
-	defaultICEFailedTimeout              = 18 * time.Second
-	defaultICEKeepaliveInterval          = 2 * time.Second
-	videoNACKGeneratorInterval           = 6 * time.Millisecond
-	videoNACKRetryCooldown               = 30 * time.Millisecond
-	videoNACKMaxSentPerPacket            = 8
+	defaultICEMaxBindingRequests   uint16 = 120
+	defaultICEDisconnectedTimeout         = 12 * time.Second
+	defaultICEFailedTimeout               = 18 * time.Second
+	defaultICEKeepaliveInterval           = 2 * time.Second
+	videoNACKGeneratorInterval            = 6 * time.Millisecond
+	videoNACKRetryCooldown                = 30 * time.Millisecond
+	videoNACKMinCooldown                  = 25 * time.Millisecond
+	videoNACKMaxCooldown                  = 150 * time.Millisecond
+	videoNACKCooldownHeadroom             = 10 * time.Millisecond
+	videoNACKMaxSentPerPacket             = 14
+	videoNACKPersistenceWindow            = 1000 * time.Millisecond
+	videoNACKGeneratorMaxPerPacket        = 168
 )
 
 type nackSentRecord struct {
-	lastSent time.Time
-	count    int
+	firstSent time.Time
+	lastSent  time.Time
+	count     int
+}
+
+func nackCooldownForRTT(rtt time.Duration) time.Duration {
+	if rtt <= 0 {
+		return videoNACKRetryCooldown
+	}
+	cd := rtt + videoNACKCooldownHeadroom
+	if cd < videoNACKMinCooldown {
+		return videoNACKMinCooldown
+	}
+	if cd > videoNACKMaxCooldown {
+		return videoNACKMaxCooldown
+	}
+	return cd
 }
 
 type nackPacerFactory struct {
-	cooldown time.Duration
-	maxSent  int
+	pacer *nackPacerInterceptor
 }
 
 func (f nackPacerFactory) NewInterceptor(_ string) (interceptor.Interceptor, error) {
-	return &nackPacerInterceptor{
-		cooldown: f.cooldown,
-		maxSent:  f.maxSent,
-		sent:     make(map[uint32]map[uint16]nackSentRecord),
-	}, nil
+	return f.pacer, nil
 }
 
 // nackPacerInterceptor sits below Pion's nack.Generator so the very first NACK
 // for a newly missing sequence number goes out immediately on the 6ms tick
-// (sub-frame LAN P2P recovery) while duplicate retries for the same sequence
-// wait at least cooldown (preventing NACK storms before RTCP SR/RR measures RTT).
+// (sub-frame LAN P2P recovery) while duplicate retries adapt to measured RTT
+// (clamp(rtt+10ms, 25ms, 150ms)) across a 1000ms persistence window.
 type nackPacerInterceptor struct {
 	interceptor.NoOp
-	mu        sync.Mutex
-	cooldown  time.Duration
-	maxSent   int
-	sent      map[uint32]map[uint16]nackSentRecord
-	lastPrune time.Time
+	mu             sync.Mutex
+	cooldown       time.Duration
+	maxSent        int
+	maxPersistence time.Duration
+	rttNs          atomic.Int64
+	sent           map[uint32]map[uint16]nackSentRecord
+	srSent         map[uint32]time.Time
+	lastPrune      time.Time
+}
+
+func newNACKPacerInterceptor() *nackPacerInterceptor {
+	return &nackPacerInterceptor{
+		cooldown:       videoNACKRetryCooldown,
+		maxSent:        videoNACKMaxSentPerPacket,
+		maxPersistence: videoNACKPersistenceWindow,
+		sent:           make(map[uint32]map[uint16]nackSentRecord),
+		srSent:         make(map[uint32]time.Time),
+	}
+}
+
+func (p *nackPacerInterceptor) UpdateRTT(rtt time.Duration) {
+	if p == nil || rtt <= 0 || rtt > 5*time.Second {
+		return
+	}
+	p.rttNs.Store(int64(rtt))
+}
+
+func (p *nackPacerInterceptor) effectiveCooldown() time.Duration {
+	if p == nil {
+		return videoNACKRetryCooldown
+	}
+	if rtt := time.Duration(p.rttNs.Load()); rtt > 0 {
+		return nackCooldownForRTT(rtt)
+	}
+	if p.cooldown > 0 {
+		return p.cooldown
+	}
+	return videoNACKRetryCooldown
+}
+
+func (p *nackPacerInterceptor) recordOutgoingSR(pkts []rtcp.Packet, now time.Time) {
+	for _, pkt := range pkts {
+		sr, ok := pkt.(*rtcp.SenderReport)
+		if !ok || sr.NTPTime == 0 {
+			continue
+		}
+		lsr := uint32((sr.NTPTime >> 16) & 0xffffffff)
+		p.mu.Lock()
+		if p.srSent == nil {
+			p.srSent = make(map[uint32]time.Time)
+		}
+		if len(p.srSent) >= 16 {
+			for k, ts := range p.srSent {
+				if now.Sub(ts) > 10*time.Second {
+					delete(p.srSent, k)
+				}
+			}
+		}
+		p.srSent[lsr] = now
+		p.mu.Unlock()
+	}
+}
+
+func (p *nackPacerInterceptor) observeIncomingRTCP(pkts []rtcp.Packet, now time.Time) {
+	for _, pkt := range pkts {
+		var reports []rtcp.ReceptionReport
+		switch r := pkt.(type) {
+		case *rtcp.ReceiverReport:
+			reports = r.Reports
+		case *rtcp.SenderReport:
+			reports = r.Reports
+		default:
+			continue
+		}
+		for _, rep := range reports {
+			if rep.LastSenderReport == 0 {
+				continue
+			}
+			p.mu.Lock()
+			sentAt, ok := p.srSent[rep.LastSenderReport]
+			p.mu.Unlock()
+			if !ok {
+				continue
+			}
+			dlsr := time.Duration(uint64(rep.Delay) * uint64(time.Second) / 65536)
+			rtt := now.Sub(sentAt) - dlsr
+			if rtt > 0 && rtt < 5*time.Second {
+				p.UpdateRTT(rtt)
+			}
+		}
+	}
+}
+
+func (p *nackPacerInterceptor) BindRTCPReader(reader interceptor.RTCPReader) interceptor.RTCPReader {
+	return interceptor.RTCPReaderFunc(func(b []byte, attributes interceptor.Attributes) (int, interceptor.Attributes, error) {
+		n, attrs, err := reader.Read(b, attributes)
+		if err != nil || n == 0 {
+			return n, attrs, err
+		}
+		if pkts, uerr := rtcp.Unmarshal(b[:n]); uerr == nil {
+			p.observeIncomingRTCP(pkts, time.Now())
+		}
+		return n, attrs, nil
+	})
 }
 
 func (p *nackPacerInterceptor) BindRTCPWriter(writer interceptor.RTCPWriter) interceptor.RTCPWriter {
 	return interceptor.RTCPWriterFunc(func(pkts []rtcp.Packet, attributes interceptor.Attributes) (int, error) {
-		filtered := p.filterPackets(pkts, time.Now())
+		now := time.Now()
+		p.recordOutgoingSR(pkts, now)
+		filtered := p.filterPackets(pkts, now)
 		if len(filtered) == 0 {
 			return 0, nil
 		}
@@ -126,6 +243,7 @@ func (p *nackPacerInterceptor) filterPackets(pkts []rtcp.Packet, now time.Time) 
 }
 
 func (p *nackPacerInterceptor) filterNACK(ssrc uint32, pairs []rtcp.NackPair, now time.Time) []uint16 {
+	cooldown := p.effectiveCooldown()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.lastPrune.IsZero() || now.Sub(p.lastPrune) >= time.Second {
@@ -154,11 +272,14 @@ func (p *nackPacerInterceptor) filterNACK(ssrc uint32, pairs []rtcp.NackPair, no
 				ok = false
 			}
 			if !ok {
-				bySeq[seq] = nackSentRecord{lastSent: now, count: 1}
+				bySeq[seq] = nackSentRecord{firstSent: now, lastSent: now, count: 1}
 				allowed = append(allowed, seq)
 				return true
 			}
-			if (p.maxSent > 0 && rec.count >= p.maxSent) || now.Sub(rec.lastSent) < p.cooldown {
+			if p.maxPersistence > 0 && now.Sub(rec.firstSent) > p.maxPersistence {
+				return true
+			}
+			if (p.maxSent > 0 && rec.count >= p.maxSent) || now.Sub(rec.lastSent) < cooldown {
 				return true
 			}
 			rec.lastSent = now
@@ -172,11 +293,13 @@ func (p *nackPacerInterceptor) filterNACK(ssrc uint32, pairs []rtcp.NackPair, no
 }
 
 type Peer struct {
-	pc        *webrtc.PeerConnection
-	p2pOnly   bool
-	relayOnly bool
-	punchNet  *punchNet
-	puncher   *hardNATPuncher
+	pc          *webrtc.PeerConnection
+	p2pOnly     bool
+	relayOnly   bool
+	punchNet    *punchNet
+	puncher     *hardNATPuncher
+	wireLimiter *videoWireRateLimiter
+	nackPacer   *nackPacerInterceptor
 
 	cbMu        sync.Mutex
 	iceCandFn   func(*webrtc.ICECandidate)
@@ -272,11 +395,14 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	if err != nil {
 		return nil, err
 	}
+	wireLimiter := newVideoWireRateLimiter()
+	nackPacer := newNACKPacerInterceptor()
 	interceptorRegistry := &interceptor.Registry{}
-	interceptorRegistry.Add(nackPacerFactory{
-		cooldown: videoNACKRetryCooldown,
-		maxSent:  videoNACKMaxSentPerPacket,
-	})
+	interceptorRegistry.Add(nackPacerFactory{pacer: nackPacer})
+	// Registered BEFORE RegisterDefaultInterceptorsWithOptions so BindLocalStream
+	// wraps the underlying SRTP writer below nack.ResponderInterceptor, ensuring
+	// NACK retransmissions share the TURN wire-rate ceiling with primary packets.
+	interceptorRegistry.Add(videoWirePacerFactory{limiter: wireLimiter})
 	if err := webrtc.RegisterDefaultInterceptorsWithOptions(
 		mediaEngine,
 		interceptorRegistry,
@@ -284,7 +410,7 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 			nack.GeneratorInterval(videoNACKGeneratorInterval),
 			nack.GeneratorSize(8192),
 			nack.GeneratorSkipLastN(2),
-			nack.GeneratorMaxNacksPerPacket(64),
+			nack.GeneratorMaxNacksPerPacket(videoNACKGeneratorMaxPerPacket),
 		),
 		webrtc.WithNackResponderOptions(
 			nack.ResponderSize(8192),
@@ -312,11 +438,13 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 		return nil, fmt.Errorf("create peer connection: %w", err)
 	}
 	p = &Peer{
-		pc:        pc,
-		p2pOnly:   options.P2POnly && !options.ForceRelay,
-		relayOnly: options.ForceRelay,
-		punchNet:  pn,
-		puncher:   puncher,
+		pc:          pc,
+		p2pOnly:     options.P2POnly && !options.ForceRelay,
+		relayOnly:   options.ForceRelay,
+		punchNet:    pn,
+		puncher:     puncher,
+		wireLimiter: wireLimiter,
+		nackPacer:   nackPacer,
 	}
 	if pn != nil {
 		pn.setOnMapped(func(mapping *natmap.Mapping, internalIP net.IP) {
@@ -667,6 +795,9 @@ func (p *Peer) installPeerHooks() {
 				p.puncher.Cancel()
 			}
 		}
+		if state == webrtc.PeerConnectionStateConnected {
+			go p.refreshICERTT()
+		}
 		p.cbMu.Lock()
 		fn := p.connStateFn
 		p.cbMu.Unlock()
@@ -988,7 +1119,60 @@ func (p *Peer) SelectedCandidatePair() (*webrtc.ICECandidatePair, error) {
 	return transport.ICETransport().GetSelectedCandidatePair()
 }
 
+// SetVideoWireRateCap limits the combined outgoing video RTP wire rate
+// (including NACK retransmissions) to bps. Pass 0 to disable pacing (P2P).
+func (p *Peer) SetVideoWireRateCap(bps int) {
+	if p == nil || p.wireLimiter == nil {
+		return
+	}
+	p.wireLimiter.SetRateBps(bps)
+}
+
+// ResetVideoWirePacer clears accumulated wire pacing debt and wakes any
+// goroutine waiting inside the wire pacer so encoder restarts never stall.
+func (p *Peer) ResetVideoWirePacer() {
+	if p == nil || p.wireLimiter == nil {
+		return
+	}
+	p.wireLimiter.Reset()
+}
+
+// UpdateRTT feeds a live network RTT sample to the RTT-adaptive NACK pacer.
+func (p *Peer) UpdateRTT(rtt time.Duration) {
+	if p == nil || p.nackPacer == nil {
+		return
+	}
+	p.nackPacer.UpdateRTT(rtt)
+}
+
+func (p *Peer) refreshICERTT() {
+	if p == nil || p.pc == nil || p.pc.ConnectionState() != webrtc.PeerConnectionStateConnected {
+		return
+	}
+	stats := p.pc.GetStats()
+	var bestRTT float64
+	for _, stat := range stats {
+		cp, ok := stat.(webrtc.ICECandidatePairStats)
+		if !ok || cp.CurrentRoundTripTime <= 0 {
+			continue
+		}
+		if cp.Nominated {
+			bestRTT = cp.CurrentRoundTripTime
+			break
+		}
+		if cp.State == webrtc.StatsICECandidatePairStateSucceeded && bestRTT == 0 {
+			bestRTT = cp.CurrentRoundTripTime
+		}
+	}
+	if bestRTT > 0 {
+		p.UpdateRTT(time.Duration(bestRTT * float64(time.Second)))
+	}
+}
+
 func (p *Peer) Close() error {
+	if p.wireLimiter != nil {
+		p.wireLimiter.Close()
+	}
 	if p.puncher != nil {
 		p.puncher.Stop()
 	}
@@ -1057,6 +1241,9 @@ func (p *Peer) CollectTelemetry() TelemetrySnapshot {
 		out.RTTMs = selectedPairRTT
 	} else {
 		out.RTTMs = fallbackRTT
+	}
+	if out.RTTMs > 0 {
+		p.UpdateRTT(time.Duration(out.RTTMs * float64(time.Millisecond)))
 	}
 	if hasVideoStream {
 		if bestVideoStream.Jitter > 0 {

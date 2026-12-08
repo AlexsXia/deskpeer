@@ -119,10 +119,11 @@ func TestRTPFrameSendOffsetsBoundsLatency(t *testing.T) {
 	if last := p[len(p)-1]; last <= 0 || last > 10*time.Millisecond {
 		t.Fatalf("P-frame send window = %s, want (0, 10ms]", last)
 	}
-	// A huge keyframe is spread but never beyond the per-fps window cap.
+	// A huge P2P keyframe spreads beyond the normal 90ms P-frame cap (up to 350ms)
+	// so 1+ MB VP9 4:4:4 keyframes do not blast unpaced into home uplinks.
 	k := rtpFrameSendOffsets(packetSizesForFrame(2_000_000, 1200), 12_000_000, 60, false)
-	if last := k[len(k)-1]; last < 50*time.Millisecond || last > rtpFrameSendWindowCap(60, false) {
-		t.Fatalf("keyframe send window = %s, want [50ms, %s]", last, rtpFrameSendWindowCap(60, false))
+	if last := k[len(k)-1]; last < 150*time.Millisecond || last > rtpRelayFrameSendWindowCap {
+		t.Fatalf("keyframe send window = %s, want [150ms, %s]", last, rtpRelayFrameSendWindowCap)
 	}
 	if got := rtpFrameSendWindowCap(30, false); got <= rtpFrameSendWindowCap(60, false) || got > 150*time.Millisecond {
 		t.Fatalf("30fps window cap = %s, want (%s, 150ms]", got, rtpFrameSendWindowCap(60, false))
@@ -454,5 +455,136 @@ func TestRTPStreamPacerWriteFrameStopsOnCancel(t *testing.T) {
 	}
 	if written >= len(packets) {
 		t.Fatalf("writeFrame kept writing after cancel: %d", written)
+	}
+}
+
+func TestRTPStreamPacerDoesNotClampLargeP2PKeyframeAt90ms(t *testing.T) {
+	// Simulate a 1080p60 P2P VP9 4:4:4 24 Mbps stream encountering a 1.05 MB
+	// keyframe + catch-up pair: pacing at 2x (48 Mbps) requires ~180ms and must
+	// not clamp debtEnd at 90ms and release the tail unpaced.
+	pacer := newRTPStreamPacer(24_000_000, 0, 60, false)
+	t0 := time.Unix(1_700_000_000, 0)
+	sizes := packetSizesForFrame(1_050_000, 1200)
+	pkts := make([]*rtp.Packet, len(sizes))
+	for i, sz := range sizes {
+		pkts[i] = &rtp.Packet{Payload: make([]byte, sz)}
+	}
+	rate := pacer.selectFrameRateBps(t0, pkts)
+	if rate != 48_000_000 {
+		t.Fatalf("large keyframe pacing rate = %d, want 48000000 (2x)", rate)
+	}
+	var lastSend time.Time
+	for _, sz := range sizes {
+		lastSend = pacer.schedulePacketAtRate(t0, sz+12+rtpWireOverheadBytes, rate)
+	}
+	span := lastSend.Sub(t0)
+	if span < 150*time.Millisecond {
+		t.Fatalf("1.05 MB P2P keyframe burst clamped at %s (want >= 150ms paced drain)", span)
+	}
+}
+
+func TestRTPStreamPacerCapsWideTURNAt94PctWireCeilingAndReusesTimer(t *testing.T) {
+	// Wide TURN (> 6 Mbps, e.g. 10 Mbps or 16 Mbps node) must ALSO respect
+	// wireCeiling = relayCapBps * 94 / 100 instead of bursting 2x over the node cap!
+	if got := rtpStreamPacingRateBps(10_000_000, 10_000, true); got != 9_400_000 {
+		t.Fatalf("10M TURN 10M target pacing rate = %d, want wireCeiling 9400000", got)
+	}
+	if got := rtpStreamPacingRateBps(12_000_000, 16_000, true); got != 15_040_000 {
+		t.Fatalf("16M TURN 12M target pacing rate = %d, want wireCeiling 15040000", got)
+	}
+	// Very wide TURN (50M / 100M) still paces at 2x when below 94% ceiling.
+	if got := rtpStreamPacingRateBps(12_000_000, 50_000, true); got != 24_000_000 {
+		t.Fatalf("50M TURN 12M target pacing rate = %d, want 24000000", got)
+	}
+
+	// Verify rtpStreamPacer reuses a single timer across multiple sleeps.
+	pacer := newRTPStreamPacer(2_304_000, 3200, 60, true)
+	defer pacer.stop()
+	pkts := make([]*rtp.Packet, 10)
+	for i := range pkts {
+		pkts[i] = &rtp.Packet{Payload: make([]byte, 1200)}
+	}
+	if err := pacer.writeFrame(context.Background(), pkts, func(*rtp.Packet) error { return nil }); err != nil {
+		t.Fatalf("writeFrame: %v", err)
+	}
+	firstTimer := pacer.timer
+	if firstTimer == nil {
+		t.Fatal("expected pacer.timer to be allocated on multi-packet paced write")
+	}
+	if err := pacer.writeFrame(context.Background(), pkts, func(*rtp.Packet) error { return nil }); err != nil {
+		t.Fatalf("second writeFrame: %v", err)
+	}
+	if pacer.timer != firstTimer {
+		t.Fatal("expected rtpStreamPacer to reuse the same time.Timer across frames")
+	}
+}
+
+func TestRTPStreamPacerTightRelayKeyedOffRelayCapAndNoDeadlineCliffDump(t *testing.T) {
+	// isTightRelayPacingForCap must align with rtpSendQueueCapacity:
+	// a 20 Mbps wide TURN node sending a 4 Mbps target (e.g. file transfer) is NOT tight relay,
+	// whereas a 3.2 Mbps narrow TURN node IS tight relay.
+	if isTightRelayPacingForCap(20_000, true) {
+		t.Fatal("20 Mbps TURN node must not be classified as tight relay")
+	}
+	if !isTightRelayPacingForCap(3_200, true) {
+		t.Fatal("3.2 Mbps TURN node must be classified as tight relay")
+	}
+	if isTightRelayPacingForCap(3_200, false) {
+		t.Fatal("P2P must never be classified as tight relay")
+	}
+	// On a 20M wide TURN node throttled to 4 Mbps during file transfer, pacer
+	// should use wide-relay 2x pacing (8 Mbps) rather than tight-relay 1.28x (5.12 Mbps).
+	if got := rtpStreamPacingRateBps(4_000_000, 20_000, true); got != 8_000_000 {
+		t.Fatalf("20M wide TURN at 4M target pacing rate = %d, want 8000000 (2x wide relay)", got)
+	}
+
+	// Catch-up pacing rate caps at min(rate*2, 40 Mbps) (or rate if already > 40 Mbps).
+	if got := rtpCatchupPacingRateBps(12_000_000); got != 24_000_000 {
+		t.Fatalf("catchup(12M) = %d, want 24000000", got)
+	}
+	if got := rtpCatchupPacingRateBps(24_000_000); got != 40_000_000 {
+		t.Fatalf("catchup(24M) = %d, want 40000000 cap", got)
+	}
+	if got := rtpCatchupPacingRateBps(48_000_000); got != 48_000_000 {
+		t.Fatalf("catchup(48M) = %d, want 48000000", got)
+	}
+
+	// Oversized P2P frame crossing frameDeadline must drain tail packets smoothly
+	// at bounded catch-up rate rather than cliff-dumping all tail packets at 0ms.
+	pacer := newRTPStreamPacer(6_000_000, 0, 60, false)
+	defer pacer.stop()
+	pacer.maxBacklog = 20 * time.Millisecond
+	pacer.largeFrameMaxBacklog = 20 * time.Millisecond
+	// 120 packets * ~1228B = ~147 KB; at 12 Mbps -> ~98ms; crosses 20ms deadline
+	// after ~25 packets; remaining ~95 packets (~117 KB) at 24 Mbps catch-up take ~39ms.
+	pkts := make([]*rtp.Packet, 120)
+	for i := range pkts {
+		pkts[i] = &rtp.Packet{Payload: make([]byte, 1160)}
+	}
+	var writeTimes []time.Time
+	start := time.Now()
+	if err := pacer.writeFrame(context.Background(), pkts, func(*rtp.Packet) error {
+		writeTimes = append(writeTimes, time.Now())
+		return nil
+	}); err != nil {
+		t.Fatalf("writeFrame: %v", err)
+	}
+	totalSpan := time.Since(start)
+	// Tail packets written after the 20ms deadline must span >= 25ms (not a 0ms cliff dump!).
+	var firstPostDeadline, lastPostDeadline time.Time
+	for _, ts := range writeTimes {
+		if ts.Sub(start) >= 20*time.Millisecond {
+			if firstPostDeadline.IsZero() {
+				firstPostDeadline = ts
+			}
+			lastPostDeadline = ts
+		}
+	}
+	if firstPostDeadline.IsZero() {
+		t.Fatalf("test setup did not cross 20ms deadline (totalSpan=%v)", totalSpan)
+	}
+	tailSpan := lastPostDeadline.Sub(firstPostDeadline)
+	if tailSpan < 20*time.Millisecond {
+		t.Fatalf("P2P frameDeadline cliff-dump detected: post-deadline tail spanned only %v (totalSpan=%v)", tailSpan, totalSpan)
 	}
 }

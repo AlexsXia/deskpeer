@@ -84,4 +84,19 @@ class VirtualMouseTest {
         assertEquals(540f, center!!.xPx, 0.5f)
         assertEquals(230f, center.yPx, 0.5f)
     }
+
+    @Test
+    fun padTrackpadNormalizedDeltaScalesSmoothlyAndGuardsZeroSize() {
+        val zero = VirtualMouseMath.padTrackpadNormalizedDelta(10f, 10f, 0f, 82f, 1f)
+        assertEquals(0.0, zero.dx, 0.0001)
+        assertEquals(0.0, zero.dy, 0.0001)
+
+        val d1 = VirtualMouseMath.padTrackpadNormalizedDelta(200f, 82f, 200f, 82f, 1f)
+        assertEquals(1.0 / 1.15, d1.dx, 0.001)
+        assertEquals(1.0 / 1.35, d1.dy, 0.001)
+
+        val d2 = VirtualMouseMath.padTrackpadNormalizedDelta(100f, -41f, 200f, 82f, 2f)
+        assertEquals(d1.dx, d2.dx, 0.001)
+        assertEquals(-d1.dy, d2.dy, 0.001)
+    }
 }

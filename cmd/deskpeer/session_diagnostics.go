@@ -20,7 +20,6 @@ const maxRTTHistoryPoints = 60
 func (cs *controllerSession) telemetryLoop() {
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
-	prevRenderedFrames := cs.renderedFrameCount.Load()
 	prevRoundedRTT := -1
 	for {
 		select {
@@ -31,21 +30,12 @@ func (cs *controllerSession) telemetryLoop() {
 				return
 			}
 			snap := cs.peer.CollectTelemetry()
-			measuredFPS := false
-			fps := 0
 			cs.telemetryMu.Lock()
 			if !cs.prevSampleAt.IsZero() && snap.BytesReceived >= cs.prevBytes {
 				dt := now.Sub(cs.prevSampleAt).Seconds()
 				if dt > 0 {
 					cs.bitrateMbps = float64(snap.BytesReceived-cs.prevBytes) * 8.0 / dt / 1_000_000.0
 				}
-			}
-			if cs.firstFrameReady.Load() && !cs.prevSampleAt.IsZero() {
-				curFrames := cs.renderedFrameCount.Load()
-				deltaFrames := int(curFrames - prevRenderedFrames)
-				prevRenderedFrames = curFrames
-				fps = computeStreamFPS(deltaFrames, now.Sub(cs.prevSampleAt))
-				measuredFPS = true
 			}
 			cs.prevBytes = snap.BytesReceived
 			cs.prevSampleAt = now
@@ -59,23 +49,27 @@ func (cs *controllerSession) telemetryLoop() {
 			}
 			open := cs.diagnosticsOpen.Load()
 			cs.telemetryMu.Unlock()
+			cs.telemetryVersion.Add(1)
 
+			// videoDisplayLoop is the single authoritative writer of paired
+			// (decodedFPS, renderedFPS) while frames are flowing, preventing
+			// split-window mismatches (e.g. 83 / 59 fps). Only zero both here
+			// when video has genuinely stalled for >= 2s.
 			fpsChanged := false
 			statusText := ""
-			if measuredFPS {
-				prevMeasured := cs.hasMeasuredFPS.Swap(true)
-				prevFPS := cs.renderedFPS.Swap(int32(fps))
-				fpsChanged = !prevMeasured || int(prevFPS) != fps
-				if fps == 0 {
-					lastAt := cs.lastRenderedFrameAt.Load()
-					if lastAt > 0 && now.Sub(time.Unix(0, lastAt)) >= 2*time.Second {
-						cs.mu.Lock()
-						codec := cs.activeVideoCodec
-						width, height := cs.videoSettings.Width, cs.videoSettings.Height
-						cs.mu.Unlock()
-						if codec != protocol.VideoCodecAuto && width > 0 && height > 0 {
-							statusText = fmt.Sprintf("%s stream: 0 fps · %dx%d", strings.ToUpper(string(codec)), width, height)
-						}
+			if cs.firstFrameReady.Load() {
+				lastAt := cs.lastRenderedFrameAt.Load()
+				if lastAt > 0 && now.Sub(time.Unix(0, lastAt)) >= 2*time.Second {
+					prevMeasured := cs.hasMeasuredFPS.Swap(true)
+					prevFPS := cs.renderedFPS.Swap(0)
+					cs.decodedFPS.Store(0)
+					fpsChanged = !prevMeasured || prevFPS != 0
+					cs.mu.Lock()
+					codec := cs.activeVideoCodec
+					width, height := cs.videoSettings.Width, cs.videoSettings.Height
+					cs.mu.Unlock()
+					if codec != protocol.VideoCodecAuto && width > 0 && height > 0 {
+						statusText = fmt.Sprintf("%s stream: 0 fps · %dx%d", strings.ToUpper(string(codec)), width, height)
 					}
 				}
 			}
@@ -156,11 +150,29 @@ func (cs *controllerSession) sendCtrlAltDel() {
 	cs.showSessionToast(tr("Sent Ctrl+Alt+Del"), badgeAccent)
 }
 
+func (cs *controllerSession) activeVideoCodecLabel() string {
+	if cs == nil {
+		return "—"
+	}
+	cs.mu.Lock()
+	codec := cs.activeVideoCodec
+	cs.mu.Unlock()
+	if codec == "" || codec == protocol.VideoCodecAuto {
+		codec = cs.currentVideoCodecPreference()
+	}
+	label := strings.ToUpper(string(codec))
+	if label == "" {
+		return "—"
+	}
+	if cs.videoChroma444Active.Load() {
+		label += " 4:4:4"
+	}
+	return label
+}
+
 func (cs *controllerSession) diagnosticsMarkdownReport() string {
 	snap, _, mbps := cs.telemetrySnapshot()
-	cs.mu.Lock()
-	activeCodec := cs.activeVideoCodec
-	cs.mu.Unlock()
+	codecLabel := cs.activeVideoCodecLabel()
 	lossPct := 0.0
 	totalPkts := float64(snap.PacketsReceived) + float64(snap.PacketsLost)
 	if totalPkts > 0 {
@@ -182,9 +194,24 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 	b.WriteString(fmt.Sprintf("- **Target**: %s (`%s`, `%s`)\n", targetName, cs.targetID, cs.targetPlatform))
 	b.WriteString(fmt.Sprintf("- **Remote Ed25519 Fingerprint**: `%s`\n", fp))
 	b.WriteString(fmt.Sprintf("- **Transport**: %s\n", mode))
-	b.WriteString(fmt.Sprintf("- **Active Codec**: `%s`\n", strings.ToUpper(string(activeCodec))))
+	b.WriteString(fmt.Sprintf("- **Active Codec**: `%s`\n", codecLabel))
 	b.WriteString(fmt.Sprintf("- **RTT / Jitter / Loss**: %.1f ms / %.2f ms / %.2f%%\n", snap.RTTMs, snap.JitterMs, lossPct))
 	b.WriteString(fmt.Sprintf("- **Inbound Video Bitrate**: %.2f Mbps\n", mbps))
+	if cs.hasMeasuredFPS.Load() {
+		presFPS := max(0, int(cs.renderedFPS.Load()))
+		decFPS := max(0, int(cs.decodedFPS.Load()))
+		if decFPS > 0 {
+			b.WriteString(fmt.Sprintf("- **Video FPS (Presented / Decoded)**: %d / %d fps\n", presFPS, decFPS))
+		} else {
+			b.WriteString(fmt.Sprintf("- **Video FPS**: %d fps\n", presFPS))
+		}
+	}
+	if scalePct := int(cs.lastRenderScalePct.Load()); scalePct > 0 {
+		b.WriteString(fmt.Sprintf("- **Display Scale**: %d%%\n", scalePct))
+	}
+	if hint := cs.clarityDiagnosticHint(int(cs.lastRenderScalePct.Load())); hint != "" {
+		b.WriteString(fmt.Sprintf("- **Clarity Hint**: %s\n", hint))
+	}
 	if snap.LocalCandidate != "" || snap.RemoteCandidate != "" {
 		b.WriteString(fmt.Sprintf("- **Selected ICE Pair**: `%s` <-> `%s`\n", snap.LocalCandidate, snap.RemoteCandidate))
 	}
@@ -195,12 +222,88 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 	return b.String()
 }
 
+// renderScaleSnapshot computes the live physical viewport scale percentage and
+// drawn physical pixel dimensions for the active video frame, accounting for
+// HiDPI / Retina display backing scale factor (DPR).
+func (cs *controllerSession) renderScaleSnapshot(c *ui.Context) (pct, drawW, drawH int) {
+	if cs == nil || cs.bitmap == nil || c == nil {
+		return 0, 0, 0
+	}
+	bounds := cs.screen.Bounds(c)
+	w, h := cs.remoteFrameSize()
+	if bounds.W <= 0 || bounds.H <= 0 || w <= 0 || h <= 0 {
+		return 0, 0, 0
+	}
+	if cs.fitMode == sessionFitActual {
+		cs.lastRenderScalePct.Store(100)
+		return 100, w, h
+	}
+	dpr := cs.displayScaleFactor()
+	physW := float64(bounds.W) * dpr
+	physH := float64(bounds.H) * dpr
+	scaleX := physW / float64(w)
+	scaleY := physH / float64(h)
+	scale := math.Min(scaleX, scaleY)
+	pct = max(1, int(math.Round(scale*100)))
+	if cs.fitMode == sessionFitFill {
+		drawW = max(1, int(math.Round(physW)))
+		drawH = max(1, int(math.Round(physH)))
+	} else {
+		drawW = max(1, int(math.Round(float64(w)*scale)))
+		drawH = max(1, int(math.Round(float64(h)*scale)))
+	}
+	cs.lastRenderScalePct.Store(int32(pct))
+	return pct, drawW, drawH
+}
+
+func formatRenderScaleLabel(pct, drawW, drawH int) string {
+	if pct <= 0 {
+		return "—"
+	}
+	if drawW > 0 && drawH > 0 {
+		return fmt.Sprintf("%d%% (%dx%d)", pct, drawW, drawH)
+	}
+	return fmt.Sprintf("%d%%", pct)
+}
+
+func (cs *controllerSession) clarityDiagnosticHint(scalePct int) string {
+	if cs == nil {
+		return ""
+	}
+	narrowTURN := cs.sharpTextDisabledForRelay()
+	return clarityDiagnosticHintForState(narrowTURN, cs.activeTURNBitrateCapKbps(), scalePct)
+}
+
+func clarityDiagnosticHintForState(narrowTURN bool, relayCapKbps, scalePct int) string {
+	scaledDown := scalePct > 0 && scalePct < 95
+	if narrowTURN {
+		capMbps := float64(relayCapKbps) / 1000.0
+		if scaledDown {
+			if capMbps > 0 {
+				return fmt.Sprintf(tr("TURN relay (%.1f Mbps cap, 4:4:4 off) and %d%% window scale reduce text sharpness. Switch to P2P or maximize."), capMbps, scalePct)
+			}
+			return fmt.Sprintf(tr("TURN relay (4:4:4 off) and %d%% window scale reduce text sharpness. Switch to P2P or maximize."), scalePct)
+		}
+		if capMbps > 0 {
+			return fmt.Sprintf(tr("TURN relay caps bandwidth at %.1f Mbps and disables 4:4:4. Switch to P2P in Settings for sharper text."), capMbps)
+		}
+		return tr("TURN relay limits bandwidth and disables 4:4:4. Switch to P2P in Settings for sharper text.")
+	}
+	if scaledDown {
+		return fmt.Sprintf(tr("Window scaled to %d%% — maximize or enter fullscreen for 1:1 sharpness."), scalePct)
+	}
+	return ""
+}
+
 // diagnosticsDrawer renders D11: collapsible 368px live WebRTC telemetry, 60s RTT sparkline, fingerprint & export.
 func (cs *controllerSession) diagnosticsDrawer(c *ui.Context, p palette) {
 	if cs == nil || !cs.diagnosticsOpen.Load() {
 		return
 	}
 	snap, hist, mbps := cs.telemetrySnapshot()
+	scalePct, drawW, drawH := cs.renderScaleSnapshot(c)
+	scaleLabel := formatRenderScaleLabel(scalePct, drawW, drawH)
+	clarityHint := cs.clarityDiagnosticHint(scalePct)
 	lossPct := 0.0
 	if total := float64(snap.PacketsReceived) + float64(snap.PacketsLost); total > 0 {
 		lossPct = float64(snap.PacketsLost) * 100.0 / total
@@ -269,6 +372,8 @@ func (cs *controllerSession) diagnosticsDrawer(c *ui.Context, p palette) {
 					// Selected ICE Pair & Crypto Fingerprint
 					elevatedCard(c, p, 10, 12, 6, func() {
 						tText(c, "Security & ICE").FontSize(10.5).FontWeight(700).TextColor(p.TextMuted)
+						inspectorMeta(c, p, "Decoder", cs.decoderModeDiagnostic())
+						inspectorMeta(c, p, "Display scale", scaleLabel)
 						inspectorMeta(c, p, "Fingerprint", "Ed25519 "+fp)
 						if snap.LocalCandidate != "" {
 							inspectorMeta(c, p, "Local ICE", snap.LocalCandidate)
@@ -280,6 +385,12 @@ func (cs *controllerSession) diagnosticsDrawer(c *ui.Context, p palette) {
 							inspectorMeta(c, p, "TURN Bytes", fmt.Sprintf("%d B", snap.TURNRelayBytes))
 						}
 					})
+					if clarityHint != "" {
+						elevatedCard(c, p, 10, 12, 4, func() {
+							tText(c, "Clarity hint").FontSize(10.5).FontWeight(700).TextColor(p.Warning)
+							ui.Text(c, clarityHint).FontSize(11).LineHeight(1.4).TextColor(p.TextMuted)
+						})
+					}
 				})
 			})
 

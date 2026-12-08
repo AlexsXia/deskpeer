@@ -236,3 +236,31 @@ func TestVideoCodecSupportDropsAV1WhenOnlyFailingHardwareAV1Exists(t *testing.T)
 		t.Fatalf("codecs = %v, want [vp9]", got.codecs)
 	}
 }
+
+func TestHardwareProbeArgsUseRealisticRuntimeFlagsAndSupportAMF(t *testing.T) {
+	parsedAMF := parseVideoEncoderSupport(" V..... libsvtav1 SVT-AV1\n V..... av1_amf AMD AMF AV1\n")
+	if got := parsedAMF.encoders[protocol.VideoCodecAV1]; got != "av1_amf" {
+		t.Fatalf("AV1 encoder = %q, want av1_amf", got)
+	}
+	if !isHardwareAV1Encoder("av1_amf") {
+		t.Fatal("av1_amf must be treated as hardware AV1 encoder")
+	}
+
+	cases := []struct {
+		encoder string
+		wants   []string
+	}{
+		{"av1_nvenc", []string{"-pixel_format yuv420p", "-preset p4", "-tune ll", "-rc cbr", "-rc-lookahead 0", "-no-scenecut 1"}},
+		{"av1_qsv", []string{"-pixel_format nv12", "-pix_fmt nv12", "-low_power 1", "-async_depth 1"}},
+		{"av1_amf", []string{"-pixel_format nv12", "-pix_fmt nv12", "-usage ultralowlatency", "-rc cbr"}},
+		{"av1_mf", []string{"-pixel_format nv12", "-pix_fmt nv12", "-scenario display_remoting", "-rate_control cbr"}},
+	}
+	for _, tc := range cases {
+		joined := strings.Join(hardwareProbeArgs(tc.encoder), " ")
+		for _, want := range tc.wants {
+			if !strings.Contains(joined, want) {
+				t.Errorf("hardwareProbeArgs(%s) missing %q: %s", tc.encoder, want, joined)
+			}
+		}
+	}
+}

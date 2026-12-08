@@ -52,11 +52,26 @@ class ProtocolModelsTest {
 
         val settingsJson = Wire.json.encodeToString(
             ControlMessage.serializer(),
-            ControlMessage(type = "video.settings", video = VideoSettings(fps = 60, width = 1920, height = 1080, codec = "vp9", maxBitrateKbps = 24_000)),
+            ControlMessage(
+                type = "video.settings",
+                video = VideoSettings(
+                    fps = 60,
+                    width = 1920,
+                    height = 1080,
+                    codec = "vp9",
+                    maxBitrateKbps = 24_000,
+                    hideRemoteCursor = true,
+                    forceHideRemoteCursor = true,
+                ),
+            ),
         )
         assertTrue(settingsJson.contains("\"max_bitrate_kbps\":24000"))
+        assertTrue(settingsJson.contains("\"hide_remote_cursor\":true"))
+        assertTrue(settingsJson.contains("\"force_hide_remote_cursor\":true"))
         val decodedSettings = Wire.json.decodeFromString<ControlMessage>(settingsJson)
         assertEquals(24_000, decodedSettings.video?.maxBitrateKbps)
+        assertEquals(true, decodedSettings.video?.hideRemoteCursor)
+        assertEquals(true, decodedSettings.video?.forceHideRemoteCursor)
     }
 
     @Test fun inputEventOmitsUnusedFields() {

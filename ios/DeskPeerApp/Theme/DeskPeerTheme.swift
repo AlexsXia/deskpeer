@@ -37,6 +37,7 @@ public struct DeskPeerPalette: Sendable {
     public let stageWarning: Color
     public let stageWarningSoft: Color
     public let stageSuccess: Color
+    public let videoCanvasBg: Color
 
     public var stageBg: Color { stageBlack }
 
@@ -76,7 +77,8 @@ public struct DeskPeerPalette: Sendable {
         stageDangerSoft: Color(hex: 0x381922),
         stageWarning: Color(hex: 0xFBBF24),
         stageWarningSoft: Color(hex: 0x352814),
-        stageSuccess: Color(hex: 0x34D399)
+        stageSuccess: Color(hex: 0x34D399),
+        videoCanvasBg: Color(hex: 0x0D0B10)
     )
 
     public static let paper12T = DeskPeerPalette(
@@ -103,19 +105,20 @@ public struct DeskPeerPalette: Sendable {
         warningSoft: Color(hex: 0xF5E9D3),
         danger: Color(hex: 0xB4233C),
         dangerSoft: Color(hex: 0xFCE8EC),
-        stageBlack: Color(hex: 0x0D0B10),
-        stageSurface: Color(hex: 0x1D1821),
-        stageRaised: Color(hex: 0x241E29),
-        stageBorder: Color(hex: 0x322938),
-        stageText: Color(hex: 0xF6EFFA),
-        stageMuted: Color(hex: 0xA498B0),
-        stageAccent: Color(hex: 0xF0A66D),
-        stageAccentText: Color(hex: 0x141117),
-        stageDanger: Color(hex: 0xFB7185),
-        stageDangerSoft: Color(hex: 0x381922),
-        stageWarning: Color(hex: 0xFBBF24),
-        stageWarningSoft: Color(hex: 0x352814),
-        stageSuccess: Color(hex: 0x34D399)
+        stageBlack: Color(hex: 0xF6F2F9),
+        stageSurface: Color(hex: 0xFFFFFF),
+        stageRaised: Color(hex: 0xEDE6F3),
+        stageBorder: Color(hex: 0xD6CBE2),
+        stageText: Color(hex: 0x141117),
+        stageMuted: Color(hex: 0x5A4E66),
+        stageAccent: Color(hex: 0x4F46E5),
+        stageAccentText: Color(hex: 0xFFFFFF),
+        stageDanger: Color(hex: 0xB4233C),
+        stageDangerSoft: Color(hex: 0xFCE8EC),
+        stageWarning: Color(hex: 0x8A5600),
+        stageWarningSoft: Color(hex: 0xF5E9D3),
+        stageSuccess: Color(hex: 0x047857),
+        videoCanvasBg: Color(hex: 0x0D0B10)
     )
 
     public static let n4Light = DeskPeerPalette(
@@ -142,19 +145,20 @@ public struct DeskPeerPalette: Sendable {
         warningSoft: N4TokensGen.lightWarningSoft,
         danger: N4TokensGen.lightDanger,
         dangerSoft: N4TokensGen.lightDangerSoft,
-        stageBlack: N4TokensGen.lightStageBg,
-        stageSurface: N4TokensGen.lightStageSurface,
-        stageRaised: N4TokensGen.lightStageRaised,
-        stageBorder: N4TokensGen.lightStageBorder,
-        stageText: N4TokensGen.lightStageText,
-        stageMuted: N4TokensGen.lightStageMuted,
-        stageAccent: N4TokensGen.lightStageAccent,
-        stageAccentText: N4TokensGen.darkStageBg,
-        stageDanger: N4TokensGen.darkDanger,
-        stageDangerSoft: N4TokensGen.darkDangerSoft,
-        stageWarning: N4TokensGen.darkWarning,
-        stageWarningSoft: N4TokensGen.darkWarningSoft,
-        stageSuccess: N4TokensGen.darkSuccess
+        stageBlack: N4TokensGen.lightCanvasBg,
+        stageSurface: N4TokensGen.surfaceHeroCardLightStart,
+        stageRaised: N4TokensGen.surfaceGrooveRecessedLightStart,
+        stageBorder: N4TokensGen.lightDivider,
+        stageText: N4TokensGen.lightTextPrimary,
+        stageMuted: N4TokensGen.lightTextSecondary,
+        stageAccent: N4TokensGen.lightFocusRingSolid,
+        stageAccentText: N4TokensGen.lightTextOnPrimary,
+        stageDanger: N4TokensGen.lightDanger,
+        stageDangerSoft: N4TokensGen.lightDangerSoft,
+        stageWarning: N4TokensGen.lightWarning,
+        stageWarningSoft: N4TokensGen.lightWarningSoft,
+        stageSuccess: N4TokensGen.lightSuccess,
+        videoCanvasBg: N4TokensGen.darkStageBg
     )
 
     public static let n4Dark = DeskPeerPalette(
@@ -193,7 +197,8 @@ public struct DeskPeerPalette: Sendable {
         stageDangerSoft: N4TokensGen.darkDangerSoft,
         stageWarning: N4TokensGen.darkWarning,
         stageWarningSoft: N4TokensGen.darkWarningSoft,
-        stageSuccess: N4TokensGen.darkSuccess
+        stageSuccess: N4TokensGen.darkSuccess,
+        videoCanvasBg: N4TokensGen.darkStageBg
     )
 
     public static let obsidianDark = obsidian12T

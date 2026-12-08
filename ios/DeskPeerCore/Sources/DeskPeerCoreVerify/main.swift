@@ -413,6 +413,35 @@ struct DeskPeerCoreVerify {
             insetLeft: 20, insetTop: 10, insetRight: 20, insetBottom: 10, margin: 12
         )
         expect(abs(rightPos.x - 718.0) < 0.01 && abs(rightPos.y - 270.0) < 0.01, "dock anchorToOffset respects safe insets")
+        expect(
+            FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                isLandscape: true, canControlMouse: true, keyboardOpen: false,
+                showEdgeMouseButtons: true, portraitSplitDeckVisible: false,
+                stageWidth: 852, stageHeight: 393
+            ),
+            "edge mouse hold bar shows in landscape with mouse permission"
+        )
+        expect(
+            !FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                isLandscape: false, canControlMouse: true, keyboardOpen: false,
+                showEdgeMouseButtons: true, portraitSplitDeckVisible: false,
+                stageWidth: 393, stageHeight: 852
+            ),
+            "edge mouse hold bar hides in portrait"
+        )
+        expect(
+            !FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                isLandscape: true, canControlMouse: true, keyboardOpen: false,
+                showEdgeMouseButtons: true, portraitSplitDeckVisible: false,
+                stageWidth: 852, stageHeight: 393, isVirtualMouse: true
+            ),
+            "edge mouse hold bar hides in virtual mouse pointer mode"
+        )
+        expect(
+            FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight: true) &&
+                !FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight: false),
+            "edge mouse hold bar stays on left edge when menu dock is right and mirrors when dock moves left"
+        )
 
         let memStore = InMemorySecureStore()
         expect(memStore.themePreset(defaultPreset: "12t") == "12t" && memStore.trackpadSensitivity() == 1.0 && memStore.hapticFeedback(), "default 12T store values")
@@ -557,6 +586,9 @@ struct DeskPeerCoreVerify {
         expect(abs(clampedPad.x - 12) < 0.01 && abs(clampedPad.y - (844 - 12 - 120)) < 0.01, "VirtualMouseMath clamps pad offset within viewport")
         let projectedCursor = VirtualMouseMath.cursorScreenPosition(normalizedX: 0.5, normalizedY: 0.5, viewWidth: 1000, viewHeight: 500, remoteWidth: 1920, remoteHeight: 1080, zoomScale: 2.0, panX: 40, panY: -20)
         expect(projectedCursor != nil && abs(projectedCursor!.x - 540) < 0.5 && abs(projectedCursor!.y - 230) < 0.5, "VirtualMouseMath projects zoomed cursor accurately")
+        let padDelta1 = VirtualMouseMath.padTrackpadNormalizedDelta(dx: 200, dy: 82, padWidth: 200, padHeight: 82, sensitivity: 1.0)
+        let padDelta2 = VirtualMouseMath.padTrackpadNormalizedDelta(dx: 100, dy: -41, padWidth: 200, padHeight: 82, sensitivity: 2.0)
+        expect(abs(padDelta1.dx - 1.0 / 1.15) < 0.001 && abs(padDelta1.dy - 1.0 / 1.35) < 0.001 && abs(padDelta2.dx - padDelta1.dx) < 0.001 && abs(padDelta2.dy + padDelta1.dy) < 0.001, "VirtualMouseMath padTrackpadNormalizedDelta scales smoothly with sensitivity")
 
         // 7. AppUpdateChecker version comparison, markdown cleanup, and release selection
         expect(AppUpdateChecker.compareVersions("0.0.44", "0.0.43") == 1, "compareVersions 0.0.44 > 0.0.43")
@@ -1743,13 +1775,18 @@ struct DeskPeerCoreVerify {
         )
         let videoCfgMsg = ControlMessage(
             type: "video.settings",
-            video: VideoSettings(fps: 60, width: 1920, height: 1080, codec: "vp9", maxBitrateKbps: 24_000)
+            video: VideoSettings(
+                fps: 60, width: 1920, height: 1080, codec: "vp9", maxBitrateKbps: 24_000,
+                hideRemoteCursor: true, forceHideRemoteCursor: true
+            )
         )
         let videoCfgData = try Wire.encoder.encode(videoCfgMsg)
         let videoCfgJson = String(data: videoCfgData, encoding: .utf8) ?? ""
         expect(videoCfgJson.contains("\"max_bitrate_kbps\":24000"), "VideoSettings encodes max_bitrate_kbps")
+        expect(videoCfgJson.contains("\"hide_remote_cursor\":true") && videoCfgJson.contains("\"force_hide_remote_cursor\":true"), "VideoSettings encodes remote cursor hide flags")
         let videoCfgDecoded = try Wire.decoder.decode(ControlMessage.self, from: videoCfgData)
         expect(videoCfgDecoded.video?.maxBitrateKbps == 24_000, "VideoSettings decodes max_bitrate_kbps")
+        expect(videoCfgDecoded.video?.hideRemoteCursor == true && videoCfgDecoded.video?.forceHideRemoteCursor == true, "VideoSettings decodes remote cursor hide flags")
 
         let globalV6Host = "candidate:10 1 udp 2122194687 240e:3b0:1234::1 50000 typ host"
         let ipv4Host = "candidate:12 1 udp 2122260223 192.168.1.142 50002 typ host"
@@ -3797,7 +3834,216 @@ struct DeskPeerCoreVerify {
             expect(TerminalInputHelper.formatPasteInput("a\r\nb") == "a\rb", "formatPasteInput normalizes pure CRLF to CR")
         }
 
-        // 19. Agent CLI attachment upload wire protocol, reducer, and non-duplicated run errors
+        // 19. Mobile Media CR Fixes (P0-8 auto codec, P0-9 VT recovery, P0-10 Metal zoom, P1-15 touch/scroll, P2 color & pointer dedup)
+        do {
+            // P0-8: Auto mode trusts host-selected VP9 without forcing AV1 or emitting fallback warning
+            let autoDecision = VideoCodecNegotiation.resolveAutoVideoStatusDecision(
+                reported: .vp9,
+                negotiated: [.av1, .vp9, .vp8]
+            )
+            expect(autoDecision?.activateCodec == .vp9, "Auto video.status activates host-selected VP9")
+            expect(autoDecision?.preserveAutoPreference == true, "Auto video.status preserves AUTO preference")
+            expect(autoDecision?.emitFallbackWarning == false, "Auto video.status emits no false fallback warning")
+            expect(autoDecision?.sendCodecOverride == nil, "Auto video.status sends no codec override")
+            expect(VideoCodecNegotiation.resolveAutoVideoStatusDecision(reported: .auto, negotiated: [.av1, .vp9]) == nil, "Non-RTP auto status yields nil")
+
+            // P0-9: VideoToolbox -17694 / -8969 delta recovery & repeated keyframe threshold
+            var resets = 0
+            var kfFails = 0
+            expect(
+                VideoToolboxErrorPolicy.classify(
+                    status: VideoToolboxErrorPolicy.videoDecoderReferenceMissingErr,
+                    isKeyframe: false,
+                    consecutiveResetFailures: &resets,
+                    consecutiveKeyframeFailures: &kfFails
+                ) == .requestKeyframe && resets == 0 && kfFails == 0,
+                "VT -17694 on non-keyframe requests keyframe without permanent failure"
+            )
+            expect(
+                VideoToolboxErrorPolicy.classify(
+                    status: VideoToolboxErrorPolicy.codecBadDataErr,
+                    isKeyframe: false,
+                    consecutiveResetFailures: &resets,
+                    consecutiveKeyframeFailures: &kfFails
+                ) == .requestKeyframe && resets == 0 && kfFails == 0,
+                "VT -8969 on non-keyframe requests keyframe without permanent failure"
+            )
+            expect(
+                VideoToolboxErrorPolicy.classify(
+                    status: VideoToolboxErrorPolicy.videoDecoderReferenceMissingErr,
+                    isKeyframe: true,
+                    consecutiveResetFailures: &resets,
+                    consecutiveKeyframeFailures: &kfFails
+                ) == .resetSessionAndRequestKeyframe && kfFails == 1,
+                "First VT keyframe failure resets session and requests keyframe"
+            )
+            expect(
+                VideoToolboxErrorPolicy.classify(
+                    status: VideoToolboxErrorPolicy.codecBadDataErr,
+                    isKeyframe: true,
+                    consecutiveResetFailures: &resets,
+                    consecutiveKeyframeFailures: &kfFails
+                ) == .resetSessionAndRequestKeyframe && kfFails == 2,
+                "Second VT keyframe failure resets session and requests keyframe"
+            )
+            expect(
+                VideoToolboxErrorPolicy.classify(
+                    status: VideoToolboxErrorPolicy.codecBadDataErr,
+                    isKeyframe: true,
+                    consecutiveResetFailures: &resets,
+                    consecutiveKeyframeFailures: &kfFails
+                ) == .permanentFailure && kfFails == 3,
+                "Third consecutive VT keyframe failure trips permanent software fallback"
+            )
+
+            // P0-10: Metal native-resolution zoom layout caps drawable dimension to <= 4096px
+            let layout1x = TouchGestureMath.zoomedMetalRendererLayout(
+                viewWidth: 390, viewHeight: 844, zoomScale: 1.0, panX: 0, panY: 0, screenScale: 3.0
+            )
+            expect(layout1x.originX == 0 && layout1x.originY == 0 && layout1x.width == 390 && layout1x.height == 844 && layout1x.contentScaleFactor == 3.0, "1x Metal layout matches container at full @3x scale")
+            let layout4x = TouchGestureMath.zoomedMetalRendererLayout(
+                viewWidth: 390, viewHeight: 844, zoomScale: 4.0, panX: 0, panY: 0, screenScale: 3.0
+            )
+            expect(abs(layout4x.width - 1560) < 0.01 && abs(layout4x.height - 3376) < 0.01, "4x Metal layout scales frame to 4x container")
+            expect(layout4x.height * layout4x.contentScaleFactor <= 4096.5 && layout4x.contentScaleFactor >= 1.0, "4x Metal layout caps drawable size safely within 4096px")
+
+            // P1-15: Two-finger scroll step = 9pt, pinch/scroll intent disambiguation, uniform split-deck delta
+            expect(TouchGestureMath.twoFingerScrollStepPt == 9.0, "iOS two-finger scroll step is 9pt")
+            expect(TouchGestureMath.classifyTwoFingerIntent(centroidDistPt: 16, spanDeltaPt: 2) == .scroll, "Two-finger parallel drag classifies as scroll")
+            expect(TouchGestureMath.classifyTwoFingerIntent(centroidDistPt: 4, spanDeltaPt: 22) == .zoom, "Two-finger pinch classifies as zoom")
+            expect(TouchGestureMath.classifyTwoFingerIntent(centroidDistPt: 5, spanDeltaPt: 5) == .undecided, "Small two-finger motion stays undecided")
+            let (sdx, sdy) = TouchGestureMath.splitDeckNormalizedDelta(dxPt: 20, dyPt: 20, padWidthPt: 390, padHeightPt: 146, sensitivity: 1.0)
+            expect(abs(sdx - sdy) < 1e-9, "Split deck applies uniform X/Y normalization scale without vertical skew")
+
+            // P2: VP9 color metadata parsing (BT.709 limited vs BT.601 full-range)
+            // Construct minimal VP9 profile 0 keyframe (1920x1080): BT.709 (colorSpace=2), limited range (0)
+            let vp9LimitedBytes: [UInt8] = [
+                0x82,             // marker=2, profile=0, show_existing=0, keyframe=0, show=1, error_resilient=0
+                0x49, 0x83, 0x42, // sync code
+                0x40,             // color_space=2 (010), color_range=0 (0), width_minus_1 high 4 bits = 0000
+                0x77, 0xF0,       // width_minus_1 = 1919 (0x077F), height_minus_1 high 4 bits = 0000
+                0x43, 0x70,       // height_minus_1 = 1079 (0x0437), trailing bits
+                0x00,
+            ]
+            let parsedVp9 = VideoCodecConfigParser.parseVP9Keyframe(Data(vp9LimitedBytes))
+            expect(parsedVp9?.width == 1920 && parsedVp9?.height == 1080, "VP9 parser extracts 1920x1080")
+            expect(parsedVp9?.colourPrimaries == 1 && parsedVp9?.transferCharacteristics == 1 && parsedVp9?.matrixCoefficients == 1 && parsedVp9?.fullRange == false, "VP9 parser preserves BT.709 limited range metadata")
+
+            // BT.601 (colorSpace=1), full range (1)
+            let vp9FullBytes: [UInt8] = [
+                0x82,
+                0x49, 0x83, 0x42,
+                0x30,             // color_space=1 (001), color_range=1 (1), width high 4 bits = 0000
+                0x77, 0xF0,
+                0x43, 0x70,
+                0x00,
+            ]
+            let parsedVp9Full = VideoCodecConfigParser.parseVP9Keyframe(Data(vp9FullBytes))
+            expect(parsedVp9Full?.colourPrimaries == 6 && parsedVp9Full?.matrixCoefficients == 6 && parsedVp9Full?.fullRange == true, "VP9 parser preserves BT.601 full range metadata")
+
+            // P2: Pointer move pixel deduplication
+            var dedup = PointerMoveDeduplicator()
+            expect(dedup.shouldSend(x: 0.5, y: 0.5, remoteWidth: 1920, remoteHeight: 1080), "First pointer move sends")
+            expect(!dedup.shouldSend(x: 0.5001, y: 0.5001, remoteWidth: 1920, remoteHeight: 1080), "Same-pixel sub-pixel jitter is deduplicated")
+            expect(dedup.shouldSend(x: 0.501, y: 0.5, remoteWidth: 1920, remoteHeight: 1080), "Distinct remote pixel sends")
+            dedup.reset()
+            expect(dedup.shouldSend(x: 0.501, y: 0.5, remoteWidth: 1920, remoteHeight: 1080), "Reset allows resending same pixel")
+
+            // Round 2 P0-3: VideoToolboxLifecycleGate & configureSession retry policy
+            var vtGate = VideoToolboxLifecycleGate()
+            expect(vtGate.preDecode(isKeyframe: false) == .proceed, "Foreground gate proceeds normally")
+            expect(vtGate.setBackgrounded(true) == true, "Entering background requests VT session teardown once")
+            expect(vtGate.setBackgrounded(true) == false, "Repeated background notification is idempotent")
+            expect(vtGate.preDecode(isKeyframe: true) == .dropWhileBackgrounded, "Background gate drops keyframes without calling VT")
+            expect(vtGate.preDecode(isKeyframe: false) == .dropWhileBackgrounded, "Background gate drops delta frames without calling VT")
+            expect(vtGate.setBackgrounded(false) == false, "Returning to foreground arms needsKeyframeAfterResume")
+            expect(vtGate.needsKeyframeAfterResume, "needsKeyframeAfterResume is armed on foreground resume")
+            expect(vtGate.preDecode(isKeyframe: false) == .requestKeyframeAfterResume, "Delta frame after resume requests keyframe")
+            expect(vtGate.preDecode(isKeyframe: true) == .proceed && !vtGate.needsKeyframeAfterResume, "Keyframe after resume clears flag and proceeds")
+
+            var cfgResets = 0
+            var cfgKf = 0
+            expect(
+                VideoToolboxErrorPolicy.classifyConfigureFailure(
+                    status: VideoToolboxErrorPolicy.invalidSessionErr,
+                    consecutiveResetFailures: &cfgResets,
+                    consecutiveKeyframeFailures: &cfgKf
+                ) == .resetSessionAndRequestKeyframe,
+                "First configureSession failure retries cleanly instead of instant permanent failure"
+            )
+            expect(
+                VideoToolboxErrorPolicy.classifyConfigureFailure(
+                    status: VideoToolboxErrorPolicy.invalidSessionErr,
+                    consecutiveResetFailures: &cfgResets,
+                    consecutiveKeyframeFailures: &cfgKf
+                ) == .resetSessionAndRequestKeyframe,
+                "Second configureSession failure retries cleanly"
+            )
+            expect(
+                VideoToolboxErrorPolicy.classifyConfigureFailure(
+                    status: VideoToolboxErrorPolicy.invalidSessionErr,
+                    consecutiveResetFailures: &cfgResets,
+                    consecutiveKeyframeFailures: &cfgKf
+                ) == .permanentFailure,
+                "Third consecutive configureSession failure trips permanent software fallback"
+            )
+
+            // Round 2 P1-1: Metal UV-crop math matches RemoteViewport.mapZoomedLocalToRemote pixel-for-pixel
+            let crop1x = TouchGestureMath.computeMetalViewportCrop(
+                viewWidth: 390, viewHeight: 844, frameWidth: 1920, frameHeight: 1080,
+                zoomScale: 1.0, panX: 0, panY: 0
+            )
+            expect(crop1x != nil && abs(crop1x!.u0) < 1e-6 && abs(crop1x!.u1 - 1.0) < 1e-6, "1x Metal UV crop covers full width")
+            let crop2x = TouchGestureMath.computeMetalViewportCrop(
+                viewWidth: 390, viewHeight: 844, frameWidth: 1920, frameHeight: 1080,
+                zoomScale: 2.0, panX: 0, panY: 0
+            )
+            expect(crop2x != nil && abs(crop2x!.u0 - 0.25) < 1e-4 && abs(crop2x!.u1 - 0.75) < 1e-4, "2x centered Metal UV crop samples [0.25..0.75]")
+            let cropZP = TouchGestureMath.computeMetalViewportCrop(
+                viewWidth: 390, viewHeight: 844, frameWidth: 1920, frameHeight: 1080,
+                zoomScale: 3.0, panX: -80, panY: 40
+            )!
+            let mappedCenter = RemoteViewport.mapZoomedLocalToRemote(
+                localX: 195, localY: 422, viewWidth: 390, viewHeight: 844,
+                remoteWidth: 1920, remoteHeight: 1080, zoomScale: 3.0, panX: -80, panY: 40
+            )!
+            let tX = (0.0 - cropZP.ndcLeft) / (cropZP.ndcRight - cropZP.ndcLeft)
+            let tY = (cropZP.ndcTop - 0.0) / (cropZP.ndcTop - cropZP.ndcBottom)
+            let uCenter = cropZP.u0 + tX * (cropZP.u1 - cropZP.u0)
+            let vCenter = cropZP.v0 + tY * (cropZP.v1 - cropZP.v0)
+            expect(abs(uCenter - mappedCenter.x) < 1e-5 && abs(vCenter - mappedCenter.y) < 1e-5, "Metal UV crop aligns pixel-for-pixel with RemoteViewport touch mapping")
+
+            // Round 2 P1-2: ZeroPlayoutDelay field trial exact parameter syntax
+            expect(
+                VideoCodecNegotiation.zeroPlayoutDelayFieldTrialKey == "WebRTC-ZeroPlayoutDelay" &&
+                    VideoCodecNegotiation.zeroPlayoutDelayFieldTrialValue == "min_pacing:0ms,max_decode_queue_size:4",
+                "iOS ZeroPlayoutDelay field trial uses min_pacing:0ms,max_decode_queue_size:4"
+            )
+
+            // Round 2 P2-3: VP9 CS_SMPTE_170 (3) and CS_BT_2020 (5) color space mapping
+            let vp9Smpte170: [UInt8] = [0x82, 0x49, 0x83, 0x42, 0x60, 0x77, 0xF0, 0x43, 0x70, 0x00]
+            let parsedSmpte = VideoCodecConfigParser.parseVP9Keyframe(Data(vp9Smpte170))
+            expect(parsedSmpte?.colourPrimaries == 6 && parsedSmpte?.transferCharacteristics == 6 && parsedSmpte?.matrixCoefficients == 6, "VP9 CS_SMPTE_170 maps to BT.601 (6,6,6)")
+            let vp9Bt2020: [UInt8] = [0x82, 0x49, 0x83, 0x42, 0xA0, 0x77, 0xF0, 0x43, 0x70, 0x00]
+            let parsed2020 = VideoCodecConfigParser.parseVP9Keyframe(Data(vp9Bt2020))
+            expect(parsed2020?.colourPrimaries == 9 && parsed2020?.transferCharacteristics == 14 && parsed2020?.matrixCoefficients == 9, "VP9 CS_BT_2020 maps to BT.2020 (9,14,9)")
+
+            // Round 2 P2-4: Zoomed virtual-cursor edge auto-pan
+            expect(
+                TouchGestureMath.autoPanForZoomedCursor(
+                    normalizedX: 0.95, normalizedY: 0.5, viewWidth: 390, viewHeight: 844,
+                    remoteWidth: 1920, remoteHeight: 1080, zoomScale: 1.0, panX: 0, panY: 0
+                ) == nil,
+                "1x viewport does not edge auto-pan"
+            )
+            let edgePan = TouchGestureMath.autoPanForZoomedCursor(
+                normalizedX: 0.95, normalizedY: 0.5, viewWidth: 390, viewHeight: 844,
+                remoteWidth: 1920, remoteHeight: 1080, zoomScale: 2.0, panX: 0, panY: 0
+            )
+            expect(edgePan != nil && edgePan!.0 < 0.0, "2x zoomed cursor near right edge pans viewport negatively")
+        }
+
+        // 20. Agent CLI attachment upload wire protocol, reducer, and Pocket Local AI Cockpit
         try verifyAgentAttachments()
     }
 

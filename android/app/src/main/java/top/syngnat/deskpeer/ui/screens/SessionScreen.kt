@@ -20,15 +20,12 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -74,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -86,7 +84,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -121,46 +118,42 @@ import kotlinx.coroutines.delay
 import org.webrtc.RendererCommon
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.session.DisplayRefreshRatePolicy
 import top.syngnat.deskpeer.core.session.DockAnchor
 import top.syngnat.deskpeer.core.session.DockOffset
 import top.syngnat.deskpeer.core.session.FloatingDockMath
 import top.syngnat.deskpeer.core.session.InputMappings
 import top.syngnat.deskpeer.core.session.PointerControlMode
-import top.syngnat.deskpeer.core.session.RemoteViewport
 import top.syngnat.deskpeer.core.session.SessionChromeState
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionOrientation
 import top.syngnat.deskpeer.core.session.SessionPhase
 import top.syngnat.deskpeer.core.session.TouchGestureMath
 import top.syngnat.deskpeer.core.session.VideoCodec
-import top.syngnat.deskpeer.core.session.VirtualMouseMath
 import kotlin.math.roundToInt
+import top.syngnat.deskpeer.ui.components.EdgeMouseHoldBar
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.RemoteGestureLayer
 import top.syngnat.deskpeer.ui.components.SecondaryActionButton
+import top.syngnat.deskpeer.ui.components.SessionViewportState
 import top.syngnat.deskpeer.ui.components.TextureViewRenderer
 import top.syngnat.deskpeer.ui.components.VirtualMouseButtonPad
 import top.syngnat.deskpeer.ui.components.VirtualMouseCursor
 import top.syngnat.deskpeer.ui.n4.screens.N4AgentSessionScreen
-import top.syngnat.deskpeer.ui.theme.StageBlack
-import top.syngnat.deskpeer.ui.theme.StageAccent
-import top.syngnat.deskpeer.ui.theme.StageBorder
-import top.syngnat.deskpeer.ui.theme.StageDanger
-import top.syngnat.deskpeer.ui.theme.StageMuted
-import top.syngnat.deskpeer.ui.theme.StageRaised
-import top.syngnat.deskpeer.ui.theme.StageSurface
-import top.syngnat.deskpeer.ui.theme.StageText
+import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @Composable
 fun SessionScreen(
     viewModel: AppViewModel,
     onExit: () -> Unit,
 ) {
+    val p = LocalDeskPeerPalette.current
     val chromeState by viewModel.sessionChromeState.collectAsStateWithLifecycle()
     val appUiState by viewModel.uiState.collectAsStateWithLifecycle()
     val state = chromeState ?: return
 
     val context = LocalContext.current
+    val density = LocalDensity.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val engine = viewModel.sessionController()
     if (state.agentMode && engine != null && state.phase == SessionPhase.CONNECTED) {
@@ -179,8 +172,11 @@ fun SessionScreen(
     var controlsVisible by rememberSaveable { mutableStateOf(false) }
     var pointerMode by rememberSaveable { mutableStateOf(PointerControlMode.DEFAULT) }
     var showMouseButtons by rememberSaveable { mutableStateOf(true) }
+    var showEdgeMouseButtons by rememberSaveable { mutableStateOf(true) }
     var leftDragLocked by remember { mutableStateOf(false) }
     var leftPadHeld by remember { mutableStateOf(false) }
+    var leftEdgeHeld by remember { mutableStateOf(false) }
+    var rightEdgeHeld by remember { mutableStateOf(false) }
     var sessionOrientation by rememberSaveable { mutableStateOf(SessionOrientation.DEFAULT) }
     var showInlineKeyboard by rememberSaveable { mutableStateOf(false) }
     var showFileManager by rememberSaveable { mutableStateOf(false) }
@@ -192,9 +188,7 @@ fun SessionScreen(
     var dockYFraction by rememberSaveable { mutableFloatStateOf(0.42f) }
     var dockIdle by remember { mutableStateOf(false) }
     var dockTouchSeq by remember { mutableIntStateOf(0) }
-    var zoomScale by remember { mutableFloatStateOf(1f) }
-    var panOffset by remember { mutableStateOf(Offset.Zero) }
-    var virtualCursor by remember { mutableStateOf(Offset(0.5f, 0.5f)) }
+    val viewport = remember(engine) { SessionViewportState() }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
 
     BackHandler {
@@ -223,9 +217,11 @@ fun SessionScreen(
     }
 
     val nonVideoMode = state.agentMode || state.shellMode || state.filesMode
+    val connectedVideo = state.phase == SessionPhase.CONNECTED && !nonVideoMode
     DisposableEffect(activity, nonVideoMode) {
         if (activity == null) return@DisposableEffect onDispose { }
         val originalOrientation = activity.requestedOrientation
+        val savedRefresh = DisplayRefreshRatePolicy.captureWindowState(activity)
         activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val controller = if (nonVideoMode) null else WindowCompat.getInsetsController(activity.window, activity.window.decorView)
         controller?.hide(WindowInsetsCompat.Type.systemBars())
@@ -233,7 +229,14 @@ fun SessionScreen(
         onDispose {
             activity.requestedOrientation = originalOrientation
             activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            DisplayRefreshRatePolicy.restoreWindowState(activity, savedRefresh)
             controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    LaunchedEffect(activity, connectedVideo, state.quality.fps) {
+        if (activity != null && connectedVideo) {
+            DisplayRefreshRatePolicy.applyForVideoSession(activity, state.quality.fps)
         }
     }
 
@@ -260,22 +263,24 @@ fun SessionScreen(
 
     DisposableEffect(engine) {
         onDispose {
-            if (leftDragLocked || leftPadHeld) {
+            if (leftDragLocked || leftPadHeld || leftEdgeHeld) {
                 engine?.mouseUp("left")
+            }
+            if (rightEdgeHeld) {
+                engine?.mouseUp("right")
             }
         }
     }
 
     LaunchedEffect(stageSize) {
-        if (stageSize.width > 0 && stageSize.height > 0 && zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD) {
-            val (clampedX, clampedY) = TouchGestureMath.clampViewportPan(
-                zoom = zoomScale,
-                panX = panOffset.x,
-                panY = panOffset.y,
-                viewWidth = stageSize.width.toFloat(),
-                viewHeight = stageSize.height.toFloat(),
-            )
-            panOffset = Offset(clampedX, clampedY)
+        viewport.clampPanForStage(stageSize.width.toFloat(), stageSize.height.toFloat())
+    }
+
+    LaunchedEffect(pointerMode.isVirtualMouse, engine) {
+        engine?.setHideRemoteCursor(pointerMode.isVirtualMouse)
+        if (pointerMode.isVirtualMouse && engine != null) {
+            val (nx, ny) = engine.currentPointer()
+            viewport.updateCursor(nx.toFloat(), ny.toFloat())
         }
     }
 
@@ -303,34 +308,25 @@ fun SessionScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(StageBlack)
+            .background(p.videoCanvasBg)
             .onSizeChanged { stageSize = it },
     ) {
         if (engine != null && state.phase == SessionPhase.CONNECTED) {
             VideoStage(
                 engine = engine,
-                remoteWidth = remoteWidth,
-                remoteHeight = remoteHeight,
-                zoomScale = zoomScale,
-                panOffset = panOffset,
+                viewport = viewport,
+                targetFps = state.quality.fps,
             )
             RemoteGestureLayer(
                 engine = engine,
                 trackpad = pointerMode.isVirtualMouse,
                 remoteWidth = remoteWidth,
                 remoteHeight = remoteHeight,
+                viewport = viewport,
                 sensitivity = appUiState.trackpadSensitivity,
                 hapticEnabled = appUiState.hapticFeedback,
-                zoomScale = zoomScale,
-                panOffset = panOffset,
-                onTransformChange = { nextScale, nextPan ->
-                    zoomScale = nextScale
-                    panOffset = nextPan
-                },
-                onCursorChange = { nx, ny ->
-                    virtualCursor = Offset(nx, ny)
-                },
                 leftDragLocked = leftDragLocked,
+                externalMouseButtonHeld = leftEdgeHeld || rightEdgeHeld,
                 onReleaseDragLock = {
                     if (leftDragLocked) {
                         leftDragLocked = false
@@ -354,24 +350,13 @@ fun SessionScreen(
                 modifier = Modifier.fillMaxSize(),
             )
             if (pointerMode.isVirtualMouse && stageSize.width > 0 && stageSize.height > 0) {
-                val cursorPoint = VirtualMouseMath.cursorScreenPosition(
-                    normalizedX = virtualCursor.x,
-                    normalizedY = virtualCursor.y,
-                    viewWidthPx = stageSize.width.toFloat(),
-                    viewHeightPx = stageSize.height.toFloat(),
+                VirtualMouseCursor(
+                    viewport = viewport,
+                    stageSize = stageSize,
                     remoteWidth = remoteWidth,
                     remoteHeight = remoteHeight,
-                    zoomScale = zoomScale,
-                    panXPx = panOffset.x,
-                    panYPx = panOffset.y,
+                    leftPressed = leftPadHeld || leftDragLocked || leftEdgeHeld,
                 )
-                if (cursorPoint != null) {
-                    VirtualMouseCursor(
-                        screenX = cursorPoint.xPx,
-                        screenY = cursorPoint.yPx,
-                        leftPressed = leftPadHeld || leftDragLocked,
-                    )
-                }
             }
             if (
                 pointerMode.isVirtualMouse &&
@@ -386,6 +371,7 @@ fun SessionScreen(
                     controlsVisible = controlsVisible,
                     leftDragLocked = leftDragLocked,
                     hapticEnabled = appUiState.hapticFeedback,
+                    sensitivity = appUiState.trackpadSensitivity,
                     onLeftPressChanged = { pressed ->
                         leftPadHeld = pressed
                         if (pressed) {
@@ -406,100 +392,71 @@ fun SessionScreen(
                     onRightDown = { engine.mouseDown("right") },
                     onRightUp = { engine.mouseUp("right") },
                     onScroll = { delta -> engine.wheel(delta) },
+                    onMovePointer = { dxNorm, dyNorm ->
+                        engine.movePointerNormalizedDelta(dxNorm, dyNorm)
+                        val (nx, ny) = engine.currentPointer()
+                        viewport.updateCursor(nx.toFloat(), ny.toFloat())
+                        viewport.autoPanCursorIntoView(
+                            nx = nx.toFloat(),
+                            ny = ny.toFloat(),
+                            stageWidth = stageSize.width.toFloat(),
+                            stageHeight = stageSize.height.toFloat(),
+                            remoteWidth = remoteWidth,
+                            remoteHeight = remoteHeight,
+                            edgeMarginPx = with(density) { 36.dp.toPx() },
+                        )
+                    },
+                    onTapLeftClick = { engine.clickLast("left") },
                 )
             }
-            if (zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD || controlsVisible) {
-                val zoomInDescription = stringResource(R.string.accessibility_zoom_in)
-                val zoomOutDescription = stringResource(R.string.accessibility_zoom_out)
-                val resetZoomDescription = stringResource(R.string.accessibility_reset_zoom)
-                val zoomText = "${(zoomScale * 10f).roundToInt() / 10f}x"
-                fun applyStepZoom(targetZoom: Float) {
-                    val clampedZoom = targetZoom.coerceIn(TouchGestureMath.MIN_ZOOM, TouchGestureMath.MAX_ZOOM)
-                    if (clampedZoom <= TouchGestureMath.ZOOM_SNAP_THRESHOLD) {
-                        zoomScale = TouchGestureMath.MIN_ZOOM
-                        panOffset = Offset.Zero
-                    } else {
-                        val (cx, cy) = TouchGestureMath.clampViewportPan(
-                            zoom = clampedZoom,
-                            panX = panOffset.x * (clampedZoom / zoomScale.coerceAtLeast(1f)),
-                            panY = panOffset.y * (clampedZoom / zoomScale.coerceAtLeast(1f)),
-                            viewWidth = stageSize.width.toFloat(),
-                            viewHeight = stageSize.height.toFloat(),
-                        )
-                        zoomScale = clampedZoom
-                        panOffset = Offset(cx, cy)
-                    }
-                }
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                        .padding(end = 14.dp, bottom = if (controlsVisible) 132.dp else 18.dp)
-                        .clip(CircleShape)
-                        .background(StageSurface.copy(alpha = 0.92f))
-                        .border(1.dp, StageBorder, CircleShape)
-                        .padding(horizontal = 4.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD) {
-                                applyStepZoom(zoomScale - 0.5f)
-                            }
-                            .semantics { contentDescription = zoomOutDescription },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Outlined.Remove,
-                            contentDescription = null,
-                            tint = if (zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD) StageText else StageMuted.copy(alpha = 0.45f),
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable {
-                                if (zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD) {
-                                    applyStepZoom(1f)
-                                } else {
-                                    applyStepZoom(2f)
-                                }
-                            }
-                            .semantics { contentDescription = resetZoomDescription }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = zoomText,
-                            color = if (zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD) StageAccent else StageText,
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = zoomScale < TouchGestureMath.MAX_ZOOM - 0.05f) {
-                                applyStepZoom(zoomScale + 0.5f)
-                            }
-                            .semantics { contentDescription = zoomInDescription },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Outlined.Add,
-                            contentDescription = null,
-                            tint = if (zoomScale < TouchGestureMath.MAX_ZOOM - 0.05f) StageText else StageMuted.copy(alpha = 0.45f),
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-            }
+            SessionZoomPill(
+                viewport = viewport,
+                stageSize = stageSize,
+                controlsVisible = controlsVisible,
+                modifier = Modifier.align(Alignment.BottomEnd),
+            )
         }
 
         if (state.phase == SessionPhase.CONNECTED) {
+            if (
+                FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                    isLandscape = sessionOrientation.isLandscape,
+                    canControlMouse = state.permissions.mouse,
+                    keyboardOpen = showInlineKeyboard,
+                    showEdgeMouseButtons = showEdgeMouseButtons,
+                    portraitSplitDeckVisible = false,
+                    stageWidthPx = stageSize.width,
+                    stageHeightPx = stageSize.height,
+                    isVirtualMouse = pointerMode.isVirtualMouse,
+                )
+            ) {
+                val holdOnLeft = FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight)
+                EdgeMouseHoldBar(
+                    onLeftEdge = holdOnLeft,
+                    leftHeld = leftEdgeHeld,
+                    rightHeld = rightEdgeHeld,
+                    hapticEnabled = appUiState.hapticFeedback,
+                    onLeftPressChanged = { pressed ->
+                        if (pressed && !leftEdgeHeld) {
+                            leftEdgeHeld = true
+                            if (!leftDragLocked) engine?.mouseDown("left")
+                        } else if (!pressed && leftEdgeHeld) {
+                            leftEdgeHeld = false
+                            if (!leftDragLocked) engine?.mouseUp("left")
+                        }
+                    },
+                    onRightPressChanged = { pressed ->
+                        if (pressed && !rightEdgeHeld) {
+                            rightEdgeHeld = true
+                            engine?.mouseDown("right")
+                        } else if (!pressed && rightEdgeHeld) {
+                            rightEdgeHeld = false
+                            engine?.mouseUp("right")
+                        }
+                    },
+                    modifier = Modifier.align(if (holdOnLeft) Alignment.CenterStart else Alignment.CenterEnd),
+                )
+            }
             if (!showInlineKeyboard && stageSize.width > 0 && stageSize.height > 0) {
                 SessionFloatingDock(
                     stageSize = stageSize,
@@ -529,15 +486,15 @@ fun SessionScreen(
             if (showGripHint && !controlsVisible && !showInlineKeyboard) {
                 Text(
                     stringResource(R.string.session_controls_hint),
-                    color = StageText.copy(alpha = 0.9f),
+                    color = p.stageText,
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                         .padding(top = 18.dp, start = 16.dp, end = 16.dp)
                         .clip(CircleShape)
-                        .background(StageBlack.copy(alpha = 0.72f))
-                        .border(1.dp, StageBorder, CircleShape)
+                        .background(p.stageSurface.copy(alpha = 0.94f))
+                        .border(1.dp, p.stageBorder, CircleShape)
                         .padding(horizontal = 14.dp, vertical = 7.dp),
                 )
             }
@@ -551,8 +508,8 @@ fun SessionScreen(
                         .padding(top = 42.dp, start = 16.dp, end = 16.dp)
                         .widthIn(max = 520.dp)
                         .clip(warningShape)
-                        .background(StageSurface.copy(alpha = 0.94f))
-                        .border(1.dp, StageAccent.copy(alpha = 0.55f), warningShape)
+                        .background(p.stageSurface.copy(alpha = 0.96f))
+                        .border(1.dp, p.stageAccent.copy(alpha = 0.55f), warningShape)
                         .clickable { viewModel.consumeSessionWarning() }
                         .padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -560,13 +517,13 @@ fun SessionScreen(
                     Icon(
                         Icons.Outlined.ErrorOutline,
                         contentDescription = null,
-                        tint = StageAccent,
+                        tint = p.stageAccent,
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = state.warning,
-                        color = StageText,
+                        color = p.stageText,
                         style = MaterialTheme.typography.labelMedium,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -648,13 +605,14 @@ fun SessionScreen(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .clip(CircleShape)
-                        .background(StageBlack.copy(alpha = 0.68f))
+                        .background(p.stageSurface.copy(alpha = 0.94f))
+                        .border(1.dp, p.stageBorder, CircleShape)
                         .padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CircularProgressIndicator(Modifier.size(16.dp), color = StageAccent, strokeWidth = 2.dp)
+                    CircularProgressIndicator(Modifier.size(16.dp), color = p.stageAccent, strokeWidth = 2.dp)
                     Spacer(Modifier.width(9.dp))
-                    Text(waitingText, color = StageMuted, style = MaterialTheme.typography.bodyMedium)
+                    Text(waitingText, color = p.stageText, style = MaterialTheme.typography.bodyMedium)
                 }
             }
         } else {
@@ -680,7 +638,11 @@ fun SessionScreen(
         MonitorSheet(
             monitors = state.monitors,
             selectedMonitor = state.selectedMonitor,
-            onSelected = { engine?.selectMonitor(it); showMonitors = false },
+            onSelected = {
+                engine?.selectMonitor(it)
+                viewport.resetZoom()
+                showMonitors = false
+            },
             onDismiss = { showMonitors = false },
         )
     }
@@ -731,8 +693,10 @@ fun SessionScreen(
         GestureGuideSheet(
             pointerMode = pointerMode,
             showMouseButtons = showMouseButtons,
+            showEdgeMouseButtons = showEdgeMouseButtons,
             onPointerModeChange = { pointerMode = it },
             onShowMouseButtonsChange = { showMouseButtons = it },
+            onShowEdgeMouseButtonsChange = { showEdgeMouseButtons = it },
             onDismiss = { showGestures = false },
         )
     }
@@ -741,15 +705,13 @@ fun SessionScreen(
 @Composable
 private fun VideoStage(
     engine: SessionEngine,
-    remoteWidth: Int,
-    remoteHeight: Int,
-    zoomScale: Float,
-    panOffset: Offset,
+    viewport: SessionViewportState,
+    targetFps: Int,
 ) {
     val context = LocalContext.current
     val eglBaseContext = engine.eglBaseContext ?: return
     val renderer = remember(engine) {
-        TextureViewRenderer(context).apply {
+        TextureViewRenderer(context, useNativeZoomViewport = true).apply {
             init(
                 eglBaseContext,
                 object : RendererCommon.RendererEvents {
@@ -760,38 +722,99 @@ private fun VideoStage(
             )
         }
     }
-    DisposableEffect(engine, renderer) {
+    LaunchedEffect(renderer, targetFps) {
+        renderer.setTargetFrameRate(targetFps)
+    }
+    DisposableEffect(engine, renderer, viewport) {
+        viewport.attachRenderer(renderer)
         engine.attachRenderer(renderer)
         onDispose {
+            viewport.attachRenderer(null)
             engine.releaseRenderer(renderer)
         }
     }
     Box(
         modifier = Modifier.fillMaxSize().clipToBounds(),
     ) {
-        BoxWithConstraints(
+        AndroidView(factory = { renderer }, modifier = Modifier.fillMaxSize())
+    }
+}
+
+@Composable
+private fun SessionZoomPill(
+    viewport: SessionViewportState,
+    stageSize: IntSize,
+    controlsVisible: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalDeskPeerPalette.current
+    val isZoomed by remember(viewport) { derivedStateOf { viewport.isZoomed } }
+    if (!isZoomed && !controlsVisible) return
+    val zoomTenths by remember(viewport) { derivedStateOf { viewport.zoomTenths } }
+    val canZoomIn = zoomTenths < ((TouchGestureMath.MAX_ZOOM - 0.05f) * 10f).roundToInt()
+    val zoomInDescription = stringResource(R.string.accessibility_zoom_in)
+    val zoomOutDescription = stringResource(R.string.accessibility_zoom_out)
+    val resetZoomDescription = stringResource(R.string.accessibility_reset_zoom)
+    val zoomText = "${zoomTenths / 10f}x"
+    Row(
+        modifier = modifier
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+            .padding(end = 14.dp, bottom = if (controlsVisible) 132.dp else 18.dp)
+            .clip(CircleShape)
+            .background(p.stageSurface.copy(alpha = 0.94f))
+            .border(1.dp, p.stageBorder, CircleShape)
+            .padding(horizontal = 4.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = zoomScale
-                    scaleY = zoomScale
-                    translationX = panOffset.x
-                    translationY = panOffset.y
-                },
+                .size(34.dp)
+                .clip(CircleShape)
+                .clickable(enabled = isZoomed) {
+                    viewport.stepZoom(viewport.zoomScale - 0.5f, stageSize.width.toFloat(), stageSize.height.toFloat())
+                }
+                .semantics { contentDescription = zoomOutDescription },
             contentAlignment = Alignment.Center,
         ) {
-            val aspect = if (remoteWidth > 0 && remoteHeight > 0) {
-                remoteWidth.toFloat() / remoteHeight.toFloat()
-            } else {
-                16f / 9f
-            }
-            val containerAspect = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else aspect
-            val viewModifier = if (containerAspect > aspect) {
-                Modifier.fillMaxHeight().aspectRatio(aspect)
-            } else {
-                Modifier.fillMaxWidth().aspectRatio(aspect)
-            }
-            AndroidView(factory = { renderer }, modifier = viewModifier)
+            Icon(
+                Icons.Outlined.Remove,
+                contentDescription = null,
+                tint = if (isZoomed) p.stageText else p.stageMuted.copy(alpha = 0.45f),
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable {
+                    viewport.stepZoom(if (viewport.isZoomed) 1f else 2f, stageSize.width.toFloat(), stageSize.height.toFloat())
+                }
+                .semantics { contentDescription = resetZoomDescription }
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = zoomText,
+                color = if (isZoomed) p.stageAccent else p.stageText,
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .clickable(enabled = canZoomIn) {
+                    viewport.stepZoom(viewport.zoomScale + 0.5f, stageSize.width.toFloat(), stageSize.height.toFloat())
+                }
+                .semantics { contentDescription = zoomInDescription },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Outlined.Add,
+                contentDescription = null,
+                tint = if (canZoomIn) p.stageText else p.stageMuted.copy(alpha = 0.45f),
+                modifier = Modifier.size(16.dp),
+            )
         }
     }
 }
@@ -807,6 +830,7 @@ private fun SessionFloatingDock(
     onAnchorChange: (Boolean, Float) -> Unit,
     onInteraction: () -> Unit,
 ) {
+    val p = LocalDeskPeerPalette.current
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val safeDrawing = WindowInsets.safeDrawing
@@ -921,12 +945,12 @@ private fun SessionFloatingDock(
                 )
             },
         shape = RoundedCornerShape(26.dp),
-        color = StageSurface.copy(alpha = 0.92f),
+        color = p.stageSurface.copy(alpha = 0.94f),
         shadowElevation = 8.dp,
     ) {
         Column(
             modifier = Modifier
-                .border(1.5.dp, if (controlsVisible) StageAccent else StageAccent.copy(alpha = 0.72f), RoundedCornerShape(26.dp))
+                .border(1.5.dp, if (controlsVisible) p.stageAccent else p.stageBorder, RoundedCornerShape(26.dp))
                 .padding(horizontal = 3.dp, vertical = 5.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -935,13 +959,13 @@ private fun SessionFloatingDock(
                     .padding(bottom = 3.dp)
                     .size(width = 16.dp, height = 3.dp)
                     .clip(CircleShape)
-                    .background(StageMuted.copy(alpha = 0.65f)),
+                    .background(p.stageMuted.copy(alpha = 0.65f)),
             )
             Box(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
-                    .background(if (controlsVisible) StageAccent.copy(alpha = 0.16f) else Color.Transparent)
+                    .background(if (controlsVisible) p.stageAccent.copy(alpha = 0.16f) else Color.Transparent)
                     .clickable(role = Role.Button, onClick = onToggleControls)
                     .semantics { contentDescription = menuDesc },
                 contentAlignment = Alignment.Center,
@@ -949,7 +973,7 @@ private fun SessionFloatingDock(
                 Icon(
                     imageVector = if (controlsVisible) Icons.Outlined.Close else Icons.Outlined.Tune,
                     contentDescription = null,
-                    tint = StageAccent,
+                    tint = p.stageAccent,
                     modifier = Modifier.size(21.dp),
                 )
             }
@@ -957,7 +981,7 @@ private fun SessionFloatingDock(
                 HorizontalDivider(
                     modifier = Modifier.width(26.dp).padding(vertical = 3.dp),
                     thickness = 1.dp,
-                    color = StageBorder,
+                    color = p.stageBorder,
                 )
                 Box(
                     modifier = Modifier
@@ -970,7 +994,7 @@ private fun SessionFloatingDock(
                     Icon(
                         imageVector = Icons.Outlined.Keyboard,
                         contentDescription = null,
-                        tint = StageAccent,
+                        tint = p.stageAccent,
                         modifier = Modifier.size(21.dp),
                     )
                 }
@@ -981,6 +1005,7 @@ private fun SessionFloatingDock(
 
 @Composable
 private fun SessionTopHud(viewModel: AppViewModel, onDisconnect: () -> Unit) {
+    val p = LocalDeskPeerPalette.current
     val state by viewModel.sessionState.collectAsStateWithLifecycle()
     val current = state ?: return
     val path = current.pathLabel.ifBlank { "—" }
@@ -998,22 +1023,22 @@ private fun SessionTopHud(viewModel: AppViewModel, onDisconnect: () -> Unit) {
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .clip(RoundedCornerShape(18.dp))
-            .background(StageSurface.copy(alpha = 0.96f))
-            .border(1.dp, StageBorder, RoundedCornerShape(14.dp))
+            .background(p.stageSurface.copy(alpha = 0.96f))
+            .border(1.dp, p.stageBorder, RoundedCornerShape(18.dp))
             .padding(horizontal = 13.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(
                 current.targetName,
-                color = StageText,
+                color = p.stageText,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 "$codec · $stats",
-                color = StageMuted,
+                color = p.stageMuted,
                 style = MaterialTheme.typography.labelMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1021,7 +1046,7 @@ private fun SessionTopHud(viewModel: AppViewModel, onDisconnect: () -> Unit) {
             current.warning?.takeIf { it.isNotBlank() }?.let { warning ->
                 Text(
                     warning,
-                    color = StageAccent,
+                    color = p.stageAccent,
                     style = MaterialTheme.typography.labelMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1030,12 +1055,12 @@ private fun SessionTopHud(viewModel: AppViewModel, onDisconnect: () -> Unit) {
         }
         Spacer(Modifier.width(8.dp))
         Row(
-            modifier = Modifier.clip(CircleShape).background(StageRaised).padding(horizontal = 9.dp, vertical = 5.dp),
+            modifier = Modifier.clip(CircleShape).background(p.stageRaised).padding(horizontal = 9.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 Modifier.size(5.dp).clip(CircleShape).background(
-                    if (path == stringResource(R.string.session_turn)) StageDanger else StageAccent,
+                    if (path == stringResource(R.string.session_turn)) p.stageDanger else p.stageAccent,
                 ),
             )
             Spacer(Modifier.width(5.dp))
@@ -1045,7 +1070,7 @@ private fun SessionTopHud(viewModel: AppViewModel, onDisconnect: () -> Unit) {
                 } else {
                     path
                 },
-                color = StageText,
+                color = p.stageText,
                 style = MaterialTheme.typography.labelMedium,
                 maxLines = 1,
                 softWrap = false,
@@ -1054,14 +1079,14 @@ private fun SessionTopHud(viewModel: AppViewModel, onDisconnect: () -> Unit) {
         if (!current.permissions.mouse || !current.permissions.keyboard) {
             Spacer(Modifier.width(8.dp))
             Row(
-                Modifier.clip(CircleShape).background(StageRaised).padding(horizontal = 9.dp, vertical = 5.dp),
+                Modifier.clip(CircleShape).background(p.stageRaised).padding(horizontal = 9.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Outlined.Visibility, contentDescription = null, tint = StageMuted, modifier = Modifier.size(14.dp))
+                Icon(Icons.Outlined.Visibility, contentDescription = null, tint = p.stageMuted, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(5.dp))
                 Text(
                     stringResource(R.string.session_view_only),
-                    color = StageMuted,
+                    color = p.stageMuted,
                     style = MaterialTheme.typography.labelMedium,
                     maxLines = 1,
                     softWrap = false,
@@ -1073,11 +1098,11 @@ private fun SessionTopHud(viewModel: AppViewModel, onDisconnect: () -> Unit) {
             modifier = Modifier
                 .size(38.dp)
                 .clip(CircleShape)
-                .background(StageDanger.copy(alpha = 0.13f))
+                .background(p.stageDanger.copy(alpha = 0.13f))
                 .clickable(onClick = onDisconnect),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Outlined.PowerSettingsNew, contentDescription = stringResource(R.string.session_disconnect), tint = StageDanger, modifier = Modifier.size(19.dp))
+            Icon(Icons.Outlined.PowerSettingsNew, contentDescription = stringResource(R.string.session_disconnect), tint = p.stageDanger, modifier = Modifier.size(19.dp))
         }
     }
 }
@@ -1155,15 +1180,16 @@ private fun SessionToolRail(
 
 @Composable
 private fun ShortcutKeyPill(label: String, onClick: () -> Unit) {
+    val p = LocalDeskPeerPalette.current
     Box(
         modifier = Modifier
             .clip(CircleShape)
-            .background(StageSurface.copy(alpha = 0.94f))
-            .border(1.dp, StageBorder, CircleShape)
+            .background(p.stageSurface.copy(alpha = 0.94f))
+            .border(1.dp, p.stageBorder, CircleShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 6.dp),
     ) {
-        Text(label, color = StageText, style = MaterialTheme.typography.labelMedium)
+        Text(label, color = p.stageText, style = MaterialTheme.typography.labelMedium)
     }
 }
 
@@ -1178,18 +1204,19 @@ private fun HudTool(
     stateText: String? = null,
     onClick: () -> Unit,
 ) {
+    val p = LocalDeskPeerPalette.current
     val color = when {
-        !enabled -> StageMuted.copy(alpha = 0.44f)
-        danger -> StageDanger
-        selected -> StageAccent
-        else -> StageMuted
+        !enabled -> p.stageMuted.copy(alpha = 0.44f)
+        danger -> p.stageDanger
+        selected -> p.stageAccentText
+        else -> p.stageText
     }
     Column(
         modifier = Modifier
             .defaultMinSize(minWidth = 48.dp, minHeight = 56.dp)
             .clip(RoundedCornerShape(15.dp))
-            .background(if (selected) StageAccent.copy(alpha = 0.13f) else StageSurface.copy(alpha = 0.94f))
-            .border(1.dp, if (selected) StageAccent.copy(alpha = 0.36f) else StageBorder, RoundedCornerShape(14.dp))
+            .background(if (selected) p.stageAccent else p.stageSurface.copy(alpha = 0.95f))
+            .border(1.dp, if (selected) p.stageAccent else p.stageBorder, RoundedCornerShape(15.dp))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics {
                 if (accessibilityLabel != null) {
@@ -1213,13 +1240,14 @@ private fun HudTool(
 
 @Composable
 private fun SessionConnectionStage(state: SessionChromeState) {
-    Box(Modifier.fillMaxSize().background(StageBlack)) {
+    val p = LocalDeskPeerPalette.current
+    Box(Modifier.fillMaxSize().background(p.stageBlack)) {
         Column(
             modifier = Modifier.fillMaxSize().padding(32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            CircularProgressIndicator(color = StageAccent, strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
+            CircularProgressIndicator(color = p.stageAccent, strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
             Spacer(Modifier.height(22.dp))
             Text(
                 text = when (state.phase) {
@@ -1241,7 +1269,7 @@ private fun SessionConnectionStage(state: SessionChromeState) {
                     )
                     else -> stringResource(R.string.session_preparing)
                 },
-                color = StageText,
+                color = p.stageText,
                 style = MaterialTheme.typography.headlineLarge,
                 textAlign = TextAlign.Center,
             )
@@ -1266,7 +1294,7 @@ private fun SessionConnectionStage(state: SessionChromeState) {
                     )
                     else -> state.statusDetail
                 },
-                color = StageMuted,
+                color = p.stageMuted,
                 style = MaterialTheme.typography.bodyLarge,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.widthIn(max = 520.dp),
@@ -1275,7 +1303,7 @@ private fun SessionConnectionStage(state: SessionChromeState) {
                 Spacer(Modifier.height(10.dp))
                 Text(
                     text = state.statusDetail,
-                    color = StageMuted.copy(alpha = 0.85f),
+                    color = p.stageMuted.copy(alpha = 0.85f),
                     style = MaterialTheme.typography.labelMedium,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.widthIn(max = 520.dp),
@@ -1292,29 +1320,30 @@ private fun SessionTerminalOverlay(
     onRetryWithTurn: () -> Unit,
     onExit: () -> Unit,
 ) {
+    val p = LocalDeskPeerPalette.current
     Box(
-        Modifier.fillMaxSize().background(StageBlack.copy(alpha = 0.78f)),
+        Modifier.fillMaxSize().background(p.videoCanvasBg.copy(alpha = 0.62f)),
         contentAlignment = Alignment.Center,
     ) {
         val shape = RoundedCornerShape(18.dp)
         Surface(
-            modifier = Modifier.widthIn(max = 520.dp).padding(24.dp).clip(shape).border(1.dp, StageBorder, shape),
-            color = StageSurface,
-            contentColor = StageText,
+            modifier = Modifier.widthIn(max = 520.dp).padding(24.dp).clip(shape).border(1.dp, p.stageBorder, shape),
+            color = p.stageSurface,
+            contentColor = p.stageText,
             shape = shape,
         ) {
             Column(Modifier.padding(24.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier.size(50.dp).clip(RoundedCornerShape(16.dp)).background(
-                        if (state.phase == SessionPhase.ERROR) StageDanger.copy(alpha = 0.14f) else StageAccent.copy(alpha = 0.12f),
+                        if (state.phase == SessionPhase.ERROR) p.stageDanger.copy(alpha = 0.14f) else p.stageAccent.copy(alpha = 0.12f),
                     ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         if (state.phase == SessionPhase.ERROR) Icons.Outlined.ErrorOutline else Icons.Outlined.CheckCircle,
                         contentDescription = null,
-                        tint = if (state.phase == SessionPhase.ERROR) StageDanger else StageAccent,
+                        tint = if (state.phase == SessionPhase.ERROR) p.stageDanger else p.stageAccent,
                         modifier = Modifier.size(26.dp),
                     )
                 }
@@ -1322,17 +1351,17 @@ private fun SessionTerminalOverlay(
                 Column {
                     Text(
                         if (state.phase == SessionPhase.ERROR) stringResource(R.string.session_error_title) else stringResource(R.string.session_ended_title),
-                        color = StageText,
+                        color = p.stageText,
                         style = MaterialTheme.typography.headlineMedium,
                     )
                     Spacer(Modifier.height(4.dp))
-                    Text("DeskPeer", color = StageMuted, style = MaterialTheme.typography.labelMedium)
+                    Text("DeskPeer", color = p.stageMuted, style = MaterialTheme.typography.labelMedium)
                 }
             }
             Spacer(Modifier.height(18.dp))
             Text(
                 state.error ?: state.statusDetail,
-                color = StageMuted,
+                color = p.stageMuted,
                 style = MaterialTheme.typography.bodyLarge,
                 modifier = if (state.phase == SessionPhase.ERROR) {
                     Modifier.semantics { liveRegion = LiveRegionMode.Assertive }

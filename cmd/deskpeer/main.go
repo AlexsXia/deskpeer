@@ -19,7 +19,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
-	_ "github.com/egoist/mygo/locales/zh-Hans"
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/cmd/deskpeer/ui_n4/gallery"
@@ -29,6 +28,7 @@ import (
 	"syngnat.top/deskpeer/internal/guestcode"
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
+	_ "syngnat.top/deskpeer/internal/locales"
 	"syngnat.top/deskpeer/internal/natmap"
 	"syngnat.top/deskpeer/internal/natprobe"
 	"syngnat.top/deskpeer/internal/netlink"
@@ -226,6 +226,15 @@ type app struct {
 	winServiceStatus       winlock.ServiceStatus
 	winServiceBusy         bool
 	winServiceReconciling  atomic.Bool
+	winServiceSyncOpMu     sync.Mutex
+	winServiceSyncMu       sync.Mutex
+	winServiceSyncErr      string
+	winServiceAuthExpired  bool
+	devicesLoaded          bool
+	hostHealthSince        time.Time
+	hostHealthGuideOpen    bool
+	hostHealthDismissedFor localHostHealthReason
+	hostHealthBusy         bool
 	winVDDStatus           vdd.Status
 	winVDDBusy             bool
 	macInstallPromptOpen   bool
@@ -246,6 +255,8 @@ type app struct {
 	sessionWinFocused      atomic.Bool
 	sessionClosePromptOpen bool
 	sessionCloseConfirmed  bool
+	fullscreenChromeHidden bool
+	fullscreenChromePeek   bool
 	tabStripScroll         ui.ScrollState
 	peerCapsMu             sync.RWMutex
 	peerCaps               map[string][]string
@@ -437,6 +448,7 @@ func (a *app) view(c *ui.Context) {
 		}
 		a.hostApprovalModal(c, p)
 		a.closeBehaviorPromptModal(c, p)
+		a.hostHealthGuideModal(c, p)
 		a.macInstallPromptModal(c, p)
 		a.updateDrawerView(c, p)
 		a.toastOverlay(c, p)
@@ -473,7 +485,7 @@ func (a *app) signIn() {
 			})
 			return
 		}
-		a.finishAuth(ctx, user)
+		a.finishInteractiveAuth(ctx, user)
 	}()
 }
 
@@ -519,7 +531,7 @@ func (a *app) signUp() {
 			})
 			return
 		}
-		a.finishAuth(ctx, user)
+		a.finishInteractiveAuth(ctx, user)
 	}()
 }
 
@@ -536,8 +548,16 @@ func validateRegistrationPassword(password string) string {
 }
 
 func (a *app) finishAuth(ctx context.Context, user client.User) {
+	a.finishAuthWithOptions(ctx, user, false)
+}
+
+func (a *app) finishInteractiveAuth(ctx context.Context, user client.User) {
+	a.finishAuthWithOptions(ctx, user, true)
+}
+
+func (a *app) finishAuthWithOptions(ctx context.Context, user client.User, forceServiceSync bool) {
 	a.stopManagedAgentAndWait()
-	a.persistSession()
+	a.persistSessionWithForce(forceServiceSync)
 	c := a.apiClient()
 	devices, err := c.ListDevices(ctx)
 	controllerID := a.currentIdentityDeviceID()
@@ -561,6 +581,10 @@ func (a *app) finishAuth(ctx context.Context, user client.User) {
 		a.confirmPassword = ""
 		a.authMode = authModeSignIn
 		a.devices = devices
+		a.devicesLoaded = err == nil
+		a.hostHealthSince = hostHealthNowFn()
+		a.hostHealthDismissedFor = ""
+		a.hostHealthGuideOpen = false
 		a.devicePreviews = nil
 		a.selected = a.preferredDeviceID(visible)
 		a.ensureNonLocalSelection()
@@ -581,6 +605,7 @@ func (a *app) finishAuth(ctx context.Context, user client.User) {
 		go a.syncAccountPreferences(user.ID)
 		a.flushPendingDeviceRefresh()
 	})
+	a.refreshLocalHostHealthAsync()
 	a.preloadDevicePreviews(user.Email, visible)
 }
 
@@ -636,6 +661,7 @@ func (a *app) refreshDevices() {
 			}
 			a.localAgent = mergeLocalAgentState(a.localAgent, localState)
 			a.devices = devices
+			a.devicesLoaded = true
 			a.preloadDevicePreviews(email, visible)
 			a.ensureNonLocalSelection()
 			a.err = ""
@@ -709,24 +735,37 @@ func (a *app) deleteDevice(id string) {
 
 func (a *app) signOut() {
 	a.cancelQRPolling()
-	_, refresh := a.apiClient().Tokens()
 	c := a.apiClient()
+	access, refresh, _ := c.Session()
+	svcSess, svcErr := sessionstore.LoadSession(serviceSessionPathFn())
+	hasSvcSess := svcErr == nil && (svcSess.AccessToken != "" || svcSess.RefreshToken != "")
 	c.SetTokens("", "")
 	a.clearLocalDeviceIdentity()
-	go func(api *client.Client, token string) {
+	go func(api *client.Client, desktopAccess, desktopRefresh string, svc sessionstore.Session, revokeSvc bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = api.LogoutWithToken(ctx, token)
-	}(c, refresh)
+		_ = api.RevokeSessionTokens(ctx, desktopAccess, desktopRefresh)
+		if revokeSvc && (svc.RefreshToken != desktopRefresh || svc.AccessToken != desktopAccess) {
+			_ = api.RevokeSessionTokens(ctx, svc.AccessToken, svc.RefreshToken)
+		}
+	}(c, access, refresh, svcSess, hasSvcSess)
 	a.user = client.User{}
 	a.closeAllSessions()
 	a.stopAccountSync()
 	a.stopManagedAgent()
 	a.clearSession()
+	_ = sessionstore.Clear(serviceSessionPathFn())
+	_ = winlock.ClearServiceAuthStatus(serviceAuthStatusPathFn())
+	a.setWinServiceSyncErr(nil)
+	a.setWinServiceAuthExpired(false)
 	a.clearWindowsServiceSession()
 	a.pendingDeviceRefresh = false
 	a.localAgent = localAgentState{}
 	a.devices = nil
+	a.devicesLoaded = false
+	a.hostHealthSince = time.Time{}
+	a.hostHealthDismissedFor = ""
+	a.hostHealthGuideOpen = false
 	a.devicePreviews = nil
 	a.selected = ""
 	a.clearGuestState()

@@ -99,6 +99,22 @@ type controllerSession struct {
 	videoResolutionIndex   int
 	videoCodecIndex        int
 	fitMode                int
+	fitModeAtomic          atomic.Int32
+	actualPanX             float32
+	actualPanY             float32
+	viewportPhysW          atomic.Int32
+	viewportPhysH          atomic.Int32
+	painterScaleBits       atomic.Uint32
+	videoDrawActive        atomic.Bool
+	videoDrawLastCount     int64
+	videoDrawLastActiveAt  time.Time
+	videoDrawLastPanX      float32
+	videoDrawLastPanY      float32
+	cachedDisplayScale     float64
+	cachedDisplayScaleAt   time.Time
+	displayScaleFn         func() float64
+	prescaleMu             sync.Mutex
+	prescaleTimer          *time.Timer
 	lastSnappedAspectW     int
 	lastSnappedAspectH     int
 	videoCodecChoices      []protocol.VideoCodec
@@ -141,6 +157,8 @@ type controllerSession struct {
 	videoDecoderTransport  string
 	videoDecoderWidth      int
 	videoDecoderHeight     int
+	videoDecoderOutWidth   int
+	videoDecoderOutHeight  int
 	videoDecoderChroma444  bool
 	videoDecoderCancel     context.CancelFunc
 	videoDecoderGeneration uint64
@@ -179,7 +197,9 @@ type controllerSession struct {
 	renderedFrameCount     atomic.Int64
 	lastRenderedFrameAt    atomic.Int64
 	renderedFPS            atomic.Int32
+	decodedFPS             atomic.Int32
 	hasMeasuredFPS         atomic.Bool
+	telemetryVersion       atomic.Uint64
 	showLocalCursor    bool
 	sharpText444       bool
 	encoderSpeed       string
@@ -258,6 +278,7 @@ type controllerSession struct {
 	pendingScrollDX  int32
 	pendingScrollDY  int32
 	scrollTimer      *time.Timer
+	lastScrollSentAt time.Time
 	lastInputSendErr atomic.Int64
 
 	audioSystemOn  atomic.Bool
@@ -275,6 +296,7 @@ type controllerSession struct {
 	prevBytes        uint64
 	prevSampleAt     time.Time
 	diagnosticsOpen    atomic.Bool
+	lastRenderScalePct atomic.Int32
 	displayPopoverOpen bool
 	audioPopoverOpen   bool
 	actionsPopoverOpen bool
@@ -976,22 +998,26 @@ func (a *app) sessionView(c *ui.Context) {
 	// Follow the active light/dark appearance for tabs, toolbar, popovers, diagnostics,
 	// file transfer, and Agent CLI; only the remote desktop video canvas backdrop stays dark.
 	p := a.resolvePalette(c, false)
+	isFS := sessionWindowFullscreen(a, cs)
+	chromeHidden, chromePeek := a.fullscreenChromeEffectiveState(cs, stageStatus.Visible, isFS)
 	ui.Themed(c, p.uiTheme(c.Preferences())).Fill().Children(func() {
 		a.registerSessionWindowShortcuts(c, cs)
 		ui.Column(c).Fill().Background(p.WindowBG).Children(func() {
-			a.render12TSessionTabBar(c, p)
-			a.renderSessionTopBar(c, p, cs, stageStatus)
-			ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.Border)
-			if cs != nil && !cs.ended.Load() && !stageStatus.Visible {
-				if _, warning := cs.activeRemoteWarning(); warning != "" {
-					ui.Row(c).WidthPercent(100).Shrink(0).Padding(7, 12).Gap(8).AlignItems(ui.Center).Background(p.WarningSoft).Children(func() {
-						ui.Icon(c, alertSVG).Size(15, 15).TextColor(p.Warning)
-						ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-							ui.Text(c, warning).FontSize(11.5).LineHeight(1.35).TextColor(p.Warning)
+			if !chromeHidden {
+				a.render12TSessionTabBar(c, p)
+				a.renderSessionTopBar(c, p, cs, stageStatus)
+				ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.Border)
+				if cs != nil && !cs.ended.Load() && !stageStatus.Visible {
+					if _, warning := cs.activeRemoteWarning(); warning != "" {
+						ui.Row(c).WidthPercent(100).Shrink(0).Padding(7, 12).Gap(8).AlignItems(ui.Center).Background(p.WarningSoft).Children(func() {
+							ui.Icon(c, alertSVG).Size(15, 15).TextColor(p.Warning)
+							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+								ui.Text(c, warning).FontSize(11.5).LineHeight(1.35).TextColor(p.Warning)
+							})
+							sessionToolButton(c, p, "Dismiss", false, false, false, cs.dismissRemoteWarning).Height(24)
 						})
-						sessionToolButton(c, p, "Dismiss", false, false, false, cs.dismissRemoteWarning).Height(24)
-					})
-					ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.WarningBorder)
+						ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.WarningBorder)
+					}
 				}
 			}
 			stageKey := "12t-stage-empty"
@@ -1010,22 +1036,7 @@ func (a *app) sessionView(c *ui.Context) {
 					} else {
 						if cs != nil && cs.renderLegacyNonVideoStage(c, p) {
 						} else if cs != nil && cs.bitmap != nil {
-							imageView := ui.Image(c, cs.bitmap).
-								Fill().
-								Fit(cs.videoImageFit()).
-								Bind(&cs.screen)
-							if !stageStatus.Visible && !a.sessionClosePromptOpen {
-								imageView = imageView.
-									Focusable().
-									AutoFocus().
-									TextCaret(ui.Rect{X: 0, Y: 0, W: 1, H: 16})
-								if cursor, ok := cs.activePointerCursor(); ok {
-									imageView = imageView.Cursor(cursor)
-								}
-								imageView.HandleInput(func(ev ui.InputEvent) bool {
-									return cs.handleInput(c, ev)
-								})
-							}
+							cs.renderVideoStageImage(c, !stageStatus.Visible && !a.sessionClosePromptOpen)
 						}
 						renderSessionStageOverlay(c, p, stageStatus, a.closeSession, a.reconnectSessionViaTURN)
 					}
@@ -1035,6 +1046,17 @@ func (a *app) sessionView(c *ui.Context) {
 				}
 			})
 		})
+		if chromeHidden {
+			if chromePeek {
+				ui.Column(c).Absolute().Top(0).Left(0).Right(0).Background(p.WindowBG).Children(func() {
+					a.render12TSessionTabBar(c, p)
+					a.renderSessionTopBar(c, p, cs, stageStatus)
+					ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.Border)
+				})
+			} else {
+				a.render12TFullscreenGrabHandle(c, p, cs)
+			}
+		}
 		if cs != nil && strings.TrimSpace(cs.sessionToastText) != "" {
 			bg, fg, border := badgeColors(p, cs.sessionToastTone)
 			ui.Column(c).Absolute().Bottom(18).Left(0).Right(0).AlignItems(ui.Center).Children(func() {
@@ -1086,21 +1108,30 @@ func (cs *controllerSession) applyMonitorDefaults(monitor protocol.MonitorInfo) 
 	cs.videoResolutionIndex = 0
 }
 
+func (cs *controllerSession) effectiveSharpText444() bool {
+	if cs == nil || !cs.sharpText444 || cs.sharpTextDisabledForRelay() {
+		return false
+	}
+	pref := cs.currentVideoCodecPreference()
+	return pref == protocol.VideoCodecAuto || pref == protocol.VideoCodecVP9
+}
+
 func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, bool) {
 	if cs.videoFPSIndex < 0 || cs.videoFPSIndex >= len(protocol.VideoFPSOptions) || cs.videoResolutionIndex < 0 || cs.videoResolutionIndex >= len(cs.resolutionPresets) {
 		return protocol.VideoSettings{}, false
 	}
 	preset := cs.resolutionPresets[cs.videoResolutionIndex]
 	maxBitrateKbps := cs.effectiveSessionMaxBitrateKbps()
+	codecPref := cs.currentVideoCodecPreference()
 	chroma := ""
-	if cs.sharpText444 && !cs.sharpTextDisabledForRelay() {
+	if cs.effectiveSharpText444() {
 		chroma = protocol.ChromaSubsampling444
 	}
 	return protocol.VideoSettings{
 		FPS:               protocol.VideoFPSOptions[cs.videoFPSIndex],
 		Width:             preset.Width,
 		Height:            preset.Height,
-		Codec:             cs.currentVideoCodecPreference(),
+		Codec:             codecPref,
 		MaxBitrateKbps:    maxBitrateKbps,
 		ChromaSubsampling: chroma,
 		HideRemoteCursor:  !cs.showLocalCursor,
@@ -1159,10 +1190,29 @@ func (cs *controllerSession) sendVideoSettings() {
 	_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{Type: protocol.ControlVideo, Video: &settings})
 }
 
+func (cs *controllerSession) currentScrollCoalesceInterval() time.Duration {
+	if cs == nil {
+		return scrollCoalesceInterval
+	}
+	return scrollCoalesceCadence(int(cs.targetVideoFPSAtomic.Load()))
+}
+
 func (cs *controllerSession) queueScroll(x, y float64, deltaX, deltaY int32) {
+	if deltaX == 0 && deltaY == 0 {
+		return
+	}
+	interval := cs.currentScrollCoalesceInterval()
+	now := time.Now()
 	cs.pointerMu.Lock()
 	if cs.closed.Load() {
 		cs.pointerMu.Unlock()
+		return
+	}
+	if !cs.pendingScroll && (cs.lastScrollSentAt.IsZero() || now.Sub(cs.lastScrollSentAt) >= interval) {
+		cs.lastScrollSentAt = now
+		seq := cs.pointerSeq.Add(1)
+		cs.pointerMu.Unlock()
+		cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: deltaY, DeltaX: deltaX, Seq: seq})
 		return
 	}
 	cs.pendingScroll = true
@@ -1171,7 +1221,16 @@ func (cs *controllerSession) queueScroll(x, y float64, deltaX, deltaY int32) {
 	cs.pendingScrollDX = clampScrollDelta(cs.pendingScrollDX + deltaX)
 	cs.pendingScrollDY = clampScrollDelta(cs.pendingScrollDY + deltaY)
 	if cs.scrollTimer == nil {
-		cs.scrollTimer = time.AfterFunc(scrollCoalesceInterval, cs.flushScroll)
+		wait := interval
+		if !cs.lastScrollSentAt.IsZero() {
+			if rem := interval - now.Sub(cs.lastScrollSentAt); rem > 0 && rem < wait {
+				wait = rem
+			}
+		}
+		if wait < 500*time.Microsecond {
+			wait = 500 * time.Microsecond
+		}
+		cs.scrollTimer = time.AfterFunc(wait, cs.flushScroll)
 	}
 	cs.pointerMu.Unlock()
 }
@@ -1194,11 +1253,16 @@ func (cs *controllerSession) flushScroll() {
 	cs.pendingScroll = false
 	cs.pendingScrollDX = 0
 	cs.pendingScrollDY = 0
+	var seq uint64
+	if dx != 0 || dy != 0 {
+		cs.lastScrollSentAt = time.Now()
+		seq = cs.pointerSeq.Add(1)
+	}
 	cs.pointerMu.Unlock()
 	if dx == 0 && dy == 0 {
 		return
 	}
-	cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: dy, DeltaX: dx})
+	cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: dy, DeltaX: dx, Seq: seq})
 }
 
 func (cs *controllerSession) cancelPendingScroll() {
@@ -1206,6 +1270,7 @@ func (cs *controllerSession) cancelPendingScroll() {
 	cs.pendingScroll = false
 	cs.pendingScrollDX = 0
 	cs.pendingScrollDY = 0
+	cs.lastScrollSentAt = time.Time{}
 	if cs.scrollTimer != nil {
 		cs.scrollTimer.Stop()
 		cs.scrollTimer = nil
@@ -1360,12 +1425,18 @@ func (cs *controllerSession) toggleSharpText444() {
 	if cs == nil {
 		return
 	}
-	cs.sharpText444 = !cs.sharpText444
+	cs.sharpText444 = !cs.effectiveSharpText444()
 	if cs.app != nil {
 		cs.app.localPrefs.SharpText444 = cs.sharpText444
 		_ = saveLocalPrefs(cs.app.localPrefs)
 	}
 	if cs.sharpText444 {
+		// Sharp Text (4:4:4) uses VP9; if the user previously pinned a non-VP9
+		// codec (e.g. AV1), return to Auto so 4:4:4 takes effect transparently.
+		if pref := cs.currentVideoCodecPreference(); pref != protocol.VideoCodecAuto && pref != protocol.VideoCodecVP9 {
+			cs.preferredVideoCodec = protocol.VideoCodecAuto
+			cs.setVideoCodecIndex(0)
+		}
 		cs.status = tr("Sharp Text (4:4:4): On")
 	} else {
 		cs.status = tr("Sharp Text (4:4:4): Off")
@@ -1393,11 +1464,19 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 			return true
 		}
 	}
+	if ev.Kind == ui.InputPointerMove && cs.app != nil {
+		cs.app.handleFullscreenChromePointerMove(cs, ev.Y, cs.hasHeldButton())
+	} else if ev.Kind == ui.InputPointerDown && cs.app != nil {
+		cs.app.handleFullscreenChromePointerDown(cs, ev.Y)
+	}
 	if !cs.inputChannelOpen() || cs.bitmap == nil {
 		return false
 	}
 	switch ev.Kind {
 	case ui.InputPointerMove:
+		if cs.fitMode == sessionFitActual {
+			cs.updateActualPanOnPointer(c, ev.X, ev.Y)
+		}
 		x, y, inside, ok := cs.normalizedBounds(c, ev.X, ev.Y)
 		held := cs.hasHeldButton()
 		if !ok || (!inside && !held) {
@@ -1420,8 +1499,8 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		if !ok || !inside {
 			return false
 		}
-		cs.cancelPendingPointerMove()
 		cs.flushScroll()
+		seq := cs.cancelPendingPointerMoveWithSeq()
 		button := mouseButton(ev.Button)
 		cs.inputMu.Lock()
 		if cs.heldButtons == nil {
@@ -1431,7 +1510,7 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		cs.heldMouseButtonsCount.Store(int32(len(cs.heldButtons)))
 		cs.lastPointerX, cs.lastPointerY = x, y
 		cs.inputMu.Unlock()
-		cs.sendInput(input.Event{Type: "mouse", Action: "down", X: x, Y: y, Button: button})
+		cs.sendInput(input.Event{Type: "mouse", Action: "down", X: x, Y: y, Button: button, Seq: seq})
 		return true
 	case ui.InputPointerUp:
 		button := mouseButton(ev.Button)
@@ -1450,8 +1529,8 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		delete(cs.heldButtons, button)
 		cs.heldMouseButtonsCount.Store(int32(len(cs.heldButtons)))
 		cs.inputMu.Unlock()
-		cs.flushPendingDragMove()
-		cs.sendInput(input.Event{Type: "mouse", Action: "up", X: x, Y: y, Button: button})
+		seq := cs.flushPendingDragMoveWithSeq(true)
+		cs.sendInput(input.Event{Type: "mouse", Action: "up", X: x, Y: y, Button: button, Seq: seq})
 		return true
 	case ui.InputScroll:
 		x, y, inside, ok := cs.normalizedBounds(c, ev.X, ev.Y)
@@ -1468,14 +1547,17 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		if deltaY == 0 && deltaX == 0 {
 			return false
 		}
-		cs.cancelPendingPointerMove()
 		if ev.Precise {
+			cs.flushPendingDragMove()
 			cs.queueScroll(x, y, deltaX, deltaY)
 		} else {
 			cs.flushScroll()
-			cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: deltaY, DeltaX: deltaX})
+			seq := cs.flushPendingDragMoveWithSeq(true)
+			cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: deltaY, DeltaX: deltaX, Seq: seq})
 		}
-		return true
+		// Returning false avoids triggering 60-120 Hz full-window UI rebuilds on
+		// trackpad/wheel scrolling, matching InputPointerMove above.
+		return false
 	case ui.InputKeyDown, ui.InputKeyUp:
 		cs.flushScroll()
 		return cs.handleKey(ev)
@@ -1676,8 +1758,13 @@ func (cs *controllerSession) executeSessionShortcut(actionID string) bool {
 	case shortcutToggleFullscreen:
 		if cs.app != nil {
 			if win := cs.app.sessionWin.Load(); win != nil {
-				win.ToggleFullScreen()
+				nextFS := !win.IsFullScreen()
+				if !nextFS {
+					cs.app.reconcileFullscreenChrome(false)
+				}
+				win.SetFullScreen(nextFS)
 			}
+			cs.markUIStateDirty()
 		}
 		cs.showSessionToast(tr("Toggled full screen"), badgeNeutral)
 		return true
@@ -1815,6 +1902,19 @@ func (cs *controllerSession) normalizedBounds(c *ui.Context, localX, localY floa
 	w, h := cs.bitmap.Size()
 	if bounds.W <= 0 || bounds.H <= 0 || w <= 0 || h <= 0 {
 		return 0, 0, false, false
+	}
+	if cs.fitMode == sessionFitActual {
+		dipW, dipH := cs.actualModeDipSize()
+		if dipW <= 0 || dipH <= 0 {
+			return 0, 0, false, false
+		}
+		offX, offY := computeActualPixelPlacementSnapped(bounds.W, bounds.H, dipW, dipH, cs.actualPanX, cs.actualPanY, cs.displayScaleFactor())
+		rx := localX - offX
+		ry := localY - offY
+		inside := localX >= 0 && localY >= 0 && localX <= bounds.W && localY <= bounds.H && rx >= 0 && ry >= 0 && rx <= dipW && ry <= dipH
+		nx := min(max(float64(rx/dipW), 0), 1)
+		ny := min(max(float64(ry/dipH), 0), 1)
+		return nx, ny, inside, true
 	}
 	if cs.fitMode == sessionFitFill {
 		inside := localX >= 0 && localY >= 0 && localX <= bounds.W && localY <= bounds.H
@@ -2466,6 +2566,7 @@ func (cs *controllerSession) close() {
 	}
 	cs.cancelPendingPointerMove()
 	cs.cancelPendingScroll()
+	cs.stopPrescaleTimer()
 	cs.stopRequestTimeout()
 	cs.stopNegotiationTimeout()
 	cs.bgPauseMu.Lock()
@@ -2523,7 +2624,7 @@ func (cs *controllerSession) releaseAll() {
 		cs.sendInput(input.Event{Type: "key", Action: "up", Code: k.Code, Key: k.Key})
 	}
 	for _, btn := range buttons {
-		cs.sendInput(input.Event{Type: "mouse", Action: "up", X: x, Y: y, Button: btn})
+		cs.sendInput(input.Event{Type: "mouse", Action: "up", X: x, Y: y, Button: btn, Seq: cs.allocPointerSeq()})
 	}
 }
 

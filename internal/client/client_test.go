@@ -394,3 +394,64 @@ func TestNewClientTransportResilienceConfig(t *testing.T) {
 		t.Fatalf("HTTP2 keepalive config not enabled: %+v", tr.HTTP2)
 	}
 }
+
+func TestIssueAgentSessionAndRevokeSessionTokensPreserveClientTokens(t *testing.T) {
+	wantExp := time.Date(2026, 12, 8, 1, 0, 0, 0, time.UTC)
+	var seenAuth string
+	var logoutAuth string
+	var logoutRefresh string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/agent-session":
+			seenAuth = r.Header.Get("Authorization")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":      "agent-access-1",
+				"refresh_token":     "agent-refresh-1",
+				"token_type":        "Bearer",
+				"expires_in":        900,
+				"access_expires_at": wantExp.Format(time.RFC3339),
+				"user":              map[string]string{"id": "u1", "email": "u@example.com"},
+			})
+		case "/api/v1/auth/logout":
+			logoutAuth = r.Header.Get("Authorization")
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			logoutRefresh = body["refresh_token"]
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	c := New(ts.URL)
+	desktopExp := time.Now().UTC().Add(15 * time.Minute)
+	c.SetSession("desktop-access", "desktop-refresh", desktopExp)
+
+	agentSess, err := c.IssueAgentSession(context.Background())
+	if err != nil {
+		t.Fatalf("IssueAgentSession: %v", err)
+	}
+	if seenAuth != "Bearer desktop-access" {
+		t.Fatalf("Authorization = %q, want Bearer desktop-access", seenAuth)
+	}
+	if agentSess.AccessToken != "agent-access-1" || agentSess.RefreshToken != "agent-refresh-1" || !agentSess.AccessExpiresAt.Equal(wantExp) {
+		t.Fatalf("agentSess = %+v", agentSess)
+	}
+	// Desktop Client's own session tokens must stay intact.
+	gotA, gotR, gotExp := c.Session()
+	if gotA != "desktop-access" || gotR != "desktop-refresh" || !gotExp.Equal(desktopExp) {
+		t.Fatalf("desktop client session mutated: (%q, %q, %v)", gotA, gotR, gotExp)
+	}
+
+	if err := c.RevokeSessionTokens(context.Background(), agentSess.AccessToken, agentSess.RefreshToken); err != nil {
+		t.Fatalf("RevokeSessionTokens: %v", err)
+	}
+	if logoutAuth != "Bearer agent-access-1" || logoutRefresh != "agent-refresh-1" {
+		t.Fatalf("logout sent auth=%q refresh=%q", logoutAuth, logoutRefresh)
+	}
+	gotA, gotR, _ = c.Session()
+	if gotA != "desktop-access" || gotR != "desktop-refresh" {
+		t.Fatalf("desktop client tokens cleared unexpectedly: (%q, %q)", gotA, gotR)
+	}
+}

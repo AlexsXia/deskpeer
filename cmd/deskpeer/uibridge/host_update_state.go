@@ -240,3 +240,55 @@ func (a MacInstallActions) safe() MacInstallActions {
 	}
 	return out
 }
+
+type HostHealthState struct {
+	Offline              bool
+	BannerVisible        bool
+	GuideOpen            bool
+	Busy                 bool
+	Reason               string
+	Title                string
+	Summary              string
+	Detail               string
+	PrimaryActionLabel   string
+	SecondaryActionLabel string
+	ShowMacPerms         bool
+	LogPath              string
+	Steps                []string
+}
+
+type HostHealthActions struct {
+	PrimaryAction   func()
+	SecondaryAction func()
+	OpenGuide       func()
+	CloseGuide      func()
+	DismissBanner   func()
+	OpenLogFolder   func()
+	OpenMacPerms    func()
+}
+
+func (a HostHealthActions) safe() HostHealthActions {
+	out := a
+	if out.PrimaryAction == nil {
+		out.PrimaryAction = func() {}
+	}
+	if out.SecondaryAction == nil {
+		out.SecondaryAction = func() {}
+	}
+	if out.OpenGuide == nil {
+		out.OpenGuide = func() {}
+	}
+	if out.CloseGuide == nil {
+		out.CloseGuide = func() {}
+	}
+	if out.DismissBanner == nil {
+		out.DismissBanner = func() {}
+	}
+	if out.OpenLogFolder == nil {
+		out.OpenLogFolder = func() {}
+	}
+	if out.OpenMacPerms == nil {
+		out.OpenMacPerms = func() {}
+	}
+	return out
+}

@@ -15,6 +15,7 @@ func (a *app) devicesView(c *ui.Context, p palette) {
 		windowTitleBar(c, a, p, workspaceLabel(a.activeNav), nil)
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 		a.hostSessionBanner(c, p)
+		a.localHostHealthBanner(c, p)
 
 		ui.Row(c).Grow(1).WidthPercent(100).MinHeight(0).Children(func() {
 			switch a.activeNav {

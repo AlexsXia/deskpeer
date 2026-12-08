@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -512,6 +513,28 @@ func TestTransportToggleDefaultsToP2PAndPersistsAcrossRestart(t *testing.T) {
 			defer srv.Close()
 
 			a := newTestWorkbenchApp(t, "zh-Hans")
+			t.Cleanup(func() { a.quitting.Store(true) })
+			updateCh := make(chan func(), 16)
+			a.updateFn = func(fn func()) {
+				updateCh <- fn
+			}
+			waitAndDrainUpdate := func() {
+				t.Helper()
+				select {
+				case fn := <-updateCh:
+					fn()
+				case <-time.After(3 * time.Second):
+					t.Fatalf("%s timed out waiting for async preference save callback", preset)
+				}
+				for {
+					select {
+					case fn := <-updateCh:
+						fn()
+					default:
+						return
+					}
+				}
+			}
 			a.initLocalUIPrefs("")
 			a.client = client.New(srv.URL)
 			a.accountPrefs.ThemePreset = preset
@@ -524,6 +547,7 @@ func TestTransportToggleDefaultsToP2PAndPersistsAcrossRestart(t *testing.T) {
 			if err := tt.Click("TURN"); err != nil {
 				t.Fatalf("%s click TURN: %v", preset, err)
 			}
+			waitAndDrainUpdate()
 			if a.transportMode != 1 || !a.accountPrefs.DefaultTurn {
 				t.Fatalf("%s after TURN click: transportMode=%d DefaultTurn=%v, want (1, true)", preset, a.transportMode, a.accountPrefs.DefaultTurn)
 			}
@@ -537,6 +561,7 @@ func TestTransportToggleDefaultsToP2PAndPersistsAcrossRestart(t *testing.T) {
 			if err := tt.Click("P2P"); err != nil {
 				t.Fatalf("%s click P2P: %v", preset, err)
 			}
+			waitAndDrainUpdate()
 			if a.transportMode != 0 || a.accountPrefs.DefaultTurn {
 				t.Fatalf("%s after P2P click: transportMode=%d DefaultTurn=%v, want (0, false)", preset, a.transportMode, a.accountPrefs.DefaultTurn)
 			}

@@ -56,6 +56,7 @@ type rawFramePacer struct {
 	nextTick      time.Time
 	hasFrame      bool
 	lastWasRepeat bool
+	tightMinReady bool
 }
 
 func newRawFramePacer(interval time.Duration) *rawFramePacer {
@@ -65,7 +66,21 @@ func newRawFramePacer(interval time.Duration) *rawFramePacer {
 	return &rawFramePacer{interval: interval}
 }
 
+// newRawFramePacerForRefresh tightens minReadyAt when capturing a higher-Hz
+// display (e.g. 120/144 Hz) at a lower target FPS (e.g. 60 fps) so VSync
+// decimation stays phase-aligned instead of locking 3.3ms early.
+func newRawFramePacerForRefresh(interval time.Duration, refreshHz, targetFPS int) *rawFramePacer {
+	p := newRawFramePacer(interval)
+	if refreshHz > 0 && targetFPS > 0 && refreshHz > targetFPS {
+		p.tightMinReady = true
+	}
+	return p
+}
+
 func (p *rawFramePacer) minReadyAt() time.Time {
+	if p.tightMinReady {
+		return p.nextTick.Add(-min(2*time.Millisecond, p.interval/8))
+	}
 	return p.nextTick.Add(-p.interval * 3 / 10)
 }
 

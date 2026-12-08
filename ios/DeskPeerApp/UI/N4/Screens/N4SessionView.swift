@@ -27,15 +27,13 @@ struct N4SessionView: View {
     @State private var sensitivity: Double
     @State private var hapticEnabled: Bool
     @State private var showMouseButtons = true
+    @State private var showEdgeMouseButtons = true
     @State private var portraitSplitDeck = true
     @State private var leftDragLocked = false
     @State private var leftPadHeld = false
-    @State private var virtualCursor = CGPoint(x: 0.5, y: 0.5)
-    @State private var videoZoom: Double = 1.0
-    @State private var videoPanX: Double = 0.0
-    @State private var videoPanY: Double = 0.0
-    @State private var zoomCommandSeq = 0
-    @State private var requestedZoom: Double? = nil
+    @State private var leftEdgeHeld = false
+    @State private var rightEdgeHeld = false
+    @State private var viewportStore = SessionViewportOverlayStore()
     @State private var sessionOrientation: SessionOrientation = .default
     @State private var controlsVisible = false
     @State private var keyboardOpen = false
@@ -81,8 +79,9 @@ struct N4SessionView: View {
     private func desktopSessionBody(chrome: SessionChromeSnapshot) -> some View {
         let isLandscape = (sessionOrientation == .landscape)
         let showDeck = chrome.phase == .connected && !isLandscape && portraitSplitDeck && chrome.permissions.mouse && !keyboardOpen
+        let showVirtualCursor = pointerMode.isVirtualMouse || showDeck
         return ZStack {
-            n4.stageBg.ignoresSafeArea()
+            n4.videoCanvasBg.ignoresSafeArea()
 
             VStack(spacing: 0) {
                 ZStack {
@@ -105,10 +104,7 @@ struct N4SessionView: View {
                         dragLocked: leftDragLocked,
                         canControlMouse: chrome.permissions.mouse,
                         onMoveDelta: { dxNorm, dyNorm in
-                            let nx = min(max(Double(virtualCursor.x) + dxNorm, 0.0), 1.0)
-                            let ny = min(max(Double(virtualCursor.y) + dyNorm, 0.0), 1.0)
-                            virtualCursor = CGPoint(x: nx, y: ny)
-                            engine.sendPointer(InputEvent(type: "mouse", action: "move", x: nx, y: ny))
+                            viewportStore.moveCursorRelative(dxNorm: dxNorm, dyNorm: dyNorm, engine: engine)
                         },
                         onScroll: { dy in engine.wheelLast(delta: dy) },
                         onLeftClick: { engine.clickLast(button: "left") },
@@ -122,34 +118,19 @@ struct N4SessionView: View {
             }
 
             N4SessionDrawerHost(
-                activeDrawer: $activeDrawer,
-                landscape: isLandscape,
-                chrome: chrome,
-                telemetry: telemetry,
-                pointerMode: $pointerMode,
-                showMouseButtons: $showMouseButtons,
-                portraitSplitDeck: $portraitSplitDeck,
-                sensitivity: $sensitivity,
-                hapticEnabled: $hapticEnabled,
-                onSelectMonitor: { id in
-                    engine.switchMonitor(id)
-                    stepZoom(1.0)
-                    activeDrawer = .none
-                },
-                onFps: { engine.selectFps($0) },
-                onResolution: { engine.selectResolution($0) },
+                activeDrawer: $activeDrawer, landscape: isLandscape, chrome: chrome, telemetry: telemetry,
+                pointerMode: $pointerMode, showMouseButtons: $showMouseButtons, showEdgeMouseButtons: $showEdgeMouseButtons,
+                portraitSplitDeck: $portraitSplitDeck, sensitivity: $sensitivity, hapticEnabled: $hapticEnabled,
+                onSelectMonitor: { id in engine.switchMonitor(id); viewportStore.resetZoom(); activeDrawer = .none },
+                onFps: { engine.selectFps($0) }, onResolution: { engine.selectResolution($0) },
                 onCodec: { codec in engine.selectCodec(codec); onCodecChange(codec) },
                 onEncoderSpeed: { speed in engine.selectEncoderSpeed(speed); onEncoderSpeedChange(speed) },
                 onBitrateMbps: { mbps in engine.selectBitrateCapMbps(mbps); onBitrateChange(mbps) },
-                onRetryWithTurn: {
-                    activeDrawer = .none
-                    onRetryWithTurn()
-                },
-                onSensitivityChange: onSensitivityChange,
-                onHapticsChange: onHapticsChange
+                onRetryWithTurn: { activeDrawer = .none; onRetryWithTurn() },
+                onSensitivityChange: onSensitivityChange, onHapticsChange: onHapticsChange
             )
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(n4.dark ? .dark : .light)
         .statusBarHidden(chrome.phase == .connected && !controlsVisible && !showFileManager)
         .fullScreenCover(isPresented: $showFileManager) {
             N4FileManagerView(
@@ -161,9 +142,16 @@ struct N4SessionView: View {
         }
         .onAppear {
             AppOrientationController.shared.apply(sessionOrientation: sessionOrientation)
+            engine.setHideRemoteCursor(showVirtualCursor)
         }
         .onChange(of: sessionOrientation) { next in
             AppOrientationController.shared.apply(sessionOrientation: next)
+        }
+        .onChange(of: pointerMode) { _ in
+            releaseDragLockIfNeeded()
+        }
+        .onChange(of: showVirtualCursor) { hide in
+            engine.setHideRemoteCursor(hide)
         }
         .onDisappear {
             releaseDragLockIfNeeded()
@@ -196,60 +184,22 @@ struct N4SessionView: View {
     private func connectedStage(chrome: SessionChromeSnapshot, isLandscape: Bool, showDeck: Bool) -> some View {
         ZStack {
             MetalVideoView(
-                engine: engine,
-                trackpadMode: pointerMode.isVirtualMouse || showDeck,
-                leftDragLocked: leftDragLocked,
-                remoteWidth: chrome.frameWidth,
-                remoteHeight: chrome.frameHeight,
+                engine: engine, viewportStore: viewportStore, trackpadMode: pointerMode.isVirtualMouse || showDeck,
+                leftPressed: leftPadHeld || leftEdgeHeld, leftDragLocked: leftDragLocked, externalMouseButtonHeld: leftEdgeHeld || rightEdgeHeld,
+                remoteWidth: chrome.frameWidth, remoteHeight: chrome.frameHeight,
                 canMouse: chrome.permissions.screen && chrome.permissions.mouse,
-                sensitivity: sensitivity,
-                hapticEnabled: hapticEnabled,
-                onCursorTransformChange: { cursor, zoom, panX, panY in
-                    virtualCursor = cursor
-                    videoZoom = zoom
-                    videoPanX = panX
-                    videoPanY = panY
-                },
+                sensitivity: sensitivity, hapticEnabled: hapticEnabled,
                 onReleaseDragLock: { releaseDragLockIfNeeded() },
                 onThreeFingerDown: {
                     withAnimation(N4Motion.hudSlide(reduced: reducedMotion)) { controlsVisible.toggle() }
-                    showHint = false
-                    dockTouchSeq += 1
+                    showHint = false; dockTouchSeq += 1
                 },
                 onThreeFingerUp: {
                     if chrome.permissions.keyboard { keyboardOpen.toggle() }
-                    showHint = false
-                    dockTouchSeq += 1
-                },
-                zoomCommandSeq: zoomCommandSeq,
-                requestedZoom: requestedZoom
+                    showHint = false; dockTouchSeq += 1
+                }
             )
             .ignoresSafeArea()
-
-            if pointerMode.isVirtualMouse || showDeck {
-                GeometryReader { geo in
-                    let mon = chrome.monitors.first(where: { $0.id == chrome.selectedMonitor })
-                    let rw = chrome.frameWidth ?? mon?.width ?? 1920
-                    let rh = chrome.frameHeight ?? mon?.height ?? 1080
-                    if let pt = VirtualMouseMath.cursorScreenPosition(
-                        normalizedX: Double(virtualCursor.x),
-                        normalizedY: Double(virtualCursor.y),
-                        viewWidth: Double(geo.size.width),
-                        viewHeight: Double(geo.size.height),
-                        remoteWidth: rw,
-                        remoteHeight: rh,
-                        zoomScale: videoZoom,
-                        panX: videoPanX,
-                        panY: videoPanY
-                    ) {
-                        VirtualMouseCursorView(leftPressed: leftPadHeld || leftDragLocked)
-                            .position(x: pt.x + 14, y: pt.y + 14)
-                    }
-                }
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-            }
-
             if chrome.permissions.keyboard {
                 SystemImeBridgeField(
                     isFocused: $keyboardOpen,
@@ -274,6 +224,7 @@ struct N4SessionView: View {
                     controlsVisible: controlsVisible,
                     leftDragLocked: leftDragLocked,
                     hapticEnabled: hapticEnabled,
+                    sensitivity: sensitivity,
                     onLeftPressChanged: { pressed in
                         leftPadHeld = pressed
                         if pressed { engine.mouseDownLast(button: "left") } else { engine.mouseUpLast(button: "left") }
@@ -284,9 +235,27 @@ struct N4SessionView: View {
                     },
                     onRightDown: { engine.mouseDownLast(button: "right") },
                     onRightUp: { engine.mouseUpLast(button: "right") },
-                    onScroll: { engine.wheelLast(delta: $0) }
+                    onScroll: { engine.wheelLast(delta: $0) },
+                    onMovePointer: { dxNorm, dyNorm in viewportStore.moveCursorRelative(dxNorm: dxNorm, dyNorm: dyNorm, engine: engine) },
+                    onTapLeftClick: { engine.clickLast(button: "left") }
                 )
             }
+
+            N4EdgeMouseHoldOverlay(
+                isLandscape: isLandscape, canControlMouse: chrome.permissions.mouse, keyboardOpen: keyboardOpen,
+                showEdgeMouseButtons: showEdgeMouseButtons, portraitSplitDeckVisible: showDeck, isVirtualMouse: pointerMode.isVirtualMouse, dockOnRight: dockOnRight,
+                leftHeld: leftEdgeHeld, rightHeld: rightEdgeHeld, hapticEnabled: hapticEnabled,
+                onLeftPressChanged: { pressed in
+                    guard pressed != leftEdgeHeld else { return }
+                    leftEdgeHeld = pressed
+                    if !leftDragLocked { if pressed { engine.mouseDownLast(button: "left") } else { engine.mouseUpLast(button: "left") } }
+                },
+                onRightPressChanged: { pressed in
+                    guard pressed != rightEdgeHeld else { return }
+                    rightEdgeHeld = pressed
+                    if pressed { engine.mouseDownLast(button: "right") } else { engine.mouseUpLast(button: "right") }
+                }
+            )
 
             if !keyboardOpen {
                 N4FloatingDockOverlay(
@@ -317,17 +286,7 @@ struct N4SessionView: View {
                 onDismiss: { engine.clearWarning() }
             )
 
-            if videoZoom > TouchGestureMath.zoomSnapThreshold || controlsVisible {
-                VStack {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        N4ZoomStepperPill(zoom: videoZoom) { stepZoom($0) }
-                            .padding(.trailing, 14)
-                            .padding(.bottom, controlsVisible ? 124 : 14)
-                    }
-                }
-            }
+            N4ZoomStepperPill(viewportStore: viewportStore, controlsVisible: controlsVisible)
 
             if controlsVisible {
                 VStack {
@@ -368,11 +327,6 @@ struct N4SessionView: View {
         }
     }
 
-    private func stepZoom(_ target: Double) {
-        requestedZoom = target
-        zoomCommandSeq += 1
-    }
-
     private func sendKey(_ key: String) {
         engine.sendInput(InputEvent(type: "key", action: "down", key: key))
         engine.sendInput(InputEvent(type: "key", action: "up", key: key))
@@ -386,10 +340,8 @@ struct N4SessionView: View {
     }
 
     private func releaseDragLockIfNeeded() {
-        if leftDragLocked || leftPadHeld {
-            engine.mouseUpLast(button: "left")
-        }
-        leftDragLocked = false
-        leftPadHeld = false
+        if leftDragLocked || leftPadHeld || leftEdgeHeld { engine.mouseUpLast(button: "left") }
+        if rightEdgeHeld { engine.mouseUpLast(button: "right") }
+        leftDragLocked = false; leftPadHeld = false; leftEdgeHeld = false; rightEdgeHeld = false
     }
 }

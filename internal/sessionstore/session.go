@@ -20,6 +20,7 @@ type Session struct {
 	AccessToken     string    `json:"access_token,omitempty"`
 	RefreshToken    string    `json:"refresh_token"`
 	AccessExpiresAt time.Time `json:"access_expires_at,omitempty"`
+	Independent     bool      `json:"independent,omitempty"`
 }
 
 func DefaultPath() string {
@@ -42,6 +43,7 @@ type record struct {
 	Token           string    `json:"token"`
 	AccessToken     string    `json:"access_token,omitempty"`
 	AccessExpiresAt time.Time `json:"access_expires_at,omitempty"`
+	Independent     bool      `json:"independent,omitempty"`
 }
 
 func Save(path, token string) error {
@@ -93,6 +95,7 @@ func saveSessionWithScope(path string, session Session, machineScope bool) error
 		Token:           base64.RawStdEncoding.EncodeToString(protected),
 		AccessToken:     access,
 		AccessExpiresAt: session.AccessExpiresAt.UTC(),
+		Independent:     session.Independent,
 	})
 	if err != nil {
 		return fmt.Errorf("encode session: %w", err)
@@ -180,6 +183,7 @@ func LoadSession(path string) (Session, error) {
 		AccessToken:     access,
 		RefreshToken:    refresh,
 		AccessExpiresAt: rec.AccessExpiresAt,
+		Independent:     rec.Independent,
 	}, nil
 }
 

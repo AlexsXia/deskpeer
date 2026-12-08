@@ -51,8 +51,8 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 		"-maxrate 12000000",
 		"-bufsize 6000000",
 		"-threads",
-		"-g 300",
-		"scale=1920:1080:flags=bicubic:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p",
+		"-g 1200",
+		"scale=1920:1080:flags=lanczos+accurate_rnd:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p",
 		"-fps_mode vfr",
 		"-f ivf",
 		"pipe:1",
@@ -84,7 +84,7 @@ func TestVP8CaptureArgsUseLibvpx(t *testing.T) {
 	if strings.Contains(joined, "-thread_queue_size") {
 		t.Fatalf("VP8 args must not pass -thread_queue_size as input option: %s", joined)
 	}
-	if !strings.Contains(joined, "-i Capture screen 0:none") || !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-cpu-used 10") || !strings.Contains(joined, "-slices 4") || !strings.Contains(joined, "-screen-content-mode 1") || !strings.Contains(joined, "-auto-alt-ref 0") || !strings.Contains(joined, "scale=flags=fast_bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p") || !strings.Contains(joined, "-fps_mode vfr") || !strings.Contains(joined, "-f ivf") {
+	if !strings.Contains(joined, "-i Capture screen 0:none") || !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-cpu-used 10") || !strings.Contains(joined, "-slices 4") || !strings.Contains(joined, "-screen-content-mode 1") || !strings.Contains(joined, "-auto-alt-ref 0") || !strings.Contains(joined, "scale=flags=fast_bilinear:in_color_matrix=bt470bg:out_color_matrix=bt470bg,format=yuv420p") || !strings.Contains(joined, "-fps_mode vfr") || !strings.Contains(joined, "-f ivf") {
 		t.Fatalf("VP8 args = %s", joined)
 	}
 }
@@ -128,7 +128,7 @@ func TestAV1CaptureArgsUsePassthroughAndExplicitSVTAV1Rate(t *testing.T) {
 		"-fps_mode passthrough",
 		"-c:v libsvtav1",
 		"-preset 9",
-		"-svtav1-params rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=1000:buf-initial-sz=500:buf-optimal-sz=650:undershoot-pct=95:overshoot-pct=15:max-qp=46:max-intra-bitrate-pct=800:fps-num=30:fps-denom=1",
+		"-svtav1-params rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=1000:buf-initial-sz=500:buf-optimal-sz=650:undershoot-pct=95:overshoot-pct=15:max-qp=46:max-intra-bitrate-pct=800:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=30:fps-denom=1",
 		"-f ivf",
 		"pipe:1",
 	} {
@@ -358,5 +358,125 @@ func TestPumpDarwinFramesDecouplesSlowPipeWrites(t *testing.T) {
 	}
 	if sink.writes < 3 {
 		t.Fatalf("encoder pipe received too few frames: %d", sink.writes)
+	}
+}
+
+type fakeWarmDarwinStream struct {
+	frameSize int
+	static    bool
+	closed    int
+	reads     int
+	readErr   error
+}
+
+func (f *fakeWarmDarwinStream) ReadFrame(dst []byte, timeoutMs int) (bool, error) {
+	f.reads++
+	if f.readErr != nil {
+		return false, f.readErr
+	}
+	if f.static {
+		if timeoutMs > 0 {
+			time.Sleep(time.Duration(min(timeoutMs, 10)) * time.Millisecond)
+		}
+		return false, nil
+	}
+	if len(dst) > 0 {
+		dst[0] = byte(f.reads)
+	}
+	return true, nil
+}
+
+func (f *fakeWarmDarwinStream) FrameSize() int { return f.frameSize }
+func (f *fakeWarmDarwinStream) Close() error {
+	f.closed++
+	return nil
+}
+
+func TestDarwinWarmCaptureCacheReusesSeedsStaticDesktopAndInvalidates(t *testing.T) {
+	var cache sessionVideoCaptureCache
+	keyA := warmCaptureKey{
+		monitorID:   0,
+		bounds:      image.Rect(0, 0, 1920, 1080),
+		width:       1920,
+		height:      1080,
+		fps:         60,
+		hideCursor:  false,
+		pixelFormat: "nv12",
+		bt601:       false,
+	}
+	streamA := &fakeWarmDarwinStream{frameSize: 64}
+	entryA := &cachedDarwinStream{stream: streamA, width: 1920, height: 1080}
+	cache.store(keyA, entryA)
+
+	// Run #1 captures a frame and saves it to the warm cache on clean cancel.
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel1()
+	sink1 := &slowPipeWriter{}
+	lastFrame, readErr, pumpErr := pumpDarwinFramesWithSeed(ctx1, entryA.stream, time.Second/60, 60, 60, sink1, capture.ScreenLocked(), nil)
+	if readErr != nil || pumpErr != nil {
+		t.Fatalf("run #1 unexpected errors: readErr=%v pumpErr=%v", readErr, pumpErr)
+	}
+	if len(lastFrame) != 64 || lastFrame[0] == 0 {
+		t.Fatalf("run #1 did not capture seed frame: len=%d", len(lastFrame))
+	}
+	cache.saveLastFrame(entryA, lastFrame)
+
+	// Matching key returns the exact same warm stream + seed frame without closing.
+	hit, seed := cache.getIfMatch(keyA)
+	if hit != entryA || len(seed) != 64 || streamA.closed != 0 {
+		t.Fatalf("cache hit mismatch: hit=%v seedLen=%d closed=%d", hit == entryA, len(seed), streamA.closed)
+	}
+
+	// Run #2 on a 100% STATIC desktop emits Frame #0 immediately from seedFrame!
+	streamA.static = true
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 35*time.Millisecond)
+	defer cancel2()
+	sink2 := &slowPipeWriter{}
+	_, readErr2, pumpErr2 := pumpDarwinFramesWithSeed(ctx2, hit.stream, time.Second/60, 60, 60, sink2, capture.ScreenLocked(), seed)
+	if readErr2 != nil || pumpErr2 != nil {
+		t.Fatalf("run #2 static reattach errors: readErr=%v pumpErr=%v", readErr2, pumpErr2)
+	}
+	if sink2.writes == 0 {
+		t.Fatal("static desktop warm reattach did not immediately emit seeded Frame #0")
+	}
+
+	// Capture read error invalidates and closes the cached stream.
+	streamA.readErr = errors.New("SCK stream stopped")
+	ctx3, cancel3 := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel3()
+	_, readErr3, _ := pumpDarwinFramesWithSeed(ctx3, hit.stream, time.Second/60, 60, 60, &slowPipeWriter{}, capture.ScreenLocked(), nil)
+	if readErr3 == nil {
+		t.Fatal("expected capture readErr to be reported")
+	}
+	cache.invalidate(hit)
+	if streamA.closed != 1 {
+		t.Fatalf("invalidate did not close errored stream: closed=%d", streamA.closed)
+	}
+
+	// Key mismatch closes previous stream and returns cache miss.
+	streamB := &fakeWarmDarwinStream{frameSize: 64}
+	cache.store(keyA, &cachedDarwinStream{stream: streamB, width: 1920, height: 1080})
+	keyDifferentFPS := keyA
+	keyDifferentFPS.fps = 30
+	if miss, _ := cache.getIfMatch(keyDifferentFPS); miss != nil {
+		t.Fatal("expected cache miss on fps mismatch")
+	}
+	if streamB.closed != 1 {
+		t.Fatalf("key mismatch did not close old cached stream: closed=%d", streamB.closed)
+	}
+
+	// Release closes active cached stream cleanly and does not affect another session's cache.
+	var otherCache sessionVideoCaptureCache
+	streamC1 := &fakeWarmDarwinStream{frameSize: 64}
+	streamC2 := &fakeWarmDarwinStream{frameSize: 64}
+	cache.store(keyA, &cachedDarwinStream{stream: streamC1, width: 1920, height: 1080})
+	otherCache.store(keyA, &cachedDarwinStream{stream: streamC2, width: 1920, height: 1080})
+	cache.Release()
+	if streamC1.closed != 1 || streamC2.closed != 0 {
+		t.Fatalf("session cache isolation broken: s1.closed=%d s2.closed=%d", streamC1.closed, streamC2.closed)
+	}
+	otherCache.Release()
+	if streamC2.closed != 1 {
+		t.Fatalf("otherCache.Release did not close streamC2: closed=%d", streamC2.closed)
 	}
 }

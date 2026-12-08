@@ -75,8 +75,12 @@ func TestNormalizeVideoSettings(t *testing.T) {
 	}
 
 	got = NormalizeVideoSettings(&VideoSettings{FPS: 60, Width: 1920, Height: 1080, HideRemoteCursor: true}, 2560, 1440, 120)
-	if !got.HideRemoteCursor {
-		t.Fatalf("expected HideRemoteCursor=true to be preserved, got %#v", got)
+	if !got.HideRemoteCursor || got.ForceHideRemoteCursor {
+		t.Fatalf("expected HideRemoteCursor=true without ForceHideRemoteCursor, got %#v", got)
+	}
+	got = NormalizeVideoSettings(&VideoSettings{FPS: 60, Width: 1920, Height: 1080, ForceHideRemoteCursor: true}, 2560, 1440, 120)
+	if !got.ForceHideRemoteCursor || !got.HideRemoteCursor {
+		t.Fatalf("expected ForceHideRemoteCursor=true to imply HideRemoteCursor=true, got %#v", got)
 	}
 
 	got444 := NormalizeVideoSettings(&VideoSettings{FPS: 60, Width: 1920, Height: 1080, Codec: VideoCodecVP9, ChromaSubsampling: " 444 "}, 2560, 1440, 120)

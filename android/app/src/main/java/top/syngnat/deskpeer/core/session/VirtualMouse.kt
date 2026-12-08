@@ -1,5 +1,7 @@
 package top.syngnat.deskpeer.core.session
 
+import kotlin.math.roundToInt
+
 enum class PointerControlMode {
     DIRECT_TOUCH,
     VIRTUAL_MOUSE,
@@ -26,6 +28,11 @@ data class VirtualMousePadOffset(
 data class CursorScreenPoint(
     val xPx: Float,
     val yPx: Float,
+)
+
+data class NormalizedPointerDelta(
+    val dx: Double,
+    val dy: Double,
 )
 
 /**
@@ -110,5 +117,68 @@ object VirtualMouseMath {
             xPx = cx + panXPx + (unzoomedX - cx) * scale,
             yPx = cy + panYPx + (unzoomedY - cy) * scale,
         )
+    }
+
+    /**
+     * Converts a finger drag delta inside the integrated Virtual Mouse bottom
+     * touchpad into normalized remote desktop coordinates (`0..1` per axis),
+     * balanced so a thumb sweep covers ~85% width and ~75% height while keeping
+     * diagonal motion close to isotropic on 16:9 desktops.
+     */
+    fun padTrackpadNormalizedDelta(
+        dxPx: Float,
+        dyPx: Float,
+        padWidthPx: Float,
+        padHeightPx: Float,
+        sensitivity: Float = 1f,
+    ): NormalizedPointerDelta {
+        if (padWidthPx <= 0f || padHeightPx <= 0f) return NormalizedPointerDelta(0.0, 0.0)
+        val sens = sensitivity.coerceIn(0.4f, 3.0f).toDouble()
+        val dxNorm = (dxPx.toDouble() / (padWidthPx.toDouble() * 1.15)) * sens
+        val dyNorm = (dyPx.toDouble() / (padHeightPx.toDouble() * 1.35)) * sens
+        return NormalizedPointerDelta(dx = dxNorm, dy = dyNorm)
+    }
+}
+
+/**
+ * Deduplicates pointer move events that quantize to the same remote desktop pixel
+ * (`round(x * remoteW)`, `round(y * remoteH)`) so stationary touch jitter does not
+ * flood the pointer DataChannel at 125Hz.
+ */
+class PointerMoveDeduplicator {
+    private var hasLast = false
+    private var lastPx = 0
+    private var lastPy = 0
+    private var lastRemoteW = 0
+    private var lastRemoteH = 0
+
+    fun shouldSend(x: Double, y: Double, remoteWidth: Int, remoteHeight: Int): Boolean {
+        val w = remoteWidth.coerceAtLeast(1)
+        val h = remoteHeight.coerceAtLeast(1)
+        val px = (x.coerceIn(0.0, 1.0) * w).roundToInt()
+        val py = (y.coerceIn(0.0, 1.0) * h).roundToInt()
+        if (hasLast && px == lastPx && py == lastPy && w == lastRemoteW && h == lastRemoteH) {
+            return false
+        }
+        hasLast = true
+        lastPx = px
+        lastPy = py
+        lastRemoteW = w
+        lastRemoteH = h
+        return true
+    }
+
+    fun recordSent(x: Double, y: Double, remoteWidth: Int, remoteHeight: Int) {
+        val w = remoteWidth.coerceAtLeast(1)
+        val h = remoteHeight.coerceAtLeast(1)
+        hasLast = true
+        lastPx = (x.coerceIn(0.0, 1.0) * w).roundToInt()
+        lastPy = (y.coerceIn(0.0, 1.0) * h).roundToInt()
+        lastRemoteW = w
+        lastRemoteH = h
+    }
+
+    fun reset() {
+        hasLast = false
     }
 }

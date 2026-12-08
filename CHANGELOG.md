@@ -1,5 +1,105 @@
 # Changelog
 
+## 0.0.71
+
+### 中文
+
+- **修复**：彻底修复桌面端移动鼠标时触发高频整窗重绘导致的严重掉帧、悬停高亮延迟与画面不跟手问题，恢复纯视频帧驱动渲染。
+- **修复**：收紧被控端编码输出队列并优化高分辨率编码参数与硬件 AV1 探测阈值，显著降低端到端操作与画面响应延迟。
+- **修复**：修复开启「清晰文字 4:4:4」后手动切换 AV1 或 VP8 仍被强制切回 VP9 的问题，菜单开关状态现与实际生效编解码保持一致。
+- **修复**：统一桌面端诊断面板的渲染帧率与解码帧率统计口径，消除显示帧率高于解码帧率的读数偏差。
+- **优化**：改进中继链路发送限速策略，仅在拥塞时丢弃多余重传包，不再静默丢弃主视频帧，提升弱网下画面连续性。
+
+### English
+
+- **Fixed**: Eliminated severe desktop frame drops, hover highlight lag, and sluggish pointer response caused by high-refresh mouse motion triggering full-window redraws; video repaints are strictly frame-driven again.
+- **Fixed**: Tightened host output queue depth and fixed high-resolution VP9 4:4:4, software AV1, and hardware AV1 probe settings to cut end-to-end visual latency.
+- **Fixed**: Manual AV1 or VP8 codec selection is no longer overridden back to VP9 when Sharp Text 4:4:4 is enabled, and the menu toggle now reflects the actual active mode.
+- **Fixed**: Unified desktop Presented and Decoded FPS diagnostics into a single measurement window to prevent mismatched FPS readings.
+- **Improved**: Relay pacing now drops only excess retransmission packets under congestion instead of silently dropping primary video frames.
+
+## 0.0.70
+
+### 中文
+
+- **新增**：桌面端全屏远控支持一键「隐藏顶栏」进入无边满屏，并通过顶部常驻展开把手、顶边悬停与快捷键确保随时可恢复或退出。
+- **新增**：手机端虚拟鼠标面板底部新增一体化「指针滑动控制区」，支持单指滑动移动指针、轻点左键及多指按住拖拽。
+- **优化**：开启手机虚拟指针模式后，自动隐藏左侧黑边按住左/右键并隐藏 Windows / macOS / Linux 被控端系统光标，彻底消除双指针重叠。
+- **优化**：第二轮全链路音视频清晰度与丝滑度升级，显著缩短画质重配切换耗时，降低桌面端高帧率渲染占用，并提升 Android 与 iOS 高刷及缩放画面锐度。
+- **修复**：修复桌面端最小化误触发画质回退、Android 软件解码黑屏、iOS 短暂切后台后硬解失效及弱网突发卡顿等问题。
+
+### English
+
+- **New**: Desktop fullscreen sessions can now hide the top tab bar and toolbar for edge-to-edge viewing, with a persistent top grab handle, top-edge hover, and shortcuts for fail-safe reveal.
+- **New**: Mobile Virtual Mouse now integrates a bottom pointer trackpad inside the floating mouse pad for single-thumb aiming, tap-to-click, and multi-touch drag.
+- **Improved**: Virtual Mouse mode automatically hides the side-edge hold L/R capsule and hides the remote OS cursor across Windows, macOS, and Linux hosts to eliminate duplicate cursors.
+- **Improved**: Second-round streaming clarity and fluidity upgrade with faster reconfigures, lower desktop CPU usage at 60–120Hz, native 120Hz Android sync, and zero-copy Metal zoom on iOS.
+- **Fixed**: Fixed desktop decoder false fallback while minimized, Android blank screen in software decode mode, iOS hardware-decode loss after brief backgrounding, and burst stalls.
+
+## 0.0.69
+
+### 中文
+
+- **新增**：手机横屏远控时，左侧黑边新增「按住左键 / 按住右键」快捷按键，支持左手按住、右手直接拖拽或框选，并可在手势面板随时开关。
+- **新增**：桌面端画面显示设置新增「1:1 原尺寸」缩放模式，方便高分屏用户以像素原样清晰浏览文字与代码。
+- **优化**：全面升级跨端远控清晰度、流畅度与操作跟手度：修复弱网或丢包后长达数秒的画面定格与码率锁死，消除视频时钟漂移与抖动，优化高刷屏（90/120Hz）与双指原生分辨率缩放清晰度，并降低触控与滚动延迟。
+- **优化**：Android 与 iOS 远控会话面板、浮球、工具栏与抽屉全面跟随应用的浅色与深色主题配色，仅远程画面黑边保持深黑。
+- **修复**：彻底修复 Windows 后台服务运行中但设备列表仍显示离线的问题——桌面端与后台服务现持有各自独立的登录会话，避免续期冲突与失效锁占，支持一键同步服务凭证并秒级恢复在线。
+- **修复**：修复移动端自动编解码误覆盖主机选档、iOS 偶发丢包后永久退回软件解码发热掉帧、桌面端快速点选光标回跳以及高分屏缩放诊断比例偏低等问题。
+
+### English
+
+- **New**: Landscape mobile remote sessions now include press-and-hold Left and Right mouse buttons in the side letterbox bar for effortless two-handed dragging and selection, with a toggle in the Gestures sheet.
+- **New**: Added a 1:1 Native Pixel scaling mode in desktop display settings for crisp, unscaled text on matching and high-DPI displays.
+- **Improved**: Major clarity, fluidity, and smoothness upgrade across all platforms — faster recovery from packet loss, steadier bitrate and frame pacing, native-resolution zoom, and 90/120Hz mobile support.
+- **Improved**: Mobile remote session panels, floating docks, tool rails, and drawers on both Android and iOS now follow your Light or Dark theme while keeping only the video letterbox canvas dark.
+- **Fixed**: Resolved an issue where Windows hosts appeared offline even while the background service was running by issuing an independent background service session with automatic recovery and one-click credential sync.
+- **Fixed**: Fixed mobile Auto codec overrides, permanent iOS VideoToolbox software fallback after a single lost reference frame, desktop click cursor snap-back, and inaccurate Retina display scale readings in diagnostics.
+
+## 0.0.68
+
+### 中文
+
+- **新增**：当本机后台被控服务停止或掉线时，桌面端将在顶部横幅、状态栏与系统托盘同步提醒，并提供分步排查指引与一键启动、重启及打开日志目录操作。
+- **新增**：桌面端实时诊断面板新增画面显示缩放比例与清晰度提示，遇到中继限速或窗口缩放影响文字锐度时可一眼定位并快速优化。
+- **优化**：大幅改善远控清晰度与画质稳定性，消除窄带中继下每数秒出现一次的周期性模糊波动，并同步提升点对点大画面传输与硬件编码清晰度。
+- **优化**：完善视频流标准色彩标签，并避免自动编码模式在电脑负载偏高时落入模糊档位，保持文字与界面边缘清晰锐利。
+- **修复**：修复被控端贴边悬浮条在鼠标悬停时弹出竖排裁切提示文字、遮挡浮窗图标与状态点的问题。
+
+### English
+
+- **New**: Desktop clients now alert you across the top banner, status bar, and system tray whenever this computer's background host service stops or goes offline, with step-by-step guidance and one-click recovery actions.
+- **New**: Live session diagnostics now show the current display scaling ratio and actionable clarity tips whenever relay bandwidth limits or window scaling reduce text sharpness.
+- **Improved**: Significantly sharper and steadier remote video quality, eliminating periodic blur pulses over relay connections while smoothing large direct peer-to-peer keyframes and hardware AV1 encoding.
+- **Improved**: Embed standard color metadata in outgoing streams and automatically switch away from low-clarity software presets under heavy host load to keep desktop text crisp.
+- **Fixed**: Prevent clipped vertical hover tooltips from covering the collapsed host floating dock on the screen edge.
+
+## 0.0.67
+
+### 中文
+
+- **新增**：桌面端支持多标签页同时远控多台电脑，可在同一窗口内自由切换、单独静音，后台标签自动暂停省资源。
+- **新增**：支持 OpenWrt / iStoreOS 远程唤醒网关，可在路由器一键部署并可视化管理，外出也能唤醒家中离线电脑。
+- **新增**：桌面端画面设置新增等比适应、铺满显示与贴合窗口选项，一键消除不同屏幕比例带来的多余黑边。
+- **优化**：大幅提升远控画面流畅度与滚轮手感，消除帧率共振导致的周期性卡顿，统一各平台鼠标滚轮与触控板滑动体验。
+- **优化**：重构双栏文件传输页面并全面适配浅色与深色主题，文件传输、远程终端与智能体对话拥有各自专属连接提示。
+- **优化**：重构画面与显示设置弹窗为分组卡片布局，清晰展示屏幕缩放、画质编解码、码率上限与中继节点测速切换。
+- **优化**：优化设备列表展示与去重，手机设备可清晰查看在线与离线状态，自动合并重复登录或重装产生的冗余记录。
+- **优化**：应用内更新日志自动按新增、优化与修复分组呈现，界面更清爽易读。
+- **修复**：修复重启客户端后默认连接模式回退为中继的问题，现默认优先点对点直连并自动记住你的切换偏好。
+
+### English
+
+- **New**: Control multiple remote computers in a single desktop window with multi-tab sessions, per-tab mute, and automatic background video pause.
+- **New**: Add an OpenWrt / iStoreOS Wake-on-LAN gateway with one-command router setup and management to wake offline home PCs over the internet.
+- **New**: Add Fit, Fill, and Fit-to-Window scaling modes in desktop display settings to eliminate unwanted black bars across mismatched screen ratios.
+- **Improved**: Significantly smoother video pacing and cross-platform mouse wheel and trackpad scrolling without periodic stutter or overscrolling.
+- **Improved**: Redesign dual-pane file transfer with full light and dark theme support and dedicated connection status prompts for Files, Shell, and Agent sessions.
+- **Improved**: Reorganize desktop display settings into clean grouped cards covering display scaling, codec quality, bitrate limits, and relay latency switching.
+- **Improved**: Show accurate online and offline status for mobile devices in the device list and automatically deduplicate repeated login entries.
+- **Improved**: Group in-app release notes cleanly into New, Improved, and Fixed sections for everyday readability.
+- **Fixed**: Preserve your P2P vs. relay preference across restarts and keep direct P2P as the default connection mode.
+
 ## 0.0.66
 
 ### 中文

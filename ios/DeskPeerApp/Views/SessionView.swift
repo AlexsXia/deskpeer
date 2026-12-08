@@ -4,19 +4,23 @@ import DeskPeerCore
 
 struct SessionView: View {
     let engine: WebRTCSessionEngine
+    @ObservedObject var chromeStore: SessionChromeStore
+    let telemetry: SessionTelemetryStore
+    let vm: AppViewModel
 
-    @EnvironmentObject private var vm: AppViewModel
     @Environment(\.deskPeerPalette) private var p
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var pointerMode: PointerControlMode = .default
+    @State private var sensitivity: Double
+    @State private var hapticEnabled: Bool
     @State private var showMouseButtons = true
+    @State private var showEdgeMouseButtons = true
     @State private var leftDragLocked = false
     @State private var leftPadHeld = false
-    @State private var virtualCursor = CGPoint(x: 0.5, y: 0.5)
-    @State private var videoZoom: Double = 1.0
-    @State private var videoPanX: Double = 0.0
-    @State private var videoPanY: Double = 0.0
+    @State private var leftEdgeHeld = false
+    @State private var rightEdgeHeld = false
+    @State private var viewportStore = SessionViewportOverlayStore()
     @State private var sessionOrientation: SessionOrientation = .default
     @State private var controlsVisible = false
     @State private var keyboardOpen = false
@@ -32,28 +36,45 @@ struct SessionView: View {
     @State private var dockIdle = false
     @State private var dockTouchSeq = 0
 
+    init(
+        engine: WebRTCSessionEngine,
+        chromeStore: SessionChromeStore,
+        telemetry: SessionTelemetryStore,
+        vm: AppViewModel,
+        initialSensitivity: Double,
+        initialHaptics: Bool
+    ) {
+        self.engine = engine
+        self.chromeStore = chromeStore
+        self.telemetry = telemetry
+        self.vm = vm
+        self._sensitivity = State(initialValue: initialSensitivity)
+        self._hapticEnabled = State(initialValue: initialHaptics)
+    }
+
     var body: some View {
-        let state = vm.activeSessionState ?? engine.state
+        let state = chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
+        let isVideoStage = state.phase == .connected && !state.filesMode && !state.shellMode && !state.headlessMode
         ZStack {
-            p.stageBlack.ignoresSafeArea()
+            (isVideoStage ? p.videoCanvasBg : p.stageBlack).ignoresSafeArea()
 
             if state.phase == .connected {
                 if state.filesMode {
                     ClassicFileManagerView(
                         presentation: .standalone,
                         engine: engine,
-                        chromeStore: vm.sessionChromeStore,
+                        chromeStore: chromeStore,
                         fileStore: vm.sessionFileManagerStore,
-                        telemetry: vm.sessionTelemetry,
+                        telemetry: telemetry,
                         onRetryWithTurn: { Task { await vm.retrySessionWithTurn() } },
                         onDisconnect: { vm.disconnectSession() }
                     )
                 } else if state.shellMode || state.headlessMode {
                     TerminalSessionView(
                         engine: engine,
-                        state: state,
+                        state: engine.state,
                         terminalStore: vm.sessionTerminalStore,
-                        telemetry: vm.sessionTelemetry,
+                        telemetry: telemetry,
                         onDisconnect: { vm.disconnectSession() }
                     )
                 } else {
@@ -63,13 +84,14 @@ struct SessionView: View {
                 connectingStage(state: state)
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(p.dark ? .dark : .light)
         .statusBarHidden(state.phase == .connected && !state.shellMode && !state.headlessMode && !state.filesMode && !controlsVisible && !showFileManager)
         .onAppear {
             if state.shellMode || state.headlessMode || state.filesMode {
                 AppOrientationController.shared.resetToDefault()
             } else {
                 AppOrientationController.shared.apply(sessionOrientation: sessionOrientation)
+                engine.setHideRemoteCursor(pointerMode.isVirtualMouse)
             }
         }
         .onChange(of: state.shellMode || state.headlessMode || state.filesMode) { isNonVideo in
@@ -85,9 +107,8 @@ struct SessionView: View {
             AppOrientationController.shared.resetToDefault()
         }
         .onChange(of: pointerMode) { newMode in
-            if !newMode.isVirtualMouse {
-                releaseVirtualMousePressesIfNeeded()
-            }
+            releaseVirtualMousePressesIfNeeded()
+            engine.setHideRemoteCursor(newMode.isVirtualMouse)
         }
         .onChange(of: showMouseButtons) { visible in
             if !visible {
@@ -146,71 +167,21 @@ struct SessionView: View {
                 selectedMonitor: state.selectedMonitor,
                 onSelect: { id in
                     engine.switchMonitor(id)
+                    viewportStore.resetZoom()
                     showMonitors = false
                 }
             )
             .environment(\.deskPeerPalette, p)
         }
         .sheet(isPresented: $showQuality) {
-            SessionQualitySheet(
-                selectedCodec: state.selectedCodecPreference,
-                activeCodec: state.videoCodec,
-                negotiatedCodecs: state.negotiatedVideoCodecs,
-                requestedFps: state.requestedFps,
-                resolutionPreset: state.resolutionPreset,
-                bitrateCapMbps: state.bitrateCapMbps,
-                relayBitrateCapMbps: state.relayBitrateCapMbps,
-                activeTurnMaxKbps: vm.resolvedActiveTurnMaxKbps(fallback: state.activeTurnMaxKbps),
-                selectedEncoderSpeed: state.encoderSpeed,
-                activeEncoderSpeed: state.activeEncoderSpeed,
-                pathLabel: state.pathLabel,
-                rttMs: state.rttMs,
-                width: state.frameWidth,
-                height: state.frameHeight,
-                fps: state.fps,
-                decoderImplementation: state.decoderImplementation,
-                framesReceived: state.framesReceived,
-                framesDecoded: state.framesDecoded,
-                framesDropped: state.framesDropped,
-                canRetryWithTurn: state.canRetryWithTurn,
-                preferredTurnNode: vm.preferredTurnNode,
-                turnNodes: vm.displayTurnNodes,
-                turnProbes: vm.turnProbes,
-                turnProbeBusy: vm.turnProbeBusy,
-                activeTurnHost: vm.activeTurnHost,
-                onSelectFps: { fps in
-                    engine.selectFps(fps)
-                },
-                onSelectResolution: { preset in
-                    engine.selectResolution(preset)
-                },
-                onSelectCodec: { codec in
-                    engine.selectCodec(codec)
-                    Task { await vm.setPreferredCodec(codec.wireValue) }
-                },
-                onSelectEncoderSpeed: { speed in
-                    engine.selectEncoderSpeed(speed)
-                    vm.setEncoderSpeed(speed)
-                },
-                onSelectBitrateMbps: { mbps in
-                    engine.selectBitrateCapMbps(mbps)
-                    Task { await vm.applySessionBitrateCapMbps(mbps) }
-                },
-                onRetryWithTurn: {
+            SessionQualitySheetHost(
+                engine: engine,
+                chromeStore: chromeStore,
+                telemetry: telemetry,
+                vm: vm,
+                onDismissForReconnect: {
                     showQuality = false
                     keyboardOpen = false
-                    Task { await vm.retrySessionWithTurn() }
-                },
-                onSelectTurnNode: { host in
-                    showQuality = false
-                    keyboardOpen = false
-                    vm.selectTurnNode(host, reconnectSession: true)
-                },
-                onRefreshTurnNodes: {
-                    Task { await vm.refreshTurnNodes(force: true) }
-                },
-                onAppearRefreshTurnNodes: {
-                    Task { await vm.refreshTurnNodes(force: false) }
                 }
             )
             .environment(\.deskPeerPalette, p)
@@ -219,10 +190,17 @@ struct SessionView: View {
             GestureGuideSheet(
                 pointerMode: $pointerMode,
                 showMouseButtons: $showMouseButtons,
-                initialSensitivity: vm.trackpadSensitivity,
-                hapticsEnabled: $vm.hapticFeedback,
-                onSensitivityChange: { vm.setTrackpadSensitivity($0) },
-                onHapticsChange: { vm.setHapticFeedback($0) }
+                showEdgeMouseButtons: $showEdgeMouseButtons,
+                initialSensitivity: sensitivity,
+                hapticsEnabled: $hapticEnabled,
+                onSensitivityChange: {
+                    sensitivity = $0
+                    vm.setTrackpadSensitivity($0)
+                },
+                onHapticsChange: {
+                    hapticEnabled = $0
+                    vm.setHapticFeedback($0)
+                }
             )
             .environment(\.deskPeerPalette, p)
         }
@@ -230,9 +208,9 @@ struct SessionView: View {
             ClassicFileManagerView(
                 presentation: .overlay(onClose: { showFileManager = false }),
                 engine: engine,
-                chromeStore: vm.sessionChromeStore,
+                chromeStore: chromeStore,
                 fileStore: vm.sessionFileManagerStore,
-                telemetry: vm.sessionTelemetry,
+                telemetry: telemetry,
                 onRetryWithTurn: { Task { await vm.retrySessionWithTurn() } },
                 onDisconnect: {
                     showFileManager = false
@@ -244,23 +222,20 @@ struct SessionView: View {
     }
 
     @ViewBuilder
-    private func connectedStage(state: SessionUiState) -> some View {
+    private func connectedStage(state: SessionChromeSnapshot) -> some View {
         ZStack {
             MetalVideoView(
                 engine: engine,
+                viewportStore: viewportStore,
                 trackpadMode: pointerMode.isVirtualMouse,
+                leftPressed: leftPadHeld || leftEdgeHeld,
                 leftDragLocked: leftDragLocked,
+                externalMouseButtonHeld: leftEdgeHeld || rightEdgeHeld,
                 remoteWidth: state.frameWidth,
                 remoteHeight: state.frameHeight,
                 canMouse: state.permissions.screen && state.permissions.mouse,
-                sensitivity: vm.trackpadSensitivity,
-                hapticEnabled: vm.hapticFeedback,
-                onCursorTransformChange: { cursor, zoom, panX, panY in
-                    virtualCursor = cursor
-                    videoZoom = zoom
-                    videoPanX = panX
-                    videoPanY = panY
-                },
+                sensitivity: sensitivity,
+                hapticEnabled: hapticEnabled,
                 onReleaseDragLock: {
                     if leftDragLocked {
                         leftDragLocked = false
@@ -288,30 +263,6 @@ struct SessionView: View {
             )
             .ignoresSafeArea()
 
-            if pointerMode.isVirtualMouse {
-                GeometryReader { geo in
-                    let selectedMon = state.monitors.first(where: { $0.id == state.selectedMonitor })
-                    let rw = state.frameWidth ?? selectedMon?.width ?? 1920
-                    let rh = state.frameHeight ?? selectedMon?.height ?? 1080
-                    if let pt = VirtualMouseMath.cursorScreenPosition(
-                        normalizedX: Double(virtualCursor.x),
-                        normalizedY: Double(virtualCursor.y),
-                        viewWidth: Double(geo.size.width),
-                        viewHeight: Double(geo.size.height),
-                        remoteWidth: rw,
-                        remoteHeight: rh,
-                        zoomScale: videoZoom,
-                        panX: videoPanX,
-                        panY: videoPanY
-                    ) {
-                        VirtualMouseCursorView(leftPressed: leftPadHeld || leftDragLocked)
-                            .position(x: pt.x + 14, y: pt.y + 14)
-                    }
-                }
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-            }
-
             if state.permissions.keyboard {
                 SystemImeBridgeField(
                     isFocused: $keyboardOpen,
@@ -333,6 +284,7 @@ struct SessionView: View {
                 if controlsVisible {
                     SessionTopHud(
                         state: state,
+                        telemetry: telemetry,
                         onCollapse: {
                             withAnimation(.easeOut(duration: 0.2)) {
                                 controlsVisible = false
@@ -449,7 +401,8 @@ struct SessionView: View {
                 VirtualMouseButtonPadLayer(
                     controlsVisible: controlsVisible,
                     leftDragLocked: leftDragLocked,
-                    hapticEnabled: vm.hapticFeedback,
+                    hapticEnabled: hapticEnabled,
+                    sensitivity: sensitivity,
                     onLeftPressChanged: { pressed in
                         leftPadHeld = pressed
                         if pressed {
@@ -469,8 +422,52 @@ struct SessionView: View {
                     },
                     onRightDown: { engine.mouseDownLast(button: "right") },
                     onRightUp: { engine.mouseUpLast(button: "right") },
-                    onScroll: { delta in engine.wheelLast(delta: delta) }
+                    onScroll: { delta in engine.wheelLast(delta: delta) },
+                    onMovePointer: { dxNorm, dyNorm in
+                        viewportStore.moveCursorRelative(dxNorm: dxNorm, dyNorm: dyNorm, engine: engine)
+                    },
+                    onTapLeftClick: {
+                        engine.clickLast(button: "left")
+                    }
                 )
+            }
+
+            GeometryReader { geo in
+                if FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                    isLandscape: sessionOrientation.isLandscape,
+                    canControlMouse: state.permissions.mouse,
+                    keyboardOpen: keyboardOpen,
+                    showEdgeMouseButtons: showEdgeMouseButtons,
+                    portraitSplitDeckVisible: false,
+                    stageWidth: Double(geo.size.width),
+                    stageHeight: Double(geo.size.height),
+                    isVirtualMouse: pointerMode.isVirtualMouse
+                ) {
+                    SessionEdgeMouseHoldBar(
+                        onLeftEdge: FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight: dockOnRight),
+                        leftHeld: leftEdgeHeld,
+                        rightHeld: rightEdgeHeld,
+                        hapticEnabled: hapticEnabled,
+                        onLeftPressChanged: { pressed in
+                            if pressed && !leftEdgeHeld {
+                                leftEdgeHeld = true
+                                if !leftDragLocked { engine.mouseDownLast(button: "left") }
+                            } else if !pressed && leftEdgeHeld {
+                                leftEdgeHeld = false
+                                if !leftDragLocked { engine.mouseUpLast(button: "left") }
+                            }
+                        },
+                        onRightPressChanged: { pressed in
+                            if pressed && !rightEdgeHeld {
+                                rightEdgeHeld = true
+                                engine.mouseDownLast(button: "right")
+                            } else if !pressed && rightEdgeHeld {
+                                rightEdgeHeld = false
+                                engine.mouseUpLast(button: "right")
+                            }
+                        }
+                    )
+                }
             }
 
             SessionFloatingDockLayer(
@@ -503,7 +500,7 @@ struct SessionView: View {
     }
 
     @ViewBuilder
-    private func connectingStage(state: SessionUiState) -> some View {
+    private func connectingStage(state: SessionChromeSnapshot) -> some View {
         let isTerminal = (state.phase == .error || state.phase == .ended)
         VStack(spacing: 20) {
             Spacer()
@@ -527,10 +524,7 @@ struct SessionView: View {
 
                     Spacer()
 
-                    StatusPill(
-                        text: state.pathLabel.isEmpty ? "P2P" : state.pathLabel,
-                        color: state.pathLabel.uppercased().contains("TURN") ? p.stageAccent : p.stageText
-                    )
+                    SessionPathStatusPill(telemetry: telemetry)
                 }
 
                 if !isTerminal {
@@ -562,7 +556,7 @@ struct SessionView: View {
                                 Text("使用 TURN 中继重试")
                             }
                             .font(.subheadline.weight(.semibold))
-                            .foregroundColor(p.stageBlack)
+                            .foregroundColor(p.stageAccentText)
                             .frame(maxWidth: .infinity, minHeight: 46)
                             .background(
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -608,7 +602,7 @@ struct SessionView: View {
         }
     }
 
-    private func waitingForFramePill(state: SessionUiState) -> some View {
+    private func waitingForFramePill(state: SessionChromeSnapshot) -> some View {
         HStack(spacing: 10) {
             ProgressView()
                 .controlSize(.small)
@@ -668,11 +662,16 @@ struct SessionView: View {
     }
 
     private func releaseVirtualMousePressesIfNeeded() {
-        if leftDragLocked || leftPadHeld {
+        if leftDragLocked || leftPadHeld || leftEdgeHeld {
             engine.mouseUpLast(button: "left")
+        }
+        if rightEdgeHeld {
+            engine.mouseUpLast(button: "right")
         }
         leftDragLocked = false
         leftPadHeld = false
+        leftEdgeHeld = false
+        rightEdgeHeld = false
     }
 
     private func bumpDockActivity() {
@@ -681,12 +680,12 @@ struct SessionView: View {
     }
 
     private func triggerHaptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
-        guard vm.hapticFeedback else { return }
+        guard hapticEnabled else { return }
         UIImpactFeedbackGenerator(style: style).impactOccurred()
     }
 
     private func commitTypedText(_ text: String) {
-        let state = vm.activeSessionState ?? engine.state
+        let state = chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
         guard state.permissions.keyboard else { return }
         if activeModifiers.isEmpty {
             for action in TextInputHelper.splitCommitEvents(text) {
@@ -736,7 +735,7 @@ struct SessionView: View {
     }
 
     private func sendRemoteKeyWithModifiers(_ key: String) {
-        let state = vm.activeSessionState ?? engine.state
+        let state = chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
         guard state.permissions.keyboard else { return }
         let mods = activeModifiers.sorted()
         for mod in mods {
@@ -774,7 +773,7 @@ struct SessionView: View {
         }
     }
 
-    private func phaseSubtitle(state: SessionUiState) -> String {
+    private func phaseSubtitle(state: SessionChromeSnapshot) -> String {
         switch state.phase {
         case .connecting:
             if state.filesMode { return L10n.t("正在连接文件传输…") }
@@ -929,10 +928,96 @@ private struct SessionFloatingDockLayer: View {
     }
 }
 
+// MARK: - Leaf Telemetry Hosts
+
+private struct SessionPathStatusPill: View {
+    @ObservedObject var telemetry: SessionTelemetryStore
+    @Environment(\.deskPeerPalette) private var p
+
+    var body: some View {
+        StatusPill(
+            text: telemetry.pathLabel.isEmpty ? "P2P" : telemetry.pathLabel,
+            color: telemetry.pathLabel.uppercased().contains("TURN") ? p.stageAccent : p.stageText
+        )
+    }
+}
+
+private struct SessionQualitySheetHost: View {
+    let engine: WebRTCSessionEngine
+    @ObservedObject var chromeStore: SessionChromeStore
+    @ObservedObject var telemetry: SessionTelemetryStore
+    @ObservedObject var vm: AppViewModel
+    let onDismissForReconnect: () -> Void
+
+    var body: some View {
+        let state = chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
+        SessionQualitySheet(
+            selectedCodec: state.selectedCodecPreference,
+            activeCodec: state.videoCodec,
+            negotiatedCodecs: state.negotiatedVideoCodecs,
+            requestedFps: state.requestedFps,
+            resolutionPreset: state.resolutionPreset,
+            bitrateCapMbps: state.bitrateCapMbps,
+            relayBitrateCapMbps: state.relayBitrateCapMbps,
+            activeTurnMaxKbps: vm.resolvedActiveTurnMaxKbps(fallback: state.activeTurnMaxKbps),
+            selectedEncoderSpeed: state.encoderSpeed,
+            activeEncoderSpeed: state.activeEncoderSpeed,
+            pathLabel: telemetry.pathLabel,
+            rttMs: telemetry.rttMs,
+            width: state.frameWidth,
+            height: state.frameHeight,
+            fps: telemetry.fps,
+            decoderImplementation: telemetry.decoderImplementation,
+            framesReceived: telemetry.framesReceived,
+            framesDecoded: telemetry.framesDecoded,
+            framesDropped: telemetry.framesDropped,
+            canRetryWithTurn: state.canRetryWithTurn,
+            preferredTurnNode: vm.preferredTurnNode,
+            turnNodes: vm.displayTurnNodes,
+            turnProbes: vm.turnProbes,
+            turnProbeBusy: vm.turnProbeBusy,
+            activeTurnHost: vm.activeTurnHost,
+            onSelectFps: { fps in
+                engine.selectFps(fps)
+            },
+            onSelectResolution: { preset in
+                engine.selectResolution(preset)
+            },
+            onSelectCodec: { codec in
+                engine.selectCodec(codec)
+                Task { await vm.setPreferredCodec(codec.wireValue) }
+            },
+            onSelectEncoderSpeed: { speed in
+                engine.selectEncoderSpeed(speed)
+                vm.setEncoderSpeed(speed)
+            },
+            onSelectBitrateMbps: { mbps in
+                engine.selectBitrateCapMbps(mbps)
+                Task { await vm.applySessionBitrateCapMbps(mbps) }
+            },
+            onRetryWithTurn: {
+                onDismissForReconnect()
+                Task { await vm.retrySessionWithTurn() }
+            },
+            onSelectTurnNode: { host in
+                onDismissForReconnect()
+                vm.selectTurnNode(host, reconnectSession: true)
+            },
+            onRefreshTurnNodes: {
+                Task { await vm.refreshTurnNodes(force: true) }
+            },
+            onAppearRefreshTurnNodes: {
+                Task { await vm.refreshTurnNodes(force: false) }
+            }
+        )
+    }
+}
+
 // MARK: - Top HUD
 
 private struct SessionTopHud: View {
-    let state: SessionUiState
+    let state: SessionChromeSnapshot
+    @ObservedObject var telemetry: SessionTelemetryStore
     let onCollapse: () -> Void
     let onDisconnect: () -> Void
 
@@ -971,7 +1056,7 @@ private struct SessionTopHud: View {
 
             Text(transportLabel)
                 .font(.caption2.weight(.semibold))
-                .foregroundColor(state.pathLabel.uppercased().contains("TURN") ? p.stageAccent : p.stageText)
+                .foregroundColor(telemetry.pathLabel.uppercased().contains("TURN") ? p.stageAccent : p.stageText)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(
@@ -1012,7 +1097,7 @@ private struct SessionTopHud: View {
     }
 
     private var transportLabel: String {
-        state.pathLabel.isEmpty ? "P2P" : state.pathLabel.uppercased()
+        telemetry.pathLabel.isEmpty ? "P2P" : telemetry.pathLabel.uppercased()
     }
 
     private var metricsSummary: String {
@@ -1020,14 +1105,14 @@ private struct SessionTopHud: View {
             return "正在准备安全会话"
         }
         let codec = state.videoCodec.hudLabel
-        let fpsText = state.fps.map { "\($0) FPS" } ?? "-- FPS"
+        let fpsText = telemetry.fps.map { "\($0) FPS" } ?? "-- FPS"
         let resText: String
         if let w = state.frameWidth, let h = state.frameHeight, w > 0, h > 0 {
             resText = "\(w)×\(h)"
         } else {
             resText = "--"
         }
-        let rttText = state.rttMs.map { " · \($0)ms" } ?? ""
+        let rttText = telemetry.rttMs.map { " · \($0)ms" } ?? ""
         return "\(codec) · \(fpsText) · \(resText)\(rttText)"
     }
 }
@@ -1035,7 +1120,7 @@ private struct SessionTopHud: View {
 // MARK: - Bottom Tool Rail
 
 private struct SessionToolRail: View {
-    let state: SessionUiState
+    let state: SessionChromeSnapshot
     let pointerMode: PointerControlMode
     let isLandscape: Bool
     let keyboardOpen: Bool
@@ -1222,7 +1307,7 @@ private struct SessionToolRail: View {
             }
             .foregroundColor(
                 danger ? p.stageDanger :
-                    (active ? p.stageBlack : p.stageText)
+                    (active ? p.stageAccentText : p.stageText)
             )
             .padding(.horizontal, 8)
             .frame(minWidth: 60, minHeight: 52)
@@ -1272,7 +1357,7 @@ private struct InlineKeyboardAccessoryBar: View {
                         } label: {
                             Text(mod.label)
                                 .font(.caption.weight(.semibold))
-                                .foregroundColor(selected ? p.stageBlack : p.stageText)
+                                .foregroundColor(selected ? p.stageAccentText : p.stageText)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                                 .background(
@@ -1419,7 +1504,7 @@ private struct MonitorSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(p.dark ? .dark : .light)
         .presentationDetents([.medium])
     }
 }
@@ -1427,6 +1512,7 @@ private struct MonitorSheet: View {
 private struct GestureGuideSheet: View {
     @Binding var pointerMode: PointerControlMode
     @Binding var showMouseButtons: Bool
+    @Binding var showEdgeMouseButtons: Bool
     let initialSensitivity: Double
     @Binding var hapticsEnabled: Bool
     let onSensitivityChange: (Double) -> Void
@@ -1470,6 +1556,21 @@ private struct GestureGuideSheet: View {
                                         .font(.subheadline.weight(.medium))
                                         .foregroundColor(p.stageText)
                                     Text("在鼠标指针模式下显示可拖动的左键、滚轮、右键与拖拽锁面板")
+                                        .font(.caption)
+                                        .foregroundColor(p.stageMuted)
+                                }
+                            }
+                            .tint(p.stageAccent)
+
+                            Divider()
+                                .overlay(p.stageBorder)
+
+                            Toggle(isOn: $showEdgeMouseButtons) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L10n.t("侧边黑边左右键"))
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundColor(p.stageText)
+                                    Text(L10n.t("触控模式横屏时在左侧黑边显示按住左键与按住右键，开启指针模式时自动隐藏"))
                                         .font(.caption)
                                         .foregroundColor(p.stageMuted)
                                 }
@@ -1562,7 +1663,7 @@ private struct GestureGuideSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(p.dark ? .dark : .light)
         .presentationDetents([.medium, .large])
         .onAppear {
             sensitivityDraft = initialSensitivity
@@ -1576,7 +1677,7 @@ private struct GestureGuideSheet: View {
         } label: {
             Text(title)
                 .font(.subheadline.weight(selected ? .semibold : .medium))
-                .foregroundColor(selected ? p.stageBlack : p.stageText)
+                .foregroundColor(selected ? p.stageAccentText : p.stageText)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -1644,20 +1745,124 @@ struct VirtualMouseCursorView: View {
     }
 }
 
+struct VirtualMouseTrackpadTouchSurface: UIViewRepresentable {
+    let sensitivity: Double
+    let onMove: (Double, Double) -> Void
+    let onTap: () -> Void
+    let onActiveChanged: (Bool) -> Void
+
+    func makeUIView(context: Context) -> TrackpadUIView {
+        let view = TrackpadUIView()
+        view.backgroundColor = .clear
+        view.isMultipleTouchEnabled = true
+        view.isExclusiveTouch = false
+        view.sensitivity = sensitivity
+        view.onMove = onMove
+        view.onTap = onTap
+        view.onActiveChanged = onActiveChanged
+        return view
+    }
+
+    func updateUIView(_ uiView: TrackpadUIView, context: Context) {
+        uiView.sensitivity = sensitivity
+        uiView.onMove = onMove
+        uiView.onTap = onTap
+        uiView.onActiveChanged = onActiveChanged
+    }
+
+    static func dismantleUIView(_ uiView: TrackpadUIView, coordinator: ()) {
+        uiView.resetActiveIfNeeded()
+    }
+
+    final class TrackpadUIView: UIView {
+        var sensitivity: Double = 1.0
+        var onMove: ((Double, Double) -> Void)?
+        var onTap: (() -> Void)?
+        var onActiveChanged: ((Bool) -> Void)?
+
+        private var activeTouch: UITouch?
+        private var startPoint: CGPoint = .zero
+        private var lastPoint: CGPoint = .zero
+        private var dragged = false
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard activeTouch == nil, let touch = touches.first else { return }
+            activeTouch = touch
+            let pt = touch.location(in: self)
+            startPoint = pt
+            lastPoint = pt
+            dragged = false
+            onActiveChanged?(true)
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard let touch = activeTouch, touches.contains(touch) else { return }
+            let pt = touch.location(in: self)
+            let dx = Double(pt.x - lastPoint.x)
+            let dy = Double(pt.y - lastPoint.y)
+            lastPoint = pt
+            if !dragged {
+                let dist = hypot(Double(pt.x - startPoint.x), Double(pt.y - startPoint.y))
+                if dist > 6.0 {
+                    dragged = true
+                }
+            }
+            if dx != 0 || dy != 0 {
+                let delta = VirtualMouseMath.padTrackpadNormalizedDelta(
+                    dx: dx,
+                    dy: dy,
+                    padWidth: Double(bounds.width),
+                    padHeight: Double(bounds.height),
+                    sensitivity: sensitivity
+                )
+                onMove?(delta.dx, delta.dy)
+            }
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard let touch = activeTouch, touches.contains(touch) else { return }
+            let wasDragged = dragged
+            activeTouch = nil
+            dragged = false
+            onActiveChanged?(false)
+            if !wasDragged {
+                onTap?()
+            }
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard let touch = activeTouch, touches.contains(touch) else { return }
+            activeTouch = nil
+            dragged = false
+            onActiveChanged?(false)
+        }
+
+        func resetActiveIfNeeded() {
+            guard activeTouch != nil else { return }
+            activeTouch = nil
+            dragged = false
+            onActiveChanged?(false)
+        }
+    }
+}
+
 struct VirtualMouseButtonPadLayer: View {
     let controlsVisible: Bool
     let leftDragLocked: Bool
     let hapticEnabled: Bool
+    var sensitivity: Double = 1.0
     let onLeftPressChanged: (Bool) -> Void
     let onToggleLeftDragLock: () -> Void
     let onRightDown: () -> Void
     let onRightUp: () -> Void
     let onScroll: (Int) -> Void
+    var onMovePointer: (Double, Double) -> Void = { _, _ in }
+    var onTapLeftClick: () -> Void = {}
 
     @Environment(\.deskPeerPalette) private var p
 
     private let padWidth: CGFloat = 216
-    private let padHeight: CGFloat = 118
+    private let padHeight: CGFloat = 204
     private let margin: CGFloat = 12
 
     @State private var userPositioned = false
@@ -1666,6 +1871,7 @@ struct VirtualMouseButtonPadLayer: View {
     @State private var leftHeld = false
     @State private var leftUnlockTapConsumed = false
     @State private var rightHeld = false
+    @State private var trackpadActive = false
     @State private var scrollStartY: CGFloat?
     @State private var scrollLastY: CGFloat?
     @State private var scrollAccumY: Double = 0
@@ -1900,7 +2106,46 @@ struct VirtualMouseButtonPadLayer: View {
                         )
                         .accessibilityLabel("虚拟鼠标右键")
                 }
-                .frame(height: 68)
+                .frame(height: 64)
+
+                ZStack {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(trackpadActive ? p.stageAccent.opacity(0.14) : p.stageRaised)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .stroke(trackpadActive ? p.stageAccent : p.stageBorder, lineWidth: 1)
+                        )
+                    VStack(spacing: 6) {
+                        Capsule()
+                            .fill(trackpadActive ? p.stageAccent : p.stageBorder)
+                            .frame(width: 30, height: 3)
+                        Text("滑动移动指针 · 轻点左键")
+                            .font(.caption2.weight(.medium))
+                            .foregroundColor(trackpadActive ? p.stageAccent : p.stageMuted)
+                            .lineLimit(1)
+                    }
+                    .allowsHitTesting(false)
+                    VirtualMouseTrackpadTouchSurface(
+                        sensitivity: sensitivity,
+                        onMove: onMovePointer,
+                        onTap: {
+                            if hapticEnabled {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            }
+                            if leftDragLocked {
+                                onToggleLeftDragLock()
+                            } else {
+                                onTapLeftClick()
+                            }
+                        },
+                        onActiveChanged: { active in
+                            trackpadActive = active
+                        }
+                    )
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 82)
+                .accessibilityLabel("虚拟鼠标滑动控制区")
             }
             .padding(8)
             .frame(width: padWidth, height: padHeight)

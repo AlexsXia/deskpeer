@@ -85,7 +85,7 @@ func TestApplyEncoderSpeedRewritesEncoderKnobs(t *testing.T) {
 
 	// Hardware encoders are untouched.
 	nvenc := videoEncoderArgs(protocol.VideoCodecAV1, "av1_nvenc", 12_000_000, 60)
-	if got := strings.Join(applyEncoderSpeed(nvenc, "av1_nvenc", protocol.EncoderSpeedQuality), " "); !strings.Contains(got, "-preset p1") {
+	if got := strings.Join(applyEncoderSpeed(nvenc, "av1_nvenc", protocol.EncoderSpeedQuality), " "); !strings.Contains(got, "-preset p4") {
 		t.Fatalf("hardware encoder args altered: %s", got)
 	}
 }
@@ -191,6 +191,50 @@ func TestCanAutoStepDownEncoderSpeedGuards(t *testing.T) {
 	}
 	if canAutoStepDownEncoderSpeedForBackend("", "libvpx-vp9", protocol.EncoderSpeedQuality, "avfoundation") {
 		t.Fatal("sparse avfoundation backend must not step down libvpx-vp9")
+	}
+	// P1-1: Wayland PipeWire keepalive-time=500 is sparse (~2fps idle), so even
+	// libsvtav1 must not auto-step-down on wayland-pipewire.
+	if canAutoStepDownEncoderSpeedForBackend("", "libsvtav1", protocol.EncoderSpeedQuality, "wayland-pipewire") {
+		t.Fatal("sparse wayland-pipewire backend must not auto step-down libsvtav1")
+	}
+	// P1-3: libvpx-vp9 balanced and fast both map to -cpu-used 8; balanced -> fast
+	// would be a no-op encoder restart and must be disallowed.
+	if canAutoStepDownEncoderSpeedForBackend("", "libvpx-vp9", protocol.EncoderSpeedBalanced, "dxgi") {
+		t.Fatal("libvpx-vp9 balanced -> fast has identical -cpu-used 8 and must not trigger no-op restart")
+	}
+	if !canAutoStepDownEncoderSpeedForBackend("", "libvpx", protocol.EncoderSpeedBalanced, "dxgi") {
+		t.Fatal("libvpx balanced (10) -> fast (12) should still allow step-down")
+	}
+}
+
+func TestEncoderThroughputTrackerSuppressesPacerBackpressureStrikes(t *testing.T) {
+	tr := newEncoderThroughputTracker(60)
+	t0 := time.Unix(1_700_000_000, 0)
+
+	// Warmup + open window.
+	tr.observeWithBackpressure(t0, 1, 0)
+	tr.observeWithBackpressure(t0.Add(3*time.Second), 60, 0)
+
+	// Narrow TURN pacer blocks reader for 1.0s out of each 3.0s window, leaving
+	// 2.0s unblocked during which the encoder produces 120 frames (60 fps unblocked,
+	// 40 fps raw). Must NOT accumulate strikes or falsely kill SVT-AV1!
+	if tr.observeWithBackpressure(t0.Add(6*time.Second), 180, 1*time.Second) {
+		t.Fatal("pacer-backpressured window #1 falsely triggered step-down")
+	}
+	if tr.observeWithBackpressure(t0.Add(9*time.Second), 300, 2*time.Second) {
+		t.Fatal("pacer-backpressured window #2 falsely triggered step-down")
+	}
+	if tr.slowStrikes != 0 {
+		t.Fatalf("pacer-backpressured windows accumulated %d strikes, want 0", tr.slowStrikes)
+	}
+
+	// Genuine CPU starvation (0ms pacer backpressure, only 120 frames in 3.0s = 40 fps)
+	// still triggers after 2 slow windows.
+	if tr.observeWithBackpressure(t0.Add(12*time.Second), 420, 2*time.Second) {
+		t.Fatal("triggered on first genuine slow window")
+	}
+	if !tr.observeWithBackpressure(t0.Add(15*time.Second), 540, 2*time.Second) {
+		t.Fatal("two genuine slow windows without pacer backpressure must trigger step-down")
 	}
 }
 
@@ -331,5 +375,29 @@ func TestEncoderThroughputTracker88PctThresholdCatches50FPSStutter(t *testing.T)
 	// 55 fps (165 frames / 3s = 91.7% >= 88%) stays healthy.
 	if tr.observe(t0.Add(12*time.Second), 525) || tr.observe(t0.Add(15*time.Second), 690) {
 		t.Fatal("healthy 55fps stream should not trigger step-down")
+	}
+}
+
+func TestShouldSwitchSVTAV1ToVP9OnStepDownPreventsSCMOffPreset9(t *testing.T) {
+	both := []protocol.VideoCodec{protocol.VideoCodecAV1, protocol.VideoCodecVP9, protocol.VideoCodecVP8}
+	av1Only := []protocol.VideoCodec{protocol.VideoCodecAV1}
+
+	if !shouldSwitchSVTAV1ToVP9OnStepDown(protocol.VideoCodecAuto, "libsvtav1", protocol.EncoderSpeedBalanced, both) {
+		t.Fatal("auto libsvtav1 stepping down to preset 9 (SCM off) should switch to VP9")
+	}
+	if !shouldSwitchSVTAV1ToVP9OnStepDown("", "libsvtav1", protocol.EncoderSpeedFast, both) {
+		t.Fatal("empty (auto) libsvtav1 stepping down to preset 10 should switch to VP9")
+	}
+	if shouldSwitchSVTAV1ToVP9OnStepDown(protocol.VideoCodecAuto, "libsvtav1", protocol.EncoderSpeedQuality, both) {
+		t.Fatal("preset 8 (SCM on) should stay on libsvtav1")
+	}
+	if shouldSwitchSVTAV1ToVP9OnStepDown(protocol.VideoCodecAV1, "libsvtav1", protocol.EncoderSpeedBalanced, both) {
+		t.Fatal("explicit AV1 request should respect user codec choice")
+	}
+	if shouldSwitchSVTAV1ToVP9OnStepDown(protocol.VideoCodecAuto, "av1_nvenc", protocol.EncoderSpeedBalanced, both) {
+		t.Fatal("hardware AV1 should not switch to VP9")
+	}
+	if shouldSwitchSVTAV1ToVP9OnStepDown(protocol.VideoCodecAuto, "libsvtav1", protocol.EncoderSpeedBalanced, av1Only) {
+		t.Fatal("cannot switch when VP9 is not negotiated")
 	}
 }

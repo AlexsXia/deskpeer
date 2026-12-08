@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"image"
 	"strings"
 	"testing"
@@ -49,8 +51,8 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedMonitor(t *testing.T) {
 		"-maxrate 12000000",
 		"-bufsize 6000000",
 		"-threads",
-		"-g 300",
-		"scale=flags=fast_bilinear:out_color_matrix=bt709,format=yuv420p",
+		"-g 1200",
+		"scale=flags=bilinear+full_chroma_inp+accurate_rnd:out_color_matrix=bt709,format=yuv420p",
 		"-fps_mode vfr",
 		"-f ivf",
 		"pipe:1",
@@ -73,8 +75,8 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedMonitor(t *testing.T) {
 	// Cross-resolution gdigrab scaling uses bicubic; 1:1 SharpText 4:4:4 uses bilinear + 16M cap.
 	monitor1440 := capture.Monitor{Bounds: image.Rect(0, 0, 2560, 1440), RefreshRate: 60}
 	scaled := strings.Join(videoCaptureArgs(protocol.VideoCodecVP9, "libvpx-vp9", monitor1440, 1920, 1080, 60, true, false, 100), " ")
-	if !strings.Contains(scaled, "scale=1920:1080:flags=bicubic:out_color_matrix=bt709,format=yuv420p") {
-		t.Fatalf("cross-resolution gdigrab args missing bicubic scale: %s", scaled)
+	if !strings.Contains(scaled, "scale=1920:1080:flags=lanczos+accurate_rnd:out_color_matrix=bt709,format=yuv420p") {
+		t.Fatalf("cross-resolution gdigrab args missing lanczos scale: %s", scaled)
 	}
 	sharp444 := strings.Join(videoCaptureArgsWithChroma(protocol.VideoCodecVP9, "libvpx-vp9", monitor, 1920, 1080, 60, false, false, 100, 100_000, true, false), " ")
 	for _, want := range []string{"scale=flags=bilinear:out_color_matrix=bt709,format=yuv444p", "-minrate 24000000"} {
@@ -92,7 +94,7 @@ func TestAV1CaptureArgsUsePassthroughAndExplicitSVTAV1Rate(t *testing.T) {
 		"-fps_mode passthrough",
 		"-c:v libsvtav1",
 		"-preset 9",
-		"-svtav1-params rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=1000:buf-initial-sz=500:buf-optimal-sz=650:undershoot-pct=95:overshoot-pct=15:max-qp=46:max-intra-bitrate-pct=800:fps-num=30:fps-denom=1",
+		"-svtav1-params rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=1000:buf-initial-sz=500:buf-optimal-sz=650:undershoot-pct=95:overshoot-pct=15:max-qp=46:max-intra-bitrate-pct=800:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=30:fps-denom=1",
 		"-f ivf",
 		"pipe:1",
 	} {
@@ -118,5 +120,90 @@ func TestCaptureArgsHideRemoteCursorDisablesDrawMouse(t *testing.T) {
 	hidden := strings.Join(videoCaptureArgsWithOptions(protocol.VideoCodecVP9, "libvpx-vp9", monitor, 1920, 1080, 60, false, false, 100, 0, true), " ")
 	if !strings.Contains(hidden, "-draw_mouse 0") {
 		t.Fatalf("hideCursor=true args missing -draw_mouse 0: %s", hidden)
+	}
+}
+
+type fakeWarmDXGIStream struct {
+	frameSize int
+	static    bool
+	closed    int
+	reads     int
+	readErr   error
+}
+
+func (f *fakeWarmDXGIStream) ReadFrame(out []byte, timeoutMs uint32) (bool, error) {
+	f.reads++
+	if f.readErr != nil {
+		return false, f.readErr
+	}
+	if f.static {
+		if timeoutMs > 0 {
+			time.Sleep(time.Duration(min(int(timeoutMs), 10)) * time.Millisecond)
+		}
+		return false, nil
+	}
+	if len(out) > 0 {
+		out[0] = byte(f.reads)
+	}
+	return true, nil
+}
+
+func (f *fakeWarmDXGIStream) FrameSize() int                  { return f.frameSize }
+func (f *fakeWarmDXGIStream) ProtectedContentMaskedOut() bool { return false }
+func (f *fakeWarmDXGIStream) Close() error {
+	f.closed++
+	return nil
+}
+
+type countingDXGIPipe struct{ writes int }
+
+func (p *countingDXGIPipe) Write(b []byte) (int, error) { p.writes++; return len(b), nil }
+func (p *countingDXGIPipe) Close() error                { return nil }
+
+func TestDXGIWarmCaptureCacheReusesSeedsAndInvalidates(t *testing.T) {
+	var cache sessionVideoCaptureCache
+	key := warmCaptureKey{
+		monitorID:   0,
+		bounds:      image.Rect(0, 0, 1920, 1080),
+		width:       1920,
+		height:      1080,
+		hideCursor:  false,
+		pixelFormat: "bgra",
+	}
+	s1 := &fakeWarmDXGIStream{frameSize: 64}
+	entry := &cachedDXGIStream{stream: s1, width: 4, height: 4, desktop: "Default"}
+	cache.store(key, entry)
+
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel1()
+	lastFrame, readErr, pumpErr := pumpDXGIFramesWithSeed(ctx1, entry.stream, 4, 4, 60, 60, time.Second/60, &countingDXGIPipe{}, nil)
+	if readErr != nil || pumpErr != nil || len(lastFrame) != 64 {
+		t.Fatalf("run #1 = (len=%d, readErr=%v, pumpErr=%v)", len(lastFrame), readErr, pumpErr)
+	}
+	cache.saveLastFrame(entry, lastFrame)
+
+	hit, seed := cache.getIfMatch(key)
+	if hit != entry || len(seed) != 64 || s1.closed != 0 {
+		t.Fatalf("expected warm DXGI hit: hit=%v seedLen=%d closed=%d", hit == entry, len(seed), s1.closed)
+	}
+	s1.static = true
+	sink := &countingDXGIPipe{}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 35*time.Millisecond)
+	defer cancel2()
+	_, readErr2, pumpErr2 := pumpDXGIFramesWithSeed(ctx2, hit.stream, 4, 4, 60, 60, time.Second/60, sink, seed)
+	if readErr2 != nil || pumpErr2 != nil || sink.writes == 0 {
+		t.Fatalf("static reattach failed: writes=%d readErr=%v pumpErr=%v", sink.writes, readErr2, pumpErr2)
+	}
+
+	s1.readErr = errors.New("access lost")
+	ctx3, cancel3 := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel3()
+	_, readErr3, _ := pumpDXGIFramesWithSeed(ctx3, hit.stream, 4, 4, 60, 60, time.Second/60, &countingDXGIPipe{}, nil)
+	if readErr3 == nil {
+		t.Fatal("expected DXGI read error")
+	}
+	cache.invalidate(hit)
+	if s1.closed != 1 {
+		t.Fatalf("invalidate did not close DXGI stream: closed=%d", s1.closed)
 	}
 }

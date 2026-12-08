@@ -57,11 +57,11 @@ func videoRawStdinArgsWithRelayCap(
 	}
 	bitrate := effectiveVideoBitrateForEncoderWithRelayCap(width, height, fps, encoder, chroma444, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps)
 	targetPixFmt := videoCapturePixelFormatWithChroma(encoder, chroma444)
-	vf := videoScaleFilter(srcWidth, srcHeight, width, height, inputPixelFormat, targetPixFmt)
+	vf := videoScaleFilterForEncoder(srcWidth, srcHeight, width, height, inputPixelFormat, targetPixFmt, encoder)
 
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats",
-		"-fflags", "nobuffer",
+		"-probesize", "32", "-analyzeduration", "0",
 		"-f", "rawvideo",
 		"-pixel_format", inputPixelFormat,
 		"-video_size", fmt.Sprintf("%dx%d", srcWidth, srcHeight),
@@ -71,7 +71,7 @@ func videoRawStdinArgsWithRelayCap(
 		"-vf", vf,
 		"-fps_mode", "passthrough",
 	}
-	return append(args, videoEncoderArgsWithChroma(codec, encoder, bitrate, fps, chroma444)...)
+	return append(args, videoEncoderArgsWithDimensions(codec, encoder, width, bitrate, fps, chroma444)...)
 }
 
 func videoY4MStdinArgs(
@@ -105,10 +105,20 @@ func videoY4MStdinArgsWithRelayCap(
 ) []string {
 	bitrate := effectiveVideoBitrateForEncoderWithRelayCap(width, height, fps, encoder, chroma444, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps)
 	targetPixFmt := videoCapturePixelFormatWithChroma(encoder, chroma444)
-	vf := videoScaleFilter(0, 0, width, height, "", targetPixFmt)
+	// Wayland GStreamer already scales to even (w, h) and converts to BT.709
+	// I420 (yuv420p) or Y444 (yuv444p). Passing actual source dimensions and
+	// pixel format avoids a redundant bicubic scale pass and prevents swscale
+	// from assuming BT.601 on BT.709 Y4M frames.
+	srcW := (max(width, 2) + 1) &^ 1
+	srcH := (max(height, 2) + 1) &^ 1
+	inputPixFmt := "yuv420p"
+	if chroma444 && encoder == "libvpx-vp9" {
+		inputPixFmt = "yuv444p"
+	}
+	vf := videoScaleFilterForEncoder(srcW, srcH, width, height, inputPixFmt, targetPixFmt, encoder)
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats",
-		"-fflags", "nobuffer",
+		"-probesize", "32", "-analyzeduration", "0",
 	}
 	if encoder != "libsvtav1" {
 		args = append(args, "-use_wallclock_as_timestamps", "1")
@@ -120,7 +130,7 @@ func videoY4MStdinArgsWithRelayCap(
 		"-vf", vf,
 	)
 	args = append(args, videoCaptureFPSArgs(encoder, fps)...)
-	return append(args, videoEncoderArgsWithChroma(codec, encoder, bitrate, fps, chroma444)...)
+	return append(args, videoEncoderArgsWithDimensions(codec, encoder, width, bitrate, fps, chroma444)...)
 }
 
 type rawPipeCaptureProcess struct {

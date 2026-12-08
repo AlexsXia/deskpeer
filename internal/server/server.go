@@ -16,7 +16,7 @@ import (
 	"syngnat.top/deskpeer/internal/store"
 )
 
-const Version = "0.0.66"
+const Version = "0.0.71"
 
 type userContextKey struct{}
 
@@ -48,6 +48,7 @@ type Server struct {
 	qrStartLimiter       *attemptLimiter
 	qrPollLimiter        *attemptLimiter
 	qrApproveLimiter     *attemptLimiter
+	agentSessionLimiter  *attemptLimiter
 	wolLimiter           *attemptLimiter
 	trustedProxies       []netip.Prefix
 	cfProxies            []netip.Prefix
@@ -81,6 +82,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
 		qrStartLimiter:       newAttemptLimiter(qrAuthStartLimit, qrAuthStartWindow),
 		qrPollLimiter:        newAttemptLimiter(qrAuthPollLimit, qrAuthPollWindow),
 		qrApproveLimiter:     newAttemptLimiter(qrAuthApproveLimit, qrAuthApproveWindow),
+		agentSessionLimiter:  newAttemptLimiter(agentSessionAttemptLimit, agentSessionAttemptWindow),
 		wolLimiter:           newAttemptLimiter(wolAttemptLimit, wolAttemptWindow),
 		trustedProxies:       parseTrustedProxyPrefixes(cfg.TrustedProxies, logger),
 		cfProxies:            buildCloudflareProxyPrefixes(cfg.TrustCloudflareProxy),
@@ -229,6 +231,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/register", s.handleRegister)
 	mux.HandleFunc("POST /api/v1/auth/refresh", s.handleRefresh)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
+	mux.Handle("POST /api/v1/auth/agent-session", s.requireUser(http.HandlerFunc(s.handleAgentSession)))
 	mux.HandleFunc("POST /api/v1/auth/qr/start", s.handleQRAuthStart)
 	mux.HandleFunc("POST /api/v1/auth/qr/{id}/poll", s.handleQRAuthPoll)
 	mux.Handle("POST /api/v1/auth/qr/{id}/approve", s.requireUser(http.HandlerFunc(s.handleQRAuthApprove)))

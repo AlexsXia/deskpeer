@@ -40,6 +40,16 @@ public struct CursorScreenPoint: Equatable, Sendable {
     }
 }
 
+public struct NormalizedPointerDelta: Equatable, Sendable {
+    public let dx: Double
+    public let dy: Double
+
+    public init(dx: Double, dy: Double) {
+        self.dx = dx
+        self.dy = dy
+    }
+}
+
 /// Pure geometry helpers for virtual mouse cursor projection and draggable
 /// virtual mouse button pad clamping across portrait and landscape viewports.
 public enum VirtualMouseMath {
@@ -113,5 +123,65 @@ public enum VirtualMouseMath {
             x: cx + panX + (unzoomedX - cx) * scale,
             y: cy + panY + (unzoomedY - cy) * scale
         )
+    }
+
+    public static func padTrackpadNormalizedDelta(
+        dx: Double,
+        dy: Double,
+        padWidth: Double,
+        padHeight: Double,
+        sensitivity: Double = 1.0
+    ) -> NormalizedPointerDelta {
+        guard padWidth > 0, padHeight > 0 else {
+            return NormalizedPointerDelta(dx: 0, dy: 0)
+        }
+        let sens = min(max(sensitivity, 0.4), 3.0)
+        return NormalizedPointerDelta(
+            dx: (dx / (padWidth * 1.15)) * sens,
+            dy: (dy / (padHeight * 1.35)) * sens
+        )
+    }
+}
+
+/// Deduplicates pointer move events that quantize to the same remote desktop pixel
+/// (`round(x * remoteW)`, `round(y * remoteH)`) so stationary touch jitter does not
+/// flood the pointer DataChannel.
+public struct PointerMoveDeduplicator: Equatable, Sendable {
+    private var hasLast = false
+    private var lastPx = 0
+    private var lastPy = 0
+    private var lastRemoteW = 0
+    private var lastRemoteH = 0
+
+    public init() {}
+
+    public mutating func shouldSend(x: Double, y: Double, remoteWidth: Int, remoteHeight: Int) -> Bool {
+        let w = max(remoteWidth, 1)
+        let h = max(remoteHeight, 1)
+        let px = Int((min(max(x, 0.0), 1.0) * Double(w)).rounded())
+        let py = Int((min(max(y, 0.0), 1.0) * Double(h)).rounded())
+        if hasLast && px == lastPx && py == lastPy && w == lastRemoteW && h == lastRemoteH {
+            return false
+        }
+        hasLast = true
+        lastPx = px
+        lastPy = py
+        lastRemoteW = w
+        lastRemoteH = h
+        return true
+    }
+
+    public mutating func recordSent(x: Double, y: Double, remoteWidth: Int, remoteHeight: Int) {
+        let w = max(remoteWidth, 1)
+        let h = max(remoteHeight, 1)
+        hasLast = true
+        lastPx = Int((min(max(x, 0.0), 1.0) * Double(w)).rounded())
+        lastPy = Int((min(max(y, 0.0), 1.0) * Double(h)).rounded())
+        lastRemoteW = w
+        lastRemoteH = h
+    }
+
+    public mutating func reset() {
+        hasLast = false
     }
 }

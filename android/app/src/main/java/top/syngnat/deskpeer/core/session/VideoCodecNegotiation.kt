@@ -1,6 +1,7 @@
 package top.syngnat.deskpeer.core.session
 
 import org.webrtc.RtpCapabilities
+import kotlin.math.roundToInt
 
 enum class VideoCodec(val wireValue: String, val transport: String) {
     AUTO("auto", ""),
@@ -59,6 +60,63 @@ fun automaticVideoCodec(negotiated: Collection<VideoCodec>): VideoCodec? {
         VideoCodec.VP8 in negotiated -> VideoCodec.VP8
         else -> null
     }
+}
+
+/**
+ * Resolves the codec wire value to include in an outgoing `video.settings` control message.
+ * When the user selected [VideoCodec.AUTO] and no explicit override is passed, always send
+ * `"auto"` so the host's hardware-aware auto selector (`autoVideoCodecForHost`) remains in charge
+ * instead of pinning the previously active RTP codec.
+ */
+fun resolveOutgoingVideoSettingsCodec(
+    codecOverride: VideoCodec?,
+    preferredCodec: VideoCodec,
+): VideoCodec = codecOverride ?: preferredCodec
+
+data class AutoVideoStatusDecision(
+    val activateCodec: VideoCodec,
+    val preserveAutoPreference: Boolean,
+    val emitFallbackWarning: Boolean,
+    val sendCodecOverride: VideoCodec?,
+)
+
+/**
+ * Resolves how an Auto-mode controller should react to the host's `video.status` codec report.
+ * Mirrors Desktop (`session_controller.go`): trust the host-selected codec (e.g. VP9 on hosts
+ * without AV1 hardware encoding), preserve the AUTO preference, never force-override back to AV1,
+ * and never display a false fallback warning.
+ */
+fun resolveAutoVideoStatusDecision(
+    reported: VideoCodec,
+    negotiated: Collection<VideoCodec>,
+): AutoVideoStatusDecision? {
+    if (!reported.isRtp) return null
+    if (negotiated.isNotEmpty() && reported !in negotiated && automaticVideoCodec(negotiated) == null) {
+        return null
+    }
+    return AutoVideoStatusDecision(
+        activateCodec = reported,
+        preserveAutoPreference = true,
+        emitFallbackWarning = false,
+        sendCodecOverride = null,
+    )
+}
+
+internal const val WEBRTC_ZERO_PLAYOUT_DELAY_FIELD_TRIAL =
+    "WebRTC-ZeroPlayoutDelay/min_pacing:0ms,max_decode_queue_size:4/"
+
+internal fun shouldInitializeEglBaseForSession(videoFree: Boolean, mode: DecoderMode): Boolean {
+    // Video sessions always require EglBase for the OpenGL renderer surface regardless of
+    // DecoderMode (HARDWARE, AUTO, or SOFTWARE / AUTO software fallback).
+    @Suppress("UNUSED_PARAMETER")
+    val ignored = mode
+    return !videoFree
+}
+
+internal fun computeScaledVideoWidth(nativeWidth: Int, nativeHeight: Int, targetHeight: Int): Int {
+    if (nativeWidth <= 0 || nativeHeight <= 0 || targetHeight <= 0) return 2
+    val rawWidth = (nativeWidth.toDouble() * targetHeight / nativeHeight).roundToInt()
+    return (rawWidth and 1.inv()).coerceAtLeast(2)
 }
 
 fun nextVideoCodecFallback(active: VideoCodec, negotiated: Collection<VideoCodec>): VideoCodec? {

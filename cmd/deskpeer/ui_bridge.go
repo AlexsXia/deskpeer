@@ -205,6 +205,7 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 		},
 		Settings:        a.buildN4SettingsState(),
 		Host:            a.buildN4HostState(),
+		HostHealth:      a.buildN4HostHealthState(),
 		Update:          a.buildN4UpdateState(),
 		MacInstall:          a.buildN4MacInstallState(),
 		ClosePromptOpen:     a.closePromptOpen,
@@ -537,8 +538,40 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 
 		Settings:   a.buildN4SettingsActions(),
 		Host:       a.buildN4HostActions(),
+		HostHealth: a.buildN4HostHealthActions(),
 		Update:     a.buildN4UpdateActions(),
 		MacInstall: a.buildN4MacInstallActions(),
+	}
+}
+
+func (a *app) buildN4HostHealthState() uibridge.HostHealthState {
+	h := a.currentLocalHostHealth()
+	return uibridge.HostHealthState{
+		Offline:              h.Offline,
+		BannerVisible:        h.BannerVisible,
+		GuideOpen:            h.GuideOpen,
+		Busy:                 h.Busy,
+		Reason:               string(h.Reason),
+		Title:                h.Title,
+		Summary:              h.Summary,
+		Detail:               h.Detail,
+		PrimaryActionLabel:   h.PrimaryActionLabel,
+		SecondaryActionLabel: h.SecondaryActionLabel,
+		ShowMacPerms:         h.ShowMacPerms,
+		LogPath:              h.LogPath,
+		Steps:                append([]string(nil), h.Steps...),
+	}
+}
+
+func (a *app) buildN4HostHealthActions() uibridge.HostHealthActions {
+	return uibridge.HostHealthActions{
+		PrimaryAction:   a.repairLocalHostPrimary,
+		SecondaryAction: a.repairLocalHostSecondary,
+		OpenGuide:       a.openLocalHostGuide,
+		CloseGuide:      a.closeLocalHostGuide,
+		DismissBanner:   a.dismissLocalHostBanner,
+		OpenLogFolder:   a.openLocalHostLogFolder,
+		OpenMacPerms:    a.openMacPermissionsModal,
 	}
 }
 

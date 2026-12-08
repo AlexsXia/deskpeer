@@ -61,11 +61,12 @@ func waylandGstLaunchArgsWithChroma(nodeID uint32, width, height, fps int, chrom
 		"do-timestamp=true",
 		"keepalive-time=500",
 		"!",
+		"videoscale",
+		"method=lanczos",
+		"!",
 		"videoconvert",
 		"!",
-		"videoscale",
-		"!",
-		fmt.Sprintf("video/x-raw,format=%s,width=%d,height=%d", gstFmt, w, h),
+		fmt.Sprintf("video/x-raw,format=%s,width=%d,height=%d,colorimetry=bt709", gstFmt, w, h),
 		"!",
 		"y4menc",
 		"!",
@@ -104,7 +105,7 @@ func startVideoCaptureWithRelayCap(
 	stderr io.Writer,
 ) (captureProcess, string, error) {
 	if allowNativeCapture && shouldUseWaylandPipeWire() {
-		proc, err := startWaylandPipeWireCapture(ctx, ffmpegPath, codec, encoder, speed, width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps, chroma444, hideCursor, stderr)
+		proc, err := startWaylandPipeWireCapture(ctx, ffmpegPath, codec, encoder, speed, monitor.ID, width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps, chroma444, hideCursor, stderr)
 		if err == nil {
 			return proc, "wayland-pipewire", nil
 		}
@@ -122,6 +123,7 @@ func startVideoCaptureWithRelayCap(
 }
 
 type waylandPortalStream struct {
+	mu          sync.Mutex
 	conn        *dbus.Conn
 	sessionPath dbus.ObjectPath
 	nodeID      uint32
@@ -132,6 +134,8 @@ func (p *waylandPortalStream) Close() {
 	if p == nil {
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.pwFD != nil {
 		_ = p.pwFD.Close()
 		p.pwFD = nil
@@ -145,7 +149,110 @@ func (p *waylandPortalStream) Close() {
 		}
 		_ = p.conn.Close()
 		p.conn = nil
+		p.sessionPath = ""
 	}
+}
+
+func (p *waylandPortalStream) openPipeWireRemote(ctx context.Context) (*os.File, error) {
+	if p == nil {
+		return nil, errors.New("wayland portal session is not open")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.conn == nil || p.sessionPath == "" {
+		return nil, errors.New("wayland portal session is not open")
+	}
+	portalObj := p.conn.Object("org.freedesktop.portal.Desktop", dbus.ObjectPath("/org/freedesktop/portal/desktop"))
+	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var unixFD dbus.UnixFD
+	if err := portalObj.CallWithContext(callCtx, "org.freedesktop.portal.ScreenCast.OpenPipeWireRemote", 0, p.sessionPath, map[string]dbus.Variant{}).Store(&unixFD); err != nil {
+		return nil, fmt.Errorf("ScreenCast.OpenPipeWireRemote: %w", err)
+	}
+	fd := os.NewFile(uintptr(unixFD), "pipewire-remote")
+	if fd == nil {
+		return nil, errors.New("ScreenCast.OpenPipeWireRemote returned invalid file descriptor")
+	}
+	return fd, nil
+}
+
+// sessionVideoCaptureCache owns the cached Wayland portal session per
+// liveSession so ending one concurrent session cannot tear down another
+// session's active portal.
+type sessionVideoCaptureCache struct {
+	mu         sync.Mutex
+	portal     *waylandPortalStream
+	monitorID  int
+	hideCursor bool
+}
+
+func (c *sessionVideoCaptureCache) acquire(ctx context.Context, monitorID int, hideCursor bool) (*waylandPortalStream, uint32, *os.File, error) {
+	if c == nil {
+		portal, err := openWaylandScreenCastPortal(ctx, hideCursor)
+		if err != nil {
+			return nil, 0, nil, err
+		}
+		fd := portal.pwFD
+		portal.pwFD = nil
+		return portal, portal.nodeID, fd, nil
+	}
+	c.mu.Lock()
+	cached := c.portal
+	sameConfig := cached != nil && c.monitorID == monitorID && c.hideCursor == hideCursor
+	if !sameConfig && cached != nil {
+		c.portal = nil
+	}
+	c.mu.Unlock()
+
+	if !sameConfig && cached != nil {
+		cached.Close()
+		cached = nil
+	}
+	if cached != nil {
+		fd, err := cached.openPipeWireRemote(ctx)
+		if err == nil {
+			return cached, cached.nodeID, fd, nil
+		}
+		c.invalidate(cached)
+	}
+
+	portal, err := openWaylandScreenCastPortal(ctx, hideCursor)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	fd := portal.pwFD
+	portal.pwFD = nil
+
+	c.mu.Lock()
+	prev := c.portal
+	c.portal = portal
+	c.monitorID = monitorID
+	c.hideCursor = hideCursor
+	c.mu.Unlock()
+	if prev != nil && prev != portal {
+		prev.Close()
+	}
+	return portal, portal.nodeID, fd, nil
+}
+
+func (c *sessionVideoCaptureCache) invalidate(target *waylandPortalStream) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	var toClose *waylandPortalStream
+	if c.portal != nil && (target == nil || c.portal == target) {
+		toClose = c.portal
+		c.portal = nil
+	}
+	c.mu.Unlock()
+	if toClose != nil {
+		toClose.Close()
+	}
+}
+
+func (c *sessionVideoCaptureCache) Release() {
+	c.invalidate(nil)
 }
 
 func startWaylandPipeWireCapture(
@@ -153,7 +260,7 @@ func startWaylandPipeWireCapture(
 	ffmpegPath string,
 	codec protocol.VideoCodec,
 	encoder, speed string,
-	width, height, fps int,
+	monitorID, width, height, fps int,
 	relay, fileActive bool,
 	scale, maxBitrateKbps, relayNodeMaxKbps int,
 	chroma444, hideCursor bool,
@@ -163,9 +270,17 @@ func startWaylandPipeWireCapture(
 	if err != nil {
 		return nil, fmt.Errorf("gst-launch-1.0 unavailable: %w", err)
 	}
-	portal, err := openWaylandScreenCastPortal(ctx, hideCursor)
+	cache := videoCaptureCacheFromContext(ctx)
+	portal, nodeID, pwFD, err := cache.acquire(ctx, monitorID, hideCursor)
 	if err != nil {
 		return nil, err
+	}
+	cleanupPortal := func() {
+		if cache != nil {
+			cache.invalidate(portal)
+		} else if portal != nil {
+			portal.Close()
+		}
 	}
 
 	w := (max(width, 2) + 1) &^ 1
@@ -174,12 +289,15 @@ func startWaylandPipeWireCapture(
 
 	pipeR, pipeW, err := os.Pipe()
 	if err != nil {
-		portal.Close()
+		_ = pwFD.Close()
+		if cache == nil && portal != nil {
+			portal.Close()
+		}
 		return nil, err
 	}
 
-	gstCmd := exec.CommandContext(ctx, gstPath, waylandGstLaunchArgsWithChroma(portal.nodeID, w, h, fps, chroma444)...)
-	gstCmd.ExtraFiles = []*os.File{portal.pwFD}
+	gstCmd := exec.CommandContext(ctx, gstPath, waylandGstLaunchArgsWithChroma(nodeID, w, h, fps, chroma444)...)
+	gstCmd.ExtraFiles = []*os.File{pwFD}
 	gstCmd.Stdout = pipeW
 	gstCmd.Stderr = stderr
 
@@ -191,21 +309,22 @@ func startWaylandPipeWireCapture(
 	if err != nil {
 		_ = pipeR.Close()
 		_ = pipeW.Close()
-		portal.Close()
+		_ = pwFD.Close()
+		if cache == nil && portal != nil {
+			portal.Close()
+		}
 		return nil, fmt.Errorf("open ffmpeg stdout: %w", err)
 	}
 
 	if err := gstCmd.Start(); err != nil {
 		_ = pipeR.Close()
 		_ = pipeW.Close()
-		portal.Close()
+		_ = pwFD.Close()
+		cleanupPortal()
 		return nil, fmt.Errorf("start gst-launch-1.0: %w", err)
 	}
 	_ = pipeW.Close()
-	if portal.pwFD != nil {
-		_ = portal.pwFD.Close()
-		portal.pwFD = nil
-	}
+	_ = pwFD.Close()
 
 	if err := ffCmd.Start(); err != nil {
 		_ = pipeR.Close()
@@ -213,18 +332,22 @@ func startWaylandPipeWireCapture(
 			_ = gstCmd.Process.Kill()
 		}
 		_ = gstCmd.Wait()
-		portal.Close()
+		if cache == nil && portal != nil {
+			portal.Close()
+		}
 		return nil, fmt.Errorf("start ffmpeg: %w", err)
 	}
 	_ = pipeR.Close()
 
 	gstDone := make(chan struct{})
 	proc := &waylandCaptureProcess{
+		ctx:     ctx,
+		cache:   cache,
+		portal:  portal,
 		ffCmd:   ffCmd,
 		gstCmd:  gstCmd,
 		gstDone: gstDone,
 		stdout:  stdout,
-		portal:  portal,
 	}
 	go func() {
 		defer close(gstDone)
@@ -235,12 +358,14 @@ func startWaylandPipeWireCapture(
 }
 
 type waylandCaptureProcess struct {
+	ctx      context.Context
+	cache    *sessionVideoCaptureCache
+	portal   *waylandPortalStream
 	ffCmd    *exec.Cmd
 	gstCmd   *exec.Cmd
 	gstDone  chan struct{}
 	gstErr   error
 	stdout   io.ReadCloser
-	portal   *waylandPortalStream
 	waitOnce sync.Once
 	waitErr  error
 }
@@ -263,8 +388,15 @@ func (p *waylandCaptureProcess) Wait() error {
 				<-p.gstDone
 			}
 		}
-		if p.portal != nil {
-			p.portal.Close()
+		// Keep the D-Bus ScreenCast portal session warm across normal FFmpeg
+		// reconfigures (p.ctx canceled); only invalidate it if gst-launch
+		// failed unexpectedly while the stream was still active.
+		if p.cache == nil {
+			if p.portal != nil {
+				p.portal.Close()
+			}
+		} else if p.gstErr != nil && (p.ctx == nil || p.ctx.Err() == nil) {
+			p.cache.invalidate(p.portal)
 		}
 		if ffErr != nil && p.gstErr != nil {
 			p.waitErr = fmt.Errorf("%w (gst-launch-1.0: %w)", ffErr, p.gstErr)

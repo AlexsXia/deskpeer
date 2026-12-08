@@ -154,40 +154,40 @@ struct N4SessionToolRail: View {
     }
 }
 
-/// M03 Zoom Stepper Pill (- 1.5x +) giving iOS parity with Android.
+/// M03 Zoom Stepper Pill (- 1.5x +); observes only discrete `zoomBucket`/`isZoomed`.
 struct N4ZoomStepperPill: View {
     @Environment(\.n4Palette) private var n4
-    let zoom: Double
-    let onStep: (Double) -> Void
+    @ObservedObject var viewportStore: SessionViewportOverlayStore
+    let controlsVisible: Bool
 
     var body: some View {
-        HStack(spacing: 2) {
-            Button { onStep(zoom - 0.5) } label: {
-                Image(systemName: "minus")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(n4.stageText)
-                    .frame(width: 30, height: 30)
+        if viewportStore.isZoomed || controlsVisible {
+            let zoom = viewportStore.zoomDisplayValue
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    HStack(spacing: 2) {
+                        Button { viewportStore.stepZoom(viewportStore.zoomScale - 0.5) } label: {
+                            Image(systemName: "minus").font(.system(size: 13, weight: .semibold)).foregroundStyle(n4.stageText).frame(width: 30, height: 30)
+                        }.buttonStyle(.plain)
+                        Button { viewportStore.stepZoom(viewportStore.isZoomed ? 1.0 : 2.0) } label: {
+                            Text(String(format: "%.1fx", zoom))
+                                .font(.system(size: N4TokensGen.textXs, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(viewportStore.isZoomed ? n4.stageAccent : n4.stageText)
+                                .padding(.horizontal, 6)
+                        }.buttonStyle(.plain)
+                        Button { viewportStore.stepZoom(viewportStore.zoomScale + 0.5) } label: {
+                            Image(systemName: "plus").font(.system(size: 13, weight: .semibold)).foregroundStyle(n4.stageText).frame(width: 30, height: 30)
+                        }.buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 4).padding(.vertical, 3)
+                    .background(n4.stageSurface.opacity(0.94), in: Capsule())
+                    .overlay(Capsule().stroke(n4.stageBorder, lineWidth: 1))
+                    .padding(.trailing, 14).padding(.bottom, controlsVisible ? 124 : 14)
+                }
             }
-            .buttonStyle(.plain)
-            Button { onStep(zoom > 1.05 ? 1.0 : 2.0) } label: {
-                Text(String(format: "%.1fx", zoom))
-                    .font(.system(size: N4TokensGen.textXs, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(zoom > 1.05 ? n4.stageAccent : n4.stageText)
-                    .padding(.horizontal, 6)
-            }
-            .buttonStyle(.plain)
-            Button { onStep(zoom + 0.5) } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(n4.stageText)
-                    .frame(width: 30, height: 30)
-            }
-            .buttonStyle(.plain)
         }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 3)
-        .background(n4.stageSurface.opacity(0.94), in: Capsule())
-        .overlay(Capsule().stroke(n4.stageBorder, lineWidth: 1))
     }
 }
 

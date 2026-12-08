@@ -66,7 +66,7 @@ struct N4TerminalSessionView: View {
                 )
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(n4.dark ? .dark : .light)
         .sheet(isPresented: $showShellPicker) {
             N4TerminalShellPickerSheet(
                 terminalStore: terminalStore,

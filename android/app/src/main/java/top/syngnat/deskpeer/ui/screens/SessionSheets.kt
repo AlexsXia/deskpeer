@@ -88,7 +88,6 @@ import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.SectionLabel
 import top.syngnat.deskpeer.ui.components.SystemImeHost
 import top.syngnat.deskpeer.ui.components.TurnNodeSelectorSection
-import top.syngnat.deskpeer.ui.theme.DeskPeer12TDarkPalette
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @Composable
@@ -97,7 +96,7 @@ fun InlineKeyboardBar(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val p = DeskPeer12TDarkPalette
+    val p = LocalDeskPeerPalette.current
     var activeModifiers by remember { mutableStateOf(setOf<String>()) }
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -214,7 +213,7 @@ private fun InlineKeyChip(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val p = DeskPeer12TDarkPalette
+    val p = LocalDeskPeerPalette.current
     Row(
         modifier = Modifier
             .defaultMinSize(minHeight = 36.dp)
@@ -244,7 +243,7 @@ private fun InlineIconButton(
     highlighted: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val p = DeskPeer12TDarkPalette
+    val p = LocalDeskPeerPalette.current
     Box(
         modifier = Modifier
             .size(44.dp)
@@ -269,14 +268,15 @@ fun KeyboardSheet(
     var activeModifiers by remember { mutableStateOf(setOf<String>()) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    val p = LocalDeskPeerPalette.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = DeskPeer12TDarkPalette.stageSurface,
-        contentColor = DeskPeer12TDarkPalette.stageText,
+        containerColor = p.stageSurface,
+        contentColor = p.stageText,
         dragHandle = { SheetHandle() },
     ) {
-        CompositionLocalProvider(LocalDeskPeerPalette provides DeskPeer12TDarkPalette) {
+        CompositionLocalProvider(LocalDeskPeerPalette provides p) {
             val p = LocalDeskPeerPalette.current
             Column(
                 Modifier
@@ -358,14 +358,15 @@ fun MonitorSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val p = LocalDeskPeerPalette.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = DeskPeer12TDarkPalette.stageSurface,
-        contentColor = DeskPeer12TDarkPalette.stageText,
+        containerColor = p.stageSurface,
+        contentColor = p.stageText,
         dragHandle = { SheetHandle() },
     ) {
-        CompositionLocalProvider(LocalDeskPeerPalette provides DeskPeer12TDarkPalette) {
+        CompositionLocalProvider(LocalDeskPeerPalette provides p) {
             val p = LocalDeskPeerPalette.current
             Column(
                 Modifier
@@ -458,14 +459,15 @@ fun QualitySheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val p = LocalDeskPeerPalette.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = DeskPeer12TDarkPalette.stageSurface,
-        contentColor = DeskPeer12TDarkPalette.stageText,
+        containerColor = p.stageSurface,
+        contentColor = p.stageText,
         dragHandle = { SheetHandle() },
     ) {
-        CompositionLocalProvider(LocalDeskPeerPalette provides DeskPeer12TDarkPalette) {
+        CompositionLocalProvider(LocalDeskPeerPalette provides p) {
             val sp = LocalDeskPeerPalette.current
             Column(
                 Modifier
@@ -760,19 +762,22 @@ fun QualitySheet(
 fun GestureGuideSheet(
     pointerMode: PointerControlMode,
     showMouseButtons: Boolean,
+    showEdgeMouseButtons: Boolean = true,
     onPointerModeChange: (PointerControlMode) -> Unit,
     onShowMouseButtonsChange: (Boolean) -> Unit,
+    onShowEdgeMouseButtonsChange: (Boolean) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val p = LocalDeskPeerPalette.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = DeskPeer12TDarkPalette.stageSurface,
-        contentColor = DeskPeer12TDarkPalette.stageText,
+        containerColor = p.stageSurface,
+        contentColor = p.stageText,
         dragHandle = { SheetHandle() },
     ) {
-        CompositionLocalProvider(LocalDeskPeerPalette provides DeskPeer12TDarkPalette) {
+        CompositionLocalProvider(LocalDeskPeerPalette provides p) {
             val sp = LocalDeskPeerPalette.current
             Column(
                 Modifier
@@ -839,6 +844,39 @@ fun GestureGuideSheet(
                         Switch(
                             checked = showMouseButtons,
                             onCheckedChange = onShowMouseButtonsChange,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = sp.accentText,
+                                checkedTrackColor = sp.stageAccent,
+                                uncheckedThumbColor = sp.stageText,
+                                uncheckedTrackColor = sp.stageSurface,
+                                uncheckedBorderColor = sp.stageBorder,
+                            ),
+                        )
+                    }
+                    HorizontalDivider(color = sp.stageBorder, thickness = 1.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.show_edge_mouse_buttons_title),
+                                color = sp.stageText,
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = stringResource(R.string.show_edge_mouse_buttons_hint),
+                                color = sp.stageMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Switch(
+                            checked = showEdgeMouseButtons,
+                            onCheckedChange = onShowEdgeMouseButtonsChange,
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = sp.accentText,
                                 checkedTrackColor = sp.stageAccent,

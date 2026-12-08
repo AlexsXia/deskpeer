@@ -91,4 +91,65 @@ class FloatingDockMathTest {
         val expectedY = 84f + 0.8f * (1676f - 84f)
         assertEquals(expectedY, portraitOffset.yPx, 0.01f)
     }
+
+    @Test fun showsEdgeMouseHoldBarOnlyInLandscapeWithMousePermissionAndNoKeyboard() {
+        assertTrue(
+            FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                isLandscape = true,
+                canControlMouse = true,
+                keyboardOpen = false,
+                showEdgeMouseButtons = true,
+                portraitSplitDeckVisible = false,
+                stageWidthPx = 2400,
+                stageHeightPx = 1080,
+            ),
+        )
+        assertFalse(
+            FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                isLandscape = false,
+                canControlMouse = true,
+                keyboardOpen = false,
+                showEdgeMouseButtons = true,
+                portraitSplitDeckVisible = false,
+                stageWidthPx = 1080,
+                stageHeightPx = 2400,
+            ),
+        )
+        assertFalse(
+            FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                isLandscape = true,
+                canControlMouse = false,
+                keyboardOpen = false,
+                showEdgeMouseButtons = true,
+                portraitSplitDeckVisible = false,
+                stageWidthPx = 2400,
+                stageHeightPx = 1080,
+            ),
+        )
+        assertFalse(
+            FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                isLandscape = true,
+                canControlMouse = true,
+                keyboardOpen = true,
+                showEdgeMouseButtons = true,
+                portraitSplitDeckVisible = false,
+                stageWidthPx = 2400,
+                stageHeightPx = 1080,
+            ),
+        )
+        assertFalse(
+            FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                isLandscape = true,
+                canControlMouse = true,
+                keyboardOpen = false,
+                showEdgeMouseButtons = true,
+                portraitSplitDeckVisible = false,
+                stageWidthPx = 2400,
+                stageHeightPx = 1080,
+                isVirtualMouse = true,
+            ),
+        )
+        assertTrue(FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight = true))
+        assertFalse(FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight = false))
+    }
 }

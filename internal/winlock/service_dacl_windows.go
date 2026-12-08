@@ -95,7 +95,7 @@ func HealSharedServiceDataDir(logger *slog.Logger, extraSIDs ...string) {
 	}
 
 	fileSDDL := BuildSharedServiceFileSDDL(sids...)
-	for _, name := range []string{"service-agent.json", "service-session.json"} {
+	for _, name := range []string{"service-agent.json", "service-session.json", "service-auth-status.json"} {
 		filePath := filepath.Join(dir, name)
 		info, err := os.Lstat(filePath)
 		if err != nil {

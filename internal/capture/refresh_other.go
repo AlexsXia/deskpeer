@@ -3,11 +3,12 @@
 package capture
 
 func displayRefreshRates(count int) []int {
-	rates := make([]int, count)
-	for index := range rates {
-		rates[index] = 60
+	if count <= 0 {
+		return nil
 	}
-	return rates
+	// Return 0 (unknown) rather than fabricating 60 Hz so Linux high-refresh
+	// monitors can use 90/120 fps without false 60 Hz clamping.
+	return make([]int, count)
 }
 
 func displayRefreshRatesForMonitors(monitors []Monitor) []int {

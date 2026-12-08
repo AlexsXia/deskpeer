@@ -167,6 +167,16 @@ func (cs *controllerSession) dismissFileTransferCard() {
 	cs.updateSessionUI(func() {})
 }
 
+func (cs *controllerSession) fileTransferSeq() uint64 {
+	if cs == nil {
+		return 0
+	}
+	cs.fileTransfer.mu.Lock()
+	seq := cs.fileTransfer.seq
+	cs.fileTransfer.mu.Unlock()
+	return seq
+}
+
 func (cs *controllerSession) fileTransferSnapshot() fileTransferSnapshot {
 	if cs == nil {
 		return fileTransferSnapshot{}

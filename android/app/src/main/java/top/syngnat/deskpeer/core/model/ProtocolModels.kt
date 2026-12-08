@@ -626,6 +626,8 @@ data class VideoSettings(
     val height: Int,
     val codec: String? = null,
     @SerialName("max_bitrate_kbps") val maxBitrateKbps: Int? = null,
+    @SerialName("hide_remote_cursor") val hideRemoteCursor: Boolean? = null,
+    @SerialName("force_hide_remote_cursor") val forceHideRemoteCursor: Boolean? = null,
     @SerialName("encoder_speed") val encoderSpeed: String? = null,
     @SerialName("encoder_speed_active") val encoderSpeedActive: String? = null,
 )

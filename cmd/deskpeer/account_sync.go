@@ -101,6 +101,15 @@ func (a *app) refreshLocalLinkSpeedAsync() {
 			if !a.bitrateSliderDirty {
 				a.settingsBitrateMbps = a.effectiveBitrateForPref(a.accountPrefs.BitrateCapMbps)
 			}
+			if a.session != nil {
+				a.session.markUIStateDirty()
+			}
+			for _, s := range a.sessions {
+				if s != nil {
+					s.markUIStateDirty()
+				}
+			}
+			a.invalidateSessionWindow()
 		})
 	}()
 }
@@ -333,6 +342,10 @@ func (a *app) saveAccountPreferencesToServerQuiet(prefs client.AccountPreference
 	if strings.TrimSpace(prefs.UpdatedAt) == "" {
 		prefs.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
+	a.prefsSaveMu.Lock()
+	a.prefsSaveSeq++
+	seq := a.prefsSaveSeq
+	a.prefsSaveMu.Unlock()
 	a.localPrefs.PendingAccountSync = a.user.ID != ""
 	a.applyAccountPreferences(prefs, true)
 	if a.user.ID == "" {
@@ -341,10 +354,6 @@ func (a *app) saveAccountPreferencesToServerQuiet(prefs client.AccountPreference
 		}
 		return
 	}
-	a.prefsSaveMu.Lock()
-	a.prefsSaveSeq++
-	seq := a.prefsSaveSeq
-	a.prefsSaveMu.Unlock()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
@@ -446,6 +455,7 @@ func (a *app) startHealthMonitor() {
 			if !a.isUIVisible() {
 				continue
 			}
+			a.refreshLocalHostHealthAsync()
 			a.pingSignalingNow()
 		}
 	}()

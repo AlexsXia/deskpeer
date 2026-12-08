@@ -170,6 +170,7 @@ type AppState struct {
 	RemoteDial RemoteDialState
 	Settings        SettingsState
 	Host            HostState
+	HostHealth      HostHealthState
 	Update          UpdateState
 	MacInstall      MacInstallState
 	ClosePromptOpen     bool

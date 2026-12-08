@@ -69,6 +69,7 @@ type Actions struct {
 	// Settings / Host / Updater
 	Settings   SettingsActions
 	Host       HostActions
+	HostHealth HostHealthActions
 	Update     UpdateActions
 	MacInstall MacInstallActions
 }
@@ -88,6 +89,7 @@ func (a Actions) Safe() Actions {
 	out.fillRemoteDefaults()
 	out.Settings = out.Settings.safe()
 	out.Host = out.Host.safe()
+	out.HostHealth = out.HostHealth.safe()
 	out.Update = out.Update.safe()
 	out.MacInstall = out.MacInstall.safe()
 	return out

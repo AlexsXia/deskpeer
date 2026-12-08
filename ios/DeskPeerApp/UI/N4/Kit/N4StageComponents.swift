@@ -1,3 +1,4 @@
+import DeskPeerCore
 import SwiftUI
 import UIKit
 
@@ -16,7 +17,7 @@ struct N4StageAdaptiveDrawer<Content: View>: View {
     var body: some View {
         ZStack(alignment: landscape ? .trailing : .bottom) {
             if visible {
-                n4.stageBg.opacity(0.56)
+                n4.videoCanvasBg.opacity(0.56)
                     .ignoresSafeArea()
                     .onTapGesture(perform: onDismiss)
                     .transition(.opacity)
@@ -77,6 +78,10 @@ struct N4StageChip: View {
     }
 }
 
+private final class SplitDeckDragState {
+    var last: CGSize = .zero
+}
+
 /// M06-3 Portrait One-Handed Split Thumb Trackpad Deck for iOS.
 struct N4PortraitSplitDeck: View {
     @Environment(\.n4Palette) private var n4
@@ -90,7 +95,7 @@ struct N4PortraitSplitDeck: View {
     let onRightClick: () -> Void
     let onToggleDragLock: () -> Void
 
-    @State private var lastTranslation: CGSize = .zero
+    @State private var dragState = SplitDeckDragState()
 
     var body: some View {
         let padShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusLg, style: .continuous)
@@ -116,16 +121,21 @@ struct N4PortraitSplitDeck: View {
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
                             guard canControlMouse else { return }
-                            let dx = value.translation.width - lastTranslation.width
-                            let dy = value.translation.height - lastTranslation.height
-                            lastTranslation = value.translation
-                            let w = max(Double(geo.size.width), 160.0)
-                            let h = max(Double(geo.size.height), 120.0)
-                            onMoveDelta((Double(dx) / w) * sensitivity * 1.4, (Double(dy) / h) * sensitivity * 1.4)
+                            let dx = value.translation.width - dragState.last.width
+                            let dy = value.translation.height - dragState.last.height
+                            dragState.last = value.translation
+                            let (dxNorm, dyNorm) = TouchGestureMath.splitDeckNormalizedDelta(
+                                dxPt: Double(dx),
+                                dyPt: Double(dy),
+                                padWidthPt: Double(geo.size.width),
+                                padHeightPt: Double(geo.size.height),
+                                sensitivity: sensitivity
+                            )
+                            onMoveDelta(dxNorm, dyNorm)
                         }
                         .onEnded { value in
                             let moved = hypot(value.translation.width, value.translation.height)
-                            lastTranslation = .zero
+                            dragState.last = .zero
                             if canControlMouse && moved < 10 {
                                 if hapticEnabled { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
                                 onLeftClick()

@@ -682,6 +682,13 @@
 "当前账号下没有在线的局域网唤醒节点" = "No online Wake-on-LAN relay node under this account";
 "中继节点唤醒失败：%@" = "Wake-on-LAN relay failed: %@";
 "目标电脑当前处于离线状态，可通过已绑定的局域网唤醒网关远程开机。" = "This PC is currently offline. Wake it remotely through your linked Wake-on-LAN gateway.";
+"侧边黑边左右键" = "Side hold L/R buttons";
+"触控模式横屏时在左侧黑边显示按住左键与按住右键，开启指针模式时自动隐藏" = "Show press-and-hold Left & Right buttons in the landscape side bar in Direct Touch mode (auto-hidden in Virtual Mouse mode).";
+"按住" = "Hold";
+"按住鼠标左键" = "Hold left mouse button";
+"按住鼠标右键" = "Hold right mouse button";
+"已按下" = "Held";
+"未按下" = "Released";
 "移除附件" = "Remove attachment";
 "上传失败" = "Upload failed";
 "上传附件失败" = "Failed to upload attachment";
