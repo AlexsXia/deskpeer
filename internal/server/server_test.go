@@ -1044,15 +1044,23 @@ func TestPreferencesSyncDevicePatchAndQRAuth(t *testing.T) {
 	if st, _ := env.request(http.MethodPatch, "/api/v1/devices/"+tgt.ID, tok, updateDeviceRequest{MACAddress: &badMAC}); st != http.StatusBadRequest {
 		t.Fatalf("invalid MAC status = %d, want 400", st)
 	}
+	badCands := []store.MACCandidate{{MAC: "invalid-mac"}}
+	if st, _ := env.request(http.MethodPatch, "/api/v1/devices/"+tgt.ID, tok, updateDeviceRequest{MACCandidates: &badCands}); st != http.StatusBadRequest {
+		t.Fatalf("invalid mac_candidates status = %d, want 400", st)
+	}
 
 	// PATCH device metadata & verify auth_policy=pin rejects SessionModeTrusted
 	grp := "深圳机房"
 	fav := true
 	pol := "pin"
 	mac := "AA:BB:CC:DD:EE:FF"
+	cands := []store.MACCandidate{
+		{MAC: "70-85-c2-aa-bb-cc", Interface: "en0", IPv4: "192.168.1.10", Wired: true, Primary: true},
+		{MAC: "ac:de:48:11:22:33", Interface: "en1", IPv4: "192.168.1.20"},
+	}
 	ip := "10.0.0.12"
 	status, patchBody := env.request(http.MethodPatch, "/api/v1/devices/"+tgt.ID, tok, updateDeviceRequest{
-		GroupName: &grp, Favorite: &fav, AuthPolicy: &pol, MACAddress: &mac, LastIP: &ip,
+		GroupName: &grp, Favorite: &fav, AuthPolicy: &pol, MACAddress: &mac, MACCandidates: &cands, LastIP: &ip,
 	})
 	if status != http.StatusOK {
 		t.Fatalf("patch device status = %d body=%s", status, patchBody)
@@ -1061,8 +1069,12 @@ func TestPreferencesSyncDevicePatchAndQRAuth(t *testing.T) {
 	if err := json.Unmarshal(patchBody, &patched); err != nil {
 		t.Fatal(err)
 	}
-	if patched.GroupName != grp || !patched.Favorite || patched.AuthPolicy != "pin" || patched.MACAddress != mac || patched.LastIP != ip {
+	if patched.GroupName != grp || !patched.Favorite || patched.AuthPolicy != "pin" || patched.MACAddress != mac || patched.LastIP != ip || len(patched.MACCandidates) != 2 || patched.MACCandidates[0].MAC != "70:85:C2:AA:BB:CC" {
 		t.Fatalf("patched device = %+v", patched)
+	}
+	sanitized := sanitizeGuestTarget(store.Device{MACAddress: mac, MACCandidates: patched.MACCandidates})
+	if sanitized.MACAddress != "" || len(sanitized.MACCandidates) != 0 {
+		t.Fatalf("sanitizeGuestTarget leaked MAC info: %+v", sanitized)
 	}
 
 	// Online target with auth_policy=pin must reject trusted session request

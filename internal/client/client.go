@@ -38,23 +38,32 @@ type User struct {
 	CreatedAt string `json:"created_at"`
 }
 
+type DeviceMACCandidate struct {
+	MAC       string `json:"mac"`
+	Interface string `json:"interface,omitempty"`
+	IPv4      string `json:"ipv4,omitempty"`
+	Wired     bool   `json:"wired,omitempty"`
+	Primary   bool   `json:"primary,omitempty"`
+}
+
 type Device struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Platform       string `json:"platform"`
-	PublicKey      string `json:"public_key,omitempty"`
-	Role           string `json:"role"`
-	DeviceCode     string `json:"device_code,omitempty"`
-	GroupName      string `json:"group_name,omitempty"`
-	Favorite       bool   `json:"favorite,omitempty"`
-	AuthPolicy     string `json:"auth_policy,omitempty"`
-	MACAddress     string `json:"mac_address,omitempty"`
-	LastIP         string `json:"last_ip,omitempty"`
-	PreferredCodec string `json:"preferred_codec,omitempty"`
-	Tags           string `json:"tags,omitempty"`
-	Online         bool   `json:"online"`
-	CreatedAt      string `json:"created_at"`
-	LastSeenAt     string `json:"last_seen_at,omitempty"`
+	ID             string               `json:"id"`
+	Name           string               `json:"name"`
+	Platform       string               `json:"platform"`
+	PublicKey      string               `json:"public_key,omitempty"`
+	Role           string               `json:"role"`
+	DeviceCode     string               `json:"device_code,omitempty"`
+	GroupName      string               `json:"group_name,omitempty"`
+	Favorite       bool                 `json:"favorite,omitempty"`
+	AuthPolicy     string               `json:"auth_policy,omitempty"`
+	MACAddress     string               `json:"mac_address,omitempty"`
+	MACCandidates  []DeviceMACCandidate `json:"mac_candidates,omitempty"`
+	LastIP         string               `json:"last_ip,omitempty"`
+	PreferredCodec string               `json:"preferred_codec,omitempty"`
+	Tags           string               `json:"tags,omitempty"`
+	Online         bool                 `json:"online"`
+	CreatedAt      string               `json:"created_at"`
+	LastSeenAt     string               `json:"last_seen_at,omitempty"`
 }
 
 // Fingerprint returns an abbreviated SHA-256 hex digest of PublicKey formatted in 4-hex blocks.
@@ -131,14 +140,15 @@ type PreferencesResponse struct {
 }
 
 type DevicePatch struct {
-	Name           *string `json:"name,omitempty"`
-	GroupName      *string `json:"group_name,omitempty"`
-	Favorite       *bool   `json:"favorite,omitempty"`
-	AuthPolicy     *string `json:"auth_policy,omitempty"`
-	MACAddress     *string `json:"mac_address,omitempty"`
-	LastIP         *string `json:"last_ip,omitempty"`
-	PreferredCodec *string `json:"preferred_codec,omitempty"`
-	Tags           *string `json:"tags,omitempty"`
+	Name           *string               `json:"name,omitempty"`
+	GroupName      *string               `json:"group_name,omitempty"`
+	Favorite       *bool                 `json:"favorite,omitempty"`
+	AuthPolicy     *string               `json:"auth_policy,omitempty"`
+	MACAddress     *string               `json:"mac_address,omitempty"`
+	MACCandidates  *[]DeviceMACCandidate `json:"mac_candidates,omitempty"`
+	LastIP         *string               `json:"last_ip,omitempty"`
+	PreferredCodec *string               `json:"preferred_codec,omitempty"`
+	Tags           *string               `json:"tags,omitempty"`
 }
 
 type QRAuthStart struct {

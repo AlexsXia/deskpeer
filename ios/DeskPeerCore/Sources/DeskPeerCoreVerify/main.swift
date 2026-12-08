@@ -173,13 +173,14 @@ struct DeskPeerCoreVerify {
 
         let decodedDeviceWithCode = try Wire.decoder.decode(
             Device.self,
-            from: Data(#"{"id":"dev-9","name":"Studio-Mac","platform":"darwin","device_code":"482910374"}"#.utf8)
+            from: Data(#"{"id":"dev-9","name":"Studio-Mac","platform":"darwin","device_code":"482910374","mac_candidates":[{"mac":"70:85:C2:AA:BB:CC","interface":"en0","ipv4":"192.168.1.10","wired":true,"primary":true}]}"#.utf8)
         )
         let decodedDeviceWithoutCode = try Wire.decoder.decode(
             Device.self,
             from: Data(#"{"id":"dev-ctrl","name":"iPhone","platform":"ios"}"#.utf8)
         )
         expect(decodedDeviceWithCode.deviceCode == "482910374" && decodedDeviceWithoutCode.deviceCode.isEmpty, "Device decodes device_code when present and defaults empty when omitted")
+        expect(decodedDeviceWithCode.macCandidates.count == 1 && decodedDeviceWithCode.macCandidates[0].interfaceName == "en0" && decodedDeviceWithCode.macCandidates[0].wired && decodedDeviceWithoutCode.macCandidates.isEmpty, "Device decodes mac_candidates when present and defaults empty when omitted")
 
         let decodedGuestJoinTrue = try Wire.decoder.decode(
             GuestJoinResponse.self,

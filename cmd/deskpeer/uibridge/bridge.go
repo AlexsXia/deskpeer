@@ -40,23 +40,32 @@ type SignalTelemetry struct {
 	ForceTURN      bool
 }
 
+type DeviceMACCandidate struct {
+	MAC       string
+	Interface string
+	IPv4      string
+	Wired     bool
+	Primary   bool
+}
+
 type DeviceSummary struct {
-	ID             string
-	Name           string
-	Platform       string
-	DeviceCode     string
-	Fingerprint    string
+	ID                 string
+	Name               string
+	Platform           string
+	DeviceCode         string
+	Fingerprint        string
 	Online             bool
 	Controllable       bool
 	IsLocal            bool
 	IsWoLRelay         bool
 	Selected           bool
-	Favorite       bool
-	Group          string
-	AuthPolicy     string
-	WakeMAC        string
-	LastIP         string
-	PreferredCodec string
+	Favorite           bool
+	Group              string
+	AuthPolicy         string
+	WakeMAC            string
+	MACCandidates      []DeviceMACCandidate
+	LastIP             string
+	PreferredCodec     string
 	LastSeenLabel      string
 	Preview            *ui.Bitmap
 	ActiveSessionCount int
@@ -122,8 +131,10 @@ type DeviceConnectState struct {
 	ConfirmDeleteID  string
 	InspectorEditing bool
 	InspectorSaving  bool
+	InspectorName    string
 	InspectorGroup   string
 	InspectorMAC     string
+	InspectorMACMode int // 0=auto, 1=manual
 	InspectorPolicy  string
 	InspectorCodec   string
 }

@@ -181,12 +181,15 @@ type app struct {
 	fleetGroupFilter       string
 	fleetStatusFilter      int // 0=all, 1=online, 2=favorite
 	fleetListView          bool
+	fleetInspectorName         string
 	fleetInspectorGroup        string
 	fleetInspectorMAC          string
+	fleetInspectorMACMode      int // 0=auto, 1=manual
 	fleetInspectorPolicy       string
 	fleetInspectorCodec        string
 	fleetInspectorEditing      string
 	fleetInspectorSyncedID     string
+	fleetInspectorSyncedName   string
 	fleetInspectorSyncedGroup  string
 	fleetInspectorSyncedMAC    string
 	fleetInspectorSyncedPolicy string
@@ -790,12 +793,15 @@ func (a *app) signOut() {
 	a.pinPopoverOpen = false
 	a.fleetGroupFilter = ""
 	a.fleetStatusFilter = 0
+	a.fleetInspectorName = ""
 	a.fleetInspectorGroup = ""
 	a.fleetInspectorMAC = ""
+	a.fleetInspectorMACMode = 0
 	a.fleetInspectorPolicy = ""
 	a.fleetInspectorCodec = ""
 	a.fleetInspectorEditing = ""
 	a.fleetInspectorSyncedID = ""
+	a.fleetInspectorSyncedName = ""
 	a.fleetInspectorSyncedGroup = ""
 	a.fleetInspectorSyncedMAC = ""
 	a.fleetInspectorSyncedPolicy = ""

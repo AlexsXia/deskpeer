@@ -232,6 +232,15 @@ data class User(
 )
 
 @Serializable
+data class DeviceMACCandidate(
+    val mac: String = "",
+    @SerialName("interface") val iface: String = "",
+    val ipv4: String = "",
+    val wired: Boolean = false,
+    val primary: Boolean = false,
+)
+
+@Serializable
 data class Device(
     val id: String,
     val name: String,
@@ -246,6 +255,7 @@ data class Device(
     val favorite: Boolean = false,
     @SerialName("auth_policy") val authPolicy: String = "trusted",
     @SerialName("mac_address") val macAddress: String = "",
+    @SerialName("mac_candidates") val macCandidates: List<DeviceMACCandidate> = emptyList(),
     @SerialName("last_ip") val lastIp: String = "",
     @SerialName("preferred_codec") val preferredCodec: String = "auto",
     val tags: String = "",

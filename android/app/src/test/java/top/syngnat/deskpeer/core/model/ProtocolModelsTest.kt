@@ -605,6 +605,17 @@ class ProtocolModelsTest {
         )
         assertEquals(0, omitted.relaysTried)
         assertTrue(omitted.results.isEmpty())
+
+        val devWithCands = Wire.json.decodeFromString<Device>(
+            """{"id":"pc1","name":"MacMini","platform":"darwin","mac_address":"70:85:C2:AA:BB:CC","mac_candidates":[{"mac":"70:85:C2:AA:BB:CC","interface":"en0","ipv4":"192.168.1.10","wired":true,"primary":true},{"mac":"AC:DE:48:11:22:33","interface":"en1"}]}""",
+        )
+        assertEquals(2, devWithCands.macCandidates.size)
+        assertEquals("en0", devWithCands.macCandidates[0].iface)
+        assertTrue(devWithCands.macCandidates[0].wired)
+        val devWithoutCands = Wire.json.decodeFromString<Device>(
+            """{"id":"pc2","name":"LegacyPC","platform":"windows"}""",
+        )
+        assertTrue(devWithoutCands.macCandidates.isEmpty())
     }
 
     @Test fun mobileControllersRemainVisibleWhenOnlineOrOffline() {

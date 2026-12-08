@@ -132,20 +132,92 @@ func TestAutoReportMACPopulatesEmptyAndPreservesManualOverride(t *testing.T) {
 
 	var mu sync.Mutex
 	var patchedMACs []string
+	var patchedCandidateCounts []int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPatch && r.URL.Path == "/api/v1/devices/dev-1" {
 			var body struct {
-				MACAddress string `json:"mac_address"`
+				MACAddress    *string                     `json:"mac_address"`
+				MACCandidates []client.DeviceMACCandidate `json:"mac_candidates"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			mu.Lock()
-			patchedMACs = append(patchedMACs, body.MACAddress)
+			if body.MACAddress != nil {
+				patchedMACs = append(patchedMACs, *body.MACAddress)
+			}
+			if body.MACCandidates != nil {
+				patchedCandidateCounts = append(patchedCandidateCounts, len(body.MACCandidates))
+			}
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": "dev-1", "mac_address": body.MACAddress})
+			resp := map[string]any{"id": "dev-1"}
+			if body.MACAddress != nil {
+				resp["mac_address"] = *body.MACAddress
+			}
+			if body.MACCandidates != nil {
+				resp["mac_candidates"] = body.MACCandidates
+			}
+			_ = json.NewEncoder(w).Encode(resp)
 			return
 		}
 		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	a := &agent{
+		client: client.New(srv.URL),
+		log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		detectMACsFn: func() []wol.DetectedMAC {
+			return []wol.DetectedMAC{
+				{MAC: "70:85:C2:11:22:33", Interface: "en0", IPv4: "192.168.1.10", Wired: true, Primary: true},
+				{MAC: "AC:DE:48:44:55:66", Interface: "en1", IPv4: "192.168.1.20", Wired: false, Primary: false},
+			}
+		},
+	}
+
+	// Empty MAC -> auto-reports primary physical MAC + all candidates.
+	a.maybeAutoReportMAC(context.Background(), client.Device{ID: "dev-1", MACAddress: ""})
+	// Dummy placeholder MAC (02:00:00:00:00:00) -> self-heals to primary physical MAC.
+	a.maybeAutoReportMAC(context.Background(), client.Device{ID: "dev-1", MACAddress: "02:00:00:00:00:00"})
+	// Manual MAC already saved -> MUST NOT overwrite MACAddress, still refreshes candidates.
+	a.maybeAutoReportMAC(context.Background(), client.Device{ID: "dev-1", MACAddress: "AA:BB:CC:DD:EE:FF"})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(patchedMACs, []string{"70:85:C2:11:22:33", "70:85:C2:11:22:33"}) {
+		t.Fatalf("patchedMACs = %#v, want [70:85:C2:11:22:33 70:85:C2:11:22:33]", patchedMACs)
+	}
+	if !reflect.DeepEqual(patchedCandidateCounts, []int{2, 2, 2}) {
+		t.Fatalf("patchedCandidateCounts = %#v, want [2 2 2]", patchedCandidateCounts)
+	}
+}
+
+func TestAutoReportMACFallsBackOnLegacyServer400(t *testing.T) {
+	t.Setenv("DESKPEER_WOL_RELAY", "0")
+	t.Setenv("DESKPEER_WOL_MAC", "")
+
+	var mu sync.Mutex
+	var calls int
+	var fallbackMAC string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var raw map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&raw)
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		if _, hasCands := raw["mac_candidates"]; hasCands {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{"code": "invalid_request", "message": "unknown field \"mac_candidates\""},
+			})
+			return
+		}
+		mu.Lock()
+		if v, ok := raw["mac_address"].(string); ok {
+			fallbackMAC = v
+		}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "dev-1", "mac_address": raw["mac_address"]})
 	}))
 	t.Cleanup(srv.Close)
 
@@ -154,16 +226,12 @@ func TestAutoReportMACPopulatesEmptyAndPreservesManualOverride(t *testing.T) {
 		log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 		detectMACFn: func() string { return "70:85:C2:11:22:33" },
 	}
-
-	// Empty MAC -> auto-reports detected physical MAC.
 	a.maybeAutoReportMAC(context.Background(), client.Device{ID: "dev-1", MACAddress: ""})
-	// Manual MAC already saved -> MUST NOT overwrite.
-	a.maybeAutoReportMAC(context.Background(), client.Device{ID: "dev-1", MACAddress: "AA:BB:CC:DD:EE:FF"})
 
 	mu.Lock()
 	defer mu.Unlock()
-	if !reflect.DeepEqual(patchedMACs, []string{"70:85:C2:11:22:33"}) {
-		t.Fatalf("patchedMACs = %#v, want [70:85:C2:11:22:33]", patchedMACs)
+	if calls != 2 || fallbackMAC != "70:85:C2:11:22:33" {
+		t.Fatalf("expected legacy 400 fallback patch, calls=%d fallbackMAC=%q", calls, fallbackMAC)
 	}
 }
 

@@ -70,47 +70,132 @@ func (a *agent) wolInterface() string {
 	return agentWoLInterface()
 }
 
-func (a *agent) detectPrimaryMAC() string {
+func (a *agent) detectMACAddresses() []wol.DetectedMAC {
+	if isWoLRelayMode() {
+		return nil
+	}
+	var detected []wol.DetectedMAC
+	if a != nil && a.detectMACsFn != nil {
+		detected = a.detectMACsFn()
+	} else if a != nil && a.detectMACFn != nil {
+		if mac := strings.TrimSpace(a.detectMACFn()); mac != "" {
+			if norm, err := wol.NormalizeMAC(mac); err == nil && !wol.IsDummyMAC(norm) {
+				detected = []wol.DetectedMAC{{MAC: norm, Primary: true}}
+			}
+		}
+	} else {
+		detected = wol.DetectMACAddresses()
+	}
 	if explicit := strings.TrimSpace(os.Getenv("DESKPEER_WOL_MAC")); explicit != "" {
-		if norm, err := wol.NormalizeMAC(explicit); err == nil {
-			return norm
+		if norm, err := wol.NormalizeMAC(explicit); err == nil && !wol.IsDummyMAC(norm) {
+			merged := make([]wol.DetectedMAC, 0, len(detected)+1)
+			merged = append(merged, wol.DetectedMAC{MAC: norm, Interface: "DESKPEER_WOL_MAC", Primary: true})
+			for _, c := range detected {
+				if strings.EqualFold(c.MAC, norm) {
+					continue
+				}
+				c.Primary = false
+				merged = append(merged, c)
+			}
+			return merged
 		}
 	}
-	if isWoLRelayMode() {
-		return ""
-	}
-	if a != nil && a.detectMACFn != nil {
-		return a.detectMACFn()
-	}
-	return wol.DetectPrimaryMAC()
+	return detected
 }
 
-// maybeAutoReportMAC populates the device's MAC address on the control plane
-// when no MAC is currently saved (or when DESKPEER_WOL_MAC is explicitly set),
-// without ever overwriting a user's manually configured MAC address.
+func toClientMACCandidates(in []wol.DetectedMAC) []client.DeviceMACCandidate {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]client.DeviceMACCandidate, 0, len(in))
+	for _, c := range in {
+		norm, err := wol.NormalizeMAC(c.MAC)
+		if err != nil || wol.IsDummyMAC(norm) {
+			continue
+		}
+		out = append(out, client.DeviceMACCandidate{
+			MAC:       norm,
+			Interface: strings.TrimSpace(c.Interface),
+			IPv4:      strings.TrimSpace(c.IPv4),
+			Wired:     c.Wired,
+			Primary:   c.Primary,
+		})
+	}
+	return out
+}
+
+func macCandidatesEqual(a, b []client.DeviceMACCandidate) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !strings.EqualFold(a[i].MAC, b[i].MAC) ||
+			a[i].Interface != b[i].Interface ||
+			a[i].IPv4 != b[i].IPv4 ||
+			a[i].Wired != b[i].Wired ||
+			a[i].Primary != b[i].Primary {
+			return false
+		}
+	}
+	return true
+}
+
+// maybeAutoReportMAC populates the device's auto-detected NIC MAC candidates
+// and default MAC address on the control plane without overwriting a valid
+// user-configured MAC address. It also self-heals known dummy placeholder MACs
+// (such as 02:00:00:00:00:00) and falls back cleanly on older servers that do
+// not yet accept mac_candidates.
 func (a *agent) maybeAutoReportMAC(ctx context.Context, dev client.Device) {
 	if a == nil || a.client == nil || dev.ID == "" || isWoLRelayMode() {
 		return
 	}
 	explicit := strings.TrimSpace(os.Getenv("DESKPEER_WOL_MAC"))
 	existing := strings.TrimSpace(dev.MACAddress)
-	if existing != "" && explicit == "" {
+	candidates := toClientMACCandidates(a.detectMACAddresses())
+	primaryMAC := ""
+	if len(candidates) > 0 {
+		primaryMAC = candidates[0].MAC
+	}
+
+	var patch client.DevicePatch
+	wantPatch := false
+
+	needMACUpdate := existing == "" || wol.IsDummyMAC(existing) || explicit != ""
+	if needMACUpdate && primaryMAC != "" && !strings.EqualFold(existing, primaryMAC) {
+		mac := primaryMAC
+		patch.MACAddress = &mac
+		wantPatch = true
+	}
+	if len(candidates) > 0 && !macCandidatesEqual(dev.MACCandidates, candidates) {
+		cands := candidates
+		patch.MACCandidates = &cands
+		wantPatch = true
+	}
+	if !wantPatch {
 		return
 	}
-	mac := a.detectPrimaryMAC()
-	if mac == "" || strings.EqualFold(existing, mac) {
-		return
-	}
+
 	patchCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	if _, err := a.client.UpdateDevice(patchCtx, dev.ID, client.DevicePatch{MACAddress: &mac}); err != nil {
+	if _, err := a.client.UpdateDevice(patchCtx, dev.ID, patch); err != nil {
+		// Older signaling servers use DisallowUnknownFields() and reject mac_candidates with HTTP 400.
+		var httpErr *client.HTTPError
+		if patch.MACCandidates != nil && patch.MACAddress != nil && errors.As(err, &httpErr) && httpErr.Status == 400 {
+			fallback := client.DevicePatch{MACAddress: patch.MACAddress}
+			if _, ferr := a.client.UpdateDevice(patchCtx, dev.ID, fallback); ferr == nil {
+				if a.log != nil {
+					a.log.Info("auto-reported device MAC address (legacy server fallback)", "device_id", dev.ID, "mac", *patch.MACAddress)
+				}
+				return
+			}
+		}
 		if a.log != nil {
-			a.log.Debug("auto-report device MAC skipped", "device_id", dev.ID, "mac", mac, "err", err)
+			a.log.Debug("auto-report device MAC skipped", "device_id", dev.ID, "mac", primaryMAC, "candidates", len(candidates), "err", err)
 		}
 		return
 	}
 	if a.log != nil {
-		a.log.Info("auto-reported device MAC address", "device_id", dev.ID, "mac", mac)
+		a.log.Info("auto-reported device MAC metadata", "device_id", dev.ID, "mac", primaryMAC, "candidates", len(candidates))
 	}
 }
 

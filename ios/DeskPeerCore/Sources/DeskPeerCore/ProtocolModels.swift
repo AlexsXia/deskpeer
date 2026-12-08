@@ -262,6 +262,36 @@ public struct User: Codable, Equatable, Sendable {
     }
 }
 
+public struct DeviceMACCandidate: Codable, Equatable, Sendable {
+    public var mac: String
+    public var interfaceName: String
+    public var ipv4: String
+    public var wired: Bool
+    public var primary: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case mac, ipv4, wired, primary
+        case interfaceName = "interface"
+    }
+
+    public init(mac: String = "", interfaceName: String = "", ipv4: String = "", wired: Bool = false, primary: Bool = false) {
+        self.mac = mac
+        self.interfaceName = interfaceName
+        self.ipv4 = ipv4
+        self.wired = wired
+        self.primary = primary
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mac = try c.decodeIfPresent(String.self, forKey: .mac) ?? ""
+        interfaceName = try c.decodeIfPresent(String.self, forKey: .interfaceName) ?? ""
+        ipv4 = try c.decodeIfPresent(String.self, forKey: .ipv4) ?? ""
+        wired = try c.decodeIfPresent(Bool.self, forKey: .wired) ?? false
+        primary = try c.decodeIfPresent(Bool.self, forKey: .primary) ?? false
+    }
+}
+
 public struct Device: Codable, Identifiable, Equatable, Sendable {
     public var id: String
     public var name: String
@@ -275,6 +305,7 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
     public var favorite: Bool
     public var authPolicy: String
     public var macAddress: String
+    public var macCandidates: [DeviceMACCandidate]
     public var lastIp: String
     public var preferredCodec: String
     public var tags: String
@@ -288,6 +319,7 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         case groupName = "group_name"
         case authPolicy = "auth_policy"
         case macAddress = "mac_address"
+        case macCandidates = "mac_candidates"
         case lastIp = "last_ip"
         case preferredCodec = "preferred_codec"
         case deviceCode = "device_code"
@@ -306,6 +338,7 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         favorite: Bool = false,
         authPolicy: String = "trusted",
         macAddress: String = "",
+        macCandidates: [DeviceMACCandidate] = [],
         lastIp: String = "",
         preferredCodec: String = "auto",
         tags: String = "",
@@ -323,6 +356,7 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         self.favorite = favorite
         self.authPolicy = authPolicy
         self.macAddress = macAddress
+        self.macCandidates = macCandidates
         self.lastIp = lastIp
         self.preferredCodec = preferredCodec
         self.tags = tags
@@ -343,6 +377,7 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         favorite = try c.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
         authPolicy = try c.decodeIfPresent(String.self, forKey: .authPolicy) ?? "trusted"
         macAddress = try c.decodeIfPresent(String.self, forKey: .macAddress) ?? ""
+        macCandidates = try c.decodeIfPresent([DeviceMACCandidate].self, forKey: .macCandidates) ?? []
         lastIp = try c.decodeIfPresent(String.self, forKey: .lastIp) ?? ""
         preferredCodec = try c.decodeIfPresent(String.self, forKey: .preferredCodec) ?? "auto"
         tags = try c.decodeIfPresent(String.self, forKey: .tags) ?? ""

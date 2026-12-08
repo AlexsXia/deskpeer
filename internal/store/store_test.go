@@ -367,6 +367,10 @@ func TestUserPreferencesAndDeviceMetadata(t *testing.T) {
 	fav := true
 	pol := "pin"
 	mac := "aa:bb:cc:dd:ee:ff"
+	cands := []MACCandidate{
+		{MAC: "70:85:C2:AA:BB:CC", Interface: "en0", IPv4: "192.168.1.10", Wired: true, Primary: true},
+		{MAC: "AC:DE:48:11:22:33", Interface: "en1", IPv4: "192.168.1.20"},
+	}
 	ip := "192.168.1.108"
 	codec := "vp9"
 	tags := "gpu,studio"
@@ -375,6 +379,7 @@ func TestUserPreferencesAndDeviceMetadata(t *testing.T) {
 		Favorite:       &fav,
 		AuthPolicy:     &pol,
 		MACAddress:     &mac,
+		MACCandidates:  &cands,
 		LastIP:         &ip,
 		PreferredCodec: &codec,
 		Tags:           &tags,
@@ -382,8 +387,15 @@ func TestUserPreferencesAndDeviceMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if patched.GroupName != grp || !patched.Favorite || patched.AuthPolicy != "pin" || patched.MACAddress != mac || patched.LastIP != ip || patched.PreferredCodec != "vp9" || patched.Tags != tags {
+	if patched.GroupName != grp || !patched.Favorite || patched.AuthPolicy != "pin" || patched.MACAddress != mac || len(patched.MACCandidates) != 2 || patched.MACCandidates[0].Interface != "en0" || patched.LastIP != ip || patched.PreferredCodec != "vp9" || patched.Tags != tags {
 		t.Fatalf("patched device = %+v", patched)
+	}
+	reloaded, err := s.GetDevice(ctx, dev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.MACCandidates) != 2 || reloaded.MACCandidates[1].MAC != "AC:DE:48:11:22:33" {
+		t.Fatalf("reloaded MACCandidates = %+v", reloaded.MACCandidates)
 	}
 
 	light := "light"
