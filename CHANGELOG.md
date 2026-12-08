@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.71
+
+### 中文
+
+- **修复**：彻底修复桌面端移动鼠标时触发高频整窗重绘导致的严重掉帧、悬停高亮延迟与画面不跟手问题，恢复纯视频帧驱动渲染。
+- **修复**：收紧被控端编码输出队列并优化高分辨率编码参数与硬件 AV1 探测阈值，显著降低端到端操作与画面响应延迟。
+- **修复**：修复开启「清晰文字 4:4:4」后手动切换 AV1 或 VP8 仍被强制切回 VP9 的问题，菜单开关状态现与实际生效编解码保持一致。
+- **修复**：统一桌面端诊断面板的渲染帧率与解码帧率统计口径，消除显示帧率高于解码帧率的读数偏差。
+- **优化**：改进中继链路发送限速策略，仅在拥塞时丢弃多余重传包，不再静默丢弃主视频帧，提升弱网下画面连续性。
+
+### English
+
+- **Fixed**: Eliminated severe desktop frame drops, hover highlight lag, and sluggish pointer response caused by high-refresh mouse motion triggering full-window redraws; video repaints are strictly frame-driven again.
+- **Fixed**: Tightened host output queue depth and fixed high-resolution VP9 4:4:4, software AV1, and hardware AV1 probe settings to cut end-to-end visual latency.
+- **Fixed**: Manual AV1 or VP8 codec selection is no longer overridden back to VP9 when Sharp Text 4:4:4 is enabled, and the menu toggle now reflects the actual active mode.
+- **Fixed**: Unified desktop Presented and Decoded FPS diagnostics into a single measurement window to prevent mismatched FPS readings.
+- **Improved**: Relay pacing now drops only excess retransmission packets under congestion instead of silently dropping primary video frames.
+
 ## 0.0.70
 
 ### 中文
