@@ -19,7 +19,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
-	_ "github.com/egoist/mygo/locales/zh-Hans"
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/cmd/deskpeer/ui_n4/gallery"
@@ -29,6 +28,7 @@ import (
 	"syngnat.top/deskpeer/internal/guestcode"
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
+	_ "syngnat.top/deskpeer/internal/locales"
 	"syngnat.top/deskpeer/internal/natmap"
 	"syngnat.top/deskpeer/internal/natprobe"
 	"syngnat.top/deskpeer/internal/netlink"
