@@ -99,7 +99,15 @@ struct N4AgentDiffSheet: View {
             .foregroundStyle(isError ? n4.danger : n4.textSecondary)
             .padding(N4TokensGen.spaceS3)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isError ? n4.dangerSoft : n4.raisedGradient, in: shape)
+            .background(
+                Group {
+                    if isError {
+                        shape.fill(n4.dangerSoft)
+                    } else {
+                        shape.fill(n4.raisedGradient)
+                    }
+                }
+            )
             .overlay(shape.stroke(isError ? n4.danger.opacity(0.35) : n4.divider, lineWidth: 1))
     }
 

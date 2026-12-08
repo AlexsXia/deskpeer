@@ -16,6 +16,7 @@ struct N4SessionView: View {
     let onCodecChange: (VideoCodec) -> Void
     let onEncoderSpeedChange: (EncoderSpeed) -> Void
     let onBitrateChange: (Int) -> Void
+    let onEscalate: (SessionKind, String?) -> Void
     let onRetryWithTurn: () -> Void
     let onDisconnect: () -> Void
 
@@ -50,13 +51,13 @@ struct N4SessionView: View {
         initialPointerMode: String, initialSensitivity: Double, initialHaptics: Bool,
         onSensitivityChange: @escaping (Double) -> Void, onHapticsChange: @escaping (Bool) -> Void,
         onCodecChange: @escaping (VideoCodec) -> Void = { _ in }, onEncoderSpeedChange: @escaping (EncoderSpeed) -> Void = { _ in },
-        onBitrateChange: @escaping (Int) -> Void = { _ in }, onRetryWithTurn: @escaping () -> Void, onDisconnect: @escaping () -> Void
+        onBitrateChange: @escaping (Int) -> Void = { _ in }, onEscalate: @escaping (SessionKind, String?) -> Void = { _, _ in }, onRetryWithTurn: @escaping () -> Void, onDisconnect: @escaping () -> Void
     ) {
         self.engine = engine; self.chromeStore = chromeStore; self.agentStore = agentStore
         self.terminalStore = terminalStore; self.fileStore = fileStore; self.telemetry = telemetry
         self.onSensitivityChange = onSensitivityChange; self.onHapticsChange = onHapticsChange
         self.onCodecChange = onCodecChange; self.onEncoderSpeedChange = onEncoderSpeedChange
-        self.onBitrateChange = onBitrateChange; self.onRetryWithTurn = onRetryWithTurn; self.onDisconnect = onDisconnect
+        self.onBitrateChange = onBitrateChange; self.onEscalate = onEscalate; self.onRetryWithTurn = onRetryWithTurn; self.onDisconnect = onDisconnect
         self._pointerMode = State(initialValue: initialPointerMode == "virtual_mouse" ? .virtualMouse : .directTouch)
         self._sensitivity = State(initialValue: initialSensitivity)
         self._hapticEnabled = State(initialValue: initialHaptics)
@@ -66,7 +67,7 @@ struct N4SessionView: View {
     var body: some View {
         let chrome = chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
         if chrome.agentMode {
-            N4AgentSessionView(engine: engine, chromeStore: chromeStore, agentStore: agentStore, telemetry: telemetry, onRetryWithTurn: onRetryWithTurn, onDisconnect: onDisconnect)
+            N4AgentSessionView(engine: engine, chromeStore: chromeStore, agentStore: agentStore, telemetry: telemetry, onEscalate: onEscalate, onRetryWithTurn: onRetryWithTurn, onDisconnect: onDisconnect)
         } else if chrome.filesMode {
             N4FileManagerView(presentation: .standalone, engine: engine, chromeStore: chromeStore, fileStore: fileStore, telemetry: telemetry, onRetryWithTurn: onRetryWithTurn, onDisconnect: onDisconnect)
         } else if chrome.shellMode || chrome.headlessMode {
