@@ -148,11 +148,14 @@ func (c *pacerBackpressureClock) total() time.Duration {
 }
 
 func rtpSendQueueCapacity(relay bool, relayNodeMaxKbps int) int {
-	if relay {
-		relayCapBps := effectiveRelayCapBps(relayNodeMaxKbps)
-		if relayCapBps > 0 && relayCapBps <= 6_000_000 {
-			return 5
-		}
+	if !relay {
+		// Give P2P high-refresh streams (90/120fps) enough queue cushion (~50ms at
+		// 120fps) so keyframe pacing bursts do not block the capture/encode loop.
+		return 6
+	}
+	relayCapBps := effectiveRelayCapBps(relayNodeMaxKbps)
+	if relayCapBps > 0 && relayCapBps <= 6_000_000 {
+		return 5
 	}
 	return 3
 }
@@ -163,17 +166,51 @@ type pooledFrameBatch struct {
 	isKeyframe bool
 }
 
-func fecMinParityForFrame(isKeyframe bool, packetCount, recentPLIStorms int) int {
+const (
+	fecActiveLossThreshold = 0.002 // >0.2% loss enables per-frame P-frame FEC
+	fecHighLossThreshold   = 0.03  // >=3% loss upgrades large keyframes to 3 RS shards
+	fecMinPFrameBurstPkts  = 8     // never force RS overhead onto tiny P-frames
+)
+
+// shouldEmitVideoFrameFEC gates auxiliary FEC emission so healthy zero-loss P2P
+// links at 60/90/120fps do not double UDP packet rates with redundant parity on
+// every small P-frame, while still protecting keyframes and any link with real
+// observed loss or recent PLI storms.
+func shouldEmitVideoFrameFEC(isKeyframe bool, packetCount int, lossRate float64, recentPLIStorms int) bool {
+	if packetCount <= 0 {
+		return false
+	}
+	if isKeyframe {
+		return true
+	}
+	if lossRate > fecActiveLossThreshold {
+		return true
+	}
+	if recentPLIStorms > 0 && packetCount >= fecMinPFrameBurstPkts {
+		return true
+	}
+	return false
+}
+
+func fecMinParityForFrame(isKeyframe bool, packetCount int, lossRate float64, recentPLIStorms int) int {
+	if packetCount <= 0 {
+		return 0
+	}
+	// On a clean zero-loss link with no recent PLI storms, let AdaptiveFECParams
+	// emit a single lightweight XOR shard on keyframes instead of bursting 4 RS
+	// shards per block into P2P queues.
+	if lossRate <= fecActiveLossThreshold && recentPLIStorms == 0 {
+		return 0
+	}
 	minParity := 0
 	if isKeyframe || packetCount > rtpLargeFramePackets {
-		if packetCount >= rtpLargeFramePackets {
-			minParity = 4
+		if packetCount >= rtpLargeFramePackets && lossRate >= fecHighLossThreshold {
+			minParity = 3
 		} else {
 			minParity = 2
 		}
-	}
-	if recentPLIStorms > 0 && minParity < 2 {
-		minParity = 2
+	} else if recentPLIStorms > 0 && packetCount >= fecMinPFrameBurstPkts {
+		minParity = 1
 	}
 	return minParity
 }
@@ -464,24 +501,27 @@ func (s *liveSession) runPooledPacerLoop(
 		var onBlock func(blockStart, blockEnd int)
 		if s.fecSender != nil && s.peer != nil && s.peer.ShouldEmitVideoFEC() && len(batch.packets) > 0 {
 			lossRate := s.currentPacketLossRate()
-			minParity := fecMinParityForFrame(batch.isKeyframe, len(batch.packets), s.recentPLIStormCount(time.Now()))
-			totalPkts := len(batch.packets)
-			onBlock = func(blockStart, blockEnd int) {
-				if blockStart >= blockEnd || batch.packets[blockStart] == nil {
-					return
+			recentStorms := s.recentPLIStormCount(time.Now())
+			if shouldEmitVideoFrameFEC(batch.isKeyframe, len(batch.packets), lossRate, recentStorms) {
+				minParity := fecMinParityForFrame(batch.isKeyframe, len(batch.packets), lossRate, recentStorms)
+				totalPkts := len(batch.packets)
+				onBlock = func(blockStart, blockEnd int) {
+					if blockStart >= blockEnd || batch.packets[blockStart] == nil {
+						return
+					}
+					blockPkts := batch.packets[blockStart:blockEnd]
+					blockBaseSeq := batch.packets[blockStart].Header.SequenceNumber
+					_, _ = s.fecSender.EmitBlockParityPaced(
+						batch.frameID,
+						blockBaseSeq,
+						blockPkts,
+						blockEnd == totalPkts,
+						lossRate,
+						minParity,
+						pool,
+						paceParity,
+					)
 				}
-				blockPkts := batch.packets[blockStart:blockEnd]
-				blockBaseSeq := batch.packets[blockStart].Header.SequenceNumber
-				_, _ = s.fecSender.EmitBlockParityPaced(
-					batch.frameID,
-					blockBaseSeq,
-					blockPkts,
-					blockEnd == totalPkts,
-					lossRate,
-					minParity,
-					pool,
-					paceParity,
-				)
 			}
 		}
 		if err := writePooledFrameWithBlockHook(streamPacer, ctx, batch.packets, &rtpScratch, track.WriteRTP, onBlock); err != nil {

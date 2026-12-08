@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.2
+
+### 中文
+
+- **修复**：彻底修复 P2P 直连下持续丢包与 120 FPS 等各档位帧率不稳、骤降的问题，恢复高刷发送节拍与缓冲余量，消除高频关键帧突发与多余前向纠错发包风暴。
+- **新增**：手机端（Android 与 iOS）远控会话默认开启自动旋转屏幕，进入会话后可根据手机握持方向自动切换横屏与竖屏，同时保留一键手动旋屏并在手势设置中提供自动旋转开关。
+- **优化**：优化桌面端「我的设备」正方形卡片网格、设备别名保存与多网卡唤醒地址自动/手动配置，清理冗余接入按钮并降低接收端高频数据包锁竞争。
+
+### English
+
+- **Fixed**: Resolved continuous P2P packet loss and unstable or plummeting framerates (including 120 FPS) by restoring high-refresh pacing headroom, gating zero-loss parity overhead, and preventing rapid keyframe burst storms.
+- **New**: Enabled automatic screen rotation by default in mobile remote sessions on Android and iOS so sessions seamlessly follow portrait or landscape orientation on entry, with manual rotate and an Auto-rotate toggle in Gestures.
+- **Improved**: Refined the desktop My Devices square-grid layout, device alias editing, and multi-NIC Wake-on-LAN MAC configuration while cutting receiver lock contention on high-framerate streams.
+
 ## 0.1.1
 
 ### 中文

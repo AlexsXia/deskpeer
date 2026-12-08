@@ -1,5 +1,6 @@
 package top.syngnat.deskpeer.ui.n4.screens
 
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -33,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -158,7 +160,8 @@ fun N4SessionScreen(
     val monitor = state.monitors.firstOrNull { it.id == state.selectedMonitor }
     val remoteW = state.frameWidth ?: monitor?.width ?: 1920
     val remoteH = state.frameHeight ?: monitor?.height ?: 1080
-    val showPortraitDeckNow = state.phase == SessionPhase.CONNECTED && !orientation.isLandscape && portraitSplitDeck && state.permissions.mouse && !showKeyboard
+    val effectiveLandscape = orientation.isEffectivelyLandscape(LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE)
+    val showPortraitDeckNow = state.phase == SessionPhase.CONNECTED && !effectiveLandscape && portraitSplitDeck && state.permissions.mouse && !showKeyboard
     val showVirtualCursor = pointerMode.isVirtualMouse || showPortraitDeckNow
     LaunchedEffect(showVirtualCursor, engine) {
         engine?.setHideRemoteCursor(showVirtualCursor)
@@ -251,7 +254,7 @@ fun N4SessionScreen(
                     modifier = Modifier.align(Alignment.BottomEnd),
                 )
 
-                if (FloatingDockMath.shouldShowEdgeMouseHoldBar(orientation.isLandscape, state.permissions.mouse, showKeyboard, showEdgeMouseButtons, showPortraitDeckNow, stageSize.width, stageSize.height, pointerMode.isVirtualMouse)) {
+                if (FloatingDockMath.shouldShowEdgeMouseHoldBar(effectiveLandscape, state.permissions.mouse, showKeyboard, showEdgeMouseButtons, showPortraitDeckNow, stageSize.width, stageSize.height, pointerMode.isVirtualMouse)) {
                     val holdOnLeft = FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight)
                     N4EdgeMouseHoldBar(
                         onLeftEdge = holdOnLeft, leftHeld = leftEdgeHeld, rightHeld = rightEdgeHeld, hapticEnabled = appUiState.hapticFeedback,
@@ -319,11 +322,11 @@ fun N4SessionScreen(
                         N4SessionToolRail(
                             state = state,
                             pointerMode = pointerMode,
-                            orientation = orientation,
+                            isLandscape = effectiveLandscape,
                             portraitSplitDeck = portraitSplitDeck,
                             onTogglePointerMode = { pointerMode = pointerMode.toggled() },
                             onToggleSplitDeck = { portraitSplitDeck = !portraitSplitDeck },
-                            onToggleOrientation = { orientation = orientation.toggled(); dockTouchSeq++ },
+                            onToggleOrientation = { orientation = orientation.toggled(effectiveLandscape); dockTouchSeq++ },
                             onShowAllWindows = { engine.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_ALL_WINDOWS) },
                             onShowDesktop = { engine.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_DESKTOP) },
                             onKeyboard = { controlsVisible = false; showKeyboard = true },
@@ -374,11 +377,11 @@ fun N4SessionScreen(
     }
 
     N4SessionDrawerHost(
-        activeDrawer = activeDrawer, landscape = orientation.isLandscape, state = state, engine = engine, viewModel = viewModel,
+        activeDrawer = activeDrawer, landscape = effectiveLandscape, state = state, engine = engine, viewModel = viewModel,
         pointerMode = pointerMode, showMouseButtons = showMouseButtons, showEdgeMouseButtons = showEdgeMouseButtons,
-        portraitSplitDeck = portraitSplitDeck, onPointerModeChange = { pointerMode = it },
+        portraitSplitDeck = portraitSplitDeck, autoRotate = orientation.isAuto, onPointerModeChange = { pointerMode = it },
         onShowMouseButtonsChange = { showMouseButtons = it }, onShowEdgeMouseButtonsChange = { showEdgeMouseButtons = it },
-        onPortraitSplitDeckChange = { portraitSplitDeck = it },
+        onPortraitSplitDeckChange = { portraitSplitDeck = it }, onAutoRotateChange = { orientation = orientation.withAutoRotate(it, effectiveLandscape) },
         onMonitorSelected = { id -> engine?.selectMonitor(id); viewport.resetZoom(); activeDrawer = N4SessionDrawer.NONE },
         onDismiss = { activeDrawer = N4SessionDrawer.NONE },
     )

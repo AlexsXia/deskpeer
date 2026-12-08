@@ -66,7 +66,6 @@ import top.syngnat.deskpeer.core.session.InputMappings
 import top.syngnat.deskpeer.core.session.PointerControlMode
 import top.syngnat.deskpeer.core.session.SessionChromeState
 import top.syngnat.deskpeer.core.session.SessionEngine
-import top.syngnat.deskpeer.core.session.SessionOrientation
 import top.syngnat.deskpeer.core.session.SessionPhase
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
@@ -188,7 +187,7 @@ fun N4ShortcutStrip(engine: SessionEngine) {
 fun N4SessionToolRail(
     state: SessionChromeState,
     pointerMode: PointerControlMode,
-    orientation: SessionOrientation,
+    isLandscape: Boolean,
     portraitSplitDeck: Boolean,
     onTogglePointerMode: () -> Unit,
     onToggleSplitDeck: () -> Unit,
@@ -223,7 +222,7 @@ fun N4SessionToolRail(
                 onClick = onTogglePointerMode,
             )
         }
-        if (!orientation.isLandscape && state.permissions.mouse) {
+        if (!isLandscape && state.permissions.mouse) {
             N4RailButton(stringResource(R.string.portrait_deck_toggle), Icons.Outlined.Splitscreen, portraitSplitDeck, onToggleSplitDeck)
         }
         if (state.permissions.keyboard) {

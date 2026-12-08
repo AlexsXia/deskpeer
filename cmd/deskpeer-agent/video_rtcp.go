@@ -393,6 +393,10 @@ const (
 	// prevents spurious bitrate halving on isolated single packet drops.
 	rtcpPLIStormWindow          = 8 * time.Second
 	rtcpPLIStormThreshold       = 3
+	// When a native hardware encoder is active and handles PLIs in-place via
+	// ForceIDR(), require more sustained PLIs before tearing down & restarting
+	// the encoder pipeline so transient drops never thrash hardware sessions.
+	rtcpNativePLIStormThreshold = 5
 	rtcpPLIStormRecoveryBackoff = 8 * time.Second
 	// Consecutive PLI-storm restarts within a rolling 40s window prove the
 	// stream is in a self-reinforcing freeze loop even when NACK masks late
@@ -402,25 +406,13 @@ const (
 	rtcpPLIStormHighStepNum       = 70
 	rtcpPLIStormStepNum           = 75
 	rtcpPLIStormStepDen           = 100
-	rtcpNativeForceIDRCooldown    = 500 * time.Millisecond
+	// Cooldown >= 2s prevents PLI-driven ForceIDR bursts from flooding P2P
+	// uplinks with back-to-back 200-500 KB keyframes (which caused continuous
+	// UDP drops and 120fps collapse when set to 500ms).
+	rtcpNativeForceIDRCooldown = 2 * time.Second
 )
 
 func (s *liveSession) requestKeyframe() {
-	nowTime := time.Now()
-	if active, triggered, err := s.nativeCtrl.tryForceIDRRateLimited(nowTime, rtcpNativeForceIDRCooldown); active {
-		if triggered && s.agent != nil {
-			s.agent.log.Debug(
-				"native video encoder ForceIDR triggered by PLI",
-				"codec", s.currentVideoCodec(),
-			)
-		} else if err != nil && s.agent != nil {
-			s.agent.log.Debug(
-				"native video encoder ForceIDR failed",
-				"codec", s.currentVideoCodec(),
-				"err", err,
-			)
-		}
-	}
 	if !s.videoFrameSent.Load() {
 		if s.agent != nil {
 			s.agent.log.Debug(
@@ -432,15 +424,35 @@ func (s *liveSession) requestKeyframe() {
 	}
 	if !s.encoderSettled() {
 		// The fresh encoder run is still delivering its first keyframe; a
-		// restart now would only emit another keyframe burst. Check settle
-		// BEFORE consuming the 1s rate-limit token so a real PLI right after
+		// ForceIDR or restart now would only emit another keyframe burst. Check
+		// settle BEFORE consuming rate-limit tokens so a real PLI right after
 		// settle completes is not suppressed.
 		return
+	}
+	nowTime := time.Now()
+	nativeActive, nativeTriggered, nativeErr := s.nativeCtrl.tryForceIDRRateLimited(nowTime, rtcpNativeForceIDRCooldown)
+	if nativeActive {
+		if nativeTriggered && s.agent != nil {
+			s.agent.log.Debug(
+				"native video encoder ForceIDR triggered by PLI",
+				"codec", s.currentVideoCodec(),
+			)
+		} else if nativeErr != nil && s.agent != nil {
+			s.agent.log.Debug(
+				"native video encoder ForceIDR failed",
+				"codec", s.currentVideoCodec(),
+				"err", nativeErr,
+			)
+		}
 	}
 	now := nowTime.UnixNano()
 	last := s.lastKeyframeRequest.Load()
 	if now-last < int64(time.Second) || !s.lastKeyframeRequest.CompareAndSwap(last, now) {
 		return
+	}
+	stormThreshold := rtcpPLIStormThreshold
+	if nativeActive && nativeErr == nil {
+		stormThreshold = rtcpNativePLIStormThreshold
 	}
 	s.pliMu.Lock()
 	if s.pliWindowStart.IsZero() || nowTime.Sub(s.pliWindowStart) > rtcpPLIStormWindow {
@@ -450,7 +462,7 @@ func (s *liveSession) requestKeyframe() {
 		s.pliBurstCount++
 	}
 	burstCount := s.pliBurstCount
-	shouldRecover := burstCount >= rtcpPLIStormThreshold &&
+	shouldRecover := burstCount >= stormThreshold &&
 		(s.lastPLIRecovery.IsZero() || nowTime.Sub(s.lastPLIRecovery) >= rtcpPLIStormRecoveryBackoff)
 	stormCount := 0
 	if shouldRecover {

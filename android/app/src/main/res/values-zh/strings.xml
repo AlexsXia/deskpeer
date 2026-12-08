@@ -286,6 +286,8 @@
     <string name="accessibility_video">远程电脑画面</string>
     <string name="accessibility_controls">显示或隐藏远程控制栏</string>
     <string name="accessibility_rotate_screen">旋转屏幕</string>
+    <string name="session_auto_rotate_title">自动旋转屏幕</string>
+    <string name="session_auto_rotate_hint">跟随手机握持方向自动切换横屏与竖屏</string>
     <string name="accessibility_disconnect">断开会话</string>
     <string name="accessibility_reset_zoom">重置画面缩放</string>
     <string name="accessibility_zoom_in">放大画面</string>

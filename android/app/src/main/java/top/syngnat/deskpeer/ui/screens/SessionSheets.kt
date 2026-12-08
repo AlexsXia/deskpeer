@@ -777,9 +777,11 @@ fun GestureGuideSheet(
     pointerMode: PointerControlMode,
     showMouseButtons: Boolean,
     showEdgeMouseButtons: Boolean = true,
+    autoRotate: Boolean = true,
     onPointerModeChange: (PointerControlMode) -> Unit,
     onShowMouseButtonsChange: (Boolean) -> Unit,
     onShowEdgeMouseButtonsChange: (Boolean) -> Unit = {},
+    onAutoRotateChange: (Boolean) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -891,6 +893,39 @@ fun GestureGuideSheet(
                         Switch(
                             checked = showEdgeMouseButtons,
                             onCheckedChange = onShowEdgeMouseButtonsChange,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = sp.accentText,
+                                checkedTrackColor = sp.stageAccent,
+                                uncheckedThumbColor = sp.stageText,
+                                uncheckedTrackColor = sp.stageSurface,
+                                uncheckedBorderColor = sp.stageBorder,
+                            ),
+                        )
+                    }
+                    HorizontalDivider(color = sp.stageBorder, thickness = 1.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.session_auto_rotate_title),
+                                color = sp.stageText,
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = stringResource(R.string.session_auto_rotate_hint),
+                                color = sp.stageMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Switch(
+                            checked = autoRotate,
+                            onCheckedChange = onAutoRotateChange,
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = sp.accentText,
                                 checkedTrackColor = sp.stageAccent,
