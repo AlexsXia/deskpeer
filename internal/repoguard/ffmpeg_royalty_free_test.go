@@ -77,6 +77,7 @@ func TestFFmpegBuildScriptsAreStrictlyRoyaltyFreeRouteB(t *testing.T) {
 		for _, wantGuard := range []string{
 			`$forbiddenRuntimeDlls`,
 			`^(lib)?(vpl|mfx)|^nvEncodeAPI|^nvcuda|^amfrt`,
+			`defined(_MSC_VER)`,
 			`libdir=\${prefix}/lib`,
 			`includedir=\${prefix}/include`,
 			`Libs: -L\${libdir} -lvpl`,
@@ -95,6 +96,9 @@ func TestFFmpegBuildScriptsAreStrictlyRoyaltyFreeRouteB(t *testing.T) {
 		assertFFmpegConfigureTokens(t, rel, content, "--enable-encoder", "libsvtav1", "libvpx_vp8", "libvpx_vp9", "rawvideo", "wrapped_avframe")
 		assertFFmpegConfigureTokens(t, rel, content, "--enable-decoder", "rawvideo", "libdav1d", "vp8", "vp9", "av1")
 		assertFFmpegConfigureTokens(t, rel, content, "--enable-hwaccel", "av1_videotoolbox", "vp9_videotoolbox")
+		if strings.Contains(content, "grep -E ' av1_frame_split '") || strings.Contains(content, "grep -E ' vp9_superframe_split '") {
+			t.Errorf("%s uses space-padded grep for bare ffmpeg -bsfs lines", rel)
+		}
 	})
 
 	t.Run("linux_royalty_free_preserved", func(t *testing.T) {
@@ -103,6 +107,9 @@ func TestFFmpegBuildScriptsAreStrictlyRoyaltyFreeRouteB(t *testing.T) {
 		assertFFmpegConfigureTokens(t, rel, content, "--enable-encoder", "libsvtav1", "libvpx_vp8", "libvpx_vp9", "rawvideo", "wrapped_avframe", "av1_vaapi", "av1_nvenc")
 		assertFFmpegConfigureTokens(t, rel, content, "--enable-decoder", "rawvideo", "libdav1d", "vp8", "vp9", "av1")
 		assertFFmpegConfigureTokens(t, rel, content, "--enable-hwaccel", "av1_vaapi", "vp9_vaapi")
+		if strings.Contains(content, "grep -E ' av1_frame_split '") || strings.Contains(content, "grep -E ' vp9_superframe_split '") {
+			t.Errorf("%s uses space-padded grep for bare ffmpeg -bsfs lines", rel)
+		}
 
 		releaseYML := readRepoFile(t, ".github", "workflows", "release.yml")
 		for _, pkg := range []string{"libva-dev", "libdrm-dev", "libva2", "libva-drm2"} {
