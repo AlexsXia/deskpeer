@@ -41,9 +41,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.model.AgentArtifact
+import top.syngnat.deskpeer.core.session.AgentArtifactDownload
 import top.syngnat.deskpeer.core.session.AgentChatMessage
 import top.syngnat.deskpeer.core.session.AgentContentBlock
 import top.syngnat.deskpeer.core.session.AgentMessageRole
+import top.syngnat.deskpeer.core.session.extractWorkspaceFileRefs
+import top.syngnat.deskpeer.core.session.groupAgentTools
 import top.syngnat.deskpeer.core.session.parseAgentMarkdownBlocks
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
@@ -52,17 +56,43 @@ import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 internal fun N4AgentMessageItem(
     message: AgentChatMessage,
     agentLabel: String,
+    canRetry: Boolean,
+    rollingBackCheckpointId: String?,
+    downloadedArtifacts: Map<String, AgentArtifactDownload>,
     onCopyText: (String) -> Unit,
+    onRetry: () -> Unit,
+    onApprovalDecision: (String, String) -> Unit,
+    onUndoCheckpoint: (String) -> Unit,
+    onOpenDiff: () -> Unit,
+    onOpenFile: (String, Int) -> Unit,
+    onDownloadArtifact: (AgentArtifact) -> Unit,
+    onSaveArtifact: (AgentArtifact, ByteArray) -> Unit,
+    onEscalate: (String, String) -> Unit,
 ) {
     if (message.role == AgentMessageRole.USER) {
-        N4AgentUserBubble(message.text)
+        N4AgentUserBubble(message)
     } else {
-        N4AgentAssistantCard(message = message, agentLabel = agentLabel, onCopyText = onCopyText)
+        N4AgentAssistantCard(
+            message = message,
+            agentLabel = agentLabel,
+            canRetry = canRetry,
+            rollingBackCheckpointId = rollingBackCheckpointId,
+            downloadedArtifacts = downloadedArtifacts,
+            onCopyText = onCopyText,
+            onRetry = onRetry,
+            onApprovalDecision = onApprovalDecision,
+            onUndoCheckpoint = onUndoCheckpoint,
+            onOpenDiff = onOpenDiff,
+            onOpenFile = onOpenFile,
+            onDownloadArtifact = onDownloadArtifact,
+            onSaveArtifact = onSaveArtifact,
+            onEscalate = onEscalate,
+        )
     }
 }
 
 @Composable
-private fun N4AgentUserBubble(text: String) {
+private fun N4AgentUserBubble(message: AgentChatMessage) {
     val n4 = LocalN4Palette.current
     val shape = RoundedCornerShape(
         topStart = N4TokensGen.RadiusLg,
@@ -78,7 +108,7 @@ private fun N4AgentUserBubble(text: String) {
                 .background(n4.stageAccent.copy(alpha = 0.16f), shape)
                 .border(1.dp, n4.stageAccent.copy(alpha = 0.45f), shape)
                 .padding(horizontal = N4TokensGen.SpaceS3, vertical = N4TokensGen.SpaceS2),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
                 text = stringResource(R.string.agent_role_user),
@@ -86,13 +116,18 @@ private fun N4AgentUserBubble(text: String) {
                 fontSize = N4TokensGen.TextXs,
                 fontWeight = FontWeight.SemiBold,
             )
-            SelectionContainer {
-                Text(
-                    text = text,
-                    color = n4.stageText,
-                    fontSize = N4TokensGen.TextBase,
-                    lineHeight = 20.sp,
-                )
+            if (message.attachments.isNotEmpty()) {
+                N4AgentMessageAttachments(message.attachments)
+            }
+            if (message.text.isNotBlank()) {
+                SelectionContainer {
+                    Text(
+                        text = message.text,
+                        color = n4.stageText,
+                        fontSize = N4TokensGen.TextBase,
+                        lineHeight = 20.sp,
+                    )
+                }
             }
         }
     }
@@ -102,11 +137,26 @@ private fun N4AgentUserBubble(text: String) {
 private fun N4AgentAssistantCard(
     message: AgentChatMessage,
     agentLabel: String,
+    canRetry: Boolean,
+    rollingBackCheckpointId: String?,
+    downloadedArtifacts: Map<String, AgentArtifactDownload>,
     onCopyText: (String) -> Unit,
+    onRetry: () -> Unit,
+    onApprovalDecision: (String, String) -> Unit,
+    onUndoCheckpoint: (String) -> Unit,
+    onOpenDiff: () -> Unit,
+    onOpenFile: (String, Int) -> Unit,
+    onDownloadArtifact: (AgentArtifact) -> Unit,
+    onSaveArtifact: (AgentArtifact, ByteArray) -> Unit,
+    onEscalate: (String, String) -> Unit,
 ) {
     val n4 = LocalN4Palette.current
     val shape = RoundedCornerShape(N4TokensGen.RadiusLg)
     val blocks = remember(message.text) { parseAgentMarkdownBlocks(message.text) }
+    val toolGroups = remember(message.tools) { groupAgentTools(message.tools) }
+    val fileRefs = remember(message.text, message.tools) {
+        extractWorkspaceFileRefs(message.text + "\n" + message.tools.joinToString("\n") { it.summary })
+    }
     val resolvedAgentLabel = message.agentName.ifBlank { message.agentId.ifBlank { agentLabel } }
 
     Column(
@@ -173,12 +223,19 @@ private fun N4AgentAssistantCard(
             N4AgentThinkingSection(thinking = message.thinking)
         }
 
-        if (message.tools.isNotEmpty()) {
+        if (toolGroups.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                message.tools.forEach { tool ->
-                    N4AgentToolCallCard(tool = tool, onCopyText = onCopyText)
+                toolGroups.forEach { group ->
+                    N4AgentToolGroupCard(group = group, onCopyText = onCopyText)
                 }
             }
+        }
+
+        message.pendingApproval?.let { approval ->
+            N4AgentApprovalCard(
+                approval = approval,
+                onDecision = { decision -> onApprovalDecision(approval.id, decision) },
+            )
         }
 
         if (blocks.isNotEmpty()) {
@@ -204,18 +261,45 @@ private fun N4AgentAssistantCard(
             }
         }
 
-        message.error?.takeIf { it.isNotBlank() }?.let { err ->
-            val errShape = RoundedCornerShape(N4TokensGen.RadiusSm)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(errShape)
-                    .background(n4.stageDanger.copy(alpha = 0.16f), errShape)
-                    .border(1.dp, n4.stageDanger.copy(alpha = 0.45f), errShape)
-                    .padding(horizontal = N4TokensGen.SpaceS2, vertical = 6.dp),
-            ) {
-                Text(text = err, color = n4.stageDanger, fontSize = N4TokensGen.TextXs)
+        if (fileRefs.isNotEmpty()) {
+            N4AgentFileRefStrip(refs = fileRefs, onOpenFile = onOpenFile)
+        }
+
+        if (message.artifacts.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                message.artifacts.forEach { artifact ->
+                    N4AgentArtifactCard(
+                        artifact = artifact,
+                        downloaded = downloadedArtifacts[artifact.id],
+                        onDownload = { onDownloadArtifact(artifact) },
+                        onSaveToDownloads = onSaveArtifact,
+                    )
+                }
             }
+        }
+
+        if (!message.streaming) {
+            N4AgentCheckpointRow(
+                checkpointId = message.checkpointId,
+                changedFiles = message.changedFiles,
+                additions = message.additions,
+                deletions = message.deletions,
+                rollingBack = rollingBackCheckpointId == message.checkpointId && message.checkpointId.isNotBlank(),
+                onUndoTurn = { onUndoCheckpoint(message.checkpointId) },
+                onOpenDiff = onOpenDiff,
+            )
+            message.escalateHint?.let { hint ->
+                N4AgentEscalateHintChip(hint = hint, onEscalate = onEscalate)
+            }
+        }
+
+        message.error?.takeIf { it.isNotBlank() }?.let { err ->
+            N4AgentErrorCard(
+                errorText = err,
+                canRetry = canRetry && !message.streaming,
+                onRetry = onRetry,
+                onCopy = { onCopyText(err) },
+            )
         }
 
         val hasMeta = !message.streaming && (message.durationMs > 0L || message.inputTokens > 0 || message.outputTokens > 0)
@@ -287,69 +371,5 @@ private fun N4AgentThinkingSection(thinking: String) {
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun N4AgentCodeBlockView(
-    language: String,
-    code: String,
-    onCopy: () -> Unit,
-) {
-    val n4 = LocalN4Palette.current
-    val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(n4.stageBg, shape)
-            .border(1.dp, n4.stageBorder, shape),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(n4.stageRaised)
-                .padding(horizontal = N4TokensGen.SpaceS2, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = language.ifBlank { stringResource(R.string.agent_code_block) },
-                color = n4.stageMuted,
-                fontSize = N4TokensGen.TextXs,
-                fontFamily = FontFamily.Monospace,
-            )
-            N4AgentCopyButton(onClick = onCopy)
-        }
-        SelectionContainer {
-            Text(
-                text = code,
-                color = n4.stageText,
-                fontSize = N4TokensGen.TextXs,
-                fontFamily = FontFamily.Monospace,
-                lineHeight = 17.sp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(N4TokensGen.SpaceS2),
-            )
-        }
-    }
-}
-
-@Composable
-internal fun N4AgentCopyButton(onClick: () -> Unit) {
-    val n4 = LocalN4Palette.current
-    val shape = RoundedCornerShape(N4TokensGen.RadiusXs)
-    Row(
-        modifier = Modifier
-            .clip(shape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Icon(Icons.Outlined.ContentCopy, contentDescription = null, tint = n4.stageMuted, modifier = Modifier.size(13.dp))
-        Text(stringResource(R.string.agent_copy), color = n4.stageMuted, fontSize = N4TokensGen.TextXs)
     }
 }

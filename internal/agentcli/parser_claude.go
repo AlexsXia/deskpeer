@@ -140,6 +140,11 @@ func (p *StreamParser) parseClaude(obj map[string]any) []protocol.AgentStreamEve
 		if isErr {
 			errText := getString(obj, "error", "result", "message")
 			if errText == "" {
+				if errs := getSlice(obj, "errors"); len(errs) > 0 {
+					errText = strings.TrimSpace(extractContentText(errs))
+				}
+			}
+			if errText == "" {
 				errText = "agent turn failed"
 			}
 			ev.Error = errText
@@ -148,7 +153,17 @@ func (p *StreamParser) parseClaude(obj map[string]any) []protocol.AgentStreamEve
 				ev,
 			}
 		}
-		return []protocol.AgentStreamEvent{ev}
+		var out []protocol.AgentStreamEvent
+		if !p.emittedText {
+			if finalText := getString(obj, "result"); finalText != "" {
+				out = append(out, protocol.AgentStreamEvent{
+					Kind: protocol.AgentEventTextDelta,
+					Text: finalText,
+				})
+			}
+		}
+		out = append(out, ev)
+		return out
 
 	case "error":
 		return []protocol.AgentStreamEvent{{

@@ -11,6 +11,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
 func stubTestLocale(t *testing.T, loc string) {
@@ -38,6 +39,14 @@ func TestHostOverlayBoundsAndAnchorGeometry(t *testing.T) {
 	}
 	if got := hostOverlayWindowCornerRadiusForOS("linux"); got != 0 {
 		t.Fatalf("linux corner radius = %d, want 0", got)
+	}
+
+	// Collapsed dock must remain clearly legible and easy to click on modern high-DPI displays.
+	if hostSessionDockWidth < 48 || hostSessionDockHeight < 96 {
+		t.Fatalf("collapsed dock too small (%dx%d); want at least 48x96", hostSessionDockWidth, hostSessionDockHeight)
+	}
+	if hostSessionPanelWidth < 360 || hostSessionPanelCompactHeight < 168 {
+		t.Fatalf("expanded panel too cramped (%dx%d); want at least 360x168", hostSessionPanelWidth, hostSessionPanelCompactHeight)
 	}
 
 	// Collapsed right dock at default anchor
@@ -202,15 +211,17 @@ func TestHostOverlayDockViewsRenderAndEscapeCollapses(t *testing.T) {
 		hostDockAnchorSet: true,
 	}
 
-	// 1. Collapsed right dock renders obsidian surface even in light mode, and clicking expands it.
+	// 1. Collapsed right dock follows the current light theme by default, and clicking expands it.
+	a.appearance = appearanceLight
+	a.accountPrefs.ThemePreset = PresetID12T
 	ttDockRight := ui.NewTester(a.hostSessionOverlayView, hostSessionDockWidth, hostSessionDockHeight)
 	imgRight := ttDockRight.Image()
 	if imgRight.Bounds().Dx() != hostSessionDockWidth || imgRight.Bounds().Dy() != hostSessionDockHeight {
 		t.Fatalf("unexpected dock image bounds: %v", imgRight.Bounds())
 	}
 	corner := color.NRGBAModel.Convert(imgRight.At(0, 0)).(color.NRGBA)
-	if corner.R > 60 || corner.G > 60 || corner.B > 60 {
-		t.Fatalf("expected dark obsidian corner pixel to match window background %s, got %+v", hostOverlaySurfaceHex, corner)
+	if corner.R < 230 || corner.G < 230 || corner.B < 230 {
+		t.Fatalf("expected light dock corner pixel to follow light theme surface, got %+v", corner)
 	}
 
 	// Paused & disconnecting status states also render cleanly.
@@ -256,10 +267,215 @@ func TestHostOverlayDockViewsRenderAndEscapeCollapses(t *testing.T) {
 	}
 }
 
+func TestHostOverlayFollowsCurrentThemeAndPreset(t *testing.T) {
+	stubTestLocale(t, "zh")
+
+	t.Run("native window background follows appearance and preset", func(t *testing.T) {
+		a := &app{}
+		cases := []struct {
+			preset     string
+			appearance int
+			want       string
+		}{
+			{PresetID12T, appearanceLight, "#FFFFFF"},
+			{PresetID12T, appearanceDark, "#1D1821"},
+			{PresetID12T, appearanceSystem, "light-dark(#FFFFFF, #1D1821)"},
+			{PresetIDN4, appearanceLight, "#FFFFFF"},
+			{PresetIDN4, appearanceDark, "#21252E"},
+			{PresetIDN4, appearanceSystem, "light-dark(#FFFFFF, #21252E)"},
+		}
+		for _, tc := range cases {
+			a.accountPrefs.ThemePreset = tc.preset
+			a.appearance = tc.appearance
+			if got := a.hostOverlayWindowBackgroundColor(); got != tc.want {
+				t.Fatalf("preset=%q appearance=%d bg=%q, want %q", tc.preset, tc.appearance, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("rendered dock and expanded panel follow 12T and N4 light/dark themes", func(t *testing.T) {
+		baseSession := hostsession.State{
+			SessionID:          "sess-theme",
+			ControllerName:     "OPPO PME110 (controller)",
+			StartedAt:          time.Now().Add(-59 * time.Second).Unix(),
+			RTTMs:              28,
+			LocalInputPriority: true,
+			Permissions:        protocol.AllPermissions(),
+		}
+		cases := []struct {
+			name       string
+			preset     string
+			appearance int
+			wantDark   bool
+			wantCool   bool
+		}{
+			{"12t-light", PresetID12T, appearanceLight, false, false},
+			{"12t-dark", PresetID12T, appearanceDark, true, false},
+			{"n4-light", PresetIDN4, appearanceLight, false, false},
+			{"n4-dark", PresetIDN4, appearanceDark, true, true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				a := &app{
+					appearance:        tc.appearance,
+					hostSessionActive: true,
+					hostSession:       baseSession,
+					hostDockAnchor:    defaultHostOverlayAnchor(),
+					hostDockAnchorSet: true,
+				}
+				a.accountPrefs.ThemePreset = tc.preset
+
+				// Verify both collapsed dock and expanded panel match the active theme surface.
+				for _, expanded := range []bool{false, true} {
+					a.hostOverlayExpanded = expanded
+					w, h := hostOverlaySize(expanded, false)
+					tt := ui.NewTester(a.hostSessionOverlayView, w, h)
+					img := tt.Image()
+					sample := color.NRGBAModel.Convert(img.At(w-2, 2)).(color.NRGBA)
+					if tc.wantDark {
+						if sample.R > 60 || sample.G > 60 || sample.B > 70 {
+							t.Fatalf("expanded=%v expected dark surface pixel, got %+v", expanded, sample)
+						}
+						if tc.wantCool && sample.B <= sample.R {
+							t.Fatalf("expanded=%v expected N4 dark cool slate (B > R), got %+v", expanded, sample)
+						}
+					} else {
+						if sample.R < 225 || sample.G < 225 || sample.B < 225 {
+							t.Fatalf("expanded=%v expected light surface pixel, got %+v", expanded, sample)
+						}
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("system appearance follows OS light/dark theme", func(t *testing.T) {
+		a := &app{
+			appearance:          appearanceSystem,
+			hostSessionActive:   true,
+			hostOverlayExpanded: true,
+			hostSession: hostsession.State{
+				SessionID:      "sess-sys",
+				ControllerName: "OPPO PME110 (controller)",
+				StartedAt:      time.Now().Add(-20 * time.Second).Unix(),
+				Permissions:    protocol.AllPermissions(),
+			},
+			hostDockAnchor:    defaultHostOverlayAnchor(),
+			hostDockAnchorSet: true,
+		}
+		a.accountPrefs.ThemePreset = PresetID12T
+		w, h := hostOverlaySize(true, false)
+
+		ttLight := ui.NewTester(func(c *ui.Context) {
+			ui.Themed(c, ui.LightTheme()).Fill().Children(func() {
+				a.hostSessionOverlayView(c)
+			})
+		}, w, h)
+		pxLight := color.NRGBAModel.Convert(ttLight.Image().At(w-2, 2)).(color.NRGBA)
+		if pxLight.R < 225 || pxLight.G < 225 || pxLight.B < 225 {
+			t.Fatalf("system light theme expected light panel pixel, got %+v", pxLight)
+		}
+
+		ttDark := ui.NewTester(func(c *ui.Context) {
+			ui.Themed(c, ui.DarkTheme()).Fill().Children(func() {
+				a.hostSessionOverlayView(c)
+			})
+		}, w, h)
+		pxDark := color.NRGBAModel.Convert(ttDark.Image().At(w-2, 2)).(color.NRGBA)
+		if pxDark.R > 60 || pxDark.G > 60 || pxDark.B > 70 {
+			t.Fatalf("system dark theme expected dark panel pixel, got %+v", pxDark)
+		}
+	})
+
+	t.Run("expanded and shield controls fit without clipping in zh and en", func(t *testing.T) {
+		for _, loc := range []string{"zh", "en"} {
+			t.Run(loc, func(t *testing.T) {
+				stubTestLocale(t, loc)
+				a := &app{
+					appearance:          appearanceLight,
+					hostSessionActive:   true,
+					hostOverlayExpanded: true,
+					hostShieldExpanded:  true,
+					hostSession: hostsession.State{
+						SessionID:          "sess-fit",
+						ControllerName:     "OPPO PME110 (controller)",
+						StartedAt:          time.Now().Add(-59 * time.Second).Unix(),
+						RTTMs:              24,
+						LocalInputPriority: true,
+						Permissions:        protocol.AllPermissions(),
+					},
+					hostDockAnchor:    defaultHostOverlayAnchor(),
+					hostDockAnchorSet: true,
+				}
+				a.accountPrefs.ThemePreset = PresetIDN4
+				w, h := hostOverlaySize(true, true)
+				tt := ui.NewTester(a.hostSessionOverlayView, w, h)
+				mustFit := []string{
+					tr("Pause Remote Input"),
+					tr("Send file…"),
+					tr("Collapse Shield"),
+					tr("Kill Switch"),
+					tr("Local Input Priority"),
+					tr("Mouse control"),
+					tr("Keyboard input"),
+					tr("Clipboard"),
+					tr("File transfer"),
+					tr("System audio"),
+					tr("Session monitored · E2EE active"),
+				}
+				for _, label := range mustFit {
+					rect, ok := tt.Find(label)
+					if !ok {
+						t.Fatalf("missing %q in %s shield panel; texts=%v", label, loc, tt.Texts())
+					}
+					if rect.W <= 0 || rect.H <= 0 {
+						t.Fatalf("%q has empty bounds %+v", label, rect)
+					}
+					if rect.X < 0 || rect.X+rect.W > float32(w) {
+						t.Fatalf("%q overflows panel width %d: %+v", label, w, rect)
+					}
+					if rect.Y < 0 || rect.Y+rect.H > float32(h) {
+						t.Fatalf("%q overflows panel height %d: %+v", label, h, rect)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("N4 overlay palette maintains WCAG contrast across light/dark/high-contrast", func(t *testing.T) {
+		for _, dark := range []bool{false, true} {
+			for _, hc := range []bool{false, true} {
+				p := n4HostOverlayPalette(styles.Resolve(dark, hc))
+				checks := []struct {
+					label string
+					fg    ui.Color
+					bg    ui.Color
+					min   float64
+				}{
+					{"text on card", p.Text, p.CardBG, 4.5},
+					{"text on flat button", p.Text, p.FlatButtonBG, 4.5},
+					{"muted on card", p.TextMuted, p.CardBG, 4.5},
+					{"accent text on accent", p.AccentText, p.Accent, 4.5},
+					{"success on successSoft", p.Success, p.SuccessSoft, 4.5},
+					{"warning on warningSoft", p.Warning, p.WarningSoft, 4.5},
+					{"danger on dangerSoft", p.Danger, p.DangerSoft, 4.5},
+					{"control border on card", p.ControlBorder, p.CardBG, 3.0},
+				}
+				for _, chk := range checks {
+					if ratio := contrastRatio(chk.fg, chk.bg); ratio < chk.min {
+						t.Errorf("dark=%v hc=%v %s: contrast %.2f < %.1f", dark, hc, chk.label, ratio, chk.min)
+					}
+				}
+			}
+		}
+	})
+}
+
 func TestHostOverlayCollapsedDockHoverDoesNotRenderClippedTooltip(t *testing.T) {
 	stubTestLocale(t, "zh")
 
 	a := &app{
+		appearance:        appearanceDark,
 		hostSessionActive: true,
 		hostSession: hostsession.State{
 			SessionID:      "sess-hover",
@@ -289,23 +505,24 @@ func TestHostOverlayCollapsedDockHoverDoesNotRenderClippedTooltip(t *testing.T) 
 	}
 	baseBright := brightPixelCount()
 
-	// Hover the drag grip at top of the 32x72 pill and wait past MyGo tooltip delay.
-	tt.Move(16, 10)
+	centerX := float32(hostSessionDockWidth) / 2
+	// Hover the drag grip at top of the collapsed pill and wait past MyGo tooltip delay.
+	tt.Move(centerX, 14)
 	tt.Advance(2 * time.Second)
 	if got := tt.Texts(); len(got) != len(baseTexts) {
 		t.Fatalf("collapsed dock drag grip rendered unexpected tooltip text: base=%v got=%v", baseTexts, got)
 	}
 	if after := brightPixelCount(); after > baseBright+40 {
-		t.Fatalf("collapsed dock drag grip rendered bright tooltip overlay over obsidian pill: base=%d after=%d", baseBright, after)
+		t.Fatalf("collapsed dock drag grip rendered bright tooltip overlay over dark pill: base=%d after=%d", baseBright, after)
 	}
 
 	// Hover the main dock button and wait past MyGo tooltip delay.
-	tt.Move(16, 38)
+	tt.Move(centerX, float32(hostSessionDockHeight)/2)
 	tt.Advance(2 * time.Second)
 	if got := tt.Texts(); len(got) != len(baseTexts) {
 		t.Fatalf("collapsed dock button rendered unexpected tooltip text: base=%v got=%v", baseTexts, got)
 	}
 	if after := brightPixelCount(); after > baseBright+40 {
-		t.Fatalf("collapsed dock button rendered bright tooltip overlay over obsidian pill: base=%d after=%d", baseBright, after)
+		t.Fatalf("collapsed dock button rendered bright tooltip overlay over dark pill: base=%d after=%d", baseBright, after)
 	}
 }

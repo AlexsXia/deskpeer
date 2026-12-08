@@ -1,0 +1,141 @@
+package top.syngnat.deskpeer.ui.n4.screens
+
+import android.graphics.Bitmap
+import androidx.compose.runtime.Composable
+import top.syngnat.deskpeer.AppViewModel
+import top.syngnat.deskpeer.core.model.Wire
+import top.syngnat.deskpeer.core.session.AgentAttachmentItem
+import top.syngnat.deskpeer.core.session.AgentSessionState
+
+internal data class N4AnnotateTarget(
+    val attachmentId: String?,
+    val fileName: String,
+    val bitmap: Bitmap,
+)
+
+@Composable
+internal fun N4AgentCockpitSheets(
+    viewModel: AppViewModel,
+    agentState: AgentSessionState,
+    showPicker: Boolean,
+    pickerInitialTab: Int,
+    onDismissPicker: () -> Unit,
+    showDiff: Boolean,
+    onDismissDiff: () -> Unit,
+    showTasks: Boolean,
+    onDismissTasks: () -> Unit,
+    showCollab: Boolean,
+    collabInitialTab: Int,
+    onDismissCollab: () -> Unit,
+    annotateTarget: N4AnnotateTarget?,
+    onDismissAnnotate: () -> Unit,
+    onCopyText: (String) -> Unit,
+) {
+    if (showPicker) {
+        N4AgentPickerSheet(
+            state = agentState,
+            initialTab = pickerInitialTab,
+            onSelectAgent = viewModel::selectAgent,
+            onRefreshCatalog = { viewModel.refreshAgentCatalog() },
+            onListDirs = viewModel::listAgentDirs,
+            onSelectWorkspace = viewModel::selectAgentWorkspace,
+            onAddRoot = { viewModel.addAgentRoot(it) },
+            onOpenConversation = viewModel::openAgentConversation,
+            onNewConversation = viewModel::newAgentConversation,
+            onRefreshHistory = viewModel::refreshAgentHistory,
+            onClearError = viewModel::clearAgentError,
+            onDismiss = onDismissPicker,
+        )
+    }
+
+    if (showDiff) {
+        N4AgentDiffSheet(
+            state = agentState,
+            onRefresh = { viewModel.requestAgentGitDiff() },
+            onRevertFile = { path -> viewModel.revertAgentGitFile(path) },
+            onOpenFile = { path ->
+                onDismissDiff()
+                viewModel.readAgentWorkspaceFile(path, startLine = 1, maxLines = 200)
+            },
+            onRollbackCheckpoint = { cpId -> viewModel.rollbackAgentCheckpoint(cpId) },
+            onDismiss = onDismissDiff,
+        )
+    }
+
+    if (agentState.filePreviewLoading || agentState.filePreview != null) {
+        N4AgentFilePreviewSheet(
+            preview = agentState.filePreview,
+            loading = agentState.filePreviewLoading,
+            onCopy = onCopyText,
+            onLoadNextLines = { path, startLine -> viewModel.readAgentWorkspaceFile(path, startLine, 200) },
+            onDismiss = viewModel::clearAgentFilePreview,
+        )
+    }
+
+    if (showTasks) {
+        N4AgentTaskBoardSheet(
+            state = agentState,
+            onRefresh = { viewModel.refreshAgentTasks() },
+            onSelectTask = { task ->
+                val since = if (task.taskId == agentState.activeTaskId) agentState.lastTaskSeq else 0L
+                viewModel.subscribeAgentTask(task.taskId, sinceSeq = since)
+            },
+            onCancelTask = { taskId -> viewModel.cancelAgentTask(taskId) },
+            onDeleteTask = { taskId -> viewModel.deleteAgentTask(taskId) },
+            onDismiss = onDismissTasks,
+        )
+    }
+
+    if (showCollab) {
+        N4AgentReviewHandoffSheet(
+            state = agentState,
+            initialTab = collabInitialTab,
+            onHandoff = { targetId, note -> viewModel.handoffAgent(targetId, note) },
+            onCrossReview = { reviewerId, prompt -> viewModel.crossReviewAgent(reviewerId, prompt) },
+            onFixSelected = { findings -> viewModel.fixAgentReviewFindings(findings) },
+            onOpenFile = { path, line ->
+                onDismissCollab()
+                viewModel.readAgentWorkspaceFile(path, startLine = line, maxLines = 200)
+            },
+            onDismiss = onDismissCollab,
+        )
+    }
+
+    if (annotateTarget != null) {
+        N4AgentImageAnnotatorDialog(
+            bitmap = annotateTarget.bitmap,
+            fileName = annotateTarget.fileName,
+            onConfirmPng = { name, bytes ->
+                annotateTarget.attachmentId?.let { viewModel.removeAgentAttachment(it) }
+                viewModel.uploadAgentBytes(name, "image/png", bytes)
+                onDismissAnnotate()
+            },
+            onDismiss = onDismissAnnotate,
+        )
+    }
+}
+
+internal fun nextApprovalPolicy(current: String): String = when (current) {
+    Wire.AGENT_APPROVAL_POLICY_BALANCED -> Wire.AGENT_APPROVAL_POLICY_SAFE_AUTO
+    Wire.AGENT_APPROVAL_POLICY_SAFE_AUTO -> Wire.AGENT_APPROVAL_POLICY_STRICT
+    else -> Wire.AGENT_APPROVAL_POLICY_BALANCED
+}
+
+internal fun resolveAnnotateTargetFromUri(
+    context: android.content.Context,
+    uri: android.net.Uri,
+): N4AnnotateTarget? = runCatching {
+    context.contentResolver.openInputStream(uri)?.use { stream ->
+        val bmp = android.graphics.BitmapFactory.decodeStream(stream) ?: return null
+        val name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "image.png" } ?: "image.png"
+        N4AnnotateTarget(attachmentId = null, fileName = name, bitmap = bmp)
+    }
+}.getOrNull()
+
+internal fun resolveAnnotateTargetFromAttachment(
+    att: AgentAttachmentItem,
+    cachedBitmaps: Map<String, android.graphics.Bitmap>,
+): N4AnnotateTarget? {
+    val bmp = cachedBitmaps[att.id] ?: return null
+    return N4AnnotateTarget(attachmentId = att.id, fileName = att.name, bitmap = bmp)
+}

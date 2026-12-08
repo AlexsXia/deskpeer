@@ -172,6 +172,17 @@ func probeVersionDirect(ctx context.Context, execBin string, execArgs []string) 
 }
 
 func probeVersionDirectWithDirs(ctx context.Context, execBin string, execArgs []string, searchDirs []string) (string, bool) {
+	out, ok := probeCommandOutputDirectWithDirs(ctx, execBin, execArgs, searchDirs, maxVersionProbeBytes)
+	if !ok {
+		return out, false
+	}
+	return cleanVersionLine(out), true
+}
+
+func probeCommandOutputDirectWithDirs(ctx context.Context, execBin string, execArgs []string, searchDirs []string, maxBytes int) (string, bool) {
+	if maxBytes <= 0 {
+		maxBytes = maxVersionProbeBytes
+	}
 	cmd := exec.CommandContext(ctx, execBin, execArgs...)
 	extraDirs := candidateSearchDirs()
 	if len(searchDirs) > 0 {
@@ -190,14 +201,21 @@ func probeVersionDirectWithDirs(ctx context.Context, execBin string, execArgs []
 		return cmd.Process.Kill()
 	}
 	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &limitedBuffer{buf: &outBuf, max: maxVersionProbeBytes}
-	cmd.Stderr = &limitedBuffer{buf: &errBuf, max: maxVersionProbeBytes}
+	cmd.Stdout = &limitedBuffer{buf: &outBuf, max: maxBytes}
+	cmd.Stderr = &limitedBuffer{buf: &errBuf, max: maxBytes}
 	if err := cmd.Run(); err != nil {
 		return sanitizeProbeFailure(errBuf.String(), outBuf.String(), ctx.Err(), err), false
 	}
-	return cleanVersionLine(outBuf.String()), true
+	if outBuf.Len() == 0 && errBuf.Len() > 0 {
+		return errBuf.String(), true
+	}
+	return outBuf.String(), true
 }
 
 func probeVersionAsConsoleUser(_ context.Context, _ string, _ []string) (string, bool) {
+	return "", false
+}
+
+func probeCommandOutputAsConsoleUser(_ context.Context, _ string, _ []string, _ int) (string, bool) {
 	return "", false
 }

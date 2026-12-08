@@ -17,6 +17,7 @@ type CommandRequest struct {
 	ConversationID string
 	Mode           string
 	Model          string
+	Attachments    []StagedAttachment
 }
 
 // Adapter builds direct exec argv slices for one Agent CLI kind without ever
@@ -68,6 +69,20 @@ func validatePrompt(prompt string) (string, error) {
 	return prompt, nil
 }
 
+func validatePromptWithAttachments(prompt string, attachments []StagedAttachment, kind string) (string, error) {
+	if strings.ContainsRune(prompt, 0) {
+		return "", errors.New("prompt contains NUL byte")
+	}
+	if len(attachments) == 0 {
+		return validatePrompt(prompt)
+	}
+	formatted := FormatPromptWithAttachments(prompt, attachments, kind)
+	if strings.ContainsRune(formatted, 0) {
+		return "", errors.New("prompt contains NUL byte")
+	}
+	return formatted, nil
+}
+
 func validateSafeToken(field, value string, maxLen int) (string, error) {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {
@@ -106,10 +121,23 @@ func validateClaudeMode(mode string) (string, error) {
 		return "", nil
 	}
 	switch trimmed {
-	case "acceptEdits", "plan", "dontAsk", "default":
+	case "acceptEdits", "auto", "plan", "dontAsk", "default":
 		return trimmed, nil
 	default:
 		return "", fmt.Errorf("unsupported claude mode %q", trimmed)
+	}
+}
+
+func validateGeminiMode(mode string) (string, error) {
+	trimmed := strings.TrimSpace(mode)
+	if trimmed == "" {
+		return "", nil
+	}
+	switch trimmed {
+	case "default", "auto_edit", "plan":
+		return trimmed, nil
+	default:
+		return "", fmt.Errorf("unsupported gemini mode %q", trimmed)
 	}
 }
 
@@ -119,7 +147,7 @@ func validateCodexMode(mode string) (string, error) {
 		return "", nil
 	}
 	switch trimmed {
-	case "workspace-write", "read-only", "full-auto":
+	case "workspace-write", "read-only", "full-auto", "approve-for-me":
 		return trimmed, nil
 	default:
 		return "", fmt.Errorf("unsupported codex mode %q", trimmed)
@@ -127,12 +155,33 @@ func validateCodexMode(mode string) (string, error) {
 }
 
 func codexModeArgs(mode string) []string {
+	return codexModeArgsFor(mode, CLICapabilities{})
+}
+
+func codexModeArgsFor(mode string, caps CLICapabilities) []string {
 	switch mode {
 	case "read-only":
 		return []string{"--sandbox", "read-only"}
 	case "workspace-write":
 		return []string{"--sandbox", "workspace-write"}
+	case "approve-for-me":
+		if caps.Probed && !caps.CodexApproveForMe {
+			if caps.CodexFullAuto {
+				return []string{"--full-auto"}
+			}
+			return []string{"--sandbox", "workspace-write"}
+		}
+		return []string{"--approve-for-me"}
 	case "full-auto":
+		if caps.Probed {
+			if caps.CodexApproveForMe && !caps.CodexFullAuto {
+				return []string{"--approve-for-me"}
+			}
+			if caps.CodexFullAuto {
+				return []string{"--full-auto"}
+			}
+			return []string{"--sandbox", "workspace-write"}
+		}
 		return []string{"--full-auto"}
 	default:
 		return nil
@@ -190,7 +239,7 @@ func (agyAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (strin
 	if err != nil {
 		return "", nil, err
 	}
-	prompt, err := validatePrompt(req.Prompt)
+	prompt, err := validatePromptWithAttachments(req.Prompt, req.Attachments, KindAgy)
 	if err != nil {
 		return "", nil, err
 	}
@@ -289,7 +338,7 @@ func (codexAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (str
 	if err != nil {
 		return "", nil, err
 	}
-	prompt, err := validatePrompt(req.Prompt)
+	prompt, err := validatePromptWithAttachments(req.Prompt, req.Attachments, KindCodex)
 	if err != nil {
 		return "", nil, err
 	}
@@ -322,13 +371,24 @@ func (codexAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (str
 		return "", nil, err
 	}
 	args := []string{"exec", "--json", "--skip-git-repo-check", "-C", cwd}
-	args = append(args, codexModeArgs(mode)...)
+	args = append(args, codexModeArgsFor(mode, agent.Capabilities)...)
 	if model != "" {
 		args = append(args, "-m", model)
 	}
 	args = append(args, extra...)
+	imagePaths := ImageAttachmentPaths(req.Attachments)
 	if convID != "" {
-		args = append(args, "resume", convID)
+		args = append(args, "resume")
+		if !agent.Capabilities.Probed || agent.Capabilities.CodexImageFlag {
+			for _, imgPath := range imagePaths {
+				args = append(args, "-i", imgPath)
+			}
+		}
+		args = append(args, convID)
+	} else if !agent.Capabilities.Probed || agent.Capabilities.CodexImageFlag {
+		for _, imgPath := range imagePaths {
+			args = append(args, "-i", imgPath)
+		}
 	}
 	args = append(args, "--", prompt)
 	return bin, args, nil
@@ -368,7 +428,7 @@ func (codexAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (string
 		return "", nil, err
 	}
 	args := []string{"-C", cwd}
-	args = append(args, codexModeArgs(mode)...)
+	args = append(args, codexModeArgsFor(mode, agent.Capabilities)...)
 	if model != "" {
 		args = append(args, "-m", model)
 	}
@@ -393,7 +453,7 @@ func (claudeAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (st
 	if err != nil {
 		return "", nil, err
 	}
-	prompt, err := validatePrompt(req.Prompt)
+	prompt, err := validatePromptWithAttachments(req.Prompt, req.Attachments, KindClaude)
 	if err != nil {
 		return "", nil, err
 	}
@@ -493,11 +553,19 @@ func (geminiAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (st
 	if err != nil {
 		return "", nil, err
 	}
-	prompt, err := validatePrompt(req.Prompt)
+	prompt, err := validatePromptWithAttachments(req.Prompt, req.Attachments, KindGemini)
 	if err != nil {
 		return "", nil, err
 	}
 	convID, err := validateGeminiConversationID(req.ConversationID)
+	if err != nil {
+		return "", nil, err
+	}
+	modeStr := req.Mode
+	if strings.TrimSpace(modeStr) == "" {
+		modeStr = agent.DefaultMode
+	}
+	mode, err := validateGeminiMode(modeStr)
 	if err != nil {
 		return "", nil, err
 	}
@@ -516,6 +584,9 @@ func (geminiAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (st
 	args := []string{"--prompt=" + prompt, "--output-format", "stream-json"}
 	if convID != "" {
 		args = append(args, "--resume", convID)
+	}
+	if mode != "" && mode != "default" {
+		args = append(args, "--approval-mode", mode)
 	}
 	if model != "" {
 		args = append(args, "--model", model)
@@ -599,7 +670,7 @@ func (c customAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (
 	if err != nil {
 		return "", nil, err
 	}
-	prompt, err := validatePrompt(req.Prompt)
+	prompt, err := validatePromptWithAttachments(req.Prompt, req.Attachments, KindCustom)
 	if err != nil {
 		return "", nil, err
 	}

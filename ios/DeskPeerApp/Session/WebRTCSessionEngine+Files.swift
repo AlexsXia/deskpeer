@@ -1686,7 +1686,9 @@ extension WebRTCSessionEngine {
                 }
                 self.state = next
                 if !hadInitialPath {
-                    let initialPath = !home.isEmpty ? home : dl
+                    let msgPath = msg.path?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let engineInitialCwd = self.initialCwd?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let initialPath = [msgPath, engineInitialCwd, home, dl].first(where: { !$0.isEmpty }) ?? ""
                     self.listRemoteDir(initialPath)
                 } else {
                     self.refreshRemoteDir()

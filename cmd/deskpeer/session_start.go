@@ -214,6 +214,18 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 		decoderMode: normalizeDesktopDecoderMode(a.localPrefs.DecoderMode), hardwareDecodeBlocked: make(map[protocol.VideoCodec]bool),
 	}
 	cs.connecting.Store(true)
+	if cwd := strings.TrimSpace(params.initialCwd); cwd != "" {
+		if cs.term != nil {
+			cs.term.mu.Lock()
+			cs.term.desiredCwd = cwd
+			cs.term.mu.Unlock()
+		}
+		if cs.fileMgr != nil {
+			cs.fileMgr.mu.Lock()
+			cs.fileMgr.initialCwd = cwd
+			cs.fileMgr.mu.Unlock()
+		}
+	}
 	cs.audioSystemOn.Store(requestedPerms.AudioSystem && !cs.isNonDesktopMode())
 	cs.audioMicOn.Store(false)
 	cs.clipboardSyncEnabled.Store(requestedPerms.Clipboard && !cs.isNonDesktopMode())
@@ -475,6 +487,20 @@ func (a *app) dialSessionTab(
 		requestPayload.MonitorIndex = &monCopy
 	}
 	cs.applySessionKindToRequest(sessionKind, &requestPayload)
+	if cs.term != nil {
+		cs.term.mu.Lock()
+		if cwd := strings.TrimSpace(cs.term.desiredCwd); cwd != "" {
+			requestPayload.InitialCwd = cwd
+		}
+		cs.term.mu.Unlock()
+	}
+	if requestPayload.InitialCwd == "" && cs.fileMgr != nil {
+		cs.fileMgr.mu.Lock()
+		if cwd := strings.TrimSpace(cs.fileMgr.initialCwd); cwd != "" {
+			requestPayload.InitialCwd = cwd
+		}
+		cs.fileMgr.mu.Unlock()
+	}
 	if name := localHostName(); name != "" {
 		requestPayload.ControllerName = name
 	}

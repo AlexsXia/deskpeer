@@ -31,10 +31,12 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.ScreenshotMonitor
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +56,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.model.AgentFileMatch
+import top.syngnat.deskpeer.core.session.AgentArtifactDownload
+import top.syngnat.deskpeer.core.session.AgentAttachmentItem
+import top.syngnat.deskpeer.core.session.AgentSlashCommand
 import top.syngnat.deskpeer.core.session.AgentToolCard
 import top.syngnat.deskpeer.core.session.AgentToolStatus
 import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
@@ -172,9 +178,27 @@ internal fun N4AgentComposerBar(
     agentName: String,
     availableModes: List<String>,
     selectedMode: String,
+    pendingAttachments: List<AgentAttachmentItem>,
+    fileSearchResults: List<AgentFileMatch>,
+    fileSearchLoading: Boolean,
+    supportsSnapshot: Boolean,
+    snapshotLoading: Boolean,
+    pendingSnapshot: AgentArtifactDownload?,
+    onPickPhotos: () -> Unit,
+    onPickFiles: () -> Unit,
+    onAnnotateAttachment: (AgentAttachmentItem) -> Unit,
+    onRemoveAttachment: (String) -> Unit,
+    onSearchFiles: (String) -> Unit,
+    onSlashCommand: (AgentSlashCommand) -> Unit,
+    onPeekHostSnapshot: () -> Unit,
+    onAttachHostSnapshot: () -> Unit,
+    onDismissHostSnapshot: () -> Unit,
+    onVoiceUnavailable: () -> Unit,
     onCycleMode: () -> Unit,
     isRunning: Boolean,
     canSend: Boolean,
+    hasReadyAttachments: Boolean,
+    canAttach: Boolean,
     onSend: () -> Unit,
     onStop: () -> Unit,
 ) {
@@ -186,6 +210,15 @@ internal fun N4AgentComposerBar(
     } else {
         stringResource(R.string.agent_composer_placeholder_generic)
     }
+    val slashMatches = remember(prompt) {
+        if (!prompt.contains('\n')) AgentSlashCommand.matching(prompt) else emptyList()
+    }
+    val atQuery = remember(prompt) { extractActiveAtQuery(prompt) }
+    LaunchedEffect(atQuery) {
+        if (atQuery != null) {
+            onSearchFiles(atQuery)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -196,13 +229,27 @@ internal fun N4AgentComposerBar(
             .padding(horizontal = N4TokensGen.SpaceS3, vertical = N4TokensGen.SpaceS2),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        if (slashMatches.isNotEmpty()) {
+            N4AgentSlashCommandMenu(commands = slashMatches, onSelect = onSlashCommand)
+        } else if (atQuery != null) {
+            N4AgentAtFileMenu(
+                files = fileSearchResults,
+                loading = fileSearchLoading,
+                onSelectFile = { match -> onPromptChange(applyAtFileSelection(prompt, match.path)) },
+            )
+        }
+        N4AgentHostSnapshotCard(
+            snapshot = pendingSnapshot,
+            loading = snapshotLoading,
+            onAttach = onAttachHostSnapshot,
+            onDismiss = onDismissHostSnapshot,
+        )
         if (availableModes.size > 1 && selectedMode.isNotBlank()) {
             val modeShape = RoundedCornerShape(N4TokensGen.RadiusPill)
             Text(
-                text = stringResource(R.string.agent_cli_mode_label, selectedMode),
+                text = stringResource(R.string.agent_cli_mode_label, formatAgentModeLabel(selectedMode)),
                 color = n4.stageMuted,
                 fontSize = N4TokensGen.TextXs,
-                fontFamily = FontFamily.Monospace,
                 modifier = Modifier
                     .clip(modeShape)
                     .background(n4.stageRaised, modeShape)
@@ -211,11 +258,44 @@ internal fun N4AgentComposerBar(
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             )
         }
+        N4AgentPendingAttachmentStrip(
+            attachments = pendingAttachments,
+            onAnnotate = onAnnotateAttachment,
+            onRemove = onRemoveAttachment,
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            N4AgentAttachButton(
+                enabled = canAttach,
+                onPickPhotos = onPickPhotos,
+                onPickFiles = onPickFiles,
+            )
+            if (supportsSnapshot) {
+                val snapDesc = stringResource(R.string.agent_snapshot_button)
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(inputShape)
+                        .background(n4.stageRaised, inputShape)
+                        .border(1.dp, n4.stageBorder, inputShape)
+                        .clickable(enabled = !snapshotLoading, role = Role.Button, onClick = onPeekHostSnapshot)
+                        .semantics { contentDescription = snapDesc },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.ScreenshotMonitor, contentDescription = null, tint = n4.stageText, modifier = Modifier.size(19.dp))
+                }
+            }
+            N4AgentVoiceInputButton(
+                enabled = !isRunning,
+                onTranscribed = { spoken ->
+                    val sep = if (prompt.isNotBlank() && !prompt.endsWith(' ')) " " else ""
+                    onPromptChange(prompt + sep + spoken)
+                },
+                onUnavailable = onVoiceUnavailable,
+            )
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -239,7 +319,7 @@ internal fun N4AgentComposerBar(
                 )
             }
             val actionColor = if (isRunning) n4.stageDanger else n4.stageAccent
-            val actionEnabled = isRunning || (canSend && prompt.isNotBlank())
+            val actionEnabled = isRunning || (canSend && (prompt.isNotBlank() || hasReadyAttachments))
             Box(
                 modifier = Modifier
                     .size(44.dp)

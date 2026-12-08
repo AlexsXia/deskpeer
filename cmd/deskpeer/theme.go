@@ -381,6 +381,7 @@ func (a *app) setAppearance(mode int) {
 	appSetThemeSource(themeSourceForAppearance(a.appearance))
 	a.syncSessionWindowTheme()
 	a.invalidateSessionWindow()
+	a.syncHostOverlayWindowTheme()
 	if err := appSaveAppearance(a.appearance); err != nil {
 		log.Printf("save appearance: %v", err)
 	}

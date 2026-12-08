@@ -51,6 +51,7 @@ type TerminalMessage struct {
 	Code            int            `json:"code,omitempty"`
 	Shell           string         `json:"shell,omitempty"`
 	ShellID         string         `json:"shell_id,omitempty"`
+	Cwd             string         `json:"cwd,omitempty"`
 	DefaultShell    string         `json:"default_shell,omitempty"`
 	Shells          []ShellProfile `json:"shells,omitempty"`
 	CanManageShells bool           `json:"can_manage_shells,omitempty"`
@@ -120,6 +121,9 @@ func ValidateTerminalMessage(msg TerminalMessage) error {
 	}
 	if len(msg.Shell) > 1024 || strings.ContainsRune(msg.Shell, 0) {
 		return errors.New("terminal shell path is invalid")
+	}
+	if len(msg.Cwd) > 4096 || strings.ContainsRune(msg.Cwd, 0) {
+		return errors.New("terminal cwd is invalid")
 	}
 	return nil
 }

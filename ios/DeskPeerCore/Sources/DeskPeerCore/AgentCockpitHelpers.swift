@@ -1,0 +1,423 @@
+import CryptoKit
+import Foundation
+
+public struct AgentDownloadedArtifact: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var artifact: AgentArtifact
+    public var attachment: AgentAttachment?
+    public var data: Data
+    public var receivedAt: Int64
+
+    public init(
+        id: String,
+        artifact: AgentArtifact,
+        attachment: AgentAttachment? = nil,
+        data: Data,
+        receivedAt: Int64 = Wire.nowSeconds()
+    ) {
+        self.id = id
+        self.artifact = artifact
+        self.attachment = attachment
+        self.data = data
+        self.receivedAt = receivedAt
+    }
+
+    public func toAttachmentItem() -> AgentAttachmentItem {
+        let attId = attachment?.id.isEmpty == false ? attachment!.id : artifact.attachmentId
+        let name = attachment?.name.isEmpty == false ? attachment!.name : artifact.name
+        let mime = attachment?.mimeType.isEmpty == false ? attachment!.mimeType : artifact.mimeType
+        let size = (attachment?.size ?? 0) > 0 ? attachment!.size : Int64(data.count)
+        let isImg = attachment?.isImage ?? artifact.isImage
+        let rel = attachment?.relPath.isEmpty == false ? attachment!.relPath : artifact.relPath
+        return AgentAttachmentItem(
+            id: attId.isEmpty ? id : attId,
+            name: name.isEmpty ? "snapshot.png" : name,
+            mimeType: mime.isEmpty ? "image/png" : mime,
+            size: size,
+            isImage: isImg,
+            relPath: rel,
+            uploading: false,
+            progress: 1.0,
+            ready: !attId.isEmpty
+        )
+    }
+}
+
+public enum AgentCockpitReducer {
+    public static func reduce(message: AgentMessage, state: inout AgentSessionState) {
+        let msgType = message.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch msgType {
+        case AgentMessage.typeGitDiffResult:
+            state.isLoadingDiff = false
+            state.diffError = nil
+            state.latestDiff = message.gitDiff
+
+        case AgentMessage.typeGitRevertResult:
+            let ok = message.ok ?? false
+            let msg = message.message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if ok {
+                let path = message.path ?? ""
+                state.cockpitNotice = msg.isEmpty
+                    ? CoreL10n.f("已还原文件：%@", path)
+                    : msg
+                state.diffError = nil
+            } else {
+                state.diffError = msg.isEmpty ? CoreL10n.t("还原文件失败") : msg
+            }
+
+        case AgentMessage.typeFilePreview:
+            state.isLoadingFilePreview = false
+            state.filePreviewError = nil
+            state.filePreview = message.filePreview
+
+        case AgentMessage.typeSearchFilesResult:
+            state.isSearchingFiles = false
+            state.searchFilesResults = message.files ?? []
+
+        case AgentMessage.typeRollbackResult:
+            let ok = message.ok ?? false
+            let msg = message.message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if ok {
+                let restored = message.restoredFiles?.count ?? 0
+                let removed = message.removedFiles?.count ?? 0
+                state.cockpitNotice = msg.isEmpty
+                    ? CoreL10n.f("已回滚检查点（恢复 %ld 个，移除 %ld 个文件）", restored, removed)
+                    : msg
+            } else {
+                state.errorBanner = msg.isEmpty ? CoreL10n.t("检查点回滚失败") : msg
+            }
+
+        case AgentMessage.typeTaskListResult:
+            state.isLoadingTasks = false
+            if let tasks = message.tasks {
+                state.tasks = tasks
+            }
+
+        case AgentMessage.typeTaskSubscribed:
+            state.isLoadingTasks = false
+            if let task = message.task {
+                upsertTask(task, in: &state.tasks)
+                state.activeTaskId = task.taskId
+                if !task.agentId.isEmpty {
+                    state.selectedAgentId = task.agentId
+                }
+                if !task.cwd.isEmpty {
+                    state.selectedCwd = task.cwd
+                    state.browsingDir = task.cwd
+                }
+                if !task.conversationId.isEmpty {
+                    state.conversationId = task.conversationId
+                }
+                if !task.approvalPolicy.isEmpty {
+                    state.approvalPolicy = AgentCockpitPolicy.normalizeApprovalPolicy(task.approvalPolicy)
+                }
+                state.pendingApproval = task.pendingApproval
+                if task.status == AgentCockpitPolicy.taskStatusRunning ||
+                    task.status == AgentCockpitPolicy.taskStatusAwaitingApproval {
+                    let rid = task.runId.isEmpty ? task.taskId : task.runId
+                    state.activeRunId = rid
+                    state.discardedRunIds.remove(rid)
+                } else {
+                    state.activeRunId = nil
+                }
+            } else if let tid = message.taskId, !tid.isEmpty {
+                state.activeTaskId = tid
+            }
+            if let last = message.lastSeq, last > state.lastSeq {
+                state.lastSeq = last
+            }
+            if message.truncated == true {
+                state.cockpitNotice = CoreL10n.t("部分早期任务输出已被主机裁剪，已同步最新片段。")
+            }
+
+        case AgentMessage.typeTaskUpdate:
+            if let task = message.task {
+                upsertTask(task, in: &state.tasks)
+                if state.activeTaskId == task.taskId || (state.activeRunId != nil && state.activeRunId == task.runId) {
+                    state.pendingApproval = task.pendingApproval
+                    if task.status == AgentCockpitPolicy.taskStatusDone ||
+                        task.status == AgentCockpitPolicy.taskStatusError ||
+                        task.status == AgentCockpitPolicy.taskStatusCancelled {
+                        if state.activeRunId == task.runId || state.activeRunId == task.taskId {
+                            state.activeRunId = nil
+                        }
+                    }
+                }
+            }
+
+        case AgentMessage.typeHandoffResult:
+            if let task = message.task {
+                upsertTask(task, in: &state.tasks)
+            }
+            let targetAgent = message.agentId ?? message.task?.agentId ?? ""
+            let targetCwd = message.cwd ?? message.task?.cwd ?? state.selectedCwd
+            let newTaskId = message.taskId ?? message.task?.taskId ?? ""
+            let newRunId = message.runId ?? message.task?.runId ?? newTaskId
+            if !targetAgent.isEmpty {
+                state.selectedAgentId = targetAgent
+            }
+            if !targetCwd.isEmpty {
+                state.selectedCwd = targetCwd
+                state.browsingDir = targetCwd
+            }
+            if !newTaskId.isEmpty {
+                state.activeTaskId = newTaskId
+            }
+            state.conversationId = message.task?.conversationId ?? ""
+            state.lastSeq = 0
+            if !newRunId.isEmpty {
+                state.discardedRunIds.remove(newRunId)
+                let promptText = message.prompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !promptText.isEmpty {
+                    state.messages.append(
+                        AgentChatMessage(
+                            id: "\(newRunId)-user",
+                            runId: newRunId,
+                            role: .user,
+                            text: promptText,
+                            isStreaming: false
+                        )
+                    )
+                }
+                let aname = state.agents.first(where: { $0.id == targetAgent })?.name ?? targetAgent
+                state.messages.append(
+                    AgentChatMessage(
+                        id: newRunId,
+                        runId: newRunId,
+                        role: .assistant,
+                        isStreaming: true,
+                        agentId: targetAgent,
+                        agentName: aname
+                    )
+                )
+                state.activeRunId = newRunId
+            }
+            state.cockpitNotice = CoreL10n.f("已交接至 %@", targetAgent.isEmpty ? "Agent" : targetAgent)
+
+        case AgentMessage.typeReviewResult:
+            state.isRunningReview = false
+            state.reviewError = nil
+            state.reviewResult = message.review
+
+        default:
+            break
+        }
+    }
+
+    public static func upsertTask(_ task: AgentTaskSummary, in tasks: inout [AgentTaskSummary]) {
+        guard !task.taskId.isEmpty else { return }
+        if let idx = tasks.firstIndex(where: { $0.taskId == task.taskId }) {
+            tasks[idx] = task
+        } else {
+            tasks.insert(task, at: 0)
+        }
+        tasks.sort { $0.updatedAt > $1.updatedAt }
+    }
+}
+
+public enum AgentSlashCommand: String, CaseIterable, Identifiable, Sendable {
+    case diff = "/diff"
+    case test = "/test"
+    case undo = "/undo"
+    case status = "/status"
+    case screenshot = "/screenshot"
+    case review = "/review"
+    case handoff = "/handoff"
+
+    public var id: String { rawValue }
+
+    public var title: String { rawValue }
+
+    public var subtitle: String {
+        switch self {
+        case .diff:
+            return CoreL10n.t("查看工作区 Git 变更差异")
+        case .test:
+            return CoreL10n.t("让 Agent 运行项目测试")
+        case .undo:
+            return CoreL10n.t("回滚到最近一次检查点")
+        case .status:
+            return CoreL10n.t("查看当前 Git 与工作区状态")
+        case .screenshot:
+            return CoreL10n.t("截取被控端当前桌面画面")
+        case .review:
+            return CoreL10n.t("发起多 Agent 交叉代码审查")
+        case .handoff:
+            return CoreL10n.t("将当前任务交接给其他 Agent")
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .diff: return "doc.text.magnifyingglass"
+        case .test: return "checkmark.shield"
+        case .undo: return "arrow.uturn.backward"
+        case .status: return "info.circle"
+        case .screenshot: return "camera.viewfinder"
+        case .review: return "eye.circle"
+        case .handoff: return "arrow.triangle.branch"
+        }
+    }
+
+    public static func matching(_ input: String) -> [AgentSlashCommand] {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"), !trimmed.contains(" "), !trimmed.contains("\n") else {
+            return []
+        }
+        let lower = trimmed.lowercased()
+        if lower == "/" {
+            return allCases
+        }
+        return allCases.filter { $0.rawValue.hasPrefix(lower) }
+    }
+
+    public static func activeAtQuery(in input: String) -> String? {
+        guard let lastAt = input.lastIndex(of: "@") else { return nil }
+        if lastAt > input.startIndex {
+            let prev = input[input.index(before: lastAt)]
+            if !prev.isWhitespace && prev != "\n" {
+                return nil
+            }
+        }
+        let tail = String(input[input.index(after: lastAt)...])
+        if tail.contains(where: { $0.isWhitespace || $0 == "\n" }) {
+            return nil
+        }
+        return tail
+    }
+
+    public static func replacingActiveAtQuery(in input: String, with path: String) -> String {
+        guard let lastAt = input.lastIndex(of: "@") else { return input }
+        let prefix = String(input[..<lastAt])
+        return prefix + "@" + path + " "
+    }
+}
+
+public struct AgentFileReference: Identifiable, Equatable, Sendable {
+    public var path: String
+    public var line: Int?
+
+    public init(path: String, line: Int? = nil) {
+        self.path = path
+        self.line = line
+    }
+
+    public var id: String {
+        if let line { return "\(path):\(line)" }
+        return path
+    }
+
+    public var displayLabel: String {
+        id
+    }
+}
+
+public enum AgentFileLinkParser {
+    private static let regex: NSRegularExpression? = {
+        let pattern = #"(?:^|[\s`(\["'])([A-Za-z0-9_.\-/\\]+?\.[A-Za-z0-9]{1,10})(?::(\d{1,6}))?(?=$|[\s`)\]"',.;])"#
+        return try? NSRegularExpression(pattern: pattern, options: [])
+    }()
+
+    public static func extractReferences(from text: String, limit: Int = 8) -> [AgentFileReference] {
+        guard !text.isEmpty, let regex else { return [] }
+        let ns = text as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        let matches = regex.matches(in: text, options: [], range: range)
+        var seen: Set<String> = []
+        var out: [AgentFileReference] = []
+        for match in matches {
+            guard match.numberOfRanges >= 2 else { continue }
+            let pathRange = match.range(at: 1)
+            guard pathRange.location != NSNotFound else { continue }
+            let rawPath = ns.substring(with: pathRange)
+            guard !rawPath.hasPrefix("http"), !rawPath.contains("://"), rawPath.contains("/") || rawPath.contains(".") else {
+                continue
+            }
+            let ext = (rawPath as NSString).pathExtension.lowercased()
+            if ext.isEmpty || ext.allSatisfy(\.isNumber) {
+                continue
+            }
+            var lineNum: Int? = nil
+            if match.numberOfRanges >= 3 {
+                let lineRange = match.range(at: 2)
+                if lineRange.location != NSNotFound, let parsed = Int(ns.substring(with: lineRange)), parsed > 0 {
+                    lineNum = parsed
+                }
+            }
+            let ref = AgentFileReference(path: rawPath, line: lineNum)
+            if seen.insert(ref.id).inserted {
+                out.append(ref)
+                if out.count >= limit { break }
+            }
+        }
+        return out
+    }
+}
+
+public final class AgentArtifactAssembler: @unchecked Sendable {
+    private struct InFlight {
+        let artifact: AgentArtifact
+        let attachment: AgentAttachment?
+        var buffer: Data
+    }
+
+    private let lock = NSLock()
+    private var transfers: [String: InFlight] = [:]
+
+    public init() {}
+
+    public func reset() {
+        lock.withLock {
+            transfers.removeAll()
+        }
+    }
+
+    public func begin(artifactId: String, artifact: AgentArtifact, attachment: AgentAttachment?) {
+        guard !artifactId.isEmpty else { return }
+        lock.withLock {
+            transfers[artifactId] = InFlight(artifact: artifact, attachment: attachment, buffer: Data())
+        }
+    }
+
+    public func appendChunk(artifactId: String, encodedData: String) -> Bool {
+        guard !artifactId.isEmpty,
+              let chunk = try? AgentCockpitPolicy.decodeArtifactData(encodedData) else {
+            return false
+        }
+        return lock.withLock {
+            guard var entry = transfers[artifactId] else { return false }
+            if Int64(entry.buffer.count + chunk.count) > AgentCockpitPolicy.maxArtifactBytes {
+                transfers.removeValue(forKey: artifactId)
+                return false
+            }
+            entry.buffer.append(chunk)
+            transfers[artifactId] = entry
+            return true
+        }
+    }
+
+    public func finish(artifactId: String, expectedSha256: String?) -> Result<AgentDownloadedArtifact, Error> {
+        let entryOpt = lock.withLock { transfers.removeValue(forKey: artifactId) }
+        guard let entry = entryOpt else {
+            return .failure(NSError(domain: "DeskPeerCore", code: 404, userInfo: [NSLocalizedDescriptionKey: CoreL10n.t("未找到对应的输出产物或文件已失效。")]))
+        }
+        let expected = (expectedSha256?.isEmpty == false ? expectedSha256! : entry.artifact.sha256)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if !expected.isEmpty {
+            let digest = SHA256.hash(data: entry.buffer)
+            let actual = digest.map { String(format: "%02x", $0) }.joined()
+            if actual != expected {
+                return .failure(NSError(domain: "DeskPeerCore", code: 422, userInfo: [NSLocalizedDescriptionKey: CoreL10n.t("产物校验失败（SHA-256 不匹配）。")]))
+            }
+        }
+        return .success(
+            AgentDownloadedArtifact(
+                id: artifactId,
+                artifact: entry.artifact,
+                attachment: entry.attachment,
+                data: entry.buffer
+            )
+        )
+    }
+}

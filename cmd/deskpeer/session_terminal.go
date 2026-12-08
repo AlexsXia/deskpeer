@@ -43,6 +43,7 @@ type sessionTerminalState struct {
 	shell           string
 	shellID         string
 	desiredShellID  string
+	desiredCwd      string
 	defaultShell    string
 	shells          []protocol.ShellProfile
 	canManageShells bool
@@ -427,6 +428,7 @@ func (cs *controllerSession) openRemoteTerminalWithShell(shellID string) {
 	sendFn := ts.sendFn
 	cols := ts.desiredCols
 	rows := ts.desiredRows
+	cwd := strings.TrimSpace(ts.desiredCwd)
 	ts.mu.Unlock()
 	if !cs.terminalChannelReady(sendFn) {
 		return
@@ -457,6 +459,7 @@ func (cs *controllerSession) openRemoteTerminalWithShell(shellID string) {
 		Type:      protocol.TerminalMsgOpen,
 		RequestID: reqID,
 		ShellID:   strings.TrimSpace(shellID),
+		Cwd:       cwd,
 		Cols:      cols,
 		Rows:      rows,
 	}); err != nil {

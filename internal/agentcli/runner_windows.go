@@ -547,6 +547,17 @@ func probeVersionDirect(ctx context.Context, execBin string, execArgs []string) 
 }
 
 func probeVersionDirectWithDirs(ctx context.Context, execBin string, execArgs []string, searchDirs []string) (string, bool) {
+	out, ok := probeCommandOutputDirectWithDirs(ctx, execBin, execArgs, searchDirs, maxVersionProbeBytes)
+	if !ok {
+		return out, false
+	}
+	return cleanVersionLine(out), true
+}
+
+func probeCommandOutputDirectWithDirs(ctx context.Context, execBin string, execArgs []string, searchDirs []string, maxBytes int) (string, bool) {
+	if maxBytes <= 0 {
+		maxBytes = maxVersionProbeBytes
+	}
 	cmd := exec.CommandContext(ctx, execBin, execArgs...)
 	extraDirs := candidateSearchDirs()
 	if len(searchDirs) > 0 {
@@ -562,12 +573,15 @@ func probeVersionDirectWithDirs(ctx context.Context, execBin string, execArgs []
 	}
 	cmd.WaitDelay = 250 * time.Millisecond
 	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &limitedBuffer{buf: &outBuf, max: maxVersionProbeBytes}
-	cmd.Stderr = &limitedBuffer{buf: &errBuf, max: maxVersionProbeBytes}
+	cmd.Stdout = &limitedBuffer{buf: &outBuf, max: maxBytes}
+	cmd.Stderr = &limitedBuffer{buf: &errBuf, max: maxBytes}
 	if err := cmd.Run(); err != nil {
 		return sanitizeProbeFailure(errBuf.String(), outBuf.String(), ctx.Err(), err), false
 	}
-	return cleanVersionLine(outBuf.String()), true
+	if outBuf.Len() == 0 && errBuf.Len() > 0 {
+		return errBuf.String(), true
+	}
+	return outBuf.String(), true
 }
 
 // probeVersionAsConsoleUser executes the --version probe strictly under the
@@ -576,6 +590,17 @@ func probeVersionDirectWithDirs(ctx context.Context, execBin string, execArgs []
 // NT AUTHORITY\SYSTEM. If no interactive console user session exists, it
 // returns ("", false) without launching anything.
 func probeVersionAsConsoleUser(ctx context.Context, execBin string, execArgs []string) (string, bool) {
+	out, ok := probeCommandOutputAsConsoleUser(ctx, execBin, execArgs, maxVersionProbeBytes)
+	if !ok {
+		return out, false
+	}
+	return cleanVersionLine(out), true
+}
+
+func probeCommandOutputAsConsoleUser(ctx context.Context, execBin string, execArgs []string, maxBytes int) (string, bool) {
+	if maxBytes <= 0 {
+		maxBytes = maxVersionProbeBytes
+	}
 	cwd := filepath.Dir(execBin)
 	proc, err := startStreamProcessAsConsoleUser(execBin, execArgs, cwd)
 	if err != nil {
@@ -599,7 +624,7 @@ func probeVersionAsConsoleUser(ctx context.Context, execBin string, execArgs []s
 		go func() {
 			defer wg.Done()
 			defer stdout.Close()
-			_, _ = io.Copy(&limitedBuffer{buf: &outBuf, max: maxVersionProbeBytes}, stdout)
+			_, _ = io.Copy(&limitedBuffer{buf: &outBuf, max: maxBytes}, stdout)
 		}()
 	}
 	if stderr := proc.Stderr(); stderr != nil {
@@ -607,7 +632,7 @@ func probeVersionAsConsoleUser(ctx context.Context, execBin string, execArgs []s
 		go func() {
 			defer wg.Done()
 			defer stderr.Close()
-			_, _ = io.Copy(&limitedBuffer{buf: &errBuf, max: maxVersionProbeBytes}, stderr)
+			_, _ = io.Copy(&limitedBuffer{buf: &errBuf, max: maxBytes}, stderr)
 		}()
 	}
 	wg.Wait()
@@ -621,7 +646,10 @@ func probeVersionAsConsoleUser(ctx context.Context, execBin string, execArgs []s
 		}
 		return sanitizeProbeFailure(errBuf.String(), outBuf.String(), ctx.Err(), runErr), false
 	}
-	return cleanVersionLine(outBuf.String()), true
+	if outBuf.Len() == 0 && errBuf.Len() > 0 {
+		return errBuf.String(), true
+	}
+	return outBuf.String(), true
 }
 
 func buildWindowsMergedEnvUTF16(base, extra []string) []uint16 {

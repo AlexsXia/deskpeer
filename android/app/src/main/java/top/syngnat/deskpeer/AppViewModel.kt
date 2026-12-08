@@ -2,7 +2,11 @@ package top.syngnat.deskpeer
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import java.io.ByteArrayOutputStream
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -554,6 +558,182 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendAgentPrompt(prompt: String): Boolean {
         return sessionEngine?.sendAgentPrompt(prompt) ?: false
+    }
+
+    fun removeAgentAttachment(uploadId: String) {
+        sessionEngine?.removeAgentAttachment(uploadId)
+    }
+
+    fun retryAgentMessage(messageId: String): Boolean {
+        return sessionEngine?.retryAgentMessage(messageId) ?: false
+    }
+
+    fun setAgentApprovalPolicy(policy: String) {
+        sessionEngine?.setAgentApprovalPolicy(policy)
+    }
+
+    fun sendAgentApprovalDecision(approvalId: String, decision: String, taskId: String? = null, runId: String? = null): Boolean =
+        sessionEngine?.sendAgentApprovalDecision(approvalId, decision, taskId, runId) ?: false
+
+    fun requestAgentGitDiff(path: String? = null, checkpointId: String? = null): Boolean =
+        sessionEngine?.requestAgentGitDiff(path, checkpointId) ?: false
+
+    fun revertAgentGitFile(path: String, checkpointId: String? = null): Boolean =
+        sessionEngine?.revertAgentGitFile(path, checkpointId) ?: false
+
+    fun rollbackAgentCheckpoint(checkpointId: String): Boolean =
+        sessionEngine?.rollbackAgentCheckpoint(checkpointId) ?: false
+
+    fun readAgentWorkspaceFile(path: String, startLine: Int = 1, maxLines: Int = 200): Boolean =
+        sessionEngine?.readAgentWorkspaceFile(path, startLine, maxLines) ?: false
+
+    fun clearAgentFilePreview() {
+        sessionEngine?.clearAgentFilePreview()
+    }
+
+    fun searchAgentWorkspaceFiles(query: String, limit: Int = 30): Boolean =
+        sessionEngine?.searchAgentWorkspaceFiles(query, limit) ?: false
+
+    fun requestAgentHostSnapshot(monitorId: Int? = null, maxWidth: Int = 1280): Boolean =
+        sessionEngine?.requestAgentHostSnapshot(monitorId, maxWidth) ?: false
+
+    fun downloadAgentArtifact(artifactId: String? = null, path: String? = null): Boolean =
+        sessionEngine?.downloadAgentArtifact(artifactId, path) ?: false
+
+    fun attachAgentHostSnapshot(): Boolean =
+        sessionEngine?.attachAgentHostSnapshot() ?: false
+
+    fun clearAgentPendingHostSnapshot() {
+        sessionEngine?.clearAgentPendingHostSnapshot()
+    }
+
+    fun refreshAgentTasks(): Boolean =
+        sessionEngine?.refreshAgentTasks() ?: false
+
+    fun subscribeAgentTask(taskId: String, sinceSeq: Long = 0L): Boolean =
+        sessionEngine?.subscribeAgentTask(taskId, sinceSeq) ?: false
+
+    fun cancelAgentTask(taskId: String): Boolean =
+        sessionEngine?.cancelAgentTask(taskId) ?: false
+
+    fun deleteAgentTask(taskId: String): Boolean =
+        sessionEngine?.deleteAgentTask(taskId) ?: false
+
+    fun handoffAgent(targetAgentId: String, prompt: String? = null): Boolean =
+        sessionEngine?.handoffAgent(targetAgentId, prompt) ?: false
+
+    fun crossReviewAgent(reviewerAgentId: String? = null, prompt: String? = null): Boolean =
+        sessionEngine?.crossReviewAgent(reviewerAgentId, prompt) ?: false
+
+    fun clearAgentReviewResult() {
+        sessionEngine?.clearAgentReviewResult()
+    }
+
+    fun fixAgentReviewFindings(findings: List<top.syngnat.deskpeer.core.model.AgentReviewFinding>): Boolean =
+        sessionEngine?.fixAgentReviewFindings(findings) ?: false
+
+    fun uploadAgentBytes(name: String, mimeType: String, bytes: ByteArray) {
+        val engine = sessionEngine ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            engine.uploadAgentAttachment(name, mimeType, bytes)
+        }
+    }
+
+    fun escalateAgentSession(targetKind: String, cwd: String) {
+        val target = lastSessionTarget ?: return
+        val normalized = SessionKind.normalize(targetKind)
+        val cleanCwd = cwd.trim().takeIf { it.isNotEmpty() }
+        val perms = if (lastSessionGuest) {
+            when (normalized) {
+                SessionKind.AGENT -> Permissions.agentOnly()
+                SessionKind.SHELL -> Permissions.shellOnly()
+                SessionKind.FILES -> Permissions.filesOnly()
+                else -> guestPermissionsForMode(0)
+            }
+        } else {
+            null
+        }
+        launchEngine(
+            target = target,
+            pin = lastSessionPin,
+            guest = lastSessionGuest,
+            forceTurnOverride = lastSessionForceTurn,
+            requestedPermissions = perms,
+            sessionKind = normalized,
+            initialCwd = cleanCwd,
+        )
+    }
+
+    fun attachAgentUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val engine = sessionEngine ?: return
+        val resolver = getApplication<Application>().contentResolver
+        val maxBytes = Wire.AGENT_MAX_ATTACHMENT_BYTES
+        val tooLargeMsg = getApplication<Application>().getString(R.string.agent_error_attachment_too_large)
+        val readFailMsg = getApplication<Application>().getString(R.string.agent_error_attachment_read_failed)
+        viewModelScope.launch(Dispatchers.IO) {
+            for (uri in uris) {
+                if (!isActive) break
+                val meta = runCatching {
+                    var displayName = ""
+                    var declaredSize = -1L
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (nameIdx >= 0) displayName = cursor.getString(nameIdx).orEmpty()
+                            val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                            if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) declaredSize = cursor.getLong(sizeIdx)
+                        }
+                    }
+                    val mime = resolver.getType(uri).orEmpty().trim()
+                    Triple(displayName, declaredSize, mime)
+                }.getOrNull()
+                if (meta == null) {
+                    withContext(Dispatchers.Main) { showNotice(readFailMsg) }
+                    continue
+                }
+                val (rawName, declaredSize, mimeType) = meta
+                if (declaredSize > maxBytes) {
+                    withContext(Dispatchers.Main) { showNotice(tooLargeMsg) }
+                    continue
+                }
+                var exceededLimit = false
+                val bytes = runCatching {
+                    resolver.openInputStream(uri)?.use { input ->
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > maxBytes) {
+                                exceededLimit = true
+                                return@runCatching null
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    }
+                }.getOrNull()
+                if (bytes == null) {
+                    withContext(Dispatchers.Main) {
+                        showNotice(if (exceededLimit) tooLargeMsg else readFailMsg)
+                    }
+                    continue
+                }
+                var finalName = rawName.trim().ifEmpty {
+                    uri.lastPathSegment?.substringAfterLast('/').orEmpty().trim().ifEmpty { "attachment" }
+                }
+                if (!finalName.contains('.') && mimeType.isNotEmpty()) {
+                    val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
+                    if (!ext.isNullOrBlank()) {
+                        finalName = "$finalName.$ext"
+                    }
+                }
+                engine.uploadAgentAttachment(finalName, mimeType, bytes)
+            }
+        }
     }
 
     fun cancelAgentRun() {
@@ -1496,6 +1676,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         initialStatusDetail: String? = null,
         initialAgentSnapshot: AgentSessionSnapshot? = null,
         initialTerminalShellId: String? = null,
+        initialCwd: String? = null,
     ) {
         accountSyncJob?.cancel()
         accountSyncJob = null
@@ -1560,6 +1741,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             turnProbesFresh = turnProbesFresh,
             initialAgentSnapshot = initialAgentSnapshot,
             initialTerminalShellId = initialTerminalShellId,
+            initialCwd = initialCwd,
+            onAgentApprovalRequested = { req ->
+                if (!appInForeground) {
+                    top.syngnat.deskpeer.service.AgentApprovalNotifier.notifyIfAllowed(app, target.name, req)
+                }
+            },
             onTurnNodesDiscovered = ::onSessionTurnNodesUpdated,
         )
         engine.setAppBackgrounded(!appInForeground)

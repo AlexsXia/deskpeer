@@ -280,6 +280,7 @@ type pendingApproval struct {
 	controllerFingerprint string
 	transportHint         string
 	sessionKind           string
+	initialCwd            string
 	monitorIndex          int
 	permissions           protocol.Permissions
 	trusted               bool
@@ -434,6 +435,7 @@ func (a *agent) startAttendedApprovalWithPayload(env protocol.Envelope, req prot
 		controllerFingerprint: fp,
 		transportHint:         protocol.NormalizeSessionTransport(req.Transport),
 		sessionKind:           sessionKind,
+		initialCwd:            strings.TrimSpace(req.InitialCwd),
 		monitorIndex:          monitorIdx,
 		permissions:           initialPerms,
 	}
@@ -620,6 +622,7 @@ func (a *agent) acceptTrustedRequestWithPayload(env protocol.Envelope, mode stri
 		controllerFingerprint: fp,
 		transportHint:         protocol.NormalizeSessionTransport(req.Transport),
 		sessionKind:           sessionKind,
+		initialCwd:            strings.TrimSpace(req.InitialCwd),
 		monitorIndex:          monitorIdx,
 		permissions:           perms,
 		trusted:               trusted,
@@ -709,6 +712,16 @@ func (a *agent) peekPendingMonitor(sessionID, controllerID string) int {
 	return pending.monitorIndex
 }
 
+func (a *agent) peekPendingInitialCwd(sessionID, controllerID string) string {
+	a.approvalMu.Lock()
+	defer a.approvalMu.Unlock()
+	pending := a.pending[sessionID]
+	if pending == nil || pending.controllerID != controllerID {
+		return ""
+	}
+	return pending.initialCwd
+}
+
 func (a *agent) markSessionAutoUnlockTrusted(sessionID, controllerID string) {
 	if a == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(controllerID) == "" || strings.HasPrefix(controllerID, "guest-") {
 		return
@@ -777,6 +790,7 @@ func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error 
 		return errors.New("signaling connection is not ready")
 	}
 	sessionKind := a.peekPendingSessionKind(env.SessionID, env.DeviceID)
+	initialCwd := a.peekPendingInitialCwd(env.SessionID, env.DeviceID)
 	agentOnly := sessionKind == protocol.SessionKindAgent
 	shellOnly := sessionKind == protocol.SessionKindShell
 	filesOnly := sessionKind == protocol.SessionKindFiles
@@ -803,6 +817,7 @@ func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error 
 	payload := protocol.SessionAcceptPayload{
 		Accepted:     true,
 		Headless:     headless,
+		InitialCwd:   initialCwd,
 		VideoCodecs:  codecs,
 		VideoCaps:    videoCaps,
 		Capabilities: a.sessionAcceptCapabilities(),

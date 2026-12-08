@@ -1,49 +1,37 @@
 package top.syngnat.deskpeer.ui.n4.screens
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FolderOff
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -51,14 +39,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.core.session.AgentInteractionMode
-import top.syngnat.deskpeer.core.session.AgentSessionState
+import top.syngnat.deskpeer.core.session.AgentSlashCommand
 import top.syngnat.deskpeer.core.session.SessionEngine
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
-import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 
 @Composable
 fun N4AgentSessionScreen(
@@ -73,14 +58,60 @@ fun N4AgentSessionScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val clipboard = LocalClipboardManager.current
     val activity = remember(context) { context.findN4Activity() }
+    val ioScope = rememberCoroutineScope()
     val copiedLabel = stringResource(R.string.agent_copied)
+    val voiceUnavailableMsg = stringResource(R.string.agent_voice_unavailable)
+    val noCheckpointMsg = stringResource(R.string.agent_checkpoint_none)
+    val savedNoticeFmt = stringResource(R.string.agent_artifact_saved_notice)
+    val saveFailedMsg = stringResource(R.string.agent_artifact_save_failed)
 
     var prompt by rememberSaveable { mutableStateOf("") }
     var showPicker by rememberSaveable { mutableStateOf(false) }
     var pickerInitialTab by rememberSaveable { mutableIntStateOf(0) }
+    var showDiff by rememberSaveable { mutableStateOf(false) }
+    var showTasks by rememberSaveable { mutableStateOf(false) }
+    var showCollab by rememberSaveable { mutableStateOf(false) }
+    var collabInitialTab by rememberSaveable { mutableIntStateOf(0) }
+    var annotateTarget by remember { mutableStateOf<N4AnnotateTarget?>(null) }
+    var pendingAnnotateAttachmentId by remember { mutableStateOf<String?>(null) }
+    val cachedImageBitmaps = remember { mutableMapOf<String, Bitmap>() }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(Wire.AGENT_MAX_ATTACHMENTS_PER_RUN),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            uris.forEach { uri ->
+                resolveAnnotateTargetFromUri(context, uri)?.let { target ->
+                    cachedImageBitmaps[target.fileName] = target.bitmap
+                }
+            }
+            viewModel.attachAgentUris(uris)
+        }
+    }
+    val annotatePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        val pendingId = pendingAnnotateAttachmentId
+        pendingAnnotateAttachmentId = null
+        if (uri != null) {
+            resolveAnnotateTargetFromUri(context, uri)?.let { target ->
+                annotateTarget = target.copy(attachmentId = pendingId)
+            }
+        }
+    }
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris -> if (uris.isNotEmpty()) viewModel.attachAgentUris(uris) }
 
     BackHandler {
-        if (showPicker) showPicker = false else onExit()
+        when {
+            annotateTarget != null -> annotateTarget = null
+            showCollab -> showCollab = false
+            showTasks -> showTasks = false
+            showDiff -> showDiff = false
+            showPicker -> showPicker = false
+            else -> onExit()
+        }
     }
 
     DisposableEffect(activity) {
@@ -109,6 +140,34 @@ fun N4AgentSessionScreen(
         showPicker = true
     }
 
+    fun handleSlashCommand(cmd: AgentSlashCommand) {
+        prompt = ""
+        when (cmd) {
+            AgentSlashCommand.DIFF -> {
+                showDiff = true
+                viewModel.requestAgentGitDiff()
+            }
+            AgentSlashCommand.TEST -> viewModel.sendAgentPrompt("Run the project tests and summarize any failures.")
+            AgentSlashCommand.UNDO -> {
+                val cp = agentState.messages.lastOrNull { it.checkpointId.isNotBlank() }?.checkpointId.orEmpty()
+                if (cp.isNotBlank()) viewModel.rollbackAgentCheckpoint(cp) else viewModel.showNotice(noCheckpointMsg)
+            }
+            AgentSlashCommand.STATUS -> {
+                showTasks = true
+                viewModel.refreshAgentTasks()
+            }
+            AgentSlashCommand.SCREENSHOT -> viewModel.requestAgentHostSnapshot()
+            AgentSlashCommand.REVIEW -> {
+                collabInitialTab = 1
+                showCollab = true
+            }
+            AgentSlashCommand.HANDOFF -> {
+                collabInitialTab = 0
+                showCollab = true
+            }
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize().background(n4.stageBg)) {
         N4AgentTopBar(
             sessionState = sessionState,
@@ -117,6 +176,21 @@ fun N4AgentSessionScreen(
             onOpenPicker = ::openPickerTab,
             onSwitchMode = viewModel::switchAgentMode,
             onNewChat = viewModel::newAgentConversation,
+            onOpenDiff = {
+                showDiff = true
+                viewModel.requestAgentGitDiff()
+            },
+            onOpenTasks = { showTasks = true },
+            onOpenCollab = {
+                collabInitialTab = 0
+                showCollab = true
+            },
+            onCycleApprovalPolicy = {
+                viewModel.setAgentApprovalPolicy(nextApprovalPolicy(agentState.approvalPolicy))
+            },
+            onEscalate = { targetKind ->
+                viewModel.escalateAgentSession(targetKind, agentState.selectedCwd)
+            },
             onExit = onExit,
         )
         HorizontalDivider(color = n4.stageBorder, thickness = 1.dp)
@@ -155,7 +229,8 @@ fun N4AgentSessionScreen(
             HorizontalDivider(color = n4.stageBorder, thickness = 1.dp)
         }
 
-        agentState.error?.takeIf { it.isNotBlank() }?.let { errText ->
+        val lastCardError = if (agentState.interactionMode == AgentInteractionMode.CHAT) agentState.messages.lastOrNull()?.error else null
+        agentState.error?.takeIf { it.isNotBlank() && it != lastCardError }?.let { errText ->
             N4AgentBannerRow(
                 text = errText,
                 icon = Icons.Outlined.ErrorOutline,
@@ -169,61 +244,18 @@ fun N4AgentSessionScreen(
 
         when {
             !agentState.catalogLoaded -> {
-                Box(modifier = Modifier.fillMaxWidth().weight(1f).padding(N4TokensGen.SpaceS5), contentAlignment = Alignment.Center) {
-                    val catalogErr = agentState.catalogError?.takeIf { it.isNotBlank() }
-                    if (catalogErr != null && !agentState.catalogLoading) {
-                        Column(
-                            modifier = Modifier.widthIn(max = 340.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS3),
-                        ) {
-                            Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = n4.stageDanger, modifier = Modifier.size(34.dp))
-                            Text(
-                                text = stringResource(R.string.agent_catalog_load_failed),
-                                color = n4.stageText,
-                                fontSize = N4TokensGen.TextMd,
-                                fontWeight = FontWeight.SemiBold,
-                                textAlign = TextAlign.Center,
-                            )
-                            Text(
-                                text = catalogErr,
-                                color = n4.stageMuted,
-                                fontSize = N4TokensGen.TextSm,
-                                textAlign = TextAlign.Center,
-                            )
-                            N4PrimaryButton(
-                                text = stringResource(R.string.agent_catalog_retry),
-                                icon = Icons.Outlined.Refresh,
-                                onClick = { viewModel.refreshAgentCatalog() },
-                            )
-                        }
-                    } else {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS3)) {
-                            CircularProgressIndicator(color = n4.stageAccent, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
-                            Text(stringResource(R.string.agent_loading_catalog), color = n4.stageMuted, fontSize = N4TokensGen.TextSm)
-                        }
-                    }
-                }
+                N4AgentCatalogLoadingPane(
+                    agentState = agentState,
+                    onRetry = { viewModel.refreshAgentCatalog() },
+                    modifier = Modifier.weight(1f),
+                )
             }
             agentState.agents.isEmpty() -> {
-                Box(modifier = Modifier.fillMaxWidth().weight(1f).padding(N4TokensGen.SpaceS5), contentAlignment = Alignment.Center) {
-                    Column(
-                        modifier = Modifier.widthIn(max = 340.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
-                    ) {
-                        Icon(Icons.Outlined.Terminal, contentDescription = null, tint = n4.stageMuted, modifier = Modifier.size(34.dp))
-                        Text(stringResource(R.string.agent_no_agents_title), color = n4.stageText, fontSize = N4TokensGen.TextMd, fontWeight = FontWeight.SemiBold)
-                        Text(stringResource(R.string.agent_no_agents_body), color = n4.stageMuted, fontSize = N4TokensGen.TextSm, textAlign = TextAlign.Center)
-                        Spacer(Modifier.height(N4TokensGen.SpaceS2))
-                        N4SecondaryButton(
-                            text = stringResource(R.string.agent_refresh_catalog),
-                            icon = Icons.Outlined.Refresh,
-                            enabled = !agentState.catalogLoading,
-                            onClick = { viewModel.refreshAgentCatalog() },
-                        )
-                    }
-                }
+                N4AgentNoAgentsPane(
+                    catalogLoading = agentState.catalogLoading,
+                    onRefresh = { viewModel.refreshAgentCatalog() },
+                    modifier = Modifier.weight(1f),
+                )
             }
             agentState.interactionMode == AgentInteractionMode.PTY -> {
                 N4AgentPtyPane(
@@ -242,6 +274,30 @@ fun N4AgentSessionScreen(
                 N4AgentChatBody(
                     agentState = agentState,
                     onCopyText = ::copyToClipboard,
+                    onRetryMessage = { viewModel.retryAgentMessage(it) },
+                    onApprovalDecision = { approvalId, decision ->
+                        viewModel.sendAgentApprovalDecision(approvalId, decision)
+                    },
+                    onUndoCheckpoint = { cpId -> viewModel.rollbackAgentCheckpoint(cpId) },
+                    onOpenDiff = {
+                        showDiff = true
+                        viewModel.requestAgentGitDiff()
+                    },
+                    onOpenFile = { path, line ->
+                        viewModel.readAgentWorkspaceFile(path, startLine = line, maxLines = 200)
+                    },
+                    onDownloadArtifact = { artifact ->
+                        viewModel.downloadAgentArtifact(artifactId = artifact.id, path = artifact.relPath.ifBlank { null })
+                    },
+                    onSaveArtifact = { artifact, bytes ->
+                        ioScope.launch {
+                            val ok = withContext(Dispatchers.IO) { saveArtifactBytesToDownloads(context, artifact, bytes) }
+                            viewModel.showNotice(if (ok) String.format(savedNoticeFmt, artifact.name) else saveFailedMsg)
+                        }
+                    },
+                    onEscalate = { target, cwd ->
+                        viewModel.escalateAgentSession(target, cwd.ifBlank { agentState.selectedCwd })
+                    },
                     modifier = Modifier.weight(1f),
                 )
                 HorizontalDivider(color = n4.stageBorder, thickness = 1.dp)
@@ -254,6 +310,42 @@ fun N4AgentSessionScreen(
                     agentName = agentDisplayName,
                     availableModes = modes,
                     selectedMode = agentState.selectedMode,
+                    pendingAttachments = agentState.pendingAttachments,
+                    fileSearchResults = agentState.fileSearchResults,
+                    fileSearchLoading = agentState.fileSearchLoading,
+                    supportsSnapshot = agentState.supportsSnapshot,
+                    snapshotLoading = agentState.snapshotLoading,
+                    pendingSnapshot = agentState.pendingHostSnapshot,
+                    onPickPhotos = {
+                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    onPickFiles = { filePicker.launch(arrayOf("*/*")) },
+                    onAnnotateAttachment = { att ->
+                        val bmp = cachedImageBitmaps[att.name]
+                            ?: agentState.downloadedArtifacts.values.firstOrNull { it.artifact.attachmentId == att.id }
+                                ?.bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                        if (bmp != null) {
+                            annotateTarget = N4AnnotateTarget(att.id, att.name, bmp)
+                        } else {
+                            pendingAnnotateAttachmentId = att.id
+                            annotatePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                    },
+                    onRemoveAttachment = viewModel::removeAgentAttachment,
+                    onSearchFiles = { q -> viewModel.searchAgentWorkspaceFiles(q) },
+                    onSlashCommand = ::handleSlashCommand,
+                    onPeekHostSnapshot = { viewModel.requestAgentHostSnapshot() },
+                    onAttachHostSnapshot = {
+                        agentState.pendingHostSnapshot?.bytes?.let { bytes ->
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { bmp ->
+                                val name = agentState.pendingHostSnapshot?.artifact?.name ?: "snapshot.png"
+                                cachedImageBitmaps[name] = bmp
+                            }
+                        }
+                        viewModel.attachAgentHostSnapshot()
+                    },
+                    onDismissHostSnapshot = viewModel::clearAgentPendingHostSnapshot,
+                    onVoiceUnavailable = { viewModel.showNotice(voiceUnavailableMsg) },
                     onCycleMode = {
                         if (modes.isNotEmpty()) {
                             val idx = modes.indexOf(agentState.selectedMode)
@@ -262,9 +354,14 @@ fun N4AgentSessionScreen(
                     },
                     isRunning = agentState.isRunning,
                     canSend = agentState.canSend,
+                    hasReadyAttachments = agentState.hasReadyAttachments,
+                    canAttach = agentState.selectedCwd.isNotBlank() && !agentState.isRunning,
                     onSend = {
                         val toSend = prompt.trim()
-                        if (toSend.isNotEmpty() && viewModel.sendAgentPrompt(toSend)) {
+                        val exactSlash = AgentSlashCommand.entries.firstOrNull { it.command.equals(toSend, ignoreCase = true) }
+                        if (exactSlash != null) {
+                            handleSlashCommand(exactSlash)
+                        } else if ((toSend.isNotEmpty() || agentState.hasReadyAttachments) && viewModel.sendAgentPrompt(toSend)) {
                             prompt = ""
                         }
                     },
@@ -274,102 +371,21 @@ fun N4AgentSessionScreen(
         }
     }
 
-    if (showPicker) {
-        N4AgentPickerSheet(
-            state = agentState,
-            initialTab = pickerInitialTab,
-            onSelectAgent = viewModel::selectAgent,
-            onRefreshCatalog = { viewModel.refreshAgentCatalog() },
-            onListDirs = viewModel::listAgentDirs,
-            onSelectWorkspace = viewModel::selectAgentWorkspace,
-            onAddRoot = { viewModel.addAgentRoot(it) },
-            onOpenConversation = viewModel::openAgentConversation,
-            onNewConversation = viewModel::newAgentConversation,
-            onRefreshHistory = viewModel::refreshAgentHistory,
-            onClearError = viewModel::clearAgentError,
-            onDismiss = { showPicker = false },
-        )
-    }
-}
-
-@Composable
-private fun N4AgentChatBody(
-    agentState: AgentSessionState,
-    onCopyText: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val n4 = LocalN4Palette.current
-    val listState = rememberLazyListState()
-    val defaultLabel = stringResource(R.string.agent_default_label)
-    val agentLabel = agentState.selectedAgent?.name?.ifBlank { agentState.selectedAgentId }
-        ?: agentState.selectedAgentId.ifBlank { defaultLabel }
-
-    val atBottom by remember {
-        derivedStateOf {
-            val info = listState.layoutInfo
-            val total = info.totalItemsCount
-            if (total == 0) return@derivedStateOf true
-            val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
-            lastVisible.index >= total - 1 ||
-                (lastVisible.index == total - 2 && lastVisible.offset + lastVisible.size <= info.viewportEndOffset + 96)
-        }
-    }
-    val lastMsg = agentState.messages.lastOrNull()
-    val lastToolOutLen = lastMsg?.tools?.sumOf { it.output.length } ?: 0
-    val scrollSignal = "${agentState.messages.size}:${lastMsg?.text?.length ?: 0}:${lastMsg?.tools?.size ?: 0}:$lastToolOutLen:${lastMsg?.thinking?.length ?: 0}:${lastMsg?.streaming}"
-    LaunchedEffect(scrollSignal) {
-        if (agentState.messages.isNotEmpty() && atBottom && !listState.isScrollInProgress) {
-            listState.scrollToItem(agentState.messages.size)
-        }
-    }
-
-    if (agentState.messages.isEmpty()) {
-        Box(modifier = modifier.fillMaxWidth().padding(N4TokensGen.SpaceS5), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
-                Icon(Icons.Outlined.Terminal, contentDescription = null, tint = n4.stageAccent, modifier = Modifier.size(32.dp))
-                Text(
-                    text = stringResource(R.string.agent_empty_chat_title, agentLabel),
-                    color = n4.stageText,
-                    fontSize = N4TokensGen.TextMd,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center,
-                )
-                if (agentState.selectedCwd.isNotBlank()) {
-                    Text(
-                        text = stringResource(R.string.agent_empty_chat_body, agentState.selectedCwd),
-                        color = n4.stageMuted,
-                        fontSize = N4TokensGen.TextSm,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-                if (agentState.conversationId.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    N4StatusPill(
-                        text = stringResource(R.string.agent_resuming_conversation, agentState.conversationId.take(12)),
-                        fg = n4.stageAccent,
-                        bg = n4.stageAccent.copy(alpha = 0.16f),
-                    )
-                }
-            }
-        }
-        return
-    }
-
-    LazyColumn(
-        state = listState,
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = N4TokensGen.SpaceS3, vertical = N4TokensGen.SpaceS3),
-        verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS3),
-    ) {
-        items(agentState.messages, key = { it.id }) { msg ->
-            N4AgentMessageItem(
-                message = msg,
-                agentLabel = agentLabel,
-                onCopyText = onCopyText,
-            )
-        }
-        item(key = "__agent_chat_bottom_anchor__") {
-            Spacer(Modifier.height(1.dp))
-        }
-    }
+    N4AgentCockpitSheets(
+        viewModel = viewModel,
+        agentState = agentState,
+        showPicker = showPicker,
+        pickerInitialTab = pickerInitialTab,
+        onDismissPicker = { showPicker = false },
+        showDiff = showDiff,
+        onDismissDiff = { showDiff = false },
+        showTasks = showTasks,
+        onDismissTasks = { showTasks = false },
+        showCollab = showCollab,
+        collabInitialTab = collabInitialTab,
+        onDismissCollab = { showCollab = false },
+        annotateTarget = annotateTarget,
+        onDismissAnnotate = { annotateTarget = null },
+        onCopyText = ::copyToClipboard,
+    )
 }

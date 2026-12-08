@@ -60,6 +60,22 @@ type AgentMessageBlock struct {
 	ToolID string
 }
 
+// AgentAttachmentState describes a pending or sent image/file attachment in an
+// Agent CLI conversation.
+type AgentAttachmentState struct {
+	ID          string
+	Name        string
+	MimeType    string
+	Size        int64
+	IsImage     bool
+	RelPath     string
+	PreviewData []byte
+	Uploading   bool
+	Progress    float32
+	Ready       bool
+	ErrorText   string
+}
+
 // AgentChatMessageState describes one user or assistant message in the chat timeline.
 type AgentChatMessageState struct {
 	ID               string
@@ -67,9 +83,11 @@ type AgentChatMessageState struct {
 	AgentID          string
 	AgentName        string
 	Text             string
+	Attachments      []AgentAttachmentState
 	Thinking         string
 	ThinkingExpanded bool
 	Tools            []AgentToolCardState
+	ToolsExpanded    bool
 	Blocks           []AgentMessageBlock
 	Streaming        bool
 	Model            string
@@ -78,6 +96,13 @@ type AgentChatMessageState struct {
 	DurationMs       int64
 	InputTokens      int
 	OutputTokens     int
+	CheckpointID     string
+	ChangedFiles     int
+	Additions        int
+	Deletions        int
+	Approval         *AgentApprovalState
+	Artifacts        []AgentArtifactState
+	EscalateHint     *AgentEscalateHintState
 }
 
 // AgentSessionState carries the read-only snapshot for a dual-mode Remote Agent CLI session.
@@ -101,10 +126,12 @@ type AgentSessionState struct {
 	ConversationID       string
 	RecentSessions       []AgentHistoryOption
 	Messages             []AgentChatMessageState
+	PendingAttachments   []AgentAttachmentState
 	Draft                string
 	Running              bool
 	StatusBanner         string
 	ErrorText            string
+	Cockpit              AgentCockpitState
 
 	// Constrained Agent PTY mode state
 	PtyReady          bool
@@ -147,10 +174,15 @@ type AgentSessionActions struct {
 	SendPrompt       func()
 	SubmitDraft      func(text string) bool
 	CancelRun        func()
-	ToggleToolCard   func(msgID, toolID string)
-	ToggleThinking   func(msgID string)
-	CopyText         func(text string)
-	ChangePtyDraft   func(string)
+	ToggleToolCard      func(msgID, toolID string)
+	ToggleThinking      func(msgID string)
+	CopyText            func(text string)
+	PickAttachments     func()
+	PasteClipboardImage func()
+	RemoveAttachment    func(id string)
+	RetryMessage        func(msgID string)
+	DismissError        func()
+	ChangePtyDraft      func(string)
 	SubmitPtyDraft   func()
 	SendPtyKey       func(key string)
 	HandlePtyInput   func(ev ui.InputEvent) bool
@@ -161,6 +193,7 @@ type AgentSessionActions struct {
 	SelectAllPty     func()
 	ClearPty         func()
 	RestartPty       func()
+	Cockpit          AgentCockpitActions
 }
 
 func (a AgentSessionActions) Safe() AgentSessionActions {
@@ -226,6 +259,21 @@ func (a AgentSessionActions) Safe() AgentSessionActions {
 	if out.CopyText == nil {
 		out.CopyText = func(string) {}
 	}
+	if out.PickAttachments == nil {
+		out.PickAttachments = func() {}
+	}
+	if out.PasteClipboardImage == nil {
+		out.PasteClipboardImage = func() {}
+	}
+	if out.RemoveAttachment == nil {
+		out.RemoveAttachment = func(string) {}
+	}
+	if out.RetryMessage == nil {
+		out.RetryMessage = func(string) {}
+	}
+	if out.DismissError == nil {
+		out.DismissError = func() {}
+	}
 	if out.ChangePtyDraft == nil {
 		out.ChangePtyDraft = func(string) {}
 	}
@@ -259,5 +307,6 @@ func (a AgentSessionActions) Safe() AgentSessionActions {
 	if out.RestartPty == nil {
 		out.RestartPty = func() {}
 	}
+	out.Cockpit = out.Cockpit.Safe()
 	return out
 }

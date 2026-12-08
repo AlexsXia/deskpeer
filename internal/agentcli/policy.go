@@ -326,6 +326,8 @@ func (p *Policy) UpsertAgentOverride(cfg AgentConfig) error {
 			mode, err = validateClaudeMode(mode)
 		case KindCodex:
 			mode, err = validateCodexMode(mode)
+		case KindGemini:
+			mode, err = validateGeminiMode(mode)
 		default:
 			mode, err = validateSafeToken("default_mode", mode, 128)
 		}

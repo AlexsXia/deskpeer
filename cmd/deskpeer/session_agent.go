@@ -47,9 +47,11 @@ type agentChatMessage struct {
 	agentID          string
 	agentName        string
 	text             string
+	attachments      []uibridge.AgentAttachmentState
 	thinking         string
 	thinkingExpanded bool
 	tools            []*agentChatTool
+	toolsExpanded    bool
 	blocks           []agentMessageBlock
 	needTextBreak    bool
 	streaming        bool
@@ -59,6 +61,13 @@ type agentChatMessage struct {
 	durationMs       int64
 	inputTokens      int
 	outputTokens     int
+	checkpointID     string
+	changedFiles     int
+	additions        int
+	deletions        int
+	approval         *uibridge.AgentApprovalState
+	artifacts        []uibridge.AgentArtifactState
+	escalateHint     *uibridge.AgentEscalateHintState
 }
 
 type sessionAgentState struct {
@@ -90,6 +99,8 @@ type sessionAgentState struct {
 	conversationID       string
 	recentSessions       []protocol.AgentHistoryItem
 	messages             []*agentChatMessage
+	pendingAttachments   []*agentPendingAttachment
+	pickAttachmentsFn    func() ([]string, error)
 	activeRunID          string
 	discardedRuns        map[string]struct{}
 	discardedOrder       []string
@@ -124,6 +135,8 @@ type sessionAgentState struct {
 	ptyScrollSeq          uint64
 	ptyScrollAppliedSeq   uint64
 
+	cockpit *agentCockpitState
+
 	sendFn func(protocol.AgentMessage) error
 }
 
@@ -131,6 +144,7 @@ func newSessionAgentState() *sessionAgentState {
 	return &sessionAgentState{
 		ptyScreen:     terminal.NewScreen(protocol.TerminalDefaultCols, protocol.TerminalDefaultRows),
 		discardedRuns: make(map[string]struct{}),
+		cockpit:       newAgentCockpitState(),
 	}
 }
 
@@ -401,6 +415,15 @@ func (cs *controllerSession) handleAgentChannelClosed() {
 		as.activeRunID = ""
 		as.statusBanner = ""
 	}
+	for _, att := range as.pendingAttachments {
+		if att.uploading {
+			att.uploading = false
+			att.ready = false
+			if att.errText == "" {
+				att.errText = tr("Agent channel is not open. Wait for the connection to recover or reconnect.")
+			}
+		}
+	}
 	as.mu.Unlock()
 	if !cs.closed.Load() {
 		cs.updateSessionUI(func() {})
@@ -598,7 +621,7 @@ func (cs *controllerSession) handleAgentMessage(raw []byte) {
 		as.mu.Unlock()
 		cs.updateSessionUI(func() {})
 	case protocol.AgentMsgEvent:
-		cs.handleAgentStreamEvent(msg.RunID, msg.Event)
+		cs.handleAgentStreamEventWithMeta(msg.TaskID, msg.RunID, msg.Seq, msg.Event)
 	case protocol.AgentMsgPtyReady:
 		var needResize bool
 		var targetCols, targetRows int
@@ -673,8 +696,12 @@ func (cs *controllerSession) handleAgentMessage(raw []byte) {
 		as.ptyOpenSent.Store(false)
 		as.ptyScreen.Write([]byte(fmt.Sprintf("\r\n[%s: %d]\r\n", tr("Agent exited"), msg.ExitCode)))
 		cs.updateSessionUI(func() {})
+	case protocol.AgentMsgUploadAck:
+		cs.handleAgentUploadAck(msg)
 	case protocol.AgentMsgError:
 		cs.handleAgentErrorMsg(msg)
+	default:
+		cs.handleAgentCockpitMessage(msg)
 	}
 }
 
@@ -711,6 +738,7 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 	as.discoveredWorkspaces = append([]protocol.AgentDiscoveredWorkspace(nil), cat.DiscoveredWorkspaces...)
 	as.canManageRoots = cat.CanManageRoots
 	as.recentSessions = append([]protocol.AgentHistoryItem(nil), cat.RecentSessions...)
+	cs.handleAgentCockpitCatalogLocked(cat)
 	as.errText = ""
 	as.statusBanner = ""
 
@@ -778,9 +806,13 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 	agentChanged := prevAgentID != "" && as.selectedAgentID != prevAgentID
 	cwdChanged := prevCwd != "" && as.currentCwd != prevCwd
 	lostSelection := !selectedSelectable || len(as.allowedRoots) == 0 || strings.TrimSpace(as.currentCwd) == ""
+	var cancelUploads []string
 	if agentChanged || cwdChanged || lostSelection {
 		cancelRunID = as.discardActiveRunLocked()
 		as.conversationID = ""
+	}
+	if cwdChanged || len(as.allowedRoots) == 0 {
+		cancelUploads = cs.clearAgentPendingAttachmentsLocked()
 	}
 
 	if selected != nil && selectedSelectable && strings.TrimSpace(as.currentCwd) != "" {
@@ -803,6 +835,7 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 	as.mu.Unlock()
 
 	as.ready.Store(true)
+	cs.sendCancelUploads(cancelUploads)
 	if cancelRunID != "" {
 		_ = cs.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: cancelRunID})
 	}
@@ -847,7 +880,7 @@ func (cs *controllerSession) handleAgentErrorMsg(msg protocol.AgentMessage) {
 	if as == nil {
 		return
 	}
-	errText := strings.TrimSpace(msg.Error)
+	errText := localizeAgentUploadErrorCode(msg.ErrorCode, msg.Error)
 	if errText == "" {
 		errText = tr("Remote Agent CLI reported an error.")
 	}
@@ -858,7 +891,36 @@ func (cs *controllerSession) handleAgentErrorMsg(msg protocol.AgentMessage) {
 		as.mu.Unlock()
 		return
 	}
-	as.errText = errText
+	if uploadID := strings.TrimSpace(msg.UploadID); uploadID != "" {
+		for _, att := range as.pendingAttachments {
+			if att.id == uploadID {
+				att.uploading = false
+				att.ready = false
+				att.errText = errText
+				break
+			}
+		}
+	}
+	matchedRunMsg := false
+	if targetRunID != "" {
+		if m := as.findMessageByRunLocked(targetRunID); m != nil {
+			m.streaming = false
+			m.errorText = errText
+			settleRunningToolsLocked(m, "error")
+			matchedRunMsg = true
+		}
+		if targetRunID == as.activeRunID {
+			as.activeRunID = ""
+		}
+	}
+	if !matchedRunMsg {
+		if cs.handleAgentCockpitErrorLocked(msg) {
+			matchedRunMsg = true
+		}
+	}
+	if !matchedRunMsg {
+		as.errText = errText
+	}
 	as.statusBanner = ""
 	if targetRunID == "" && (reqID == "" || as.pendingAuthorizeReqID == "" || reqID == as.pendingAuthorizeReqID) {
 		as.pendingAuthorizeCwd = ""
@@ -881,16 +943,6 @@ func (cs *controllerSession) handleAgentErrorMsg(msg protocol.AgentMessage) {
 			}
 		} else if isTransient || (reqID != "" && reqID == as.ptyActiveRequestID) {
 			as.ptyError = errText
-		}
-	}
-	if targetRunID != "" {
-		if m := as.findMessageByRunLocked(targetRunID); m != nil {
-			m.streaming = false
-			m.errorText = errText
-			settleRunningToolsLocked(m, "error")
-		}
-		if targetRunID == as.activeRunID {
-			as.activeRunID = ""
 		}
 	}
 	as.mu.Unlock()

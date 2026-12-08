@@ -1,26 +1,38 @@
 import DeskPeerCore
+import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct N4AgentSessionView: View {
     let engine: WebRTCSessionEngine
     @ObservedObject var chromeStore: SessionChromeStore
     @ObservedObject var agentStore: SessionAgentStore
     @ObservedObject var telemetry: SessionTelemetryStore
+    let onEscalate: (SessionKind, String?) -> Void
     let onRetryWithTurn: () -> Void
     let onDisconnect: () -> Void
 
-    @Environment(\.n4Palette) private var n4
+    @Environment(\.n4Palette) var n4
     @Environment(\.scenePhase) private var scenePhase
-    @State private var promptText: String = ""
-    @State private var showWorkspaceSheet: Bool = false
-    @State private var autoFollowBottom: Bool = true
+    @StateObject var dictation = N4AgentVoiceDictationController()
+    @State var promptText: String = ""
+    @State var showWorkspaceSheet: Bool = false
+    @State var showDiffSheet: Bool = false
+    @State var showTaskBoardSheet: Bool = false
+    @State var showHandoffSheet: Bool = false
+    @State var showCrossReviewSheet: Bool = false
+    @State var previewFileTarget: AgentFileReference? = nil
+    @State var pendingAnnotation: N4AgentPendingImageAnnotation? = nil
+    @State var autoFollowBottom: Bool = true
+    @State private var pickedPhotoItems: [PhotosPickerItem] = []
+    @State private var showFileImporter: Bool = false
 
     private var chrome: SessionChromeSnapshot {
         chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
     }
 
-    private var agentState: AgentSessionState {
+    var agentState: AgentSessionState {
         agentStore.state
     }
 
@@ -67,10 +79,20 @@ struct N4AgentSessionView: View {
                         onOpenPicker: openWorkspacePicker,
                         onSwitchMode: { agentStore.switchMode($0) },
                         onNewConversation: { agentStore.newConversation() },
+                        onOpenTaskBoard: { showTaskBoardSheet = true },
+                        onOpenDiff: { showDiffSheet = true },
+                        onOpenReview: { showCrossReviewSheet = true },
+                        onOpenHandoff: { showHandoffSheet = true },
+                        onEscalate: { kind in
+                            onEscalate(kind, agentState.selectedCwd.isEmpty ? nil : agentState.selectedCwd)
+                        },
                         onDisconnect: onDisconnect
                     )
                     if let banner = resolvedBanner(warning: snapshot.warning) {
                         bannerView(text: banner.text, isError: banner.isError)
+                    }
+                    if let notice = agentState.cockpitNotice, !notice.isEmpty {
+                        cockpitNoticeBanner(text: notice)
                     }
                     if agentState.catalogLoaded && agentState.allowedRoots.isEmpty {
                         emptyWorkspaceBanner
@@ -88,12 +110,34 @@ struct N4AgentSessionView: View {
                         chatTimeline
                         N4AgentChatComposer(
                             promptText: $promptText,
+                            photoItems: $pickedPhotoItems,
                             modes: agentState.selectedAgent?.modes ?? [],
                             selectedMode: agentState.selectedMode,
+                            approvalPolicy: agentState.approvalPolicy,
+                            pendingAttachments: agentState.pendingAttachments,
+                            searchFilesResults: agentState.searchFilesResults,
+                            isSearchingFiles: agentState.isSearchingFiles,
+                            isCapturingSnapshot: agentState.isCapturingSnapshot,
+                            isDictating: dictation.isRecording,
                             hasAgent: agentState.hasSelectableAgent,
                             hasWorkspace: hasWorkspace,
                             isRunning: agentState.isRunning,
+                            canSendPrompt: agentState.canSendPrompt,
+                            hasReadyAttachments: agentState.hasReadyAttachments,
                             onSelectMode: { agentStore.selectModeOption($0) },
+                            onSelectApprovalPolicy: { agentStore.setApprovalPolicy($0) },
+                            onOpenFileImporter: { showFileImporter = true },
+                            onRemoveAttachment: { agentStore.removeAttachment($0) },
+                            onSelectSlashCommand: { handleSlashCommand($0) },
+                            onSelectAtFile: { file in
+                                promptText = AgentSlashCommand.replacingActiveAtQuery(in: promptText, with: file.path)
+                            },
+                            onPeekHost: { agentStore.requestHostSnapshot() },
+                            onToggleDictation: {
+                                dictation.toggle(currentText: promptText) { updated in
+                                    promptText = updated
+                                }
+                            },
                             onSend: { submitPrompt() },
                             onCancel: { agentStore.cancelRun() }
                         )
@@ -112,6 +156,39 @@ struct N4AgentSessionView: View {
             N4AgentWorkspaceSheet(agentStore: agentStore)
                 .presentationDetents([.medium, .large])
         }
+        .sheet(isPresented: $showDiffSheet) {
+            N4AgentDiffSheet(agentStore: agentStore) { path, line in
+                showDiffSheet = false
+                previewFileTarget = AgentFileReference(path: path, line: line)
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $previewFileTarget) { target in
+            N4AgentFilePreviewSheet(agentStore: agentStore, targetPath: target.path, targetLine: target.line ?? 1)
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showTaskBoardSheet) {
+            N4AgentTaskBoardSheet(agentStore: agentStore)
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showHandoffSheet) {
+            N4AgentHandoffSheet(agentStore: agentStore)
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showCrossReviewSheet) {
+            N4AgentCrossReviewSheet(agentStore: agentStore)
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $pendingAnnotation) { pending in
+            N4AgentImageAnnotator(pending: pending) { annotatedData, name, mime in
+                agentStore.uploadAttachment(name: name, mimeType: mime, data: annotatedData)
+            }
+        }
+        .onChange(of: promptText) { newValue in
+            if let q = AgentSlashCommand.activeAtQuery(in: newValue), hasWorkspace {
+                agentStore.searchWorkspaceFiles(query: q, limit: 20)
+            }
+        }
         .onAppear {
             AppOrientationController.shared.resetToDefault()
         }
@@ -121,9 +198,23 @@ struct N4AgentSessionView: View {
         .onChange(of: scenePhase) { newPhase in
             engine.setBackgrounded(newPhase != .active)
         }
+        .onChange(of: pickedPhotoItems) { items in
+            guard !items.isEmpty else { return }
+            pickedPhotoItems = []
+            loadPickedPhotos(items)
+        }
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            if case .success(let urls) = result {
+                loadPickedFiles(urls)
+            }
+        }
     }
 
-    private func openWorkspacePicker() {
+    func openWorkspacePicker() {
         showWorkspaceSheet = true
         let dir = agentState.selectedCwd.isEmpty ? (agentState.allowedRoots.first ?? "") : agentState.selectedCwd
         if !dir.isEmpty {
@@ -134,87 +225,22 @@ struct N4AgentSessionView: View {
 
     private func resolvedBanner(warning: String?) -> (text: String, isError: Bool)? {
         if let err = agentState.errorBanner, !err.isEmpty {
+            let duplicatedInChat = agentState.interactionMode == .chat && agentState.messages.last?.error == err
             if agentState.interactionMode == .pty, let ptyErr = agentState.ptyError, !ptyErr.isEmpty {
                 // N4AgentPtyView already renders ptyError; avoid stacking duplicate error banners.
+            } else if duplicatedInChat {
+                // Assistant error card already shows this error; avoid duplicate top banner.
             } else {
                 return (err, true)
             }
+        }
+        if let dictErr = dictation.errorMessage, !dictErr.isEmpty {
+            return (dictErr, true)
         }
         if let warn = warning, !warn.isEmpty {
             return (warn, false)
         }
         return nil
-    }
-
-    private func bannerView(text: String, isError: Bool) -> some View {
-        HStack(spacing: N4TokensGen.spaceS2) {
-            Image(systemName: isError ? "exclamationmark.triangle.fill" : "exclamationmark.circle")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(isError ? n4.stageDanger : n4.stageWarning)
-            Text(text)
-                .font(.system(size: N4TokensGen.textXs, weight: .medium))
-                .foregroundStyle(n4.stageText)
-                .lineLimit(3)
-            Spacer(minLength: 4)
-            Button {
-                if isError { agentStore.clearError() } else { engine.clearWarning() }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(n4.stageMuted)
-                    .frame(width: 26, height: 26)
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, N4TokensGen.spaceS3)
-        .padding(.vertical, N4TokensGen.spaceS2)
-        .background(n4.stageRaised)
-        .overlay(alignment: .bottom) { Rectangle().fill(n4.stageBorder).frame(height: 1) }
-    }
-
-    private var emptyWorkspaceBanner: some View {
-        let canAuthorize = agentState.canManageRoots
-        return HStack(spacing: N4TokensGen.spaceS2) {
-            Image(systemName: "folder.badge.questionmark")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(n4.stageWarning)
-            Text(L10n.t("被控端尚未配置允许的工作目录，无法运行指令。"))
-                .font(.system(size: N4TokensGen.textXs, weight: .medium))
-                .foregroundStyle(n4.stageText)
-                .lineLimit(2)
-            Spacer(minLength: 4)
-            if canAuthorize {
-                Button(action: openWorkspacePicker) {
-                    Text(L10n.t("授权目录"))
-                        .font(.system(size: N4TokensGen.textXs, weight: .bold))
-                        .foregroundStyle(n4.stageAccent)
-                        .lineLimit(1)
-                        .fixedSize()
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, N4TokensGen.spaceS3)
-        .padding(.vertical, N4TokensGen.spaceS2)
-        .background(n4.stageRaised)
-        .overlay(alignment: .bottom) { Rectangle().fill(n4.stageBorder).frame(height: 1) }
-    }
-
-    private func statusBannerRow(text: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "clock.arrow.circlepath")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(n4.stageAccent)
-            Text(text)
-                .font(.system(size: N4TokensGen.textXs, weight: .medium))
-                .foregroundStyle(n4.stageMuted)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-        }
-        .padding(.horizontal, N4TokensGen.spaceS3)
-        .padding(.vertical, 6)
-        .background(n4.stageSurface)
-        .overlay(alignment: .bottom) { Rectangle().fill(n4.stageBorder).frame(height: 1) }
     }
 
     private var chatTimeline: some View {
@@ -231,8 +257,41 @@ struct N4AgentSessionView: View {
                                 onOpenPicker: openWorkspacePicker
                             )
                         } else {
+                            if let snap = agentState.latestSnapshot {
+                                N4AgentSnapshotCard(snapshot: snap) {
+                                    agentStore.attachDownloadedSnapshot(snap)
+                                }
+                            }
                             ForEach(agentState.messages) { msg in
-                                N4AgentMessageRow(message: msg)
+                                N4AgentMessageRow(
+                                    message: msg,
+                                    downloadedArtifacts: agentState.downloadedArtifacts,
+                                    canRetry: agentState.canSendPrompt,
+                                    onRetry: { _ = agentStore.retryMessage(msg.id) },
+                                    onOpenFile: { path, line in
+                                        previewFileTarget = AgentFileReference(path: path, line: line)
+                                    },
+                                    onApprovalDecision: { aid, dec in
+                                        agentStore.sendApprovalDecision(
+                                            approvalId: aid,
+                                            decision: dec,
+                                            taskId: agentState.activeTaskId,
+                                            runId: msg.runId
+                                        )
+                                    },
+                                    onRollbackCheckpoint: { cid in
+                                        agentStore.rollbackCheckpoint(cid)
+                                    },
+                                    onOpenDiff: { showDiffSheet = true },
+                                    onDownloadArtifact: { art in
+                                        agentStore.downloadArtifact(artifactId: art.id, path: art.relPath)
+                                    },
+                                    onEscalateHint: { hint in
+                                        let kind = SessionKind.normalize(hint.target)
+                                        let cwd = hint.cwd.isEmpty ? (agentState.selectedCwd.isEmpty ? nil : agentState.selectedCwd) : hint.cwd
+                                        onEscalate(kind, cwd)
+                                    }
+                                )
                             }
                         }
                         Color.clear
@@ -280,8 +339,13 @@ struct N4AgentSessionView: View {
     }
 
     private func submitPrompt() {
+        dictation.stop()
         let trimmed = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, agentState.canSendPrompt else { return }
+        if let cmd = AgentSlashCommand(rawValue: trimmed.lowercased()), !agentState.hasReadyAttachments {
+            handleSlashCommand(cmd)
+            return
+        }
+        guard (!trimmed.isEmpty || agentState.hasReadyAttachments), agentState.canSendPrompt else { return }
         if agentStore.sendPrompt(trimmed) {
             autoFollowBottom = true
             promptText = ""

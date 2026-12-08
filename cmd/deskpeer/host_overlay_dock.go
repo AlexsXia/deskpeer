@@ -10,18 +10,18 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/privacycurtain"
+	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
 const (
-	hostSessionDockWidth          = 34
-	hostSessionDockHeight         = 68
-	hostSessionPanelWidth         = 348
-	hostSessionPanelCompactHeight = 156
-	hostSessionPanelShieldHeight  = 436
-	hostSessionEdgeMargin         = 6
-	hostSessionPanelMargin        = 10
+	hostSessionDockWidth          = 52
+	hostSessionDockHeight         = 104
+	hostSessionPanelWidth         = 396
+	hostSessionPanelCompactHeight = 172
+	hostSessionPanelShieldHeight  = 464
+	hostSessionEdgeMargin         = 8
+	hostSessionPanelMargin        = 12
 	hostSessionDefaultYFraction   = 0.42
-	hostOverlaySurfaceHex         = "#1B1821"
 )
 
 // hostOverlayAnchor tracks which horizontal screen edge the host side dock
@@ -230,7 +230,7 @@ func (a *app) ensureHostSessionOverlayWindow() {
 		DisableClose:      true,
 		DisableFullScreen: true,
 		CornerRadius:      hostOverlayWindowCornerRadius(),
-		BackgroundColor:   hostOverlaySurfaceHex,
+		BackgroundColor:   a.hostOverlayWindowBackgroundColor(),
 		Content:           ui.View(a.hostSessionOverlayView),
 	}
 	win := mygo.NewWindow(opts)
@@ -243,45 +243,136 @@ func (a *app) ensureHostSessionOverlayWindow() {
 	a.hostSessionWin = win
 }
 
-func hostOverlayPalette(c *ui.Context) palette {
-	hc := c != nil && c.Preferences().HighContrast
-	p := darkPalette(hc, false)
-	surface := ui.Hex(hostOverlaySurfaceHex)
-	p.WindowBG = surface
-	p.CardBG = surface
-	p.Surface = ui.Hex("#25202D")
-	p.SurfaceSubtle = ui.Hex("#211D28")
-	p.SurfaceHover = ui.Hex("#2E2838")
-	p.SurfacePressed = ui.Hex("#383145")
-	p.FlatButtonBG = ui.Hex("#25202D")
-	p.FlatButtonHoverBG = ui.Hex("#2E2838")
-	p.FlatTrackBG = ui.Hex("#25202D")
-	if !hc {
-		p.Border = ui.RGBA(246, 239, 250, 0.09)
+func (a *app) hostOverlayWindowBackgroundColor() string {
+	lightHex, darkHex := "#FFFFFF", "#1D1821"
+	if a != nil && a.isN4Active() {
+		lightHex, darkHex = "#FFFFFF", "#21252E"
 	}
-	return p
+	if a == nil {
+		return fmt.Sprintf("light-dark(%s, %s)", lightHex, darkHex)
+	}
+	switch a.appearance {
+	case appearanceLight:
+		return lightHex
+	case appearanceDark:
+		return darkHex
+	default:
+		return fmt.Sprintf("light-dark(%s, %s)", lightHex, darkHex)
+	}
 }
 
-func (a *app) hostOverlayStatusVisual(p palette, highContrast bool) (dot, dotHalo, iconColor, borderColor, badgeBG ui.Color) {
+func (a *app) syncHostOverlayWindowTheme() {
+	if a == nil || a.hostSessionWin == nil {
+		return
+	}
+	_ = a.hostSessionWin.SetBackgroundColor(a.hostOverlayWindowBackgroundColor())
+	a.hostSessionWin.Update(func() {})
+}
+
+func n4HostOverlayPalette(tok styles.Tokens) palette {
+	borderStrong := tok.ChamferHoverCard.Gradient.Stops[0].Color
+	if tok.Dark {
+		borderStrong = tok.ChamferHeroCard.Gradient.Stops[0].Color
+	}
+	accentSoft := tok.SurfaceGrooveRecessed.From
+	accentSoftBorder := tok.ChamferHoverCard.Gradient.Stops[0].Color
+	surfaceHover := tok.SurfaceKeycapLight.To
+	surfacePressed := tok.SurfaceGrooveRecessed.From
+	if tok.Dark {
+		accentSoft = tok.SurfaceActiveThumb.From
+		surfaceHover = tok.SurfaceActiveThumb.From
+		surfacePressed = tok.SurfaceActiveThumb.To
+	}
+	cardBG := tok.SurfaceHeroCard.From
+	accent := tok.SurfacePrimaryObsidian.From
+	accentBorder := tok.ChamferDarkMetallic.Gradient.Stops[1].Color
+	controlBorder := tok.ColorTextMuted
+	if tok.HighContrast {
+		borderStrong = tok.ColorTextMuted
+		controlBorder = tok.ColorTextPrimary
+	}
+	danger := tok.ColorDanger
+	if !tok.Dark {
+		danger = tok.ColorDanger.Mix(tok.ColorTextPrimary, 0.10)
+	}
+	return palette{
+		Dark:               tok.Dark,
+		OpaqueBG:           tok.ColorCanvasBG,
+		WindowBG:           cardBG,
+		CardBG:             cardBG,
+		Surface:            tok.SurfaceRaisedCard.From,
+		SurfaceSubtle:      tok.SurfaceListRowIdle.From,
+		SurfaceHover:       surfaceHover,
+		SurfacePressed:     surfacePressed,
+		FlatTrackBG:        tok.SurfaceGrooveRecessed.From,
+		FlatButtonBG:       tok.SurfaceKeycapLight.From,
+		FlatButtonHoverBG:  surfaceHover,
+		Border:             tok.ColorDivider,
+		BorderStrong:       borderStrong,
+		ControlBorder:      controlBorder,
+		Text:               tok.ColorTextPrimary,
+		TextMuted:          tok.ColorTextMuted,
+		Accent:             accent,
+		AccentTop:          tok.SurfacePrimaryObsidian.From,
+		AccentBottom:       tok.SurfacePrimaryObsidian.To,
+		AccentBorder:       accentBorder,
+		AccentHover:        tok.SurfacePrimaryObsidian.To,
+		AccentPressed:      tok.SurfacePrimaryObsidian.To,
+		AccentText:         tok.ColorTextOnPrimary,
+		AccentOnSurface:    tok.ColorTextPrimary,
+		AccentSoft:         accentSoft,
+		AccentSoftBorder:   accentSoftBorder,
+		Success:            tok.ColorSuccess,
+		SuccessSoft:        tok.ColorSuccessSoft,
+		SuccessBorder:      tok.ColorSuccess.Alpha(0.32),
+		Warning:            tok.ColorWarning,
+		WarningSoft:        tok.ColorWarningSoft,
+		WarningBorder:      tok.ColorWarning.Alpha(0.32),
+		Danger:             danger,
+		DangerSoft:         tok.ColorDangerSoft,
+		DangerBorder:       danger.Alpha(0.36),
+		NeutralBadgeBG:     tok.SurfaceGrooveRecessed.From,
+		NeutralBadgeBorder: tok.ColorDivider,
+	}
+}
+
+func (a *app) hostOverlayPalette(c *ui.Context) palette {
+	dark := false
+	if a != nil {
+		dark = a.resolveDarkMode(c)
+	} else if c != nil && c.Theme() != nil {
+		dark = c.Theme().Dark
+	}
+	hc := c != nil && c.Preferences().HighContrast
+	if a != nil && a.isN4Active() {
+		return n4HostOverlayPalette(styles.Resolve(dark, hc))
+	}
+	if dark {
+		return darkPalette(hc, false)
+	}
+	return lightPalette(hc, false)
+}
+
+func (a *app) hostOverlayStatusVisual(p palette, highContrast bool) (dot, dotHalo, iconColor, borderColor, badgeBG, badgeBorder ui.Color) {
 	if a.hostSessionDisconnecting {
-		border := ui.RGBA(251, 113, 133, 0.42)
+		border := p.DangerBorder
 		if highContrast {
 			border = p.Danger
 		}
-		return p.Danger, ui.RGBA(251, 113, 133, 0.24), p.Danger, border, p.DangerSoft
+		return p.Danger, p.Danger.Alpha(0.24), p.Danger, border, p.DangerSoft, p.DangerBorder
 	}
 	if a.hostSession.Paused {
-		border := ui.RGBA(251, 191, 36, 0.38)
+		border := p.WarningBorder
 		if highContrast {
 			border = p.Warning
 		}
-		return p.Warning, ui.RGBA(251, 191, 36, 0.24), p.Warning, border, p.WarningSoft
+		return p.Warning, p.Warning.Alpha(0.24), p.Warning, border, p.WarningSoft, p.WarningBorder
 	}
-	border := ui.RGBA(246, 239, 250, 0.14)
+	border := p.BorderStrong
 	if highContrast {
 		border = p.ControlBorder
 	}
-	return p.Success, ui.RGBA(52, 211, 153, 0.22), p.Text, border, ui.RGBA(52, 211, 153, 0.14)
+	return p.Success, p.Success.Alpha(0.24), p.Success, border, p.SuccessSoft, p.SuccessBorder
 }
 
 // hostSessionOverlayView renders either the compact side-edge floating dock
@@ -290,7 +381,7 @@ func (a *app) hostSessionOverlayView(c *ui.Context) {
 	if a.hostOverlayExpanded && c.Shortcut(0, ui.KeyEscape) {
 		a.collapseHostSessionOverlay()
 	}
-	p := hostOverlayPalette(c)
+	p := a.hostOverlayPalette(c)
 	radius := hostOverlayContentRadius(a.hostSessionWin)
 	ui.Themed(c, p.uiTheme(c.Preferences())).Fill().Background(p.CardBG).Children(func() {
 		if a.hostOverlayExpanded {
@@ -303,8 +394,8 @@ func (a *app) hostSessionOverlayView(c *ui.Context) {
 
 func (a *app) hostSessionDockView(c *ui.Context, p palette, radius float32) {
 	hc := c.Preferences().HighContrast
-	dot, dotHalo, iconColor, borderColor, _ := a.hostOverlayStatusVisual(p, hc)
-	gripDotColor := ui.RGBA(246, 239, 250, 0.34)
+	dot, dotHalo, iconColor, borderColor, badgeBG, badgeBorder := a.hostOverlayStatusVisual(p, hc)
+	gripDotColor := p.TextMuted.Alpha(0.55)
 	if hc {
 		gripDotColor = p.TextMuted
 	}
@@ -314,39 +405,48 @@ func (a *app) hostSessionDockView(c *ui.Context, p palette, radius float32) {
 		Radius(radius).
 		Background(p.CardBG).
 		Border(1, borderColor).
-		Padding(6, 3).
-		Gap(3).
+		Padding(8, 6).
+		Gap(4).
 		AlignItems(ui.Center).
 		Children(func() {
 			ui.Row(c).
-				Width(26).
-				Height(10).
+				Width(40).
+				Height(12).
 				Center().
-				Gap(2.5).
+				Gap(4).
 				DragWindow().
 				Children(func() {
 					for range 3 {
-						ui.Box(c).Width(2).Height(2).Radius(1).Background(gripDotColor)
+						ui.Box(c).Width(4).Height(4).Radius(2).Background(gripDotColor)
 					}
 				})
 
 			btn := ui.ButtonBase(c).
 				Label(tr("Open remote session controls")).
-				Width(26).
-				Height(44).
-				Radius(8).
+				Width(40).
+				Grow(1).
+				Radius(10).
 				Center()
 			bg := ui.Transparent
 			if btn.Pressed() {
-				bg = ui.RGBA(246, 239, 250, 0.16)
+				bg = p.SurfacePressed
 			} else if btn.Hovered() {
-				bg = ui.RGBA(246, 239, 250, 0.10)
+				bg = p.SurfaceHover
 			}
 			btn.Background(bg).Children(func() {
-				ui.Column(c).Fill().Center().Gap(7).Children(func() {
-					ui.Icon(c, deskpeerLogoSVG).Size(16, 16).TextColor(iconColor)
-					ui.Box(c).Width(10).Height(10).Radius(5).Background(dotHalo).Center().Children(func() {
-						ui.Box(c).Width(5).Height(5).Radius(2.5).Background(dot)
+				ui.Column(c).Fill().Center().Gap(8).Children(func() {
+					ui.Column(c).
+						Width(34).
+						Height(34).
+						Radius(10).
+						Background(badgeBG).
+						Border(1, badgeBorder).
+						Center().
+						Children(func() {
+							ui.Icon(c, deskpeerLogoSVG).Size(20, 20).TextColor(iconColor)
+						})
+					ui.Box(c).Width(14).Height(14).Radius(7).Background(dotHalo).Center().Children(func() {
+						ui.Box(c).Width(8).Height(8).Radius(4).Background(dot)
 					})
 				})
 			})
@@ -372,7 +472,7 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 	isShell := a.hostSession.IsShell()
 	isFiles := a.hostSession.IsFiles()
 	nonDesktop := isAgent || isShell || isFiles
-	dot, _, iconColor, borderColor, badgeBG := a.hostOverlayStatusVisual(p, hc)
+	dot, _, iconColor, borderColor, badgeBG, badgeBorder := a.hostOverlayStatusVisual(p, hc)
 	titleKey := "Remote session active"
 	if isAgent {
 		titleKey = "Remote Agent CLI active"
@@ -392,16 +492,16 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 
 	ui.Column(c).Fill().Radius(radius).Background(p.CardBG).Border(1, borderColor).Children(func() {
 		// Header row: draggable session status + collapse & hide controls.
-		ui.Row(c).WidthPercent(100).Padding(10, 12).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Row(c).Grow(1).MinWidth(0).Gap(9).AlignItems(ui.Center).DragWindow().Children(func() {
-				ui.Column(c).Width(28).Height(28).Radius(9).Background(badgeBG).Center().Shrink(0).Children(func() {
-					ui.Icon(c, deskpeerLogoSVG).Size(15, 15).TextColor(iconColor)
+		ui.Row(c).WidthPercent(100).Padding(12, 14).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Grow(1).MinWidth(0).Gap(10).AlignItems(ui.Center).DragWindow().Children(func() {
+				ui.Column(c).Width(36).Height(36).Radius(10).Background(badgeBG).Border(1, badgeBorder).Center().Shrink(0).Children(func() {
+					ui.Icon(c, deskpeerLogoSVG).Size(20, 20).TextColor(iconColor)
 				})
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					tText(c, titleKey).FontSize(12).FontWeight(700).TextColor(p.Text).SingleLine()
-					ui.Row(c).WidthPercent(100).Gap(5).AlignItems(ui.Center).Children(func() {
-						ui.Box(c).Width(6).Height(6).Radius(3).Background(dot).Shrink(0)
-						ui.Text(c, statusText).FontSize(10.5).TextColor(p.TextMuted).SingleLine().TruncateMiddle().Grow(1).MinWidth(0)
+				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+					tText(c, titleKey).FontSize(14).FontWeight(700).TextColor(p.Text).SingleLine()
+					ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Width(8).Height(8).Radius(4).Background(dot).Shrink(0)
+						ui.Text(c, statusText).FontSize(12).TextColor(p.TextMuted).SingleLine().TruncateMiddle().Grow(1).MinWidth(0)
 					})
 				})
 			})
@@ -416,7 +516,7 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 
 		// Action toolbar rows
-		ui.Column(c).WidthPercent(100).Padding(10, 12).Gap(8).Children(func() {
+		ui.Column(c).WidthPercent(100).Padding(12, 14).Gap(10).Children(func() {
 			if nonDesktop {
 				scopeDesc := "Whitelisted AI CLIs in allowed workspaces · No screen/input/shell"
 				if isShell {
@@ -424,10 +524,10 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 				} else if isFiles {
 					scopeDesc = "Browse and transfer files · No screen/mouse/keyboard/shell"
 				}
-				tText(c, scopeDesc).FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
-				ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-					sessionToolButton(c, p, a.hostSessionDisconnectLabel(), false, true, a.hostSessionDisconnecting, a.disconnectHostSession).
-						Grow(1).Basis(0).MinWidth(0).Justify(ui.Center).Height(32)
+				tText(c, scopeDesc).FontSize(12).LineHeight(1.4).TextColor(p.TextMuted)
+				ui.Row(c).WidthPercent(100).Gap(10).Children(func() {
+					hostOverlayActionButton(c, p, a.hostSessionDisconnectLabel(), false, true, a.hostSessionDisconnecting, a.disconnectHostSession).
+						Grow(1).Basis(0).MinWidth(0)
 				})
 				return
 			}
@@ -435,30 +535,30 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 			if a.hostSession.Paused {
 				pauseLabel = "Resume Remote Input"
 			}
-			ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-				sessionToolButton(c, p, pauseLabel, a.hostSession.Paused, false, a.hostSessionDisconnecting, func() {
+			ui.Row(c).WidthPercent(100).Gap(10).Children(func() {
+				hostOverlayActionButton(c, p, pauseLabel, a.hostSession.Paused, false, a.hostSessionDisconnecting, func() {
 					a.toggleHostInputPause(!a.hostSession.Paused)
-				}).Grow(1).Basis(0).MinWidth(0).Justify(ui.Center).Height(32)
-				sessionToolButton(c, p, "Send file…", false, false, a.hostSessionDisconnecting, a.chooseHostFileToSend).
-					Grow(1).Basis(0).MinWidth(0).Justify(ui.Center).Height(32)
+				}).Grow(1).Basis(0).MinWidth(0)
+				hostOverlayActionButton(c, p, "Send file…", false, false, a.hostSessionDisconnecting, a.chooseHostFileToSend).
+					Grow(1).Basis(0).MinWidth(0)
 			})
 
 			shieldBtnLabel := "Expand Shield"
 			if a.hostShieldExpanded {
 				shieldBtnLabel = "Collapse Shield"
 			}
-			ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-				sessionToolButton(c, p, shieldBtnLabel, a.hostShieldExpanded, false, false, a.toggleHostShieldExpanded).
-					Grow(1).Basis(0).MinWidth(0).Justify(ui.Center).Height(32)
-				sessionToolButton(c, p, a.hostSessionDisconnectLabel(), false, true, a.hostSessionDisconnecting, a.disconnectHostSession).
-					Grow(1).Basis(0).MinWidth(0).Justify(ui.Center).Height(32)
+			ui.Row(c).WidthPercent(100).Gap(10).Children(func() {
+				hostOverlayActionButton(c, p, shieldBtnLabel, a.hostShieldExpanded, false, false, a.toggleHostShieldExpanded).
+					Grow(1).Basis(0).MinWidth(0)
+				hostOverlayActionButton(c, p, a.hostSessionDisconnectLabel(), false, true, a.hostSessionDisconnecting, a.disconnectHostSession).
+					Grow(1).Basis(0).MinWidth(0)
 			})
 		})
 
 		// On-demand Shield Panel (Privacy Curtain, Local Input Priority, Permissions, Audit Feed)
 		if !nonDesktop && a.hostShieldExpanded {
 			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-			ui.Column(c).Grow(1).WidthPercent(100).Padding(10, 12).Gap(8).Children(func() {
+			ui.Column(c).Grow(1).WidthPercent(100).Padding(12, 14).Gap(8).Children(func() {
 				if privacycurtain.Supported() {
 					curtainOn := a.hostSession.PrivacyCurtain
 					compactToggleRow(c, p, "Privacy Curtain", "Cover local displays in black while controlled (Ctrl+Alt+P to exit).", &curtainOn, func(v bool) {
@@ -469,9 +569,9 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 				compactToggleRow(c, p, "Local Input Priority", "Yield remote pointer whenever local mouse/keys move.", &prioOn, func(v bool) {
 					a.toggleHostLocalPriority(v)
 				})
-				tText(c, "Allowed permissions").FontSize(10.5).FontWeight(700).TextColor(p.TextMuted)
+				tText(c, "Allowed permissions").FontSize(12).FontWeight(700).TextColor(p.TextMuted)
 				perms := a.hostSession.Permissions
-				ui.Row(c).WidthPercent(100).Gap(6).Children(func() {
+				ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
 					filterChip(c, p, "Mouse control", perms.Mouse, func() {
 						perms.Mouse = !perms.Mouse
 						a.updateHostLivePermissions(perms)
@@ -481,7 +581,7 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 						a.updateHostLivePermissions(perms)
 					})
 				})
-				ui.Row(c).WidthPercent(100).Gap(6).Children(func() {
+				ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
 					filterChip(c, p, "Clipboard", perms.Clipboard, func() {
 						perms.Clipboard = !perms.Clipboard
 						a.updateHostLivePermissions(perms)
@@ -495,16 +595,73 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 						a.updateHostLivePermissions(perms)
 					})
 				})
-				tText(c, "Audit Feed").FontSize(10).FontWeight(700).TextColor(p.TextMuted)
+				tText(c, "Audit Feed").FontSize(12).FontWeight(700).TextColor(p.TextMuted)
 				if len(a.hostSession.AuditEvents) == 0 {
-					tText(c, "Session monitored · E2EE active").FontSize(10).TextColor(p.TextMuted)
+					tText(c, "Session monitored · E2EE active").FontSize(12).TextColor(p.TextMuted)
 				} else {
 					ev := a.hostSession.AuditEvents[0]
-					ui.Text(c, time.Unix(ev.Timestamp, 0).Local().Format("15:04:05")+" · "+ev.Kind+" · "+ev.Summary).FontSize(10).TextColor(p.Accent).SingleLine()
+					ui.Text(c, time.Unix(ev.Timestamp, 0).Local().Format("15:04:05")+" · "+ev.Kind+" · "+ev.Summary).FontSize(12).TextColor(p.AccentOnSurface).SingleLine().TruncateMiddle()
 				}
 			})
 		}
 	})
+}
+
+func hostOverlayActionButton(c *ui.Context, p palette, label string, active, danger, disabled bool, onClick func()) ui.Element {
+	translated := tr(label)
+	btn := ui.ButtonBase(c).
+		Label(translated).
+		Height(36).
+		PaddingX(12).
+		Radius(9).
+		AlignItems(ui.Center).
+		Justify(ui.Center).
+		Shrink(0).
+		Disabled(disabled)
+	bg := p.FlatButtonBG
+	border := p.Border
+	fg := p.Text
+	if active {
+		bg = p.Accent
+		border = p.AccentBorder
+		fg = p.AccentText
+	}
+	if danger {
+		bg = p.DangerSoft
+		border = p.DangerBorder
+		fg = p.Danger
+	}
+	if !disabled {
+		if btn.Pressed() {
+			if active {
+				bg = p.AccentPressed
+			} else {
+				bg = p.SurfacePressed
+			}
+		} else if btn.Hovered() {
+			if active {
+				bg = p.AccentHover
+			} else if !danger {
+				bg = p.FlatButtonHoverBG
+			}
+		}
+	}
+	if c.Preferences().HighContrast {
+		border = p.ControlBorder
+		if active {
+			border = p.AccentBorder
+		} else if danger {
+			border = p.Danger
+		}
+	}
+	btn.Background(bg).Border(1, border)
+	btn.Children(func() {
+		ui.Text(c, translated).FontSize(13).FontWeight(600).TextColor(fg).SingleLine()
+	})
+	if btn.Clicked() && !disabled && onClick != nil {
+		onClick()
+	}
+	return btn
 }
 
 func hostOverlayIconButton(c *ui.Context, p palette, icon *ui.SVG, label string, onClick func()) {
@@ -512,12 +669,13 @@ func hostOverlayIconButton(c *ui.Context, p palette, icon *ui.SVG, label string,
 	btn := ui.ButtonBase(c).
 		Label(translated).
 		Tooltip(translated).
-		Width(28).
-		Height(28).
+		Width(32).
+		Height(32).
 		Radius(8).
 		Center().
 		Shrink(0)
 	fg := p.TextMuted
+	border := p.Border
 	if btn.Pressed() {
 		btn.Background(p.SurfacePressed)
 		fg = p.Text
@@ -528,10 +686,11 @@ func hostOverlayIconButton(c *ui.Context, p palette, icon *ui.SVG, label string,
 		btn.Background(p.FlatButtonBG)
 	}
 	if c.Preferences().HighContrast {
-		btn.Border(1, p.ControlBorder)
+		border = p.ControlBorder
 	}
+	btn.Border(1, border)
 	btn.Children(func() {
-		ui.Icon(c, icon).Size(14, 14).TextColor(fg)
+		ui.Icon(c, icon).Size(16, 16).TextColor(fg)
 	})
 	if btn.Clicked() && onClick != nil {
 		onClick()

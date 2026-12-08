@@ -694,6 +694,32 @@
     <string name="agent_workspace_no_roots_manage_hint">No allowed directories yet. Enter a remote path above or authorize a detected workspace below.</string>
     <string name="agent_pty_workspace_required_hint">Select or authorize a workspace directory before starting the interactive Agent terminal.</string>
     <string name="agent_pty_not_started">Interactive terminal is not running.</string>
+    <string name="agent_attach_button">Attach images or files</string>
+    <string name="agent_attach_photos">Photos &amp; Screenshots</string>
+    <string name="agent_attach_files">Files</string>
+    <string name="agent_attachment_remove">Remove attachment</string>
+    <string name="agent_retry">Retry</string>
+    <string name="agent_copy_error">Copy Error</string>
+    <string name="agent_mode_auto_approve">Auto Approve</string>
+    <string name="agent_mode_accept_edits">Accept Edits</string>
+    <string name="agent_mode_auto">Auto</string>
+    <string name="agent_mode_plan">Plan Only</string>
+    <string name="agent_mode_read_only">Read Only</string>
+    <string name="agent_mode_workspace_write">Workspace Write</string>
+    <string name="agent_mode_default">Default</string>
+    <string name="agent_mode_dont_ask">Don\'t Ask</string>
+    <string name="agent_mode_auto_edit">Auto Edit</string>
+    <string name="agent_mode_yolo">YOLO (No Approval)</string>
+    <string name="agent_error_attachment_too_large">Attachment exceeds the 20 MB limit.</string>
+    <string name="agent_error_attachment_limit">You can attach up to 8 files per message.</string>
+    <string name="agent_error_attachments_uploading">Wait for attachments to finish uploading before sending.</string>
+    <string name="agent_error_attachment_read_failed">Unable to read the selected file.</string>
+    <string name="agent_error_code_attachment_too_large">Attachment exceeds the host size limit (20 MB).</string>
+    <string name="agent_error_code_attachment_limit">Attachment quota reached for this session.</string>
+    <string name="agent_error_code_attachment_not_found">One or more attachments are no longer available on the host. Re-attach and try again.</string>
+    <string name="agent_error_code_upload_failed">Failed to upload attachment to the host workspace.</string>
+    <string name="agent_error_code_upload_not_found">Attachment upload session expired. Re-attach and try again.</string>
+    <string name="agent_error_code_upload_exists">Duplicate attachment upload ID was rejected by the host.</string>
 
     <string name="terminal_key_ctrl">Ctrl</string>
     <string name="terminal_key_paste">Paste</string>
@@ -868,4 +894,123 @@
     <string name="wol_offline_wake_hint">This PC is currently offline. Wake it remotely through your linked Wake-on-LAN gateway.</string>
     <string name="error_missing_mac_address">No MAC address is configured for this device yet.</string>
     <string name="error_wake_unsupported_server">Your signaling server does not support cross-network Wake-on-LAN yet. Please update deskpeer-server.</string>
+
+    <!-- Pocket Local AI Cockpit (6 Pillars) -->
+    <string name="agent_error_code_not_git_repo">This workspace is not a Git repository.</string>
+    <string name="agent_error_code_file_not_found">The requested file was not found in the workspace.</string>
+    <string name="agent_error_code_file_too_large">The file is too large to preview.</string>
+    <string name="agent_error_code_binary_file">Binary files cannot be previewed as text.</string>
+    <string name="agent_error_code_snapshot_unavailable">Host screen snapshot is unavailable right now.</string>
+    <string name="agent_error_code_artifact_not_found">The requested artifact is no longer available.</string>
+    <string name="agent_error_code_checkpoint_not_found">The Git checkpoint was not found.</string>
+    <string name="agent_error_code_approval_not_found">This approval request has expired or was already handled.</string>
+    <string name="agent_error_code_task_not_found">The background task was not found.</string>
+    <string name="agent_error_code_task_limit">Maximum concurrent background tasks reached on the host.</string>
+    <string name="agent_error_code_no_reviewer_available">No other enabled Agent CLI is available for cross-review.</string>
+
+    <string name="agent_tool_group_read">Reading %1$d files</string>
+    <string name="agent_tool_group_edit">Editing %1$d files</string>
+    <string name="agent_tool_group_search">Searching %1$d queries</string>
+    <string name="agent_tool_group_run">Running %1$d commands</string>
+    <string name="agent_tool_group_other">Running %1$d tools</string>
+
+    <string name="agent_diff_title">Workspace Diff</string>
+    <string name="agent_diff_empty">No uncommitted changes in this workspace.</string>
+    <string name="agent_diff_not_git">Workspace is not a Git repository.</string>
+    <string name="agent_diff_summary">%1$d files · +%2$d -%3$d</string>
+    <string name="agent_diff_revert">Revert</string>
+    <string name="agent_diff_reverting">Reverting…</string>
+    <string name="agent_diff_binary">Binary file</string>
+    <string name="agent_diff_truncated">Diff truncated</string>
+    <string name="agent_diff_open_desc">View workspace diff</string>
+
+    <string name="agent_file_preview_title">File Preview</string>
+    <string name="agent_file_preview_lines">Lines %1$d–%2$d of %3$d</string>
+    <string name="agent_file_preview_load_more">Load Next Lines</string>
+    <string name="agent_file_preview_binary">Binary file (%1$s)</string>
+
+    <string name="agent_slash_diff_desc">Inspect workspace Git diff</string>
+    <string name="agent_slash_test_desc">Run project tests</string>
+    <string name="agent_slash_undo_desc">Undo last turn checkpoint</string>
+    <string name="agent_slash_status_desc">Check workspace &amp; task status</string>
+    <string name="agent_slash_screenshot_desc">Capture host screen snapshot</string>
+    <string name="agent_slash_review_desc">Cross-review diff with another Agent</string>
+    <string name="agent_slash_handoff_desc">Handoff task to another Agent</string>
+    <string name="agent_at_search_loading">Searching workspace files…</string>
+    <string name="agent_at_search_empty">No matching workspace files</string>
+
+    <string name="agent_annotate_title">Annotate Image</string>
+    <string name="agent_annotate_button">Annotate</string>
+    <string name="agent_annotate_undo">Undo</string>
+    <string name="agent_annotate_clear">Clear</string>
+    <string name="agent_annotate_save_attach">Attach Annotated</string>
+    <string name="agent_annotate_hint">Draw highlights or circles on the image</string>
+
+    <string name="agent_voice_hold_desc">Voice input</string>
+    <string name="agent_voice_listening">Listening… tap to stop</string>
+    <string name="agent_voice_unavailable">Voice recognition is unavailable on this device</string>
+
+    <string name="agent_snapshot_button">Peek Host</string>
+    <string name="agent_snapshot_title">Host Screen Snapshot</string>
+    <string name="agent_snapshot_attach">Attach to Prompt</string>
+    <string name="agent_snapshot_dismiss">Dismiss</string>
+    <string name="agent_snapshot_zoom_hint">Tap to zoom</string>
+
+    <string name="agent_artifact_save">Save</string>
+    <string name="agent_artifact_preview">Preview</string>
+    <string name="agent_artifact_saved_notice">Saved to Downloads: %1$s</string>
+    <string name="agent_artifact_save_failed">Failed to save artifact</string>
+
+    <string name="agent_policy_label">Shield</string>
+    <string name="agent_policy_balanced">Balanced</string>
+    <string name="agent_policy_safe_auto">Safe Auto</string>
+    <string name="agent_policy_strict">Strict</string>
+    <string name="agent_approval_title">Approval Required</string>
+    <string name="agent_approval_risk_low">Low Risk</string>
+    <string name="agent_approval_risk_medium">Medium Risk</string>
+    <string name="agent_approval_risk_high">High Risk</string>
+    <string name="agent_approval_allow_once">Approve Once</string>
+    <string name="agent_approval_allow_session">Allow Session</string>
+    <string name="agent_approval_deny">Reject</string>
+    <string name="agent_approval_channel_name">Agent Approvals</string>
+    <string name="agent_approval_channel_desc">Alerts when a background Agent task requires approval</string>
+    <string name="agent_approval_notif_title">%1$s needs approval</string>
+
+    <string name="agent_checkpoint_chip">Checkpoint %1$s</string>
+    <string name="agent_checkpoint_undo">Undo Turn</string>
+    <string name="agent_checkpoint_undoing">Undoing…</string>
+    <string name="agent_checkpoint_none">No checkpoint available to undo yet.</string>
+
+    <string name="agent_tasks_title">Background Tasks</string>
+    <string name="agent_tasks_open_desc">Background task board</string>
+    <string name="agent_tasks_empty">No background tasks yet.</string>
+    <string name="agent_tasks_status_running">Running</string>
+    <string name="agent_tasks_status_approval">Needs Approval</string>
+    <string name="agent_tasks_status_done">Done</string>
+    <string name="agent_tasks_status_done_files">Done +%1$d files</string>
+    <string name="agent_tasks_status_error">Error</string>
+    <string name="agent_tasks_status_cancelled">Cancelled</string>
+    <string name="agent_tasks_switch">Attach</string>
+    <string name="agent_tasks_cancel">Cancel</string>
+    <string name="agent_tasks_delete">Delete</string>
+
+    <string name="agent_collab_title">Collaborate</string>
+    <string name="agent_collab_tab_handoff">Handoff</string>
+    <string name="agent_collab_tab_review">Cross-Review</string>
+    <string name="agent_handoff_target_label">Target Agent CLI</string>
+    <string name="agent_handoff_note_placeholder">Optional handoff note or next step…</string>
+    <string name="agent_handoff_submit">Handoff Task</string>
+    <string name="agent_review_reviewer_label">Reviewer Agent (auto if unselected)</string>
+    <string name="agent_review_auto_reviewer">Auto-select distinct Agent</string>
+    <string name="agent_review_prompt_placeholder">Optional focus area (e.g. security, edge cases)…</string>
+    <string name="agent_review_run">Run Cross-Review</string>
+    <string name="agent_review_running">Reviewing diff…</string>
+    <string name="agent_review_empty">No findings reported.</string>
+    <string name="agent_review_fix_selected">Fix Selected (%1$d)</string>
+
+    <string name="agent_escalate_desc">Switch session mode</string>
+    <string name="agent_escalate_desktop">Desktop View</string>
+    <string name="agent_escalate_files">Workspace Files</string>
+    <string name="agent_escalate_shell">Same-Cwd Shell</string>
+    <string name="agent_escalate_hint_action">Open %1$s</string>
 </resources>

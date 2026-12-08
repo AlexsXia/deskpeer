@@ -127,8 +127,8 @@ func TestAgentStep2DisabledAgentsAndRefreshCatalog(t *testing.T) {
 	if !ttN4.HasText("Native") {
 		t.Fatalf("expected N4 history drawer to display Native badge; texts=%v", ttN4.Texts())
 	}
-	if !ttN4.HasText("OpenAI Codex CLI · Disabled") || !ttN4.HasText("Gemini CLI · Unavailable") {
-		t.Fatalf("expected N4 top bar to render disabled and unavailable agent chips; texts=%v", ttN4.Texts())
+	if !ttN4.HasText("Claude Code CLI") || !ttN4.HasText("Other 2 unavailable") {
+		t.Fatalf("expected N4 top bar to render active agent and collapsed unavailable summary pill; texts=%v", ttN4.Texts())
 	}
 
 	// Verify Legacy History Panel renders Native badge and all 3 agent chips

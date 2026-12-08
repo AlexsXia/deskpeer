@@ -118,9 +118,11 @@ class FileManagerController(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     initialFilesPermission: Boolean = true,
+    initialCwd: String? = null,
     private val resolveErrorText: (FileManagerErrorCode, String?) -> String = { code, arg -> code.defaultEnglishMessage(arg) },
     private val syncIncomingForTest: Boolean = false,
 ) {
+    private val initialTrimmedCwd = initialCwd?.trim().orEmpty()
     private sealed interface IncomingFrame {
         data class Fs(val bytes: ByteArray) : IncomingFrame
         data class Files(val bytes: ByteArray) : IncomingFrame
@@ -857,7 +859,7 @@ class FileManagerController(
         }
         if (!remoteInitialListed) {
             remoteInitialListed = true
-            val startPath = home.ifBlank { dl }
+            val startPath = initialTrimmedCwd.ifBlank { home.ifBlank { dl } }
             navigateRemote(startPath)
         }
     }

@@ -472,3 +472,86 @@ func TestAgentProtocolBaselineAdditions(t *testing.T) {
 		t.Fatalf("AgentOnlyPermissions leaked non-agent permission: %+v", perms)
 	}
 }
+
+func TestAgentAttachmentUploadMessagesRoundTripAndValidation(t *testing.T) {
+	chunk := bytes.Repeat([]byte{0x89, 'P', 'N', 'G'}, AgentMaxUploadChunk/4)
+	valid := []AgentMessage{
+		{
+			Type:      AgentMsgUploadStart,
+			RequestID: "req-up-1",
+			UploadID:  "up-1",
+			Cwd:       "/work/repo",
+			FileName:  "screenshot.png",
+			MimeType:  "image/png",
+			Size:      int64(len(chunk)),
+		},
+		{
+			Type:     AgentMsgUploadChunk,
+			UploadID: "up-1",
+			Offset:   0,
+			Data:     EncodeAgentUploadData(chunk),
+		},
+		{
+			Type:      AgentMsgUploadFinish,
+			RequestID: "req-fin-1",
+			UploadID:  "up-1",
+			Sha256:    "0123456789abcdef",
+		},
+		{
+			Type:      AgentMsgUploadAck,
+			RequestID: "req-fin-1",
+			UploadID:  "up-1",
+			Attachment: &AgentAttachment{
+				ID:       "up-1",
+				Name:     "screenshot.png",
+				MimeType: "image/png",
+				Size:     int64(len(chunk)),
+				IsImage:  true,
+				RelPath:  ".deskpeer-attachments/up-1_screenshot.png",
+			},
+		},
+		{
+			Type:     AgentMsgUploadCancel,
+			UploadID: "up-1",
+		},
+		{
+			Type:          AgentMsgRun,
+			RunID:         "run-att-only",
+			AgentID:       "codex",
+			Cwd:           "/work/repo",
+			AttachmentIDs: []string{"up-1"},
+		},
+	}
+
+	for _, msg := range valid {
+		wire, err := MarshalAgentMessage(msg)
+		if err != nil {
+			t.Fatalf("MarshalAgentMessage(%s) failed: %v", msg.Type, err)
+		}
+		if len(wire) >= 64*1024 || len(wire) > AgentMaxMessageBytes {
+			t.Fatalf("wire size %d exceeds safe limit for %s", len(wire), msg.Type)
+		}
+		got, err := UnmarshalAgentMessage(wire)
+		if err != nil {
+			t.Fatalf("UnmarshalAgentMessage(%s) failed: %v", msg.Type, err)
+		}
+		if got.Type != msg.Type {
+			t.Fatalf("got type %q, want %q", got.Type, msg.Type)
+		}
+	}
+
+	invalid := []AgentMessage{
+		{Type: AgentMsgUploadStart, FileName: "a.png"},
+		{Type: AgentMsgUploadStart, UploadID: "u1"},
+		{Type: AgentMsgUploadStart, UploadID: "u1", FileName: "a.png", Size: AgentMaxAttachmentBytes + 1},
+		{Type: AgentMsgUploadChunk, UploadID: "u1", Data: EncodeAgentUploadData(make([]byte, AgentMaxUploadChunk+1))},
+		{Type: AgentMsgUploadFinish},
+		{Type: AgentMsgUploadAck, UploadID: "u1"},
+		{Type: AgentMsgRun, AgentID: "codex", AttachmentIDs: []string{"1", "2", "3", "4", "5", "6", "7", "8", "9"}},
+	}
+	for i, msg := range invalid {
+		if err := ValidateAgentMessage(msg); err == nil {
+			t.Fatalf("invalid case %d (%s) unexpectedly passed validation", i, msg.Type)
+		}
+	}
+}

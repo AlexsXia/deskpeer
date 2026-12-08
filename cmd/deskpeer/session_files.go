@@ -86,6 +86,7 @@ type sessionFileManager struct {
 	ready                atomic.Bool
 	fsSupported          atomic.Bool
 	fsReady              atomic.Bool
+	initialCwd           string
 	local                filePaneModel
 	remote               filePaneModel
 	localInited          bool
@@ -387,7 +388,13 @@ func (cs *controllerSession) handleFSMessage(data []byte) {
 		initialPath := fm.remote.currentPath
 		needInitialList := len(fm.remote.entries) == 0 && !fm.remote.loading
 		if needInitialList && initialPath == "" {
-			initialPath = pickInitialRootPath(msg.Roots, msg.HomeDir)
+			if strings.TrimSpace(msg.Path) != "" {
+				initialPath = strings.TrimSpace(msg.Path)
+			} else if strings.TrimSpace(fm.initialCwd) != "" {
+				initialPath = strings.TrimSpace(fm.initialCwd)
+			} else {
+				initialPath = pickInitialRootPath(msg.Roots, msg.HomeDir)
+			}
 		}
 		fm.mu.Unlock()
 		if needInitialList {

@@ -220,6 +220,8 @@ class SessionEngine(
     private val turnProbesFresh: Boolean = false,
     private val initialAgentSnapshot: AgentSessionSnapshot? = null,
     private val initialTerminalShellId: String? = null,
+    private val initialCwd: String? = null,
+    private val onAgentApprovalRequested: ((top.syngnat.deskpeer.core.model.AgentApprovalRequest) -> Unit)? = null,
     private val onTurnNodesDiscovered: ((List<TurnNodeInfo>, List<TurnNodeProbeResult>?, String) -> Unit)? = null,
 ) {
     private val appContext = context.applicationContext
@@ -367,6 +369,8 @@ class SessionEngine(
     @Volatile
     private var agentChannelOpen = false
     @Volatile
+    private var agentBufferedAmount = 0L
+    @Volatile
     private var filesChannel: DataChannel? = null
     @Volatile
     private var filesChannelOpen = false
@@ -395,6 +399,7 @@ class SessionEngine(
         sendFilesBinary = ::sendFilesBinary,
         filesBufferedAmount = { filesBufferedAmount },
         initialFilesPermission = isFilesRequested || (requestedPermissions?.files ?: true),
+        initialCwd = initialCwd,
         resolveErrorText = { code, arg -> resolveFileManagerError(appContext, code, arg) },
     )
     val fileManagerState: StateFlow<FileManagerUiState>
@@ -412,7 +417,12 @@ class SessionEngine(
         promptTooLargeErrorMessage = { appContext.getString(R.string.agent_error_prompt_too_large) },
         workspaceRequiredErrorMessage = { appContext.getString(R.string.agent_error_workspace_required) },
         agentUnavailableErrorMessage = { appContext.getString(R.string.agent_error_agent_unavailable) },
+        attachmentTooLargeErrorMessage = { appContext.getString(R.string.agent_error_attachment_too_large) },
+        attachmentLimitErrorMessage = { appContext.getString(R.string.agent_error_attachment_limit) },
+        attachmentsUploadingErrorMessage = { appContext.getString(R.string.agent_error_attachments_uploading) },
+        agentBufferedAmount = { agentBufferedAmount },
         resolveErrorCode = { code -> agentErrorStringRes(code)?.let { appContext.getString(it) } },
+        onApprovalRequested = onAgentApprovalRequested,
     )
     val agentState: StateFlow<AgentSessionState>
         get() = agentController.state
@@ -422,6 +432,7 @@ class SessionEngine(
         sendRaw = ::sendTerminalRaw,
         postDelayedMain = { delayMs, block -> mainHandler.postDelayed(block, delayMs) },
         initialShellId = initialTerminalShellId,
+        initialCwd = initialCwd,
         genericErrorMessage = { appContext.getString(R.string.terminal_error_generic) },
         resolveErrorCode = { code -> terminalErrorStringRes(code)?.let { appContext.getString(it) } },
         onStateChanged = ::syncTerminalStateToUi,
@@ -972,6 +983,10 @@ class SessionEngine(
     fun clearAgentError() = agentController.clearError()
     fun refreshAgentHistory() = agentController.refreshHistory()
     fun sendAgentPrompt(prompt: String): Boolean = agentController.sendAgentPrompt(prompt)
+    fun uploadAgentAttachment(name: String, mimeType: String, bytes: ByteArray): String? =
+        agentController.uploadAgentAttachment(name, mimeType, bytes)
+    fun removeAgentAttachment(uploadId: String) = agentController.removeAgentAttachment(uploadId)
+    fun retryAgentMessage(messageId: String): Boolean = agentController.retryAgentMessage(messageId)
     fun cancelAgentRun() = agentController.cancelAgentRun()
     fun switchAgentMode(mode: AgentInteractionMode) = agentController.switchAgentMode(mode)
     fun openAgentConversation(item: AgentHistoryItem): Boolean = agentController.openAgentConversation(item)
@@ -983,6 +998,38 @@ class SessionEngine(
     fun restartAgentPty() = agentController.restartAgentPty()
     fun exportAgentSnapshot(): AgentSessionSnapshot? =
         if (agentMode) agentController.exportSnapshot() else null
+    fun setAgentApprovalPolicy(policy: String) = agentController.setApprovalPolicy(policy)
+    fun sendAgentApprovalDecision(approvalId: String, decision: String, taskId: String? = null, runId: String? = null): Boolean =
+        agentController.sendApprovalDecision(approvalId, decision, taskId, runId)
+    fun requestAgentGitDiff(path: String? = null, checkpointId: String? = null): Boolean =
+        agentController.requestGitDiff(path, checkpointId)
+    fun revertAgentGitFile(path: String, checkpointId: String? = null): Boolean =
+        agentController.revertGitFile(path, checkpointId)
+    fun rollbackAgentCheckpoint(checkpointId: String): Boolean =
+        agentController.rollbackCheckpoint(checkpointId)
+    fun readAgentWorkspaceFile(path: String, startLine: Int = 1, maxLines: Int = 200): Boolean =
+        agentController.readWorkspaceFile(path, startLine, maxLines)
+    fun clearAgentFilePreview() = agentController.clearFilePreview()
+    fun searchAgentWorkspaceFiles(query: String, limit: Int = 30): Boolean =
+        agentController.searchWorkspaceFiles(query, limit)
+    fun requestAgentHostSnapshot(monitorId: Int? = null, maxWidth: Int = 1280): Boolean =
+        agentController.requestHostSnapshot(monitorId, maxWidth)
+    fun downloadAgentArtifact(artifactId: String? = null, path: String? = null): Boolean =
+        agentController.downloadArtifact(artifactId, path)
+    fun attachAgentHostSnapshot(): Boolean = agentController.attachHostSnapshot()
+    fun clearAgentPendingHostSnapshot() = agentController.clearPendingHostSnapshot()
+    fun refreshAgentTasks(): Boolean = agentController.refreshTasks()
+    fun subscribeAgentTask(taskId: String, sinceSeq: Long = 0L): Boolean =
+        agentController.subscribeTask(taskId, sinceSeq)
+    fun cancelAgentTask(taskId: String): Boolean = agentController.cancelTask(taskId)
+    fun deleteAgentTask(taskId: String): Boolean = agentController.deleteTask(taskId)
+    fun handoffAgent(targetAgentId: String, prompt: String? = null): Boolean =
+        agentController.handoffAgent(targetAgentId, prompt)
+    fun crossReviewAgent(reviewerAgentId: String? = null, prompt: String? = null): Boolean =
+        agentController.crossReview(reviewerAgentId, prompt)
+    fun clearAgentReviewResult() = agentController.clearReviewResult()
+    fun fixAgentReviewFindings(findings: List<top.syngnat.deskpeer.core.model.AgentReviewFinding>): Boolean =
+        agentController.fixReviewFindings(findings)
 
     fun close(userInitiated: Boolean = true) {
         if (!closed.compareAndSet(false, true)) return
@@ -1073,6 +1120,7 @@ class SessionEngine(
                 terminalChannelOpen = false
                 agentChannel = null
                 agentChannelOpen = false
+                agentBufferedAmount = 0L
                 filesChannel = null
                 filesChannelOpen = false
                 filesBufferedAmount = 0L
@@ -1355,6 +1403,7 @@ class SessionEngine(
         terminalChannelOpen = false
         agentChannel = null
         agentChannelOpen = false
+        agentBufferedAmount = 0L
         filesChannel = null
         filesChannelOpen = false
         filesBufferedAmount = 0L
@@ -1506,6 +1555,11 @@ class SessionEngine(
                     postWebRtc {
                         val active = filesChannel ?: return@postWebRtc
                         filesBufferedAmount = runCatching { active.bufferedAmount() }.getOrDefault(0L)
+                    }
+                } else if (label == Wire.CHANNEL_AGENT) {
+                    postWebRtc {
+                        val active = agentChannel ?: return@postWebRtc
+                        agentBufferedAmount = runCatching { active.bufferedAmount() }.getOrDefault(0L)
                     }
                 }
             }
@@ -1958,6 +2012,7 @@ class SessionEngine(
             sessionKind = sessionKind,
             controllerName = resolvedControllerName,
             controllerOs = "android",
+            initialCwd = initialCwd,
             encryptPin = { normalizedPin, targetKey, context ->
                 identityManager.encryptUnattendedPin(normalizedPin, targetKey, context)
             },
@@ -2212,10 +2267,14 @@ class SessionEngine(
                 } else {
                     false
                 }
+                if (sent && channel != null) {
+                    agentBufferedAmount = runCatching { channel.bufferedAmount() }.getOrDefault(0L)
+                }
                 if (!sent) {
                     val stillOpen = channel != null && runCatching { channel.state() == DataChannel.State.OPEN }.getOrDefault(false)
                     if (!stillOpen) {
                         agentChannelOpen = false
+                        agentBufferedAmount = 0L
                     }
                     agentController.onSendFailed(payload, channelClosed = !stillOpen)
                 }

@@ -287,6 +287,16 @@ func (s *liveSession) stopAgentCLI() {
 	if runner != nil {
 		_ = runner.Close()
 	}
+	if s.agent != nil {
+		mgr := s.agent.ensureAgentTaskManager()
+		if s.isExternalGuest() {
+			for _, sum := range mgr.ListForSession(s.id, true) {
+				_, _ = mgr.CancelTask(sum.TaskID, s.id, true)
+			}
+		}
+		mgr.DetachSession(s.id)
+	}
+	s.cleanupAgentUploads()
 }
 
 // stopActiveAgentWorkload terminates any running stream process and active PTY
@@ -323,6 +333,14 @@ func (s *liveSession) stopActiveAgentWorkload() {
 	if runner != nil {
 		runner.Cancel("")
 		_ = runner.ClosePTY()
+	}
+	if s.agent != nil {
+		mgr := s.agent.ensureAgentTaskManager()
+		for _, sum := range mgr.ListForSession(s.id, s.isExternalGuest()) {
+			if sum.Status == protocol.AgentTaskStatusRunning || sum.Status == protocol.AgentTaskStatusAwaitingApproval {
+				_, _ = mgr.CancelTask(sum.TaskID, s.id, s.isExternalGuest())
+			}
+		}
 	}
 }
 
@@ -369,6 +387,32 @@ func (s *liveSession) recordAgentCancelSync(runID string) {
 	if runner := s.ensureAgentRunner(); runner != nil {
 		runner.Cancel(trimmed)
 	}
+	if s.agent != nil {
+		mgr := s.agent.ensureAgentTaskManager()
+		if trimmed != "" {
+			_, _ = mgr.CancelTask(trimmed, s.id, s.isExternalGuest())
+		} else {
+			for _, sum := range mgr.ListForSession(s.id, s.isExternalGuest()) {
+				if sum.Status == protocol.AgentTaskStatusRunning || sum.Status == protocol.AgentTaskStatusAwaitingApproval {
+					_, _ = mgr.CancelTask(sum.TaskID, s.id, s.isExternalGuest())
+				}
+			}
+		}
+	}
+}
+
+func (s *liveSession) isAgentExplicitlyCancelled(runID string, runGen uint64) bool {
+	s.agentMu.Lock()
+	defer s.agentMu.Unlock()
+	if s.agentRunGen != runGen {
+		return true
+	}
+	if trimmed := strings.TrimSpace(runID); trimmed != "" && s.agentCancelledRuns != nil {
+		if _, ok := s.agentCancelledRuns[trimmed]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *liveSession) isAgentRunCancelled(runID string, runGen uint64) bool {

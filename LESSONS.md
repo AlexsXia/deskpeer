@@ -738,7 +738,38 @@
 - **Seen**：1×（2026-12-08）
 - **正确做法**：凡引入连续渲染循环、前置 FIFO 队列、编码器新参数或拦截器丢包策略，必须同时用交互态输入事件、真实 FFmpeg 码率/告警输出与主包/重传包区分单测做端到端核验。
 
-### L-074 桌面端非 1:1 渲染与 macOS 缩放 HiDPI 不得回落双线性采样，MyGo Kage 消费 NV12 须先 `ui.Canvas` 1:1 转 BGRA，VP9 4:4:4 仅单独开 `-sharpness 2` 且 4K 须放行 60/90/120 FPS
+### L-074 独立辅助悬浮窗禁止写死单一深色主题或微缩尺寸，必须随 `appearance` + `ThemePreset`（12T/N4）实时同步并保持清晰可辨的尺寸与字号
+
+- **规则**：桌面端独立原生悬浮窗（如被控端侧边悬浮窗 `hostSessionWin`）严禁硬编码单一深色底板（如 `darkPalette` + 固定深色 `BackgroundColor`）或亚 12px 字号与过窄贴边胶囊（`34×68`）；其配色与原生窗口 `BackgroundColor`（`light-dark(...)` 或显式色值）必须同步解析当前 `appearance`（浅色/深色/跟随系统）、系统 `HighContrast` 及 `ThemePreset`（`12T` 走 `lightPalette`/`darkPalette`，`N4` 走 `internal/ui/desktop/styles.Resolve` 令牌），并在 `setAppearance`、`applyAccountPreferences` 与窗口展示路径调用 `syncHostOverlayWindowTheme()` 实时刷新；贴边收起态胶囊须保证清晰易见与可点击尺寸（≥ `48×96`，推荐 `52×104`），同时遵循 `L-068` 不在窄小折叠胶囊内挂接 `.Tooltip(...)`，展开面板所有正文/状态/按钮字号严格遵守 `L-029` 整数 `≥ 12px`。
+- **原因**：`08cdc8f` 为修复 Windows 11 圆角双层边框将 `host_overlay_dock.go` 收紧为 `34×68` 贴边胶囊并把 `hostOverlayPalette`、`BackgroundColor` 与按钮悬停/拖拽点全部写死为 `#1B1821` 暗夜紫；导致在浅色模式或 N4 浅色陶瓷主题下：（1）高分屏右侧边缘 `34×68` 胶囊（内含 `16px` 图标与 `5px` 圆点）小到几乎看不清；（2）展开后仍是固定深色紫黑面板、完全不跟随当前浅色/N4 主题色，且状态/审计文字使用 `10px`/`10.5px` 偏小发虚。
+- **证据**：2026-12-08 用户实机截图反馈“被控端画面的悬浮窗太小了吧都快看不清了，展开之后发现没跟随当前主题色”；核查 `cmd/deskpeer/host_overlay_dock.go:16-24,233,246-263,307-354,403-506`、`cmd/deskpeer/theme.go:376-387` 与 `cmd/deskpeer/account_sync.go:186-218` 确认硬编码 `34×68`、`darkPalette`、`#1B1821` 以及 `setAppearance`/`applyAccountPreferences` 未同步刷新 `hostSessionWin`。
+- **Seen**：1×（2026-12-08）
+- **正确做法**：所有独立原生窗口（`a.win`、`sessionWin`、`hostSessionWin`）均统一由主题/外观变化入口同步原生 `BackgroundColor` 并触发重绘；悬浮窗收起态与展开态配色完全由语义 `palette`（12T / N4 × Light / Dark × HighContrast）驱动，禁止裸写仅适配深色的 `ui.RGBA(246, 239, 250, ...)` 或固定 `#1B1821`，并以像素/对比度/尺寸单测覆盖 12T 与 N4 浅深四象限。
+
+### L-075 远程 Agent CLI 严禁硬编码上游易变标志（如 Codex `--full-auto`），须做运行时 `--help` 能力探测、错误单点渲染与工作区受控附件暂存
+
+- **规则**：
+  1. **外部 Agent CLI 参数必须运行时探测与版本自适应**：严禁对上游持续演进的 CLI（如 `codex-cli`、`claude`、`agy`、`gemini`）硬编码可能被废弃/更名的审批标志（如 `codex-cli 0.174.0` 已彻底移除 `--full-auto` 并更名为 `--approve-for-me`，直传即 `exit code 2`）；`internal/agentcli` 必须经带缓存的运行时 `--help` 探测（Windows `LocalSystem` 仍经控制台用户令牌隔离）解析实际支持标志，并保持旧目录/旧客户端传入的别名模式（如 `"full-auto"`）向后兼容地映射至实际可用标志（`--approve-for-me` → `--full-auto` → `--sandbox workspace-write`）；非 Windows 后台服务/GUI 启动子进程须确保 `LC_CTYPE=UTF-8`；
+  2. **多源流式输出与错误清洗统一兜底**：`claude`/`agy`/`gemini` 流式解析器在未收到增量 `text_delta` 时须回退取 `result.result`/`result.response` 终态文本并提取 `result.errors` 数组；`agy` 解析器须优先解析实机 `{"event":"init"|"step_update"|"result"|"error",...}` 嵌套载荷（以 `step_index` 作为稳定 `tool_id`、读 `step_update.state` 与 `duration_seconds`、识别 `CommandLine`/`Path` 参数）并兼容 Claude 形态与 `AGY_ERROR: {...}`；`codex` 解析器不得把非致命 `item.completed` `{type:"error"}`（如 `Under-development features enabled` 配置告警）作为致命 `AgentEventError` 触发客户端提前丢弃整个 `runID`，仅顶层 `turn.failed`/`error` 才中止流；`stderr` 报错须剥离 ANSI 控制序列且避免与已发 `stdout` 错误事件重复；
+  3. **单轮运行错误绝不可在顶部横幅与助手卡片双份重复显示，重试不得污染草稿或偷取未发送附件**：`AgentEventError` / `AgentEventTurnDone(error)` 以及带匹配 `run_id` 的 `AgentMsgError` 归属当前助手气泡（带一键复制与重试按钮，重试须保留原消息附件且不覆盖草稿或清空输入框待发附件），顶部错误横幅仅展示会话/目录/上传/通道级错误；权限模式芯片统一展示本地化可读名称而非裸 CLI 标志名；
+  4. **Agent 图片与文件附件必须经宿主机工作区受控暂存且永不信任客户端路径**：附件经现有 `agent` DataChannel 分片上传（`32 KiB` 分片、三端 `bufferedAmount` 背压节流、SHA-256 校验、单文件 ≤ `20 MiB`、单次 ≤ 8 个），宿主机在 `WithActiveConsoleUserFS` + `RejectReparsePointPath` 下写入 `<realCwd>/.deskpeer-attachments/`，配额同时计入在途与已暂存字节且所有上传报错必须回传 `upload_id` 解除客户端上传中阻塞；执行 `AgentMsgRun` 时仅按宿主机内存表解析 `attachment_ids` 并校验工作区一致，Codex 优先经原生 `-i <absPath>` 传图并在提示词中附加工作区相对路径，会话关闭自动清理暂存目录。
+- **原因**：用户真机截图反馈远程 Agent 模式发第一句话即报 `agent exited with code 2: error: unexpected argument '--full-auto' found`，且同一大段 CLI 报错同时塞满顶部红色横幅与助手气泡、模式栏裸露 `full-auto`、输入框无法上传图片或文件；进一步实机跑通 `/usr/local/bin/codex`（`0.174.0`）、`/Users/yangguofeng/.local/bin/claude`（`2.1.337`）与 `/Users/yangguofeng/.local/bin/agy`（`1.5.26`）后又揪出：`codex` 每轮都会在 `turn.started` 前发出非致命 `item.completed {type:"error", message:"Under-development features enabled..."}` 被误判为致命 `AgentEventError` 丢弃整轮回复、`agy` 实机使用 `{"event":"step_update","step_update":{...}}` 嵌套协议而非 `"type"` 扁平结构、宿主机上传报错漏带 `upload_id` 导致附件芯片永久卡死上传中，以及重试逻辑漏带/误吞附件。
+- **证据**：2026-12-08 本机实测 `/usr/local/bin/codex`（`0.174.0`）、`/Users/yangguofeng/.local/bin/claude`（`2.1.337`）与 `/Users/yangguofeng/.local/bin/agy`（`1.5.26`）完整真实输出流；新增回归测试覆盖：`internal/protocol/agent_cli_test.go`、`internal/agentcli/capabilities_attachments_test.go`（含本机真 `codex`/`claude` 探测与真实 `agy 1.5.26`/`codex 0.174.0` 流回放）、`cmd/deskpeer-agent/agent_cli_uploads_test.go`（含 Pion loopback `upload_id` 报错与在途配额）、`cmd/deskpeer/agent_cli_attachments_test.go`（12T + N4 浅深双主题渲染 + 附件重试不污染草稿/待发队列）、Android `AgentAttachmentsTest.kt`、iOS `DeskPeerCoreTests.swift` & `DeskPeerCoreVerify`。
+- **Seen**：1×（2026-12-08）
+- **正确做法**：对接任意外部 AI CLI 时，把审批/图片/输出标志都视作可探测能力而非静态常量，并在三端保持「单轮错误归气泡、会话错误归横幅、附件由宿主机按 ID 解析并清理」的统一契约。
+
+### L-076 桌面端 Agent CLI 非视频工作区严禁套用视频黑底 `p.StageBG` 或浅色混暗色代码块，且须收口工具栏层级、区分审批文案并为空回复提供明确引导
+
+- **规则**：
+  1. **非视频 Agent 工作区严格跟随主界面浅/深色画布**：12T `renderLegacyAgentStage` 严禁使用远控视频黑底 `p.StageBG`（`#141117`），必须使用 `p.OpaqueBG`（浅色 `#F6F2F9` / 深色 `#17141C`）承托卡片与居中阅读流；N4 浅色模式下的代码块、工具输出、Diff Hunk 与文件预览严禁在浅色卡片内硬套暗黑 `tok.ColorStageSurface`（与浅色 `ColorSuccessSoft`/`ColorDangerSoft` 严重冲突），必须使用随主题自适应的 `kit.Groove`（`styles.SurfaceGroove` + `ColorTextPrimary`/`ColorTextMuted`）。
+  2. **禁止多行重复按钮墙与翻译串用**：禁止在顶栏之外叠加 2–3 行重复按钮（如 N4 重复渲染 `History`/`New Chat`/`Diff`）或把未安装 Agent 展开为多枚超宽灰条；Agent 审批策略不得复用宿主机隐私屏的 `"Shield"`（译为「隐私屏」），必须使用独立文案 `"Safety"`（译为「审批」）；12T 的目录/历史/变更/任务/预览/审查/移交面板必须以浮动侧抽屉/弹窗呈现而非内联挤扁聊天区，输入框与模式/附件操作须收敛于同一张底部 Composer 卡片。
+  3. **空回复可观测兜底与 Windows BOM 兼容**：`internal/agentcli/parsers.go` 必须剥离行首 UTF-8 BOM（`\ufeff`）避免 Windows CLI 包装脚本破坏 JSON 识别；当助手轮次结束但无文本、无工具且无报错时（如远端被控端仍为旧版 `v0.0.71` 未适配新版 `agy` 嵌套 JSON 协议），气泡内必须展示明确说明（区分旧版被控端提示升级/切原版终端，或提示本次无文本输出）并提供一键切换/重试操作。
+- **原因**：2026-12-08 用户实机截图反馈桌面 12T 浅色模式打开远程 Agent CLI 时出现顶栏浅白、主体死黑、满屏刺眼白贴纸按钮、暗灰“方式”字迹难辨、“隐私屏: 均衡”误译以及向未升级 `v0.0.71` Windows 宿主机发“你好”后 13.7s 返回完全空白气泡。
+- **证据**：2026-12-08 用户实机截图（`media_1796717642943_f148eb91.png`、`media_1796717744016_5e7acbcb.png`）与本机真实 `agy 1.5.26` 输出核验；重塑 12T 与 N4 桌面 Agent 驾驶舱并新增四象限无头渲染像素与文本回归测试（`cmd/deskpeer/agent_cli_cockpit_test.go`）及渲染截图目检。
+- **Seen**：1×（2026-12-08）
+- **正确做法**：任何桌面端大页面改造后，必须用 `ui.NewTester` 导出 12T/N4 × 浅/深四象限 PNG 亲自目检背景、文字对比度、按钮分组密度与中文文案，再提交发版。
+
+### L-077 桌面端非 1:1 渲染与 macOS 缩放 HiDPI 不得回落双线性采样，MyGo Kage 消费 NV12 须先 `ui.Canvas` 1:1 转 BGRA，VP9 4:4:4 仅单独开 `-sharpness 2` 且 4K 须放行 60/90/120 FPS
 
 - **规则**：
   1. **桌面端所有非 1:1 缩放与 macOS 非原生 HiDPI 虚拟缩放统一走 GPU Catmull-Rom + 轻度防过冲锐化着色器（仅真实 GPU 窗口启用）**：MyGo `v0.10.0` 默认 `p.Image()` 走硬件双线性过滤（`MTLSamplerMinMagFilterLinear`），而在 macOS 缩放 HiDPI（例如 2K 面板运行 `UI Looks like 2048×1152`、`4096×2304` backing → `0.625×` 缩回 `2560×1440`）下，720p/1080p/2K/4K 全部遭遇双重非整数重采样（实测 2K 文字暴跌 `-21 dB`、锐度掉 `30%–40%`）。凡 `drawPhys != src` 或 `DisplayPanelInfo.IsVirtuallyDownscaled()` 且运行于真实 GPU 窗口（`sharpVideoShaderAllowed()` 排除 `MYGO_GPU=0`、`DESKPEER_SHARP_SHADER=0` 与无头 CPU 光栅器，避免大画布触发 MyGo 纯 Go Kage 解释器每帧秒级卡顿）时（`cmd/deskpeer/session_video_shader.go`），必须经 16-tap `image0At` Catmull-Rom + 局部包络防过冲 CAS 着色器绘制（注意 MyGo Kage `image0Sample` 会展开为 4 次 `__texelAt`，直接 `image0At` 才省带宽）；真原生面板 1:1 则直通 `p.Image()` 零开销。

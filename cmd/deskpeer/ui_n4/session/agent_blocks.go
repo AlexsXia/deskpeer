@@ -83,15 +83,14 @@ func renderAgentToolCard(c *ui.Context, tok styles.Tokens, msgID string, tc uibr
 			outWrap := ui.Box(c).WidthPercent(100)
 			motion.ApplyCollapseTransition(outWrap, "tool-out-"+msgID+"-"+tc.ID, reduceMotion).Children(func() {
 				if strings.TrimSpace(tc.Output) != "" {
-					ui.Column(c).WidthPercent(100).Padding(10, 12).Gap(6).Radius(styles.RadiusSM).
-						Background(tok.ColorStageSurface).Border(1, tok.ColorStageBorder).Children(func() {
+					kit.Groove(c, tok, 10, 12, 6, styles.RadiusSM, func() {
 						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, act.Translate("Tool output")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorStageMuted).Grow(1)
+							ui.Text(c, act.Translate("Tool output")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextMuted).Grow(1)
 							kit.KeycapButton(c, tok, act.Translate("Copy"), kit.ButtonOpts{Height: 22, ReduceMotion: reduceMotion}, func() {
 								act.Agent.CopyText(tc.Output)
 							})
 						})
-						ui.Text(c, tc.Output).Font(styles.FontMono).FontSize(styles.TextXS).LineHeight(1.4).TextColor(tok.ColorStageText).Selectable()
+						ui.Text(c, tc.Output).Font(styles.FontMono).FontSize(styles.TextXS).LineHeight(1.4).TextColor(tok.ColorTextPrimary).Selectable()
 					})
 				} else {
 					kit.Groove(c, tok, 8, 10, 0, styles.RadiusSM, func() {
@@ -112,19 +111,18 @@ func renderAgentTextSegments(c *ui.Context, tok styles.Tokens, text string, act 
 				ui.Text(c, s.Body).FontSize(styles.TextBase).LineHeight(1.5).TextColor(tok.ColorTextPrimary).Selectable()
 				continue
 			}
-			ui.Column(c).WidthPercent(100).Padding(10, 12).Gap(6).Radius(styles.RadiusSM).
-				Background(tok.ColorStageSurface).Border(1, tok.ColorStageBorder).Children(func() {
+			kit.Groove(c, tok, 10, 12, 6, styles.RadiusSM, func() {
 				ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
 					lang := s.Lang
 					if lang == "" {
 						lang = "code"
 					}
-					ui.Text(c, lang).Font(styles.FontMono).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorStageMuted).Grow(1)
+					ui.Text(c, lang).Font(styles.FontMono).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextMuted).Grow(1)
 					kit.KeycapButton(c, tok, act.Translate("Copy"), kit.ButtonOpts{Height: 22, ReduceMotion: reduceMotion}, func() {
 						act.Agent.CopyText(s.Body)
 					})
 				})
-				ui.Text(c, s.Body).Font(styles.FontMono).FontSize(styles.TextSM).LineHeight(1.45).TextColor(tok.ColorStageText).Selectable()
+				ui.Text(c, s.Body).Font(styles.FontMono).FontSize(styles.TextSM).LineHeight(1.45).TextColor(tok.ColorTextPrimary).Selectable()
 			})
 		}
 	})

@@ -435,15 +435,27 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 				ToolID: blk.toolID,
 			})
 		}
+		var approvalCopy *uibridge.AgentApprovalState
+		if m.approval != nil {
+			cp := *m.approval
+			approvalCopy = &cp
+		}
+		var hintCopy *uibridge.AgentEscalateHintState
+		if m.escalateHint != nil {
+			cp := *m.escalateHint
+			hintCopy = &cp
+		}
 		msgs = append(msgs, uibridge.AgentChatMessageState{
 			ID:               m.id,
 			Role:             m.role,
 			AgentID:          m.agentID,
 			AgentName:        m.agentName,
 			Text:             m.text,
+			Attachments:      append([]uibridge.AgentAttachmentState(nil), m.attachments...),
 			Thinking:         m.thinking,
 			ThinkingExpanded: m.thinkingExpanded,
 			Tools:            tools,
+			ToolsExpanded:    m.toolsExpanded,
 			Blocks:           blocks,
 			Streaming:        m.streaming,
 			Model:            m.model,
@@ -452,7 +464,18 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 			DurationMs:       m.durationMs,
 			InputTokens:      m.inputTokens,
 			OutputTokens:     m.outputTokens,
+			CheckpointID:     m.checkpointID,
+			ChangedFiles:     m.changedFiles,
+			Additions:        m.additions,
+			Deletions:        m.deletions,
+			Approval:         approvalCopy,
+			Artifacts:        append([]uibridge.AgentArtifactState(nil), m.artifacts...),
+			EscalateHint:     hintCopy,
 		})
+	}
+	pendingAtts := make([]uibridge.AgentAttachmentState, 0, len(as.pendingAttachments))
+	for _, att := range as.pendingAttachments {
+		pendingAtts = append(pendingAtts, att.toBridge())
 	}
 	chatFollow := false
 	chatForce := false
@@ -492,10 +515,12 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 		ConversationID:       as.conversationID,
 		RecentSessions:       hist,
 		Messages:             msgs,
+		PendingAttachments:   pendingAtts,
 		Draft:                as.draft,
 		Running:              as.activeRunID != "",
 		StatusBanner:         as.statusBanner,
 		ErrorText:            as.errText,
+		Cockpit:              cs.cockpitSnapshotLocked(as),
 		PtyReady:             as.ptyReady,
 		PtyTitle:             ptyTitle,
 		PtyLines:             ptyLines,
@@ -535,10 +560,15 @@ func (a *app) buildN4AgentSessionActions(cs *controllerSession) uibridge.AgentSe
 		SendPrompt:       func() { cs.sendAgentPrompt() },
 		SubmitDraft:      func(v string) bool { return cs.submitAgentDraft(v) },
 		CancelRun:        func() { cs.cancelAgentRun() },
-		ToggleToolCard:   func(mid, tid string) { cs.toggleAgentToolCard(mid, tid) },
-		ToggleThinking:   func(mid string) { cs.toggleAgentThinking(mid) },
-		CopyText:         func(txt string) { cs.copyAgentText(txt) },
-		ChangePtyDraft:   func(v string) { cs.setAgentPtyDraft(v) },
+		ToggleToolCard:      func(mid, tid string) { cs.toggleAgentToolCard(mid, tid) },
+		ToggleThinking:      func(mid string) { cs.toggleAgentThinking(mid) },
+		CopyText:            func(txt string) { cs.copyAgentText(txt) },
+		PickAttachments:     func() { cs.chooseAgentAttachments() },
+		PasteClipboardImage: func() { cs.pasteAgentClipboardImage() },
+		RemoveAttachment:    func(id string) { cs.removeAgentAttachment(id) },
+		RetryMessage:        func(mid string) { cs.retryAgentMessage(mid) },
+		DismissError:        func() { cs.dismissAgentError() },
+		ChangePtyDraft:      func(v string) { cs.setAgentPtyDraft(v) },
 		SubmitPtyDraft:   func() { cs.submitAgentPtyDraft() },
 		SendPtyKey:       func(k string) { cs.sendAgentPtySpecialKey(k) },
 		HandlePtyInput:   func(ev ui.InputEvent) bool { return cs.handleAgentPtyInput(ev) },
@@ -549,6 +579,7 @@ func (a *app) buildN4AgentSessionActions(cs *controllerSession) uibridge.AgentSe
 		SelectAllPty:     func() { cs.selectAllAgentPtyOutput() },
 		ClearPty:         func() { cs.clearAgentPtyScreen() },
 		RestartPty:       func() { cs.restartAgentPTY() },
+		Cockpit:          a.buildAgentCockpitActions(cs),
 	}
 }
 
@@ -630,12 +661,15 @@ func (cs *controllerSession) selectAgentCwd(path string) {
 	as.browseDir = trimmed
 	as.dirEntries = nil
 	as.dirPickerOpen = false
+	var cancelUploads []string
 	if changed {
 		cancelRunID = as.discardActiveRunLocked()
+		cancelUploads = cs.clearAgentPendingAttachmentsLocked()
 		as.conversationID = ""
 		reopenPTY = as.viewMode == 1
 	}
 	as.mu.Unlock()
+	cs.sendCancelUploads(cancelUploads)
 	if cancelRunID != "" {
 		_ = cs.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: cancelRunID})
 	}
@@ -773,6 +807,7 @@ func (cs *controllerSession) selectAgentHistoryFor(agentID, convID string) {
 	}
 	targetAgent := strings.TrimSpace(agentID)
 	var cancelRunID string
+	var cancelUploads []string
 	var reopenPTY bool
 	var closePTY bool
 	as.mu.Lock()
@@ -824,6 +859,7 @@ func (cs *controllerSession) selectAgentHistoryFor(agentID, convID string) {
 			return
 		}
 		cancelRunID = as.discardActiveRunLocked()
+		cancelUploads = cs.clearAgentPendingAttachmentsLocked()
 		as.discardVisibleRunsLocked()
 		if h.AgentID != "" {
 			as.selectedAgentID = h.AgentID
@@ -862,6 +898,7 @@ func (cs *controllerSession) selectAgentHistoryFor(agentID, convID string) {
 		break
 	}
 	as.mu.Unlock()
+	cs.sendCancelUploads(cancelUploads)
 	if cancelRunID != "" {
 		_ = cs.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: cancelRunID})
 	}
@@ -884,6 +921,7 @@ func (cs *controllerSession) startNewAgentChat() {
 	}
 	as.mu.Lock()
 	cancelRunID := as.discardActiveRunLocked()
+	cancelUploads := cs.clearAgentPendingAttachmentsLocked()
 	as.discardVisibleRunsLocked()
 	inPTY := as.viewMode == 1
 	as.conversationID = ""
@@ -892,6 +930,7 @@ func (cs *controllerSession) startNewAgentChat() {
 	as.errText = ""
 	as.historyOpen = false
 	as.mu.Unlock()
+	cs.sendCancelUploads(cancelUploads)
 	if cancelRunID != "" {
 		_ = cs.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: cancelRunID})
 	}

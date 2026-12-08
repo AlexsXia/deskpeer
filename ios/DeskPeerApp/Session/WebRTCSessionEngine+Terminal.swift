@@ -156,7 +156,8 @@ extension WebRTCSessionEngine {
                 cols: cols,
                 rows: rows,
                 requestId: reqId,
-                shellId: targetShellId.isEmpty ? nil : targetShellId
+                shellId: targetShellId.isEmpty ? nil : targetShellId,
+                cwd: initialCwd
             ),
             on: ch
         )
@@ -232,7 +233,8 @@ extension WebRTCSessionEngine {
                 cols: cols,
                 rows: rows,
                 requestId: reqId,
-                shellId: requestedShellId.isEmpty ? nil : requestedShellId
+                shellId: requestedShellId.isEmpty ? nil : requestedShellId,
+                cwd: initialCwd
             ),
             on: ch
         )
