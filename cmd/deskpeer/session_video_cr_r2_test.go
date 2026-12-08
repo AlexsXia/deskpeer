@@ -266,7 +266,7 @@ func TestVideoFeedRTPUnblocksBlockedStdinOnReaderExitAndEncodeErr(t *testing.T) 
 	})
 }
 
-// --- P1-1 & P2-5: Partial repaint via .Draw() + p.AnimationFrame() + p.Scale() ---
+// --- Frame-driven .Draw() + p.Scale() with zero PointerMove rebuild storm ---
 
 func TestVideoStagePartialRepaintAnimationFrameIdleAndPainterScale(t *testing.T) {
 	invalidations := 0
@@ -280,11 +280,11 @@ func TestVideoStagePartialRepaintAnimationFrameIdleAndPainterScale(t *testing.T)
 	viewBuilds := 0
 	tt := ui.NewTester(func(c *ui.Context) {
 		viewBuilds++
-		cs.renderVideoStageImage(c, false)
+		cs.renderVideoStageImage(c, true)
 	}, 640, 360)
 	tt.SetScale(2.0)
 
-	// P2-5: p.Scale() recorded directly into painterScaleBits without OS Displays().
+	// p.Scale() recorded directly into painterScaleBits without OS Displays().
 	if got := cs.displayScaleFactor(); math.Abs(got-2.0) > 1e-4 {
 		t.Fatalf("displayScaleFactor() from p.Scale() = %.2f, want 2.0", got)
 	}
@@ -307,53 +307,65 @@ func TestVideoStagePartialRepaintAnimationFrameIdleAndPainterScale(t *testing.T)
 		}
 	}
 
-	// Frame 1 wakes from idle via Invalidate().
-	cs.stageVideoFrame(makeFrame(1), "", nil)
-	if invalidations != 1 {
-		t.Fatalf("frame 1 invalidations = %d, want 1", invalidations)
+	// Each staged decoded frame triggers a coalesced Invalidate(), renders
+	// cleanly, and does NOT keep p.AnimationFrame() spinning on empty VSync ticks.
+	for i := byte(1); i <= 4; i++ {
+		cs.stageVideoFrame(makeFrame(i), "", nil)
+		if invalidations != int(i) {
+			t.Fatalf("frame %d invalidations = %d, want %d", i, invalidations, i)
+		}
+		tt.Frame()
+		if cs.renderedFrameCount.Load() != int64(i) {
+			t.Fatalf("after frame %d: renderedFrameCount = %d, want %d", i, cs.renderedFrameCount.Load(), i)
+		}
+		if cs.videoDrawActive.Load() || tt.FramePending() {
+			t.Fatalf("frame %d left AnimationFrame spinning idle: active=%v pending=%v", i, cs.videoDrawActive.Load(), tt.FramePending())
+		}
+	}
+
+	// Regression for v0.0.70 mouse-move lag: moving the pointer across an
+	// interactive video stage must NOT leave AnimationFrame pending or trigger
+	// empty VSync full-tree rebuilds during subsequent display ticks.
+	// Note: ui.Tester.Move() always runs 1 synchronous settle frame in tests, so
+	// we assert FramePending()==false and zero rebuilds across tt.Advance().
+	tt.Move(220, 160)
+	if tt.FramePending() {
+		t.Fatal("PointerMove over idle video stage left a pending AnimationFrame")
+	}
+	buildsAfterMove := viewBuilds
+	tt.Advance(200 * time.Millisecond)
+	if viewBuilds != buildsAfterMove {
+		t.Fatalf("idle display ticks after PointerMove triggered %d unexpected full UI rebuilds (want 0)", viewBuilds-buildsAfterMove)
+	}
+
+	// Multiple frames staged before VSync coalesce into a single Invalidate().
+	cs.stageVideoFrame(makeFrame(5), "", nil)
+	cs.stageVideoFrame(makeFrame(6), "", nil)
+	if invalidations != 5 {
+		t.Fatalf("coalesced frames invalidations = %d, want 5", invalidations)
 	}
 	tt.Frame()
-	if !cs.videoDrawActive.Load() || !tt.FramePending() {
-		t.Fatalf("expected active AnimationFrame loop after frame 1: active=%v pending=%v", cs.videoDrawActive.Load(), tt.FramePending())
-	}
-	if cs.renderedFrameCount.Load() != 1 {
-		t.Fatalf("renderedFrameCount = %d, want 1", cs.renderedFrameCount.Load())
+	if cs.renderedFrameCount.Load() != 5 {
+		t.Fatalf("renderedFrameCount after coalesced commit = %d, want 5", cs.renderedFrameCount.Load())
 	}
 
-	// Frames 2..4 while active: ZERO sessionWin.Invalidate() and ZERO full view rebuilds!
-	buildsBeforePartial := viewBuilds
-	for i := byte(2); i <= 4; i++ {
-		cs.stageVideoFrame(makeFrame(i), "", nil)
-		if invalidations != 1 {
-			t.Fatalf("frame %d triggered unexpected full Invalidate (count=%d, want 1)", i, invalidations)
-		}
-		// 60Hz VSync period is 16.67ms; advance 17ms to fire exactly 1 partial repaint.
-		tt.Advance(17 * time.Millisecond)
-		if cs.renderedFrameCount.Load() != int64(i) {
-			t.Fatalf("after partial repaint frame %d: renderedFrameCount = %d, want %d", i, cs.renderedFrameCount.Load(), i)
-		}
+	// Sharp Text (4:4:4) must yield to explicit AV1 / VP8 selection and re-enable
+	// cleanly via toggleSharpText444 in one click.
+	cs.sharpText444 = true
+	cs.videoFPSIndex = 1
+	cs.videoResolutionIndex = 0
+	cs.resolutionPresets = []protocol.ResolutionPreset{{Name: "1080p", Width: 1920, Height: 1080}}
+	cs.videoCodecChoices = []protocol.VideoCodec{protocol.VideoCodecAuto, protocol.VideoCodecAV1, protocol.VideoCodecVP9}
+	cs.setVideoCodecIndex(1) // explicit AV1
+	if cs.effectiveSharpText444() {
+		t.Fatal("effectiveSharpText444() = true while explicit AV1 is selected, want false")
 	}
-	if viewBuilds != buildsBeforePartial {
-		t.Fatalf("partial repaint rebuilt full widget tree: builds went %d -> %d", buildsBeforePartial, viewBuilds)
+	if settings, ok := cs.currentVideoSettings(); !ok || settings.Codec != protocol.VideoCodecAV1 || settings.ChromaSubsampling != "" {
+		t.Fatalf("explicit AV1 currentVideoSettings = (%+v, %v), want codec=av1 chroma=\"\"", settings, ok)
 	}
-
-	// Frame 5 with toolbar status text (<= 1Hz) triggers a single full Invalidate().
-	cs.stageVideoFrame(makeFrame(5), "VP9 stream: 60 fps · 2x2", nil)
-	if invalidations != 2 {
-		t.Fatalf("status update invalidations = %d, want 2", invalidations)
-	}
-	tt.Advance(17 * time.Millisecond)
-
-	// Idle >= 250ms stops calling p.AnimationFrame() so CPU/GPU drops to 0%.
-	tt.Advance(300 * time.Millisecond)
-	if cs.videoDrawActive.Load() || tt.FramePending() {
-		t.Fatalf("expected AnimationFrame to stop after 300ms idle: active=%v pending=%v", cs.videoDrawActive.Load(), tt.FramePending())
-	}
-
-	// Frame 6 after idle wakes cleanly via Invalidate().
-	cs.stageVideoFrame(makeFrame(6), "", nil)
-	if invalidations != 3 {
-		t.Fatalf("wake-from-idle invalidations = %d, want 3", invalidations)
+	cs.toggleSharpText444()
+	if !cs.effectiveSharpText444() || cs.currentVideoCodecPreference() != protocol.VideoCodecAuto {
+		t.Fatalf("toggleSharpText444 from explicit AV1 = (effective=%v, pref=%s), want (true, auto)", cs.effectiveSharpText444(), cs.currentVideoCodecPreference())
 	}
 }
 
@@ -527,13 +539,12 @@ func TestActualFitPixelSnapDeadZoneEdgePanAndInstantUnprescale(t *testing.T) {
 		ctx = c
 		cs.renderVideoStageImage(c, false)
 	}, 1000, 700)
-	cs.videoDrawActive.Store(true)
 	cs.updateActualPanOnPointer(ctx, 10, 350)
 	if cs.actualPanX >= 0.5 {
 		t.Fatalf("expected actualPanX to pan left from 0.5, got %.4f", cs.actualPanX)
 	}
-	if invalidations != 0 {
-		t.Fatalf("1:1 pan while videoDrawActive triggered %d full invalidations, want 0", invalidations)
+	if invalidations != 1 {
+		t.Fatalf("1:1 pan triggered %d invalidations, want 1", invalidations)
 	}
 
 	// 4. Switching to 1:1 immediately cancels any pending 350ms prescale debounce timer.

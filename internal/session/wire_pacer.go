@@ -103,11 +103,16 @@ func (l *videoWireRateLimiter) Close() {
 }
 
 // schedule computes the paced send timestamp for a packet of wireBytes.
-// Instead of clamping sendAt to a shared now+maxDebt instant (which caused
-// concurrent NACK goroutines to wake simultaneously and dump a burst), packets
-// whose scheduled send time would exceed videoWirePacerMaxDebt are dropped
-// cleanly while preserving smooth wire spacing for admitted packets.
+// When droppable is true (NACK retransmission packets), excess bursts beyond
+// videoWirePacerMaxDebt are dropped cleanly instead of collapsing onto a shared
+// wake instant. Primary video packets (droppable == false) are NEVER silently
+// dropped because losing a primary packet stalls the receiver's reorderer and
+// cascades into further NACKs and PLI frame drops.
 func (l *videoWireRateLimiter) schedule(now time.Time, wireBytes int) (sendAt time.Time, drop bool, resetCh, wakeCh <-chan struct{}) {
+	return l.scheduleWithPolicy(now, wireBytes, true)
+}
+
+func (l *videoWireRateLimiter) scheduleWithPolicy(now time.Time, wireBytes int, droppable bool) (sendAt time.Time, drop bool, resetCh, wakeCh <-chan struct{}) {
 	if l == nil || wireBytes <= 0 {
 		return now, false, nil, nil
 	}
@@ -130,18 +135,32 @@ func (l *videoWireRateLimiter) schedule(now time.Time, wireBytes int) (sendAt ti
 		sendAt = now
 	}
 	if sendAt.Sub(now) > videoWirePacerMaxDebt {
-		return now, true, nil, nil
+		if droppable {
+			return now, true, nil, nil
+		}
+		// Never silently drop primary video RTP packets: cap sendAt at maxDebt
+		// and bound debtEnd so primary packets keep flowing smoothly.
+		sendAt = now.Add(videoWirePacerMaxDebt)
+		maxEnd := sendAt.Add(burstWindow)
+		if l.debtEnd.After(maxEnd) {
+			l.debtEnd = maxEnd
+		}
+		return sendAt, false, l.resetCh, l.wakeCh
 	}
 	l.debtEnd = l.debtEnd.Add(pktDur)
 	return sendAt, false, l.resetCh, l.wakeCh
 }
 
 func (l *videoWireRateLimiter) wait(wireBytes int) (drop bool, err error) {
+	return l.waitWithPolicy(wireBytes, true)
+}
+
+func (l *videoWireRateLimiter) waitWithPolicy(wireBytes int, droppable bool) (drop bool, err error) {
 	if l == nil || l.rateBps.Load() <= 0 || wireBytes <= 0 {
 		return false, nil
 	}
 	now := time.Now()
-	sendAt, drop, resetCh, wakeCh := l.schedule(now, wireBytes)
+	sendAt, drop, resetCh, wakeCh := l.scheduleWithPolicy(now, wireBytes, droppable)
 	if drop {
 		return true, nil
 	}
@@ -184,12 +203,32 @@ func (p *videoWirePacerInterceptor) BindLocalStream(info *interceptor.StreamInfo
 	if p.limiter == nil || info == nil || !strings.HasPrefix(strings.ToLower(info.MimeType), "video/") {
 		return writer
 	}
+	var seqMu sync.Mutex
+	var hasMaxSeq bool
+	var maxSeq uint16
+	isRetransmission := func(seq uint16) bool {
+		seqMu.Lock()
+		defer seqMu.Unlock()
+		if !hasMaxSeq {
+			hasMaxSeq = true
+			maxSeq = seq
+			return false
+		}
+		// RFC 3550 16-bit sequence number wraparound comparison: packets with
+		// seq <= maxSeq are retransmissions from nack.ResponderInterceptor.
+		if int16(seq-maxSeq) <= 0 {
+			return true
+		}
+		maxSeq = seq
+		return false
+	}
 	return interceptor.RTPWriterFunc(func(header *rtp.Header, payload []byte, attributes interceptor.Attributes) (int, error) {
+		retransmit := isRetransmission(header.SequenceNumber)
 		if p.limiter.rateBps.Load() <= 0 {
 			return writer.Write(header, payload, attributes)
 		}
 		wireBytes := header.MarshalSize() + len(payload) + videoWirePacerOverheadBytes
-		drop, err := p.limiter.wait(wireBytes)
+		drop, err := p.limiter.waitWithPolicy(wireBytes, retransmit)
 		if err != nil {
 			return 0, err
 		}

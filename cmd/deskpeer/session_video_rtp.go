@@ -1617,9 +1617,6 @@ func (cs *controllerSession) stageVideoFrame(frame *decodedVideoFrame, nextStatu
 		cs.recycleVideoBuffer(frame)
 		return
 	}
-	frameW, frameH := frameSourceDimensions(frame)
-	prevW, prevH := cs.remoteVideoWidth.Load(), cs.remoteVideoHeight.Load()
-	sizeChanged := frameW > 0 && frameH > 0 && (int32(frameW) != prevW || int32(frameH) != prevH)
 
 	cs.videoPresent.mu.Lock()
 	dropped := cs.videoPresent.pending
@@ -1634,13 +1631,10 @@ func (cs *controllerSession) stageVideoFrame(frame *decodedVideoFrame, nextStatu
 	if nextStatus != "" {
 		cs.markUIStateDirty()
 	}
-	// While drawVideoStage is actively driving VSync partial repaints via
-	// p.AnimationFrame(), skip full sessionWin.Invalidate() rebuilds unless
-	// waking from idle, updating toolbar status (<= 1Hz), or handling a
-	// first-frame or resolution transition.
-	if !cs.videoDrawActive.Load() || nextStatus != "" || !cs.firstFrameReady.Load() || sizeChanged {
-		cs.requestVideoRedraw(sessionWin)
-	}
+	// Request redraw strictly on decoded video frame arrival (coalesced via
+	// redrawQueued) so high-refresh displays never spin empty VSync ticks or
+	// rebuild the UI tree on PointerMove.
+	cs.requestVideoRedraw(sessionWin)
 }
 
 func (cs *controllerSession) requestVideoRedraw(sessionWin *mygo.Window) {

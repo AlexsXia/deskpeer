@@ -725,3 +725,15 @@
 - **证据**：2026-12-08 新增与回归验证：`TestVideoRawAndY4MPipePreserveFrameZero`、`TestDarwinWarmCaptureCacheReusesSeedsStaticDesktopAndInvalidates`、`TestDXGIWarmCaptureCacheReusesSeedsAndInvalidates`、`TestNACKPacerRTTAdaptiveCooldownAndPersistence`、`TestSCKMinimumFrameIntervalProvidesVSyncHeadroom`、`TestRTPMTUFitsIPv6MinimumMTUWithExtensionsAndOverhead`、`cmd/deskpeer/session_video_cr_r2_test.go`、`MobileMediaCrFixTest.kt`、`LowLatencyMediaCodecWrapperTest.kt`、`DeskPeerCoreVerify` 与本机 Metal 着色器编译验证。
 - **Seen**：1×（2026-12-08）
 - **正确做法**：凡涉及 WebRTC field trial、FFmpeg 原始输入标志、UI 渲染看门狗或平台硬件编解码生命周期改动，务必对照底层库源码/实测验证而非凭经验假设参数生效。
+
+### L-073 桌面远控严禁以持续 `p.AnimationFrame()` 驱动高刷空转（`PointerMove` 会击穿局部重绘），被控端编码后缓冲须 ≤ 2 帧、SVT-AV1 禁用越界 `:lp`、VP9 4:4:4 禁用 `-aq-mode 3`、TURN 线速整形禁丢主视频包且显式 AV1 不得被 4:4:4 静默劫持
+
+- **规则**：
+  1. **桌面端视频呈帧严格由新视频帧驱动，严禁持续挂起 `p.AnimationFrame()` 空转**：MyGo `v0.10.0`（`ui/input.go`）在每次 `PointerMove` 都会清空 `rt.redraw = false`，若 `drawVideoStage` 在 250 ms 空闲窗口内持续调用 `p.AnimationFrame()`，高刷屏（100–240 Hz）上只要移动鼠标就会把所有空 VSync 全部强制退化为 100–240 Hz 完整 `rt.runFrame()` 整窗重建。必须保留 `.Draw()` 读取 `p.Scale()`，但仅在 `hasPendingVideoFrame()` 为真时才追加一次 `p.AnimationFrame()`，常规呈帧由 `stageVideoFrame()` 经 `redrawQueued` 合批按真实解码帧到达触发，并配带 `PointerMove` 的交互态回归单测。
+  2. **被控端编码后 `stampedQueue` 严禁深缓冲（`ivfStampQueueCapacity <= 2`）与单写者 FPS 诊断**：编码后的 P 帧无法丢弃，16 帧 `stampedQueue` 会把 P2P 积压从 3 帧拉大到 19 帧（317 ms 悬停拖尾）并推迟背压上报；同时 `telemetryLoop` 不得与 `videoDisplayLoop` 竞写 `cs.renderedFPS`（仅在视频停滞 ≥ 2s 时清零 `renderedFPS`/`decodedFPS`），消除错位时间窗口导致的 `83 / 59 fps` 假象。
+  3. **编解码参数与显式选档必须经真 FFmpeg 实测校验**：`libsvtav1` 的 `lp` 参数是 `[0-6]` 并行等级而非 CPU 线程数，严禁传入 `encoderThreads()`；`libvpx-vp9` 的 `-aq-mode 3 -sharpness 2` 仅用于 4:2:0，严禁用于 `profile=1`（4:4:4），否则在 P2P 触发 +17%–33% CBR 码率超标与 11%–37% 掉速；硬件 AV1 单帧探测（`hardwareProbeArgs`）必须使用 P2P 码率（`8 Mbps`）避免窄带 `bitrate/8`（500 Kbps）VBV 误杀硬编；`sharp_text_444` 仅在编码器偏好为 `Auto` 时自动选择 `VP9`，严禁静默覆盖用户显式选择的 `AV1`/`VP8`。
+  4. **TURN `videoWireRateLimiter` 绝不可静默丢弃主视频 RTP 包**：`videoWirePacerInterceptor` 位于 `nack.ResponderInterceptor` 下层，必须按 RFC 3550 16 位序号回绕区分新发主包（`int16(seq-maxSeq) > 0`）与 NACK 重传包（`<= 0`）；超出 `150 ms` 线债时仅丢弃超额 NACK 重传包，主视频包始终限速送出。
+- **原因**：`v0.0.70` 发布后用户实机（Apple M4 + `27E2N1500` 100 Hz 屏控 Windows `DESKTOP-P68O8P6`，16.4 ms P2P 零丢包）反馈在 `VP9 4:4:4` 与 `AV1` 下均出现「鼠标移到按钮上高亮明显延迟、鼠标一动狂掉帧」，诊断显示 `Presented / Decoded = 83 / 59 fps` 且切 AV1 被 4:4:4 劫持回 VP9。逐行核对 `aeca9e5..c753c46` 与 MyGo `v0.10.0` 源码并辅以本机 FFmpeg 9.1 实测坐实以上全部根因。
+- **证据**：2026-12-08 现场诊断报告 + FFmpeg 9.1 实测（SVT-AV1 `lp=9` 报 `[0-6]` 越界告警；VP9 4:4:4 `-aq-mode 3 -sharpness 2` 实测超标 `+17.4%..+32.7%` 与掉速 `-11.2%..-37.1%`）与回归单测：`TestVideoStagePartialRepaintAnimationFrameIdleAndPainterScale`（含 `interactive=true` + `PointerMove` + `effectiveSharpText444`）、`TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride`（校验无 `lp=`、4:4:4 无 `-aq-mode 3`、8M 探针与 `ivfStampQueueCapacity <= 2`）、`TestApplyVideoSettingsSharpText444OnHighBWTURNAndScaleReset`（显式 AV1 不被劫持）、`TestVideoWireRateLimiterNeverDropsPrimaryPacketsWhileDroppingExcessNACK`。
+- **Seen**：1×（2026-12-08）
+- **正确做法**：凡引入连续渲染循环、前置 FIFO 队列、编码器新参数或拦截器丢包策略，必须同时用交互态输入事件、真实 FFmpeg 码率/告警输出与主包/重传包区分单测做端到端核验。

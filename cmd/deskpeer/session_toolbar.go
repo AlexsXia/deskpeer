@@ -643,7 +643,7 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 						}
 						sessionCardToggleRow(
 							c, p, "Sharp Text (4:4:4)", sharpSub,
-							cs.sharpText444 && !relaySharp, relaySharp,
+							cs.effectiveSharpText444(), relaySharp,
 							cs.toggleSharpText444,
 						)
 					})

@@ -91,10 +91,12 @@ func videoFirstFrameTimeoutForBackend(codec protocol.VideoCodec, captureBackend 
 }
 
 const (
-	// ivfStampQueueCapacity decouples IVF stdout reads and wall-clock RTP
-	// timestamping from downstream rtpSendQueue pacing backpressure so a
-	// 200-300ms keyframe drain never injects artificial timestamp jumps.
-	ivfStampQueueCapacity = 16
+	// ivfStampQueueCapacity keeps wall-clock RTP timestamping decoupled from
+	// immediate downstream packetization without creating a deep FIFO backlog
+	// (2 frames keeps total pre-network depth <= 5 frames so backpressure
+	// reaches asyncRawPipeWriter quickly and drops stale raw frames instead of
+	// queuing 300ms+ of hover/drag latency).
+	ivfStampQueueCapacity = 2
 )
 
 type stampedIVFFrame struct {

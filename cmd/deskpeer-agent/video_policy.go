@@ -392,8 +392,8 @@ func svtAV1Params(bitrate, fps int) string {
 		maxIntraPct = 800
 	}
 	return fmt.Sprintf(
-		"rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:lp=%d:buf-sz=%d:buf-initial-sz=%d:buf-optimal-sz=%d:undershoot-pct=95:overshoot-pct=%d:max-qp=%d:max-intra-bitrate-pct=%d:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=%d:fps-denom=1",
-		encoderThreads(), bufSz, bufInit, bufOpt, overshoot, maxQP, maxIntraPct, max(fps, 1),
+		"rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=%d:buf-initial-sz=%d:buf-optimal-sz=%d:undershoot-pct=95:overshoot-pct=%d:max-qp=%d:max-intra-bitrate-pct=%d:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=%d:fps-denom=1",
+		bufSz, bufInit, bufOpt, overshoot, maxQP, maxIntraPct, max(fps, 1),
 	)
 }
 
@@ -555,9 +555,13 @@ func videoEncoderArgsWithDimensions(_ protocol.VideoCodec, encoder string, width
 			"-row-mt", "1",
 			"-lag-in-frames", "0",
 			"-tune-content", "screen",
-			"-aq-mode", "3",
-			"-sharpness", "2",
 		)
+		if !chroma444 {
+			// -aq-mode 3 + -sharpness 2 speeds up 4:2:0 (+22-40%) while keeping
+			// CBR tight, but on profile=1 (4:4:4) it inflates CBR overshoot by
+			// +17-33% and cuts throughput by 11-37%.
+			args = append(args, "-aq-mode", "3", "-sharpness", "2")
+		}
 	case "libvpx":
 		strictCBR = true
 		qmin, qmax := vpxQualityParams(encoder, bitrate)

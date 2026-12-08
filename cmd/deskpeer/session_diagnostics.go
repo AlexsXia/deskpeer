@@ -20,7 +20,6 @@ const maxRTTHistoryPoints = 60
 func (cs *controllerSession) telemetryLoop() {
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
-	prevRenderedFrames := cs.renderedFrameCount.Load()
 	prevRoundedRTT := -1
 	for {
 		select {
@@ -31,21 +30,12 @@ func (cs *controllerSession) telemetryLoop() {
 				return
 			}
 			snap := cs.peer.CollectTelemetry()
-			measuredFPS := false
-			fps := 0
 			cs.telemetryMu.Lock()
 			if !cs.prevSampleAt.IsZero() && snap.BytesReceived >= cs.prevBytes {
 				dt := now.Sub(cs.prevSampleAt).Seconds()
 				if dt > 0 {
 					cs.bitrateMbps = float64(snap.BytesReceived-cs.prevBytes) * 8.0 / dt / 1_000_000.0
 				}
-			}
-			if cs.firstFrameReady.Load() && !cs.prevSampleAt.IsZero() {
-				curFrames := cs.renderedFrameCount.Load()
-				deltaFrames := int(curFrames - prevRenderedFrames)
-				prevRenderedFrames = curFrames
-				fps = computeStreamFPS(deltaFrames, now.Sub(cs.prevSampleAt))
-				measuredFPS = true
 			}
 			cs.prevBytes = snap.BytesReceived
 			cs.prevSampleAt = now
@@ -61,22 +51,25 @@ func (cs *controllerSession) telemetryLoop() {
 			cs.telemetryMu.Unlock()
 			cs.telemetryVersion.Add(1)
 
+			// videoDisplayLoop is the single authoritative writer of paired
+			// (decodedFPS, renderedFPS) while frames are flowing, preventing
+			// split-window mismatches (e.g. 83 / 59 fps). Only zero both here
+			// when video has genuinely stalled for >= 2s.
 			fpsChanged := false
 			statusText := ""
-			if measuredFPS {
-				prevMeasured := cs.hasMeasuredFPS.Swap(true)
-				prevFPS := cs.renderedFPS.Swap(int32(fps))
-				fpsChanged = !prevMeasured || int(prevFPS) != fps
-				if fps == 0 {
-					lastAt := cs.lastRenderedFrameAt.Load()
-					if lastAt > 0 && now.Sub(time.Unix(0, lastAt)) >= 2*time.Second {
-						cs.mu.Lock()
-						codec := cs.activeVideoCodec
-						width, height := cs.videoSettings.Width, cs.videoSettings.Height
-						cs.mu.Unlock()
-						if codec != protocol.VideoCodecAuto && width > 0 && height > 0 {
-							statusText = fmt.Sprintf("%s stream: 0 fps · %dx%d", strings.ToUpper(string(codec)), width, height)
-						}
+			if cs.firstFrameReady.Load() {
+				lastAt := cs.lastRenderedFrameAt.Load()
+				if lastAt > 0 && now.Sub(time.Unix(0, lastAt)) >= 2*time.Second {
+					prevMeasured := cs.hasMeasuredFPS.Swap(true)
+					prevFPS := cs.renderedFPS.Swap(0)
+					cs.decodedFPS.Store(0)
+					fpsChanged = !prevMeasured || prevFPS != 0
+					cs.mu.Lock()
+					codec := cs.activeVideoCodec
+					width, height := cs.videoSettings.Width, cs.videoSettings.Height
+					cs.mu.Unlock()
+					if codec != protocol.VideoCodecAuto && width > 0 && height > 0 {
+						statusText = fmt.Sprintf("%s stream: 0 fps · %dx%d", strings.ToUpper(string(codec)), width, height)
 					}
 				}
 			}

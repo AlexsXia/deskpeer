@@ -250,3 +250,66 @@ func TestVideoWireRateLimiterSetRateBpsRecomputesDebtAndUnblocksOnUncap(t *testi
 		t.Fatal("SetRateBps(0) did not unblock sleeping waiter")
 	}
 }
+
+func TestVideoWireRateLimiterNeverDropsPrimaryPacketsWhileDroppingExcessNACK(t *testing.T) {
+	limiter := newVideoWireRateLimiter()
+	defer limiter.Close()
+	limiter.SetRateBps(3_008_000)
+
+	// Saturate debt beyond 150ms.
+	t0 := time.Unix(1_700_000_000, 0)
+	const pktWireBytes = 1160 + 12 + videoWirePacerOverheadBytes
+	for i := 0; i < 60; i++ {
+		_, _, _, _ = limiter.scheduleWithPolicy(t0, pktWireBytes, true)
+	}
+	// NACK retransmission (droppable=true) beyond maxDebt must drop cleanly.
+	_, rtxDrop, _, _ := limiter.scheduleWithPolicy(t0, pktWireBytes, true)
+	if !rtxDrop {
+		t.Fatal("expected excess NACK retransmission beyond maxDebt to drop")
+	}
+	// Primary video packet (droppable=false) must NEVER silently drop.
+	sendAt, primaryDrop, _, _ := limiter.scheduleWithPolicy(t0, pktWireBytes, false)
+	if primaryDrop {
+		t.Fatal("primary video RTP packet was silently dropped above maxDebt")
+	}
+	if sendAt.Sub(t0) > videoWirePacerMaxDebt {
+		t.Fatalf("primary packet wait = %v, want <= %v", sendAt.Sub(t0), videoWirePacerMaxDebt)
+	}
+
+	// Verify interceptor classifies advancing seq (including 16-bit wrap) as
+	// primary and older seq as retransmission.
+	limiter2 := newVideoWireRateLimiter()
+	defer limiter2.Close()
+	limiter2.SetRateBps(3_008_000)
+	ic, err := (videoWirePacerFactory{limiter: limiter2}).NewInterceptor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written []uint16
+	writer := ic.BindLocalStream(&interceptor.StreamInfo{MimeType: "video/VP9"}, interceptor.RTPWriterFunc(func(header *rtp.Header, payload []byte, attributes interceptor.Attributes) (int, error) {
+		written = append(written, header.SequenceNumber)
+		return len(payload), nil
+	}))
+	payload := make([]byte, 1200)
+	// Pre-fill debt > videoWirePacerMaxDebt so any droppable packet drops immediately.
+	limiter2.mu.Lock()
+	limiter2.debtEnd = time.Now().Add(videoWirePacerMaxDebt + wirePacerBurstWindow(3_008_000) + 100*time.Millisecond)
+	limiter2.mu.Unlock()
+	// First two primary packets wrap across 65535 -> 0 and must both pass.
+	if _, err := writer.Write(&rtp.Header{Version: 2, SequenceNumber: 65535}, payload, nil); err != nil {
+		t.Fatalf("primary 65535: %v", err)
+	}
+	if _, err := writer.Write(&rtp.Header{Version: 2, SequenceNumber: 0}, payload, nil); err != nil {
+		t.Fatalf("primary 0: %v", err)
+	}
+	// Re-saturate debt and send retransmission seq 65535 -> dropped cleanly (0, nil).
+	limiter2.mu.Lock()
+	limiter2.debtEnd = time.Now().Add(videoWirePacerMaxDebt + wirePacerBurstWindow(3_008_000) + 100*time.Millisecond)
+	limiter2.mu.Unlock()
+	if _, err := writer.Write(&rtp.Header{Version: 2, SequenceNumber: 65535}, payload, nil); err != nil {
+		t.Fatalf("retransmit 65535: %v", err)
+	}
+	if len(written) != 2 || written[0] != 65535 || written[1] != 0 {
+		t.Fatalf("written seqs = %v, want [65535 0] (primary kept, excess NACK dropped)", written)
+	}
+}
