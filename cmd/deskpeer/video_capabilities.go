@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"log"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -76,6 +77,7 @@ func desktopVideoCodecs() []protocol.VideoCodec {
 	// probed and decoded STRICTLY via OS/GPU native media APIs, never FFmpeg.
 	hevcBackend, hasHEVC := probeNativeDecoderFn(media.CodecHEVC, false)
 	h264Backend, hasH264 := probeNativeDecoderFn(media.CodecH264, false)
+	log.Printf("desktop native video decoder probe: hevc=%v(%s) h264=%v(%s)", hasHEVC, hevcBackend, hasH264, h264Backend)
 
 	hardware := make(map[protocol.VideoCodec]string)
 	var list []protocol.VideoCodec

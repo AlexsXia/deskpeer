@@ -33,11 +33,7 @@ type nvencEncoder struct {
 	bitstream    uintptr
 	device       *comObject
 	devCtx       *comObject
-	uploadTex    *comObject
-	uploadW      int
-	uploadH      int
-	uploadFmt    uint32
-	uploadBuf    []byte
+	uploader     d3d11CPUUploader
 	initParams   nvEncInitializeParams
 	encConfig    nvEncConfig
 	regCache     map[uintptr]nvencRegEntry
@@ -61,6 +57,7 @@ func newNVENCEncoder(cfg EncoderConfig) (VideoEncoder, error) {
 		cfg:      cfg,
 		device:   device,
 		devCtx:   devCtx,
+		uploader: d3d11CPUUploader{ringSize: 1},
 		regCache: make(map[uintptr]nvencRegEntry),
 	}
 	e.intraPeriod.Store(int32(cfg.IntraRefreshFrames))
@@ -424,10 +421,7 @@ func (e *nvencEncoder) registerTextureLocked(texPtr uintptr, pf PixelFormat) (ui
 }
 
 func (e *nvencEncoder) uploadCPUFrameLocked(frame FrameSurface) (*comObject, error) {
-	return uploadCPUToD3D11Texture(
-		e.device, e.devCtx, frame,
-		&e.uploadTex, &e.uploadW, &e.uploadH, &e.uploadFmt, &e.uploadBuf,
-	)
+	return e.uploader.Upload(e.device, e.devCtx, frame)
 }
 
 func (e *nvencEncoder) Close() error {
@@ -450,8 +444,7 @@ func (e *nvencEncoder) Close() error {
 		_, _, _ = syscall.SyscallN(e.fns.NvEncDestroyEncoder, e.encoder)
 		e.encoder = 0
 	}
-	comRelease(e.uploadTex)
-	e.uploadTex = nil
+	e.uploader.Close()
 	comRelease(e.devCtx)
 	e.devCtx = nil
 	comRelease(e.device)

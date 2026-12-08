@@ -12,10 +12,9 @@ import (
 )
 
 const (
-	d3dDriverTypeUnknown   uintptr = 0
-	d3dDriverTypeHardware  uintptr = 1
-	d3d11SDKVersion        uintptr = 7
-	d3d11CreateBgraSupport uintptr = 0x20
+	d3dDriverTypeUnknown  uintptr = 0
+	d3dDriverTypeHardware uintptr = 1
+	d3d11SDKVersion       uintptr = 7
 
 	d3d11UsageDefault      uint32 = 0
 	d3d11UsageStaging      uint32 = 3
@@ -23,8 +22,9 @@ const (
 	d3d11BindRenderTarget  uint32 = 0x20
 	d3d11CPUAccessRead     uint32 = 0x20000
 	d3d11CPUAccessWrite    uint32 = 0x10000
-	d3d11MapRead           uintptr = 1
-	d3d11MapWriteDiscard   uintptr = 4
+	d3d11MapRead         uintptr = 1
+	d3d11MapWrite        uintptr = 2
+	d3d11MapWriteDiscard uintptr = 4
 
 	dxgiFormatBGRA8UNorm     uint32 = 87
 	dxgiFormatBGRA8UNormSRGB uint32 = 91
@@ -144,37 +144,41 @@ func createD3D11Device(adapter *comObject) (*comObject, *comObject, error) {
 	if err := procD3D11CreateDevice.Find(); err != nil {
 		return nil, nil, fmt.Errorf("%w: d3d11.dll unavailable: %v", ErrNativeUnavailable, err)
 	}
-	var device, devCtx *comObject
-	var featureLevel uintptr
 	driverType := d3dDriverTypeHardware
 	adapterPtr := uintptr(0)
 	if adapter != nil {
 		driverType = d3dDriverTypeUnknown
 		adapterPtr = uintptr(unsafe.Pointer(adapter))
 	}
-	hr, _, _ := procD3D11CreateDevice.Call(
-		adapterPtr,
-		driverType,
-		0,
-		d3d11CreateBgraSupport,
-		0,
-		0,
-		d3d11SDKVersion,
-		uintptr(unsafe.Pointer(&device)),
-		uintptr(unsafe.Pointer(&featureLevel)),
-		uintptr(unsafe.Pointer(&devCtx)),
-	)
-	if !hresultOK(hr) || device == nil || devCtx == nil {
+	var lastHR uintptr
+	for _, flags := range d3d11DeviceCreateFlagsOrder() {
+		var device, devCtx *comObject
+		var featureLevel uintptr
+		hr, _, _ := procD3D11CreateDevice.Call(
+			adapterPtr,
+			driverType,
+			0,
+			flags,
+			0,
+			0,
+			d3d11SDKVersion,
+			uintptr(unsafe.Pointer(&device)),
+			uintptr(unsafe.Pointer(&featureLevel)),
+			uintptr(unsafe.Pointer(&devCtx)),
+		)
+		if hresultOK(hr) && device != nil && devCtx != nil {
+			if mt, hrMT := comQueryInterface(device, &iidID3D11Multithread); hresultOK(hrMT) && mt != nil && mt.vtbl != nil {
+				// ID3D11Multithread inherits IUnknown (0..2): Enter(3), Leave(4), SetMultithreadProtected(5).
+				_, _, _ = syscall.SyscallN(mt.vtbl[5], uintptr(unsafe.Pointer(mt)), 1)
+				comRelease(mt)
+			}
+			return device, devCtx, nil
+		}
+		lastHR = hr
 		comRelease(device)
 		comRelease(devCtx)
-		return nil, nil, fmt.Errorf("%w: D3D11CreateDevice failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
 	}
-	if mt, hrMT := comQueryInterface(device, &iidID3D11Multithread); hresultOK(hrMT) && mt != nil && mt.vtbl != nil {
-		// ID3D11Multithread inherits IUnknown (0..2): Enter(3), Leave(4), SetMultithreadProtected(5).
-		_, _, _ = syscall.SyscallN(mt.vtbl[5], uintptr(unsafe.Pointer(mt)), 1)
-		comRelease(mt)
-	}
-	return device, devCtx, nil
+	return nil, nil, fmt.Errorf("%w: D3D11CreateDevice failed: 0x%08x", ErrNativeUnavailable, uint32(lastHR))
 }
 
 func createD3D11Texture2D(device *comObject, desc *d3d11Texture2DDesc) (*comObject, error) {
@@ -219,14 +223,127 @@ func acquireOrCreateD3D11Device(deviceHandle uintptr) (*comObject, *comObject, e
 	return createD3D11Device(nil)
 }
 
-func uploadCPUToD3D11Texture(
-	device, devCtx *comObject,
-	frame FrameSurface,
-	uploadTex **comObject,
-	uploadW, uploadH *int,
-	uploadFmt *uint32,
-	scratch *[]byte,
-) (*comObject, error) {
+func flushD3D11Context(devCtx *comObject) {
+	if devCtx != nil && devCtx.vtbl != nil {
+		// ID3D11DeviceContext::Flush is slot 111.
+		_, _, _ = syscall.SyscallN(devCtx.vtbl[111], uintptr(unsafe.Pointer(devCtx)))
+	}
+}
+
+type d3d11CPUUploader struct {
+	ringSize   int
+	texRing    []*comObject
+	ringIdx    int
+	stagingTex *comObject
+	width      int
+	height     int
+	dxgiFmt    uint32
+	scratch    []byte
+}
+
+func (u *d3d11CPUUploader) Close() {
+	for i := range u.texRing {
+		comRelease(u.texRing[i])
+		u.texRing[i] = nil
+	}
+	u.texRing = nil
+	u.ringIdx = 0
+	comRelease(u.stagingTex)
+	u.stagingTex = nil
+	u.width = 0
+	u.height = 0
+	u.dxgiFmt = 0
+}
+
+func (u *d3d11CPUUploader) ensureTextures(device *comObject, w, h int, dxgiFmt uint32) error {
+	needRing := u.ringSize
+	if needRing <= 0 {
+		needRing = 1
+	}
+	if len(u.texRing) == needRing && u.width == w && u.height == h && u.dxgiFmt == dxgiFmt &&
+		(dxgiFmt != dxgiFormatNV12 || u.stagingTex != nil) {
+		return nil
+	}
+	u.Close()
+	ring := make([]*comObject, 0, needRing)
+	desc := d3d11Texture2DDesc{
+		Width:      uint32(w),
+		Height:     uint32(h),
+		MipLevels:  1,
+		ArraySize:  1,
+		Format:     dxgiFmt,
+		SampleDesc: dxgiSampleDesc{Count: 1},
+		Usage:      d3d11UsageDefault,
+		BindFlags:  d3d11BindShaderRes,
+	}
+	for i := 0; i < needRing; i++ {
+		tex, err := createD3D11Texture2D(device, &desc)
+		if err != nil {
+			for _, t := range ring {
+				comRelease(t)
+			}
+			return err
+		}
+		ring = append(ring, tex)
+	}
+	if dxgiFmt == dxgiFormatNV12 {
+		stgDesc := d3d11Texture2DDesc{
+			Width:          uint32(w),
+			Height:         uint32(h),
+			MipLevels:      1,
+			ArraySize:      1,
+			Format:         dxgiFormatNV12,
+			SampleDesc:     dxgiSampleDesc{Count: 1},
+			Usage:          d3d11UsageStaging,
+			BindFlags:      0,
+			CPUAccessFlags: d3d11CPUAccessWrite,
+		}
+		stg, err := createD3D11Texture2D(device, &stgDesc)
+		if err != nil {
+			for _, t := range ring {
+				comRelease(t)
+			}
+			return err
+		}
+		u.stagingTex = stg
+	}
+	u.texRing = ring
+	u.ringIdx = 0
+	u.width = w
+	u.height = h
+	u.dxgiFmt = dxgiFmt
+	return nil
+}
+
+func (u *d3d11CPUUploader) writeNV12Staging(devCtx *comObject, yPlane []byte, yStride int, uvPlane []byte, uvStride int, w, h int) error {
+	var mapped d3d11MappedSubresource
+	// ID3D11DeviceContext::Map is slot 14; Unmap is slot 15.
+	hr, _, _ := syscall.SyscallN(
+		devCtx.vtbl[14],
+		uintptr(unsafe.Pointer(devCtx)),
+		uintptr(unsafe.Pointer(u.stagingTex)),
+		0,
+		d3d11MapWrite,
+		0,
+		uintptr(unsafe.Pointer(&mapped)),
+	)
+	if !hresultOK(hr) {
+		return fmt.Errorf("NV12 staging Map failed: 0x%08x", uint32(hr))
+	}
+	defer syscall.SyscallN(devCtx.vtbl[15], uintptr(unsafe.Pointer(devCtx)), uintptr(unsafe.Pointer(u.stagingTex)), 0)
+	if mapped.PData == nil {
+		return fmt.Errorf("NV12 staging Map returned nil data")
+	}
+	pitch := int(mapped.RowPitch)
+	uvH := (h + 1) / 2
+	if pitch < w {
+		return fmt.Errorf("NV12 staging RowPitch %d < width %d", pitch, w)
+	}
+	dst := unsafe.Slice((*byte)(mapped.PData), pitch*(h+uvH))
+	return copyNV12ToStaging(dst, pitch, w, h, yPlane, yStride, uvPlane, uvStride)
+}
+
+func (u *d3d11CPUUploader) Upload(device, devCtx *comObject, frame FrameSurface) (*comObject, error) {
 	planes, strides, ok := frame.CPUPlanes()
 	if !ok || len(planes) == 0 {
 		return nil, fmt.Errorf("frame has neither D3D11 texture nor CPU planes")
@@ -236,64 +353,39 @@ func uploadCPUToD3D11Texture(
 		return nil, fmt.Errorf("unsupported CPU pixel format for D3D11 upload: %v", frame.Format())
 	}
 	w, h := frame.Size()
-	if *uploadTex == nil || *uploadW != w || *uploadH != h || *uploadFmt != dxgiFmt {
-		comRelease(*uploadTex)
-		*uploadTex = nil
-		desc := d3d11Texture2DDesc{
-			Width:      uint32(w),
-			Height:     uint32(h),
-			MipLevels:  1,
-			ArraySize:  1,
-			Format:     dxgiFmt,
-			SampleDesc: dxgiSampleDesc{Count: 1},
-			Usage:      d3d11UsageDefault,
-			BindFlags:  d3d11BindShaderRes,
-		}
-		tex, err := createD3D11Texture2D(device, &desc)
-		if err != nil {
-			return nil, err
-		}
-		*uploadTex = tex
-		*uploadW = w
-		*uploadH = h
-		*uploadFmt = dxgiFmt
+	if w <= 0 || h <= 0 {
+		return nil, fmt.Errorf("invalid frame dimensions %dx%d", w, h)
 	}
+	if err := u.ensureTextures(device, w, h, dxgiFmt); err != nil {
+		return nil, err
+	}
+	targetTex := u.texRing[u.ringIdx]
+	u.ringIdx = (u.ringIdx + 1) % len(u.texRing)
 
 	if frame.Format() == PixelFormatNV12 {
 		if len(planes) < 2 || len(strides) < 2 {
 			return nil, fmt.Errorf("NV12 frame requires 2 planes")
 		}
-		uvH := (h + 1) / 2
-		total := w * (h + uvH)
-		if cap(*scratch) < total {
-			*scratch = make([]byte, total)
+		// D3D11 silently drops UpdateSubresource on planar DXGI_FORMAT_NV12
+		// DEFAULT textures; upload via a D3D11_USAGE_STAGING texture + CopyResource.
+		if err := u.writeNV12Staging(devCtx, planes[0], strides[0], planes[1], strides[1], w, h); err != nil {
+			return nil, err
 		}
-		buf := (*scratch)[:total]
-		for row := 0; row < h; row++ {
-			srcOff := row * strides[0]
-			if srcOff+w > len(planes[0]) {
-				return nil, fmt.Errorf("NV12 Y plane truncated")
-			}
-			copy(buf[row*w:(row+1)*w], planes[0][srcOff:srcOff+w])
-		}
-		yBytes := w * h
-		for row := 0; row < uvH; row++ {
-			srcOff := row * strides[1]
-			if srcOff+w > len(planes[1]) {
-				return nil, fmt.Errorf("NV12 UV plane truncated")
-			}
-			copy(buf[yBytes+row*w:yBytes+(row+1)*w], planes[1][srcOff:srcOff+w])
-		}
-		_, _, _ = syscall.SyscallN(devCtx.vtbl[48], uintptr(unsafe.Pointer(devCtx)), uintptr(unsafe.Pointer(*uploadTex)), 0, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(w), 0)
-		return *uploadTex, nil
+		// ID3D11DeviceContext::CopyResource is slot 47.
+		_, _, _ = syscall.SyscallN(devCtx.vtbl[47], uintptr(unsafe.Pointer(devCtx)), uintptr(unsafe.Pointer(targetTex)), uintptr(unsafe.Pointer(u.stagingTex)))
+		flushD3D11Context(devCtx)
+		return targetTex, nil
 	}
 
 	rowBytes := w * 4
-	total := rowBytes * h
-	if cap(*scratch) < total {
-		*scratch = make([]byte, total)
+	if strides[0] < rowBytes {
+		return nil, fmt.Errorf("frame plane stride %d < row bytes %d", strides[0], rowBytes)
 	}
-	buf := (*scratch)[:total]
+	total := rowBytes * h
+	if cap(u.scratch) < total {
+		u.scratch = make([]byte, total)
+	}
+	buf := u.scratch[:total]
 	for row := 0; row < h; row++ {
 		srcOff := row * strides[0]
 		if srcOff+rowBytes > len(planes[0]) {
@@ -301,8 +393,10 @@ func uploadCPUToD3D11Texture(
 		}
 		copy(buf[row*rowBytes:(row+1)*rowBytes], planes[0][srcOff:srcOff+rowBytes])
 	}
-	_, _, _ = syscall.SyscallN(devCtx.vtbl[48], uintptr(unsafe.Pointer(devCtx)), uintptr(unsafe.Pointer(*uploadTex)), 0, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(rowBytes), 0)
-	return *uploadTex, nil
+	// ID3D11DeviceContext::UpdateSubresource is slot 48.
+	_, _, _ = syscall.SyscallN(devCtx.vtbl[48], uintptr(unsafe.Pointer(devCtx)), uintptr(unsafe.Pointer(targetTex)), 0, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(rowBytes), 0)
+	flushD3D11Context(devCtx)
+	return targetTex, nil
 }
 
 func dxgiFormatForPixelFormat(pf PixelFormat) (uint32, bool) {

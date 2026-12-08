@@ -24,14 +24,12 @@ type mftD3D11Encoder struct {
 	mft          *comObject
 	asyncDrv     mfAsyncDriver
 	codecAPI     *comObject
-	uploadTex    *comObject
-	uploadW      int
-	uploadH      int
-	uploadFmt    uint32
-	uploadBuf    []byte
+	uploader     d3d11CPUUploader
+	pendingOut   mftOutputQueue
 	outAllocated bool
 	outBufSize   uint32
 	forceIDR     atomic.Bool
+	closedFlag   atomic.Bool
 	closed       bool
 }
 
@@ -40,36 +38,24 @@ func newMFTD3D11Encoder(cfg EncoderConfig) (VideoEncoder, error) {
 	if !ok {
 		return nil, ErrNativeUnavailable
 	}
+	if err := ensureMFStarted(); err != nil {
+		return nil, err
+	}
 	inSub := mfVideoFormatNV12
 	if cfg.Chroma444 {
 		inSub = mfVideoFormatAYUV
 	}
 	inInfo := mftRegisterTypeInfo{MajorType: mfMediaTypeVideo, Subtype: inSub}
 	outInfo := mftRegisterTypeInfo{MajorType: mfMediaTypeVideo, Subtype: subtype}
-	mft, err := activateFirstHardwareMFT(mftCatVideoEncoder, &inInfo, &outInfo)
-	if err != nil {
-		return nil, err
-	}
-
-	asyncDrv, err := initAsyncMFT(mft)
-	if err != nil {
-		comRelease(mft)
-		return nil, err
-	}
 
 	device, devCtx, err := acquireOrCreateD3D11Device(cfg.DeviceHandle)
 	if err != nil {
-		asyncDrv.Close()
-		comRelease(mft)
 		return nil, err
 	}
-
 	var resetToken uint32
 	var devMgr *comObject
 	hr, _, _ := procMFCreateDXGIDevMgr.Call(uintptr(unsafe.Pointer(&resetToken)), uintptr(unsafe.Pointer(&devMgr)))
 	if !hresultOK(hr) || devMgr == nil {
-		asyncDrv.Close()
-		comRelease(mft)
 		comRelease(devCtx)
 		comRelease(device)
 		return nil, fmt.Errorf("%w: MFCreateDXGIDeviceManager failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
@@ -78,37 +64,54 @@ func newMFTD3D11Encoder(cfg EncoderConfig) (VideoEncoder, error) {
 	hr, _, _ = syscall.SyscallN(devMgr.vtbl[7], uintptr(unsafe.Pointer(devMgr)), uintptr(unsafe.Pointer(device)), uintptr(resetToken))
 	if !hresultOK(hr) {
 		comRelease(devMgr)
-		asyncDrv.Close()
-		comRelease(mft)
 		comRelease(devCtx)
 		comRelease(device)
 		return nil, fmt.Errorf("%w: IMFDXGIDeviceManager.ResetDevice failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
 	}
-	// IMFTransform::ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER)
-	hr, _, _ = syscall.SyscallN(mft.vtbl[23], uintptr(unsafe.Pointer(mft)), mftMsgSetD3DManager, uintptr(unsafe.Pointer(devMgr)))
-	if !hresultOK(hr) {
+
+	enc, err := tryEnumeratedMFTsPreferred(
+		mftCatVideoEncoder,
+		mftEnumFlagHardware|mftEnumFlagSort,
+		&inInfo,
+		&outInfo,
+		mftIsD3D11Aware,
+		func(mft *comObject) (VideoEncoder, error) {
+			asyncDrv, aerr := initAsyncMFT(mft)
+			if aerr != nil {
+				return nil, aerr
+			}
+			// IMFTransform::ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER)
+			d3dHR, _, _ := syscall.SyscallN(mft.vtbl[23], uintptr(unsafe.Pointer(mft)), mftMsgSetD3DManager, uintptr(unsafe.Pointer(devMgr)))
+			if !hresultOK(d3dHR) {
+				asyncDrv.Close()
+				return nil, fmt.Errorf("%w: MFT SET_D3D_MANAGER failed: 0x%08x", ErrNativeUnavailable, uint32(d3dHR))
+			}
+			cand := &mftD3D11Encoder{
+				cfg:        cfg,
+				device:     device,
+				devCtx:     devCtx,
+				devMgr:     devMgr,
+				resetToken: resetToken,
+				mft:        mft,
+				asyncDrv:   asyncDrv,
+				uploader:   d3d11CPUUploader{ringSize: 4},
+			}
+			if api, qhr := comQueryInterface(mft, &iidICodecAPI); hresultOK(qhr) && api != nil {
+				cand.codecAPI = api
+			}
+			if cerr := cand.configureTypesAndParams(inSub, subtype); cerr != nil {
+				comRelease(cand.codecAPI)
+				cand.codecAPI = nil
+				asyncDrv.Close()
+				return nil, cerr
+			}
+			return cand, nil
+		},
+	)
+	if err != nil {
 		comRelease(devMgr)
-		asyncDrv.Close()
-		comRelease(mft)
 		comRelease(devCtx)
 		comRelease(device)
-		return nil, fmt.Errorf("%w: MFT SET_D3D_MANAGER failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
-	}
-
-	enc := &mftD3D11Encoder{
-		cfg:        cfg,
-		device:     device,
-		devCtx:     devCtx,
-		devMgr:     devMgr,
-		resetToken: resetToken,
-		mft:        mft,
-		asyncDrv:   asyncDrv,
-	}
-	if api, qhr := comQueryInterface(mft, &iidICodecAPI); hresultOK(qhr) && api != nil {
-		enc.codecAPI = api
-	}
-	if err := enc.configureTypesAndParams(inSub, subtype); err != nil {
-		enc.Close()
 		return nil, err
 	}
 	return enc, nil
@@ -208,14 +211,12 @@ func (e *mftD3D11Encoder) SetBitrate(bps int64) error {
 }
 
 func (e *mftD3D11Encoder) ForceIDR() error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.closed || e.mft == nil {
+	if e.closedFlag.Load() {
 		return errEncoderClosed
 	}
-	if e.codecAPI != nil {
-		_ = codecAPISetUI4(e.codecAPI, &codecAPIForceKeyFrame, 1)
-	}
+	// Mark atomically without acquiring e.mu or invoking COM from the RTCP
+	// goroutine; Encode() applies CODECAPI_AVEncVideoForceKeyFrame once right
+	// before ProcessInput on the encode goroutine.
 	e.forceIDR.Store(true)
 	return nil
 }
@@ -254,10 +255,6 @@ func (e *mftD3D11Encoder) Encode(ctx context.Context, frame FrameSurface) (Encod
 		return EncodedPacket{}, errEncoderClosed
 	}
 
-	if e.forceIDR.Swap(false) && e.codecAPI != nil {
-		_ = codecAPISetUI4(e.codecAPI, &codecAPIForceKeyFrame, 1)
-	}
-
 	texPtr := frame.NativeHandle()
 	if texPtr == 0 {
 		uploaded, err := e.uploadCPUFrameLocked(frame)
@@ -273,6 +270,11 @@ func (e *mftD3D11Encoder) Encode(ctx context.Context, frame FrameSurface) (Encod
 		return EncodedPacket{}, fmt.Errorf("MFCreateDXGISurfaceBuffer failed: 0x%08x", uint32(hr))
 	}
 	defer comRelease(buf)
+	fw, fh := frame.Size()
+	if fw <= 0 || fh <= 0 {
+		fw, fh = e.cfg.Width, e.cfg.Height
+	}
+	setDXGISurfaceBufferLength(buf, fw, fh, frame.Format(), e.cfg.Chroma444)
 
 	var sample *comObject
 	hr, _, _ = procMFCreateSample.Call(uintptr(unsafe.Pointer(&sample)))
@@ -289,21 +291,26 @@ func (e *mftD3D11Encoder) Encode(ctx context.Context, frame FrameSurface) (Encod
 	_, _, _ = syscall.SyscallN(sample.vtbl[38], uintptr(unsafe.Pointer(sample)), uintptr(dur100ns))
 
 	start := time.Now()
-	var preDrained []byte
-	var preKey bool
 	if err := e.asyncDrv.waitNeedInput(ctx, 100*time.Millisecond, func() error {
-		b, k, derr := e.drainOutputLocked()
+		b, outPTS, k, derr := e.drainOutputLocked(frame.Timestamp())
 		if derr != nil {
 			return derr
 		}
 		if len(b) > 0 {
-			preDrained = b
-			preKey = k
+			e.pendingOut.Push(b, outPTS, k)
 		}
 		return nil
 	}, nil); err != nil {
 		return EncodedPacket{}, err
 	}
+
+	if e.forceIDR.Swap(false) && e.codecAPI != nil {
+		_ = codecAPISetUI4(e.codecAPI, &codecAPIForceKeyFrame, 1)
+	}
+
+	// Ensure all prior GPU writes (VideoProcessorBlt / staging CopyResource)
+	// are flushed before the MFT encoder reads the D3D11 surface.
+	flushD3D11Context(e.devCtx)
 
 	// IMFTransform::ProcessInput is slot 24.
 	hr, _, _ = syscall.SyscallN(e.mft.vtbl[24], uintptr(unsafe.Pointer(e.mft)), 0, uintptr(unsafe.Pointer(sample)), 0)
@@ -311,42 +318,61 @@ func (e *mftD3D11Encoder) Encode(ctx context.Context, frame FrameSurface) (Encod
 		return EncodedPacket{}, fmt.Errorf("MFT ProcessInput failed: 0x%08x", uint32(hr))
 	}
 
-	haveOut, err := e.asyncDrv.waitHaveOutput(ctx, 50*time.Millisecond, nil)
-	if err != nil {
-		return EncodedPacket{}, err
+	var haveOut bool
+	var outErr error
+	if e.pendingOut.Len() == 0 {
+		haveOut, outErr = e.asyncDrv.waitHaveOutput(ctx, 50*time.Millisecond, nil)
+	} else {
+		haveOut, outErr = e.asyncDrv.tryConsumeHaveOutput(nil)
 	}
-	var data []byte
-	var isKey bool
-	if haveOut {
-		data, isKey, err = e.drainOutputLocked()
-		if err != nil {
-			return EncodedPacket{}, err
+	if outErr != nil {
+		return EncodedPacket{}, outErr
+	}
+	for drained := 0; haveOut && drained < 8; drained++ {
+		b, outPTS, k, derr := e.drainOutputLocked(frame.Timestamp())
+		if derr != nil {
+			return EncodedPacket{}, derr
+		}
+		if len(b) > 0 {
+			e.pendingOut.Push(b, outPTS, k)
+		}
+		if !e.asyncDrv.async {
+			break
+		}
+		haveOut, outErr = e.asyncDrv.tryConsumeHaveOutput(nil)
+		if outErr != nil {
+			return EncodedPacket{}, outErr
 		}
 	}
-	if len(data) == 0 && len(preDrained) > 0 {
-		data, isKey = preDrained, preKey
+
+	if queued, ok := e.pendingOut.Pop(); ok {
+		return EncodedPacket{
+			Data:           queued.data,
+			PTS:            queued.pts,
+			IsKeyframe:     queued.isKeyframe,
+			EncodeDuration: time.Since(start),
+			Release:        func() {},
+		}, nil
 	}
 	return EncodedPacket{
-		Data:           data,
 		PTS:            frame.Timestamp(),
-		IsKeyframe:     isKey,
 		EncodeDuration: time.Since(start),
 		Release:        func() {},
 	}, nil
 }
 
-func (e *mftD3D11Encoder) drainOutputLocked() ([]byte, bool, error) {
+func (e *mftD3D11Encoder) drainOutputLocked(fallbackPTS time.Duration) ([]byte, time.Duration, bool, error) {
 	var outSample *comObject
 	if !e.outAllocated {
 		hr, _, _ := procMFCreateSample.Call(uintptr(unsafe.Pointer(&outSample)))
 		if !hresultOK(hr) || outSample == nil {
-			return nil, false, fmt.Errorf("MFCreateSample(out) failed")
+			return nil, fallbackPTS, false, fmt.Errorf("MFCreateSample(out) failed")
 		}
 		var outBuf *comObject
 		hr, _, _ = procMFCreateMemoryBuffer.Call(uintptr(max(e.outBufSize, 1<<20)), uintptr(unsafe.Pointer(&outBuf)))
 		if !hresultOK(hr) || outBuf == nil {
 			comRelease(outSample)
-			return nil, false, fmt.Errorf("MFCreateMemoryBuffer failed")
+			return nil, fallbackPTS, false, fmt.Errorf("MFCreateMemoryBuffer failed")
 		}
 		_, _, _ = syscall.SyscallN(outSample.vtbl[42], uintptr(unsafe.Pointer(outSample)), uintptr(unsafe.Pointer(outBuf)))
 		comRelease(outBuf)
@@ -358,17 +384,24 @@ func (e *mftD3D11Encoder) drainOutputLocked() ([]byte, bool, error) {
 	comRelease(outData.Events)
 	if uint32(hr) == mfErrTransformNeedMore {
 		comRelease(outSample)
-		return nil, false, nil
+		return nil, fallbackPTS, false, nil
 	}
 	if !hresultOK(hr) {
 		comRelease(outSample)
-		return nil, false, fmt.Errorf("MFT ProcessOutput failed: 0x%08x", uint32(hr))
+		return nil, fallbackPTS, false, fmt.Errorf("MFT ProcessOutput failed: 0x%08x", uint32(hr))
 	}
 	usedSample := outData.Sample
 	if usedSample == nil {
-		return nil, false, nil
+		return nil, fallbackPTS, false, nil
 	}
 	defer comRelease(usedSample)
+
+	outPTS := fallbackPTS
+	var sampleTime100ns int64
+	// IMFSample::GetSampleTime is slot 35.
+	if stHR, _, _ := syscall.SyscallN(usedSample.vtbl[35], uintptr(unsafe.Pointer(usedSample)), uintptr(unsafe.Pointer(&sampleTime100ns))); hresultOK(stHR) && sampleTime100ns >= 0 {
+		outPTS = time.Duration(sampleTime100ns * 100)
+	}
 
 	var cleanPoint uint32
 	// IMFAttributes::GetUINT32 is slot 7.
@@ -379,7 +412,7 @@ func (e *mftD3D11Encoder) drainOutputLocked() ([]byte, bool, error) {
 	// IMFSample::ConvertToContiguousBuffer is slot 41.
 	hr, _, _ = syscall.SyscallN(usedSample.vtbl[41], uintptr(unsafe.Pointer(usedSample)), uintptr(unsafe.Pointer(&contig)))
 	if !hresultOK(hr) || contig == nil {
-		return nil, false, fmt.Errorf("ConvertToContiguousBuffer failed: 0x%08x", uint32(hr))
+		return nil, outPTS, false, fmt.Errorf("ConvertToContiguousBuffer failed: 0x%08x", uint32(hr))
 	}
 	defer comRelease(contig)
 
@@ -388,25 +421,23 @@ func (e *mftD3D11Encoder) drainOutputLocked() ([]byte, bool, error) {
 	// IMFMediaBuffer::Lock is slot 3, Unlock is slot 4.
 	hr, _, _ = syscall.SyscallN(contig.vtbl[3], uintptr(unsafe.Pointer(contig)), uintptr(unsafe.Pointer(&ptr)), uintptr(unsafe.Pointer(&maxLen)), uintptr(unsafe.Pointer(&curLen)))
 	if !hresultOK(hr) {
-		return nil, false, nil
+		return nil, outPTS, false, nil
 	}
 	defer syscall.SyscallN(contig.vtbl[4], uintptr(unsafe.Pointer(contig)))
 	if ptr == nil || curLen == 0 {
-		return nil, false, nil
+		return nil, outPTS, false, nil
 	}
 	outBytes := make([]byte, curLen)
 	copy(outBytes, unsafe.Slice((*byte)(ptr), curLen))
-	return outBytes, cleanPoint != 0, nil
+	return outBytes, outPTS, cleanPoint != 0, nil
 }
 
 func (e *mftD3D11Encoder) uploadCPUFrameLocked(frame FrameSurface) (*comObject, error) {
-	return uploadCPUToD3D11Texture(
-		e.device, e.devCtx, frame,
-		&e.uploadTex, &e.uploadW, &e.uploadH, &e.uploadFmt, &e.uploadBuf,
-	)
+	return e.uploader.Upload(e.device, e.devCtx, frame)
 }
 
 func (e *mftD3D11Encoder) Close() error {
+	e.closedFlag.Store(true)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
@@ -414,8 +445,8 @@ func (e *mftD3D11Encoder) Close() error {
 	}
 	e.closed = true
 	e.asyncDrv.Close()
-	comRelease(e.uploadTex)
-	e.uploadTex = nil
+	e.pendingOut.Reset()
+	e.uploader.Close()
 	comRelease(e.codecAPI)
 	e.codecAPI = nil
 	comRelease(e.mft)

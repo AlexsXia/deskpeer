@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/pion/rtp"
+	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/videostream"
 )
 
 // dropTailLink models a bottleneck (home uplink shaper / TURN relay egress)
@@ -164,12 +166,13 @@ func TestWritePacedRTPStopsOnCancel(t *testing.T) {
 }
 
 func TestRTPStreamPacerP2P3xAndTransportQueueCapacity(t *testing.T) {
-	// P2P (!relay) uses 3x burst pacing so active mouse-move/scroll motion clears in <1 frame.
-	if got := rtpStreamPacingRateBps(12_000_000, 0, false); got != 36_000_000 {
-		t.Fatalf("P2P 12M stream pacing rate = %d, want 36000000", got)
+	// P2P (!relay) uses moderated 2x pacing for normal P-frames (down from 3x)
+	// so high-bitrate caps don't blast 72+ Mbps microbursts into WAN uplinks.
+	if got := rtpStreamPacingRateBps(12_000_000, 0, false); got != 24_000_000 {
+		t.Fatalf("P2P 12M stream pacing rate = %d, want 24000000", got)
 	}
-	if got := rtpStreamPacingRateBps(16_000_000, 0, false); got != 48_000_000 {
-		t.Fatalf("P2P 16M stream pacing rate = %d, want 48000000", got)
+	if got := rtpStreamPacingRateBps(16_000_000, 0, false); got != 32_000_000 {
+		t.Fatalf("P2P 16M stream pacing rate = %d, want 32000000", got)
 	}
 	// Wide TURN (> 6M) keeps 2x pacing; tight TURN (<= 6M) drains at 1.28x capped by wireCeiling (94%).
 	if got := rtpStreamPacingRateBps(12_000_000, 50_000, true); got != 24_000_000 {
@@ -218,25 +221,25 @@ func TestRTPStreamPacerP2PDualRateNormal3xLargeKeyframe2x(t *testing.T) {
 	}
 
 	pacer := newRTPStreamPacer(12_000_000, 0, 60, false)
-	if pacer.rateBps != 36_000_000 || pacer.largeFrameRateBps != 24_000_000 {
-		t.Fatalf("P2P 12M pacer rates = (normal=%d, large=%d), want (36000000, 24000000)", pacer.rateBps, pacer.largeFrameRateBps)
+	if pacer.rateBps != 24_000_000 || pacer.largeFrameRateBps != 18_000_000 {
+		t.Fatalf("P2P 12M pacer rates = (normal=%d, large=%d), want (24000000, 18000000)", pacer.rateBps, pacer.largeFrameRateBps)
 	}
 
-	// Normal motion P-frame (~40 KB, 34 packets <= 100 pkts and <= 120 KB) uses 3x (36 Mbps).
+	// Normal motion P-frame (~40 KB, 34 packets <= 100 pkts and <= 120 KB) uses 2x (24 Mbps).
 	normalPFrame := makeFrame(34, 1180)
-	if got := pacer.frameRateBps(normalPFrame); got != 36_000_000 {
-		t.Fatalf("normal P-frame pacing rate = %d, want 36000000 (3x)", got)
+	if got := pacer.frameRateBps(normalPFrame); got != 24_000_000 {
+		t.Fatalf("normal P-frame pacing rate = %d, want 24000000 (2x)", got)
 	}
 
-	// Large keyframe (> 120 KB wire bytes) uses 2x (24 Mbps) to protect 20-30 Mbps home uplinks.
+	// Large keyframe (> 120 KB wire bytes) uses 1.5x (18 Mbps) to protect 20-30 Mbps home uplinks.
 	largeByBytes := makeFrame(98, 1200) // ~124 KB wire
-	if got := pacer.frameRateBps(largeByBytes); got != 24_000_000 {
-		t.Fatalf("large-byte keyframe pacing rate = %d, want 24000000 (2x)", got)
+	if got := pacer.frameRateBps(largeByBytes); got != 18_000_000 {
+		t.Fatalf("large-byte keyframe pacing rate = %d, want 18000000 (1.5x)", got)
 	}
-	// Frame exceeding packet count threshold (> 100 packets) also uses 2x (24 Mbps).
+	// Frame exceeding packet count threshold (> 100 packets) also uses 1.5x (18 Mbps).
 	largeByCount := makeFrame(101, 800)
-	if got := pacer.frameRateBps(largeByCount); got != 24_000_000 {
-		t.Fatalf("large-packet-count keyframe pacing rate = %d, want 24000000 (2x)", got)
+	if got := pacer.frameRateBps(largeByCount); got != 18_000_000 {
+		t.Fatalf("large-packet-count keyframe pacing rate = %d, want 18000000 (1.5x)", got)
 	}
 
 	// Tight TURN stays on wireCeiling for both normal and large frames.
@@ -267,11 +270,11 @@ func TestRTPStreamPacerP2PDualRateNormal3xLargeKeyframe2x(t *testing.T) {
 			cursor = arrival
 		}
 		rate := pacer.selectFrameRateBps(arrival, pkts)
-		if frame == 100 && rate != 36_000_000 {
-			t.Fatalf("steady-state motion P-frame #%d rate = %d, want 36000000 (3x)", frame, rate)
+		if frame == 100 && rate != 24_000_000 {
+			t.Fatalf("steady-state motion P-frame #%d rate = %d, want 24000000 (2x)", frame, rate)
 		}
-		if frame == 300 && rate != 24_000_000 {
-			t.Fatalf("large keyframe #%d rate = %d, want 24000000 (2x)", frame, rate)
+		if frame == 300 && rate != 18_000_000 {
+			t.Fatalf("large keyframe #%d rate = %d, want 18000000 (1.5x)", frame, rate)
 		}
 		for _, pkt := range pkts {
 			wire := pkt.MarshalSize() + rtpWireOverheadBytes
@@ -460,7 +463,7 @@ func TestRTPStreamPacerWriteFrameStopsOnCancel(t *testing.T) {
 
 func TestRTPStreamPacerDoesNotClampLargeP2PKeyframeAt90ms(t *testing.T) {
 	// Simulate a 1080p60 P2P VP9 4:4:4 24 Mbps stream encountering a 1.05 MB
-	// keyframe + catch-up pair: pacing at 2x (48 Mbps) requires ~180ms and must
+	// keyframe + catch-up pair: pacing at 1.5x (36 Mbps) requires ~240ms and must
 	// not clamp debtEnd at 90ms and release the tail unpaced.
 	pacer := newRTPStreamPacer(24_000_000, 0, 60, false)
 	t0 := time.Unix(1_700_000_000, 0)
@@ -470,8 +473,8 @@ func TestRTPStreamPacerDoesNotClampLargeP2PKeyframeAt90ms(t *testing.T) {
 		pkts[i] = &rtp.Packet{Payload: make([]byte, sz)}
 	}
 	rate := pacer.selectFrameRateBps(t0, pkts)
-	if rate != 48_000_000 {
-		t.Fatalf("large keyframe pacing rate = %d, want 48000000 (2x)", rate)
+	if rate != 36_000_000 {
+		t.Fatalf("large keyframe pacing rate = %d, want 36000000 (1.5x)", rate)
 	}
 	var lastSend time.Time
 	for _, sz := range sizes {
@@ -586,5 +589,81 @@ func TestRTPStreamPacerTightRelayKeyedOffRelayCapAndNoDeadlineCliffDump(t *testi
 	tailSpan := lastPostDeadline.Sub(firstPostDeadline)
 	if tailSpan < 20*time.Millisecond {
 		t.Fatalf("P2P frameDeadline cliff-dump detected: post-deadline tail spanned only %v (totalSpan=%v)", tailSpan, totalSpan)
+	}
+}
+
+func TestWritePooledFrameWithBlockHookInterleavesPerBlockFECAndKeyframeRS(t *testing.T) {
+	pool := videostream.NewPacketPool(1024)
+	const totalPkts = 500 // 3 FEC blocks: [0:240], [240:480], [480:500]
+	pkts := make([]*videostream.PooledPacket, totalPkts)
+	for i := 0; i < totalPkts; i++ {
+		p := pool.Acquire()
+		p.Header.SequenceNumber = uint16(1000 + i)
+		p.PayloadLen = 100
+		pkts[i] = p
+	}
+	defer videostream.ReleaseAll(pkts)
+
+	pacer := newRTPStreamPacer(100_000_000, 0, 60, false)
+	defer pacer.stop()
+	var scratch rtp.Packet
+	written := 0
+	type blockEvent struct {
+		start, end, writtenSoFar int
+	}
+	var events []blockEvent
+	err := writePooledFrameWithBlockHook(pacer, context.Background(), pkts, &scratch, func(*rtp.Packet) error {
+		written++
+		return nil
+	}, func(blockStart, blockEnd int) {
+		events = append(events, blockEvent{start: blockStart, end: blockEnd, writtenSoFar: written})
+	})
+	if err != nil {
+		t.Fatalf("writePooledFrameWithBlockHook: %v", err)
+	}
+	want := []blockEvent{
+		{0, 240, 240},
+		{240, 480, 480},
+		{480, 500, 500},
+	}
+	if len(events) != len(want) {
+		t.Fatalf("block events = %+v, want %+v", events, want)
+	}
+	for i := range want {
+		if events[i] != want[i] {
+			t.Fatalf("block event[%d] = %+v, want %+v (parity must interleave per block, not batch at frame end)", i, events[i], want[i])
+		}
+	}
+
+	// Verify RS parity policy for keyframes and post-PLI-storm streams.
+	if got := fecMinParityForFrame(false, 20, 0); got != 0 {
+		t.Fatalf("normal clean P-frame minParity = %d, want 0", got)
+	}
+	if got := fecMinParityForFrame(true, 40, 0); got != 2 {
+		t.Fatalf("small keyframe minParity = %d, want 2", got)
+	}
+	if got := fecMinParityForFrame(true, 200, 0); got != 4 {
+		t.Fatalf("large keyframe minParity = %d, want 4", got)
+	}
+	if got := fecMinParityForFrame(false, 20, 1); got != 2 {
+		t.Fatalf("post-PLI-storm P-frame minParity = %d, want 2", got)
+	}
+
+	// Verify keyframe detection across codecs including AV1 no-size OBU_FRAME and HEVC CRA/SPS.
+	av1NoSizeKey := []byte{6 << 3, 0x00} // OBU_FRAME, has_size=0, show_existing=0, frame_type=KEY_FRAME(0)
+	if !isEncodedFrameKeyframe(protocol.VideoCodecAV1, av1NoSizeKey) {
+		t.Fatal("expected AV1 no-size OBU_FRAME keyframe to be detected")
+	}
+	hevcCRA := []byte{0, 0, 0, 1, 21 << 1, 0x01}
+	if !isEncodedFrameKeyframe(protocol.VideoCodecHEVC, hevcCRA) {
+		t.Fatal("expected HEVC CRA (NAL 21) to be detected as keyframe")
+	}
+	vp9Profile1Key := []byte{0xA0, 0x00} // marker=2, profile=1 (4:4:4), show_existing=0, key=0
+	if !isEncodedFrameKeyframe(protocol.VideoCodecVP9, vp9Profile1Key) {
+		t.Fatal("expected VP9 profile 1 (4:4:4) keyframe to be detected")
+	}
+	vp9Profile1Inter := []byte{0xA4, 0x00}
+	if isEncodedFrameKeyframe(protocol.VideoCodecVP9, vp9Profile1Inter) {
+		t.Fatal("expected VP9 profile 1 (4:4:4) interframe not to be detected as keyframe")
 	}
 }

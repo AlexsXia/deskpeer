@@ -158,8 +158,135 @@ func rtpSendQueueCapacity(relay bool, relayNodeMaxKbps int) int {
 }
 
 type pooledFrameBatch struct {
-	packets []*videostream.PooledPacket
-	frameID uint16
+	packets    []*videostream.PooledPacket
+	frameID    uint16
+	isKeyframe bool
+}
+
+func fecMinParityForFrame(isKeyframe bool, packetCount, recentPLIStorms int) int {
+	minParity := 0
+	if isKeyframe || packetCount > rtpLargeFramePackets {
+		if packetCount >= rtpLargeFramePackets {
+			minParity = 4
+		} else {
+			minParity = 2
+		}
+	}
+	if recentPLIStorms > 0 && minParity < 2 {
+		minParity = 2
+	}
+	return minParity
+}
+
+func isEncodedFrameKeyframe(codec protocol.VideoCodec, frame []byte) bool {
+	if len(frame) == 0 {
+		return false
+	}
+	switch protocol.NormalizeVideoCodec(codec) {
+	case protocol.VideoCodecVP8:
+		return (frame[0] & 0x01) == 0
+	case protocol.VideoCodecVP9:
+		if (frame[0] >> 6) != 2 {
+			return false
+		}
+		profile := ((frame[0] >> 5) & 1) | (((frame[0] >> 4) & 1) << 1)
+		if profile == 3 {
+			if (frame[0] & 0x04) != 0 {
+				return false // show_existing_frame
+			}
+			return (frame[0] & 0x02) == 0
+		}
+		if (frame[0] & 0x08) != 0 {
+			return false // show_existing_frame
+		}
+		return (frame[0] & 0x04) == 0
+	case protocol.VideoCodecAV1:
+		// Check for OBU_SEQUENCE_HEADER (type 1) or keyframe header in initial OBUs.
+		off := 0
+		for off < len(frame) && off < 64 {
+			hdr := frame[off]
+			obuType := (hdr >> 3) & 0x0f
+			if obuType == 1 {
+				return true
+			}
+			hasExt := (hdr & 0x04) != 0
+			hasSize := (hdr & 0x02) != 0
+			off++
+			if hasExt {
+				off++
+			}
+			if !hasSize {
+				if (obuType == 3 || obuType == 6) && off < len(frame) && (frame[off]&0x80) == 0 && ((frame[off]>>5)&0x03) == 0 {
+					return true
+				}
+				break
+			}
+			if off >= len(frame) {
+				break
+			}
+			var sz uint64
+			var shift uint
+			for off < len(frame) && shift < 56 {
+				b := frame[off]
+				off++
+				sz |= uint64(b&0x7f) << shift
+				if (b & 0x80) == 0 {
+					break
+				}
+				shift += 7
+			}
+			if obuType == 3 || obuType == 6 {
+				if off < len(frame) && (frame[off]&0x80) == 0 && ((frame[off]>>5)&0x03) == 0 {
+					return true
+				}
+			}
+			if sz > uint64(len(frame)-off) {
+				break
+			}
+			off += int(sz)
+		}
+		return false
+	case protocol.VideoCodecH264:
+		for i := 0; i+3 < len(frame) && i < 512; i++ {
+			if frame[i] == 0 && frame[i+1] == 0 {
+				nalStart := -1
+				if frame[i+2] == 1 {
+					nalStart = i + 3
+				} else if i+4 < len(frame) && frame[i+2] == 0 && frame[i+3] == 1 {
+					nalStart = i + 4
+				}
+				if nalStart >= 0 && nalStart < len(frame) {
+					nalType := frame[nalStart] & 0x1f
+					if nalType == 5 || nalType == 7 {
+						return true
+					}
+					i = nalStart
+				}
+			}
+		}
+		return false
+	case protocol.VideoCodecHEVC:
+		for i := 0; i+4 < len(frame) && i < 512; i++ {
+			if frame[i] == 0 && frame[i+1] == 0 {
+				nalStart := -1
+				if frame[i+2] == 1 {
+					nalStart = i + 3
+				} else if i+4 < len(frame) && frame[i+2] == 0 && frame[i+3] == 1 {
+					nalStart = i + 4
+				}
+				if nalStart >= 0 && nalStart < len(frame) {
+					nalType := (frame[nalStart] >> 1) & 0x3f
+					if nalType == 19 || nalType == 20 || nalType == 21 || nalType == 32 || nalType == 33 {
+						return true
+					}
+					i = nalStart
+				}
+			}
+		}
+		return false
+	default:
+		return false
+	}
 }
 
 func (s *liveSession) ensureVideoPacketPool() *videostream.PacketPool {
@@ -233,6 +360,10 @@ func updateStreamPacerRate(p *rtpStreamPacer, targetBps, relayCapKbps, fps int, 
 }
 
 func writePooledFrame(p *rtpStreamPacer, ctx context.Context, packets []*videostream.PooledPacket, rtpPkt *rtp.Packet, write func(*rtp.Packet) error) error {
+	return writePooledFrameWithBlockHook(p, ctx, packets, rtpPkt, write, nil)
+}
+
+func writePooledFrameWithBlockHook(p *rtpStreamPacer, ctx context.Context, packets []*videostream.PooledPacket, rtpPkt *rtp.Packet, write func(*rtp.Packet) error, onBlock func(blockStart, blockEnd int)) error {
 	frameStart := time.Now()
 	rateBps := selectPooledFrameRateBps(p, frameStart, packets)
 	var frameDeadline time.Time
@@ -243,39 +374,46 @@ func writePooledFrame(p *rtpStreamPacer, ctx context.Context, packets []*videost
 	}
 	catchupActive := false
 	catchupRateBps := rtpCatchupPacingRateBps(rateBps)
-	for _, pkt := range packets {
-		if pkt == nil {
-			continue
-		}
-		now := time.Now()
-		activeRate := rateBps
-		if catchupActive {
-			activeRate = catchupRateBps
-		} else if !frameDeadline.IsZero() && !now.Before(frameDeadline) {
-			catchupActive = true
-			activeRate = catchupRateBps
-			maxCarry := now.Add(p.burstWindow)
-			if p.debtEnd.After(maxCarry) {
-				p.debtEnd = maxCarry
+	blockStart := 0
+	for i, pkt := range packets {
+		if pkt != nil {
+			now := time.Now()
+			activeRate := rateBps
+			if catchupActive {
+				activeRate = catchupRateBps
+			} else if !frameDeadline.IsZero() && !now.Before(frameDeadline) {
+				catchupActive = true
+				activeRate = catchupRateBps
+				maxCarry := now.Add(p.burstWindow)
+				if p.debtEnd.After(maxCarry) {
+					p.debtEnd = maxCarry
+				}
 			}
-		}
-		wireBytes := pkt.Header.MarshalSize() + pkt.PayloadLen + rtpWireOverheadBytes
-		sendAt := p.schedulePacketAtRate(now, wireBytes, activeRate)
-		if !catchupActive && !frameDeadline.IsZero() && sendAt.After(frameDeadline) {
-			catchupActive = true
-			activeRate = catchupRateBps
-			p.debtEnd = frameDeadline
-			sendAt = p.schedulePacketAtRate(now, wireBytes, activeRate)
-		}
-		if wait := sendAt.Sub(now); wait >= rtpPacingMinSleep {
-			if err := p.sleep(ctx, wait); err != nil {
+			wireBytes := pkt.Header.MarshalSize() + pkt.PayloadLen + rtpWireOverheadBytes
+			sendAt := p.schedulePacketAtRate(now, wireBytes, activeRate)
+			if !catchupActive && !frameDeadline.IsZero() && sendAt.After(frameDeadline) {
+				catchupActive = true
+				activeRate = catchupRateBps
+				p.debtEnd = frameDeadline
+				sendAt = p.schedulePacketAtRate(now, wireBytes, activeRate)
+			}
+			if wait := sendAt.Sub(now); wait >= rtpPacingMinSleep {
+				if err := p.sleep(ctx, wait); err != nil {
+					return err
+				}
+			}
+			rtpPkt.Header = pkt.Header
+			rtpPkt.Payload = pkt.Payload()
+			if err := write(rtpPkt); err != nil {
 				return err
 			}
 		}
-		rtpPkt.Header = pkt.Header
-		rtpPkt.Payload = pkt.Payload()
-		if err := write(rtpPkt); err != nil {
-			return err
+		if onBlock != nil && ((i+1-blockStart) >= videostream.MaxFECDataShards || i == len(packets)-1) {
+			onBlock(blockStart, i+1)
+			blockStart = i + 1
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -323,15 +461,35 @@ func (s *liveSession) runPooledPacerLoop(
 				updateStreamPacerRate(streamPacer, int(newBps), relayCapKbps, fps, relay)
 			}
 		}
-		if err := writePooledFrame(streamPacer, ctx, batch.packets, &rtpScratch, track.WriteRTP); err != nil {
+		var onBlock func(blockStart, blockEnd int)
+		if s.fecSender != nil && s.peer != nil && s.peer.ShouldEmitVideoFEC() && len(batch.packets) > 0 {
+			lossRate := s.currentPacketLossRate()
+			minParity := fecMinParityForFrame(batch.isKeyframe, len(batch.packets), s.recentPLIStormCount(time.Now()))
+			totalPkts := len(batch.packets)
+			onBlock = func(blockStart, blockEnd int) {
+				if blockStart >= blockEnd || batch.packets[blockStart] == nil {
+					return
+				}
+				blockPkts := batch.packets[blockStart:blockEnd]
+				blockBaseSeq := batch.packets[blockStart].Header.SequenceNumber
+				_, _ = s.fecSender.EmitBlockParityPaced(
+					batch.frameID,
+					blockBaseSeq,
+					blockPkts,
+					blockEnd == totalPkts,
+					lossRate,
+					minParity,
+					pool,
+					paceParity,
+				)
+			}
+		}
+		if err := writePooledFrameWithBlockHook(streamPacer, ctx, batch.packets, &rtpScratch, track.WriteRTP, onBlock); err != nil {
 			videostream.ReleaseAll(batch.packets)
 			if ctx.Err() == nil {
 				done <- err
 			}
 			return
-		}
-		if s.fecSender != nil && s.peer != nil && s.peer.ShouldEmitVideoFEC() && len(batch.packets) > 0 {
-			_, _ = s.fecSender.EmitFrameParityPaced(batch.frameID, batch.packets[0].Header.SequenceNumber, batch.packets, s.currentPacketLossRate(), pool, paceParity)
 		}
 		videostream.ReleaseAll(batch.packets)
 		select {
@@ -583,8 +741,9 @@ loop:
 			localFrameID++
 			frameID = localFrameID
 		}
+		isKey := isEncodedFrameKeyframe(codec, item.data)
 		select {
-		case rtpSendQueue <- pooledFrameBatch{packets: pkts, frameID: frameID}:
+		case rtpSendQueue <- pooledFrameBatch{packets: pkts, frameID: frameID, isKeyframe: isKey}:
 		case <-ctx.Done():
 			videostream.ReleaseAll(pkts)
 			break loop
@@ -688,11 +847,16 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 
 		procCtx, cancel := context.WithCancel(ctx)
 		stderr := &limitedLogBuffer{limit: 16 << 10}
-		allowNative := activeFP.allowNative
+		// Refresh allowNative after runNativeMediaVideoRun may have disabled
+		// native capture (e.g. unsupported HDR DXGI desktop format) so FFmpeg
+		// falls back immediately instead of retrying DXGI or mismatching activeFP.
+		allowNative := !s.disableNativeCapture.Load()
+		activeFP.allowNative = allowNative
 		// Each encoder run starts a fresh RTCP settle window: loss reports and
 		// PLIs that describe the previous process (or this run's first
 		// keyframe) must not immediately trigger another restart.
 		s.videoFrameAt.Store(0)
+		s.resetPLIBurstState()
 		var activePipeWriter atomic.Pointer[asyncRawPipeWriter]
 		captureCtx := withRawFrameObserver(procCtx, s.observeCapturedBGRAFrame)
 		captureCtx = withVideoCaptureCache(captureCtx, &s.captureCache)

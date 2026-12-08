@@ -107,6 +107,26 @@ func AdaptiveFECParams(dataCount int, lossRate float64) (mode uint8, parityCount
 	return FECModeRS, m
 }
 
+// AdaptiveFECParamsWithMinParity returns the FEC mode and parity shard count M
+// for dataCount data shards, ensuring at least minParity shards (promoting to
+// Reed-Solomon whenever M >= 2, e.g. for keyframes or post-PLI-storm recovery).
+func AdaptiveFECParamsWithMinParity(dataCount int, lossRate float64, minParity int) (mode uint8, parityCount int) {
+	if dataCount <= 0 {
+		return FECModeXOR, 0
+	}
+	mode, m := AdaptiveFECParams(dataCount, lossRate)
+	if minParity > m {
+		m = minParity
+		if m > MaxFECParityShards {
+			m = MaxFECParityShards
+		}
+		if m >= 2 {
+			mode = FECModeRS
+		}
+	}
+	return mode, m
+}
+
 func cauchyCoeff(parityRow, dataCol int) byte {
 	// parityRow in [0..15], dataCol in [0..239] -> 255-dataCol in [16..255].
 	// Evaluation points are strictly disjoint in GF(2^8).
@@ -128,6 +148,15 @@ func NewFECEncoder() *FECEncoder {
 // EncodeInto generates FEC parity packets for dataPackets into dst[:0],
 // acquiring parity packet buffers from pool.
 func (e *FECEncoder) EncodeInto(frameID, baseSeq uint16, dataPackets []*PooledPacket, lossRate float64, pool *PacketPool, dst []*PooledPacket) ([]*PooledPacket, error) {
+	return e.EncodeBlockInto(frameID, baseSeq, dataPackets, true, lossRate, 0, pool, dst)
+}
+
+// EncodeBlockInto generates FEC parity packets for one FEC block (or full
+// frame slice) into dst[:0], enforcing at least minParity parity shards per
+// block (promoting to Cauchy RS when parityCount >= 2). When interleaving
+// multi-block keyframes, pass isLastBlock=true only for the final block so
+// Marker recovery remains exact. Zero steady-state heap allocations.
+func (e *FECEncoder) EncodeBlockInto(frameID, baseSeq uint16, dataPackets []*PooledPacket, isLastBlock bool, lossRate float64, minParity int, pool *PacketPool, dst []*PooledPacket) ([]*PooledPacket, error) {
 	out := dst[:0]
 	totalK := len(dataPackets)
 	if totalK == 0 {
@@ -145,7 +174,7 @@ func (e *FECEncoder) EncodeInto(frameID, baseSeq uint16, dataPackets []*PooledPa
 			blockEnd = totalK
 		}
 		k := blockEnd - blockStart
-		mode, m := AdaptiveFECParams(k, lossRate)
+		mode, m := AdaptiveFECParamsWithMinParity(k, lossRate, minParity)
 		if m <= 0 {
 			continue
 		}
@@ -200,7 +229,8 @@ func (e *FECEncoder) EncodeInto(frameID, baseSeq uint16, dataPackets []*PooledPa
 
 		blockBaseSeq := baseSeq + uint16(blockStart)
 		var blockFlags uint8
-		if blockEnd == totalK {
+		finalBlock := isLastBlock && blockEnd == totalK
+		if finalBlock {
 			blockFlags |= FECFlagLastBlock
 		}
 		for r := 0; r < m; r++ {
@@ -210,7 +240,7 @@ func (e *FECEncoder) EncodeInto(frameID, baseSeq uint16, dataPackets []*PooledPa
 			pkt.Header.PayloadType = FECPayloadTypeNum
 			pkt.Header.SequenceNumber = e.seq
 			pkt.Header.Timestamp = ts
-			pkt.Header.Marker = (blockEnd == totalK && r == m-1)
+			pkt.Header.Marker = (finalBlock && r == m-1)
 			pkt.Header.Extension = false
 			pkt.Header.Extensions = nil
 

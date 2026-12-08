@@ -3,6 +3,7 @@ package media
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -134,6 +135,9 @@ func ProbeNativeEncoder(codec Codec, chroma444 bool) (backend string, ok bool) {
 	if err == nil && enc != nil {
 		res = probeResult{backend: enc.Backend(), ok: true}
 		_ = enc.Close()
+		slog.Info("native video encoder probe succeeded", "codec", codec, "chroma444", chroma444, "backend", res.backend)
+	} else {
+		slog.Info("native video encoder probe unavailable", "codec", codec, "chroma444", chroma444, "err", err)
 	}
 
 	probeMu.Lock()
@@ -167,6 +171,9 @@ func ProbeNativeDecoder(codec Codec, chroma444 bool) (backend string, ok bool) {
 	if err == nil && dec != nil {
 		res = probeResult{backend: dec.Backend(), ok: true}
 		_ = dec.Close()
+		slog.Info("native video decoder probe succeeded", "codec", codec, "chroma444", chroma444, "backend", res.backend)
+	} else {
+		slog.Info("native video decoder probe unavailable", "codec", codec, "chroma444", chroma444, "err", err)
 	}
 
 	probeMu.Lock()

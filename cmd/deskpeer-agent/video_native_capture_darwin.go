@@ -30,7 +30,7 @@ func (s *sckNativeCaptureSource) ReadSurface(ctx context.Context, timeoutMs uint
 	buf := s.slots[s.slotIdx]
 	got, err := s.entry.stream.ReadFrame(buf, int(timeoutMs))
 	if err != nil {
-		if capture.ScreenLocked() {
+		if darwinNativeScreenLockedFn() {
 			return nil, fmt.Errorf("%w: %v", errVideoCaptureTransient, err)
 		}
 		return nil, err
@@ -67,15 +67,115 @@ func (s *sckNativeCaptureSource) Backend() string       { return "sck" }
 func (s *sckNativeCaptureSource) Desktop() string       { return "" }
 func (s *sckNativeCaptureSource) Close() error          { return s.entry.stream.Close() }
 
+type darwinLockedFrameStream interface {
+	ReadFrame(buf []byte, timeoutMs int) (bool, error)
+	FrameSize() int
+	Close() error
+}
+
+var (
+	darwinNativeScreenLockedFn = func() bool {
+		return capture.ScreenLocked() || media.IsScreenLocked()
+	}
+	startLockedDarwinNativeStreamFn = func(ctx context.Context, displayIndex, width, height, fps int) (darwinLockedFrameStream, int, int, error) {
+		stream, err := capture.StartLockedDisplayStreamBGRA(ctx, displayIndex, width, height, fps)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		return stream, stream.Width, stream.Height, nil
+	}
+)
+
+type lockedDarwinNativeCaptureSource struct {
+	stream      darwinLockedFrameStream
+	width       int
+	height      int
+	slots       [2][]byte
+	slotIdx     int
+	lockMonitor darwinLockMonitor
+	isLockedFn  func() bool
+}
+
+func (s *lockedDarwinNativeCaptureSource) ReadSurface(ctx context.Context, timeoutMs uint32) (media.FrameSurface, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	if s.lockStateChanged(now) {
+		return nil, fmt.Errorf("%w: macOS screen lock state changed", errVideoCaptureTransient)
+	}
+	buf := s.slots[s.slotIdx]
+	got, err := s.stream.ReadFrame(buf, int(timeoutMs))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", errVideoCaptureTransient, err)
+	}
+	if !got {
+		return nil, nil
+	}
+	s.slotIdx ^= 1
+	return &media.CPUFrameSurface{
+		Width:    s.width,
+		Height:   s.height,
+		PixelFmt: media.PixelFormatBGRA,
+		PTS:      time.Duration(now.UnixNano()),
+		Planes:   [][]byte{buf},
+		Strides:  []int{s.width * 4},
+	}, nil
+}
+
+func (s *lockedDarwinNativeCaptureSource) lockStateChanged(now time.Time) bool {
+	if s.isLockedFn == nil {
+		return s.lockMonitor.changed(now)
+	}
+	if s.lockMonitor.primed && now.Sub(s.lockMonitor.lastCheck) < 250*time.Millisecond {
+		return false
+	}
+	locked := s.isLockedFn()
+	changed := s.lockMonitor.primed && locked != s.lockMonitor.locked
+	s.lockMonitor.locked = locked
+	s.lockMonitor.primed = true
+	s.lockMonitor.lastCheck = now
+	return changed
+}
+
+func (s *lockedDarwinNativeCaptureSource) DeviceHandle() uintptr { return 0 }
+func (s *lockedDarwinNativeCaptureSource) Backend() string       { return "cgdisplay" }
+func (s *lockedDarwinNativeCaptureSource) Desktop() string       { return "" }
+func (s *lockedDarwinNativeCaptureSource) Close() error          { return s.stream.Close() }
+
 func openNativeVideoCaptureSource(ctx context.Context, monitor capture.Monitor, width, height, fps int, chroma444, hideCursor bool) (nativeVideoCaptureSource, error) {
-	if capture.ScreenLocked() || media.IsScreenLocked() {
-		return nil, fmt.Errorf("%w: macOS screen is locked", errVideoCaptureTransient)
+	if darwinNativeScreenLockedFn() {
+		freshFPS := lockedDarwinCaptureFPS(fps)
+		stream, sw, sh, err := startLockedDarwinNativeStreamFn(ctx, monitor.ID, width, height, freshFPS)
+		if err != nil {
+			return nil, fmt.Errorf("%w: macOS locked-screen capture failed: %v", errVideoCaptureTransient, err)
+		}
+		frameSize := stream.FrameSize()
+		if frameSize <= 0 || sw <= 0 || sh <= 0 {
+			_ = stream.Close()
+			return nil, fmt.Errorf("%w: macOS locked-screen capture returned empty frame", errVideoCaptureTransient)
+		}
+		return &lockedDarwinNativeCaptureSource{
+			stream: stream,
+			width:  sw,
+			height: sh,
+			slots:  [2][]byte{make([]byte, frameSize), make([]byte, frameSize)},
+			lockMonitor: darwinLockMonitor{
+				lastCheck: time.Now(),
+				locked:    true,
+				primed:    true,
+			},
+			isLockedFn: darwinNativeScreenLockedFn,
+		}, nil
 	}
 	if !shouldUseScreenCaptureKitStream() {
 		return nil, media.ErrNativeUnavailable
 	}
 	entry, err := openDarwinSCKEntry(ctx, monitor.ID, width, height, fps, hideCursor, chroma444, false)
 	if err != nil {
+		if darwinNativeScreenLockedFn() {
+			return nil, fmt.Errorf("%w: macOS screen locked during SCK open: %v", errVideoCaptureTransient, err)
+		}
 		return nil, fmt.Errorf("%w: %v", media.ErrNativeUnavailable, err)
 	}
 	frameSize := entry.stream.FrameSize()

@@ -576,7 +576,10 @@ func (cs *controllerSession) tryHardwareDecoderFallback(generation uint64, codec
 	return true
 }
 
-var errIVFQueueOverflow = errors.New("video IVF frame queue overflow")
+var (
+	errIVFQueueOverflow     = errors.New("video IVF frame queue overflow")
+	errRecoverableFrameDrop = errors.New("recoverable video frame drop")
+)
 
 func (cs *controllerSession) feedVideoRTP(ctx context.Context, cancel context.CancelFunc, track *webrtc.TrackRemote, dst io.Writer, codec protocol.VideoCodec, width, height int, hardware bool, decodedFrames *atomic.Int64) error {
 	return cs.feedVideoRTPStream(
@@ -719,7 +722,11 @@ func (cs *controllerSession) feedVideoRTPStream(
 		}
 	}
 	reorderTimeout := func() time.Duration {
-		return videoReorderTimeoutForRTT(cs.videoRelayActive.Load(), time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond)
+		return videoReorderTimeoutForNetwork(
+			cs.videoRelayActive.Load(),
+			time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond,
+			time.Duration(cs.measuredJitterMicros.Load())*time.Microsecond,
+		)
 	}
 	syncTimer := func() {
 		timeout := reorderTimeout()
@@ -793,6 +800,14 @@ func (cs *controllerSession) feedVideoRTPStream(
 		}
 		return ok
 	}
+	var fecRx *videoFECReceiver
+	var fecNotify <-chan struct{}
+	if cs != nil {
+		fecRx = cs.ensureFECReceiver()
+		if fecRx != nil {
+			fecNotify = fecRx.parityNotify()
+		}
+	}
 	for {
 		select {
 		case <-feedCtx.Done():
@@ -810,6 +825,23 @@ func (cs *controllerSession) feedVideoRTPStream(
 				return readErr
 			}
 			return errors.New("video RTP track ended")
+		case <-fecNotify:
+			if cs != nil && cs.nativeMedia.fecEnabled.Load() && fecRx != nil {
+				for _, rec := range fecRx.drainRecoverable() {
+					ready, gap := reorderer.push(rec)
+					if len(ready) > 0 && !writePackets(ready, gap) {
+						stopTimer()
+						if err := counters.err(); err != nil {
+							return err
+						}
+						if encodeErr != nil {
+							return encodeErr
+						}
+						return errors.New("video IVF write failed")
+					}
+				}
+				syncTimer()
+			}
 		case packet := <-packets:
 			ready, gap := reorderer.push(packet)
 			if len(ready) > 0 && !writePackets(ready, gap) {
@@ -875,16 +907,36 @@ func videoReorderTimeout(relay bool) time.Duration {
 }
 
 func videoReorderTimeoutForRTT(relay bool, rtt time.Duration) time.Duration {
+	return videoReorderTimeoutForNetwork(relay, rtt, 0)
+}
+
+func videoReorderTimeoutForNetwork(relay bool, rtt, jitter time.Duration) time.Duration {
 	base := videoReorderTimeout(relay)
-	if rtt <= 0 {
+	if rtt < 0 {
+		rtt = 0
+	}
+	if jitter < 0 {
+		jitter = 0
+	}
+	if rtt == 0 && jitter == 0 {
 		return base
 	}
 	if relay {
-		dynamic := 2*rtt + 50*time.Millisecond
-		return max(base, min(dynamic, 350*time.Millisecond))
+		headroom := max(50*time.Millisecond, 3*jitter)
+		dynamic := 2*rtt + headroom
+		capTimeout := 350 * time.Millisecond
+		if jitter > 0 {
+			capTimeout = min(350*time.Millisecond+2*jitter, 400*time.Millisecond)
+		}
+		return max(base, min(dynamic, capTimeout))
 	}
-	dynamic := 2*rtt + 40*time.Millisecond
-	return min(max(dynamic, 50*time.Millisecond), 250*time.Millisecond)
+	headroom := max(40*time.Millisecond, 3*jitter)
+	dynamic := 2*rtt + headroom
+	capTimeout := 250 * time.Millisecond
+	if jitter > 0 {
+		capTimeout = min(250*time.Millisecond+2*jitter, 360*time.Millisecond)
+	}
+	return min(max(dynamic, 50*time.Millisecond), capTimeout)
 }
 
 func decoderThreads() int {
@@ -1169,7 +1221,7 @@ func (a *rtpFrameAssembler) pushBatch(batch []*rtp.Packet, gap bool, writeFrame 
 			a.seenInitialKeyframe = true
 		}
 		if err := writeFrame(a.framePackets); err != nil {
-			if errors.Is(err, errIVFQueueOverflow) {
+			if errors.Is(err, errIVFQueueOverflow) || errors.Is(err, errRecoverableFrameDrop) {
 				a.requestKeyframeReset()
 				continue
 			}
@@ -1562,7 +1614,11 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 		}
 	}
 	reorderTimeout := func() time.Duration {
-		return videoReorderTimeoutForRTT(cs.videoRelayActive.Load(), time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond)
+		return videoReorderTimeoutForNetwork(
+			cs.videoRelayActive.Load(),
+			time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond,
+			time.Duration(cs.measuredJitterMicros.Load())*time.Microsecond,
+		)
 	}
 	syncTimer := func() {
 		timeout := reorderTimeout()
@@ -1595,6 +1651,7 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 	}
 
 	var sinkErr error
+	droppedRecoverable := false
 	writeFrame := func(framePackets []*rtp.Packet) error {
 		if len(framePackets) == 0 {
 			return nil
@@ -1603,24 +1660,20 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 		if !seenKeyframe && !isKey {
 			return nil
 		}
-		seenKeyframe = true
-		var bp *[]byte
-		var err error
-		switch codec {
-		case protocol.VideoCodecH264, protocol.VideoCodecHEVC:
-			bp, err = depacketizeAnnexBFrame(codec, framePackets)
-		case protocol.VideoCodecAV1:
-			bp, err = depacketizeAV1Frame(framePackets)
-		default:
-			err = fmt.Errorf("native RTP ingest unsupported for codec %q", codec)
-		}
+		bp, recoverable, err := depacketizeNativeFrameForIngest(codec, framePackets)
 		if err != nil {
+			if recoverable {
+				seenKeyframe = false
+				droppedRecoverable = true
+				return errRecoverableFrameDrop
+			}
 			sinkErr = err
 			return err
 		}
 		if bp == nil {
 			return nil
 		}
+		seenKeyframe = true
 		counters.noteFrameSubmitted(time.Now())
 		pts := nextPTS(framePackets[0].Timestamp)
 		var releaseOnce sync.Once
@@ -1643,14 +1696,24 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 		return nil
 	}
 	writePackets := func(batch []*rtp.Packet, gap bool) bool {
+		wasWaiting := assembler.waitingForKeyframe()
+		droppedRecoverable = false
 		ok := assembler.pushBatch(batch, gap, writeFrame)
 		counters.waitingForKeyframe.Store(assembler.waitingForKeyframe())
-		if gap && requestPLI != nil {
+		if (gap || droppedRecoverable || (!wasWaiting && assembler.waitingForKeyframe())) && requestPLI != nil {
 			requestPLI()
 		}
 		return ok
 	}
 
+	var fecRx *videoFECReceiver
+	var fecNotify <-chan struct{}
+	if cs != nil {
+		fecRx = cs.ensureFECReceiver()
+		if fecRx != nil {
+			fecNotify = fecRx.parityNotify()
+		}
+	}
 	for {
 		select {
 		case <-feedCtx.Done():
@@ -1668,6 +1731,23 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 				return readErr
 			}
 			return errors.New("video RTP track ended")
+		case <-fecNotify:
+			if cs != nil && cs.nativeMedia.fecEnabled.Load() && fecRx != nil {
+				for _, rec := range fecRx.drainRecoverable() {
+					ready, gap := reorderer.push(rec)
+					if len(ready) > 0 && !writePackets(ready, gap) {
+						stopTimer()
+						if err := counters.err(); err != nil {
+							return err
+						}
+						if sinkErr != nil {
+							return sinkErr
+						}
+						return errors.New("video access unit dispatch failed")
+					}
+				}
+				syncTimer()
+			}
 		case packet := <-packets:
 			ready, gap := reorderer.push(packet)
 			if len(ready) > 0 && !writePackets(ready, gap) {
@@ -1697,6 +1777,25 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 			}
 			syncTimer()
 		}
+	}
+}
+
+func depacketizeNativeFrameForIngest(codec protocol.VideoCodec, framePackets []*rtp.Packet) (*[]byte, bool, error) {
+	switch codec {
+	case protocol.VideoCodecH264, protocol.VideoCodecHEVC:
+		bp, err := depacketizeAnnexBFrame(codec, framePackets)
+		if err != nil {
+			return nil, true, err
+		}
+		return bp, false, nil
+	case protocol.VideoCodecAV1:
+		bp, err := depacketizeAV1Frame(framePackets)
+		if err != nil {
+			return nil, true, err
+		}
+		return bp, false, nil
+	default:
+		return nil, false, fmt.Errorf("native RTP ingest unsupported for codec %q", codec)
 	}
 }
 

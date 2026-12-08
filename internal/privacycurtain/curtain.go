@@ -6,6 +6,10 @@ import "errors"
 // virtual display privacy driver is available on the current host OS/build.
 var ErrUnsupported = errors.New("privacy blackout curtain requires Windows 10 2004+ (or DeskPeer Virtual Display Driver on 64-bit Windows 10 1803+/LTSC 2019), macOS (CGO), or Linux X11 (XRandR)")
 
+// ErrCanceled is returned when Disable() or a newer Enable() invalidates an
+// in-flight Enable() before its curtain window loop is committed.
+var ErrCanceled = errors.New("privacy blackout curtain enable canceled")
+
 // Controller manages a local host privacy blackout overlay or virtual-display
 // switch that hides physical displays from onlookers while keeping remote
 // screen capture clear.

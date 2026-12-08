@@ -134,6 +134,10 @@ func shouldDeferPrivacyCurtainForAutoUnlock(policy hostsession.Policy, trusted b
 	return shouldAttemptAutoUnlock(policy, trusted, controllerID)
 }
 
+func shouldApplyDeferredPrivacyCurtain(deferCurtain, policyCurtain, alreadyActive bool) bool {
+	return deferCurtain && policyCurtain && !alreadyActive
+}
+
 func (s *liveSession) startHostPresence() {
 	s.hostPresenceOnce.Do(func() {
 		s.hostStartedAt.Store(time.Now().UTC().Unix())
@@ -156,7 +160,7 @@ func (s *liveSession) startHostPresence() {
 					privacycurtain.UsesVirtualDisplay(),
 				)
 				if policy.AutoUnlock {
-					go s.maybeAutoUnlockLockedScreen(policy)
+					go s.maybeAutoUnlockLockedScreen(policy, deferCurtain)
 				}
 				if policy.PrivacyCurtain && !deferCurtain {
 					select {
@@ -218,18 +222,24 @@ func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
 	if a == nil || s == nil || s.agentOnly || s.shellOnly || s.filesOnly {
 		return
 	}
+	a.curtainInFlight.Add(1)
+	defer a.curtainInFlight.Done()
+
+	a.curtainOpMu.Lock()
 	if enabled {
 		if !a.isLiveSessionActive(s) {
+			a.curtainOpMu.Unlock()
 			a.disablePrivacyCurtain()
 			s.privacyCurtain.Store(false)
 			return
 		}
 		usesVDD := privacycurtain.UsesVirtualDisplay()
 		if backend := s.currentCaptureBackend(); !captureBackendSupportsPrivacyCurtainWithMode(runtime.GOOS, backend, usesVDD) {
+			s.privacyCurtain.Store(false)
+			a.curtainOpMu.Unlock()
 			if a.log != nil {
 				a.log.Warn("refusing privacy curtain on incompatible capture backend", "session_id", s.id, "capture", backend)
 			}
-			s.privacyCurtain.Store(false)
 			s.addHostAudit("curtain", "当前视频采集模式（"+backend+"）不支持本机隐私黑屏，已避免远端画面变黑")
 			s.sendControlError(protocol.ErrorCodePrivacyCurtainUnsupported, "本机当前采集后端不支持隐私黑屏（需要 DXGI 采集），已自动关闭以保持远端画面正常。")
 			s.publishHostPresence()
@@ -240,22 +250,28 @@ func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
 		a.curtainMu.Unlock()
 		if ctrl == nil {
 			s.privacyCurtain.Store(false)
+			a.curtainOpMu.Unlock()
 			s.addHostAudit("curtain", "本机隐私黑屏控制器未初始化")
 			s.publishHostPresence()
 			return
 		}
 		s.curtainGuard.resetForEnable()
 		if err := ctrl.Enable(func() { a.handleLocalPrivacyCurtainEscape(s.id) }); err != nil {
+			s.privacyCurtain.Store(false)
+			a.curtainOpMu.Unlock()
+			if errors.Is(err, privacycurtain.ErrCanceled) || !a.isLiveSessionActive(s) {
+				return
+			}
 			if a.log != nil {
 				a.log.Warn("enable privacy curtain failed", "session_id", s.id, "err", err)
 			}
-			s.privacyCurtain.Store(false)
 			s.addHostAudit("curtain", "本机隐私黑屏开启失败："+err.Error())
 			s.sendControlError(protocol.ErrorCodePrivacyCurtainUnsupported, "被控端隐私黑屏开启失败（Win10 2004 以下需安装 DeskPeer 虚拟显示器驱动与系统服务）："+err.Error())
 			s.publishHostPresence()
 			return
 		}
 		if !a.isLiveSessionActive(s) {
+			a.curtainOpMu.Unlock()
 			a.disablePrivacyCurtain()
 			s.privacyCurtain.Store(false)
 			return
@@ -268,6 +284,7 @@ func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
 		}
 		s.curtainGuard.topologyChanged.Store(changedTopology)
 		s.privacyCurtain.Store(true)
+		a.curtainOpMu.Unlock()
 		if changedTopology {
 			go s.refreshAfterDisplayTopologyChange()
 		}
@@ -279,6 +296,7 @@ func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
 		s.publishHostPresence()
 		return
 	}
+	a.curtainOpMu.Unlock()
 	a.disablePrivacyCurtain()
 	s.privacyCurtain.Store(false)
 	if s.curtainGuard.topologyChanged.Swap(false) {
@@ -373,7 +391,22 @@ func (s *liveSession) observeCapturedBGRAFrame(bgra []byte, width, height int, m
 		return
 	}
 	isBlack := capture.IsBGRAFrameMostlyBlack(bgra, width, height)
-	if shouldAbort, reason := s.curtainGuard.observe(time.Now(), curtainActive, isBlack, maskedOut); shouldAbort && s.agent != nil {
+	s.observeCapturedBlackState(isBlack, maskedOut)
+}
+
+func (s *liveSession) observeCapturedBlackState(isBlack, maskedOut bool) {
+	s.observeCapturedBlackStateAt(time.Now(), isBlack, maskedOut)
+}
+
+func (s *liveSession) observeCapturedBlackStateAt(now time.Time, isBlack, maskedOut bool) {
+	if s == nil {
+		return
+	}
+	curtainActive := s.privacyCurtain.Load()
+	if !s.curtainGuard.shouldSample(curtainActive) {
+		return
+	}
+	if shouldAbort, reason := s.curtainGuard.observe(now, curtainActive, isBlack, maskedOut); shouldAbort && s.agent != nil {
 		go s.agent.abortPrivacyCurtain(
 			s,
 			reason,
@@ -425,10 +458,29 @@ func (a *agent) disablePrivacyCurtain() {
 	}
 }
 
+func (a *agent) waitPrivacyCurtainIdle(timeout time.Duration) {
+	if a == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		a.curtainInFlight.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
 func (a *agent) closePrivacyCurtain() {
 	if a == nil {
 		return
 	}
+	a.disablePrivacyCurtain()
+	a.waitPrivacyCurtainIdle(3 * time.Second)
 	a.curtainMu.Lock()
 	ctrl := a.curtain
 	a.curtain = nil
@@ -585,6 +637,8 @@ func (a *agent) sessionClosed(s *liveSession) {
 		}
 	}
 	if !remainingDesktop && wasStarted && isDesktopLiveSession(s) && a.effectiveHostPolicyPath() != "" {
+		a.waitPrivacyCurtainIdle(3 * time.Second)
+		a.disablePrivacyCurtain()
 		a.maybeAutoLockOnDisconnect(s.id)
 	}
 }

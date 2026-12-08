@@ -160,6 +160,7 @@ type controllerSession struct {
 	videoRelayActive           atomic.Bool
 	videoChroma444Active       atomic.Bool
 	measuredRTTMicros          atomic.Int64
+	measuredJitterMicros       atomic.Int64
 	videoSettings              protocol.VideoSettings
 	videoDecoderStarted        bool
 	videoDecoderCodec          protocol.VideoCodec

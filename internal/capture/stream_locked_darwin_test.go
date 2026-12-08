@@ -146,3 +146,34 @@ func TestCaptureLockedYUV420PFrameConvertsViaVImage(t *testing.T) {
 		t.Fatal("expected non-blank Y plane from captureLockedYUV420PFrame")
 	}
 }
+
+func TestLockedDisplayStreamBGRAFrameSizeAndDelivery(t *testing.T) {
+	const w, h = 64, 32
+	frameSize := w * h * 4
+	var calls int
+	stream, err := startLockedDisplayStreamWithFrameSize(w, h, 30, frameSize, 200*time.Millisecond, func(out []byte) bool {
+		if len(out) != frameSize {
+			return false
+		}
+		calls++
+		out[0] = byte(calls)
+		out[frameSize-1] = 0xff
+		return true
+	})
+	if err != nil {
+		t.Fatalf("startLockedDisplayStreamWithFrameSize(BGRA): %v", err)
+	}
+	defer stream.Close()
+
+	if stream.FrameSize() != frameSize {
+		t.Fatalf("BGRA FrameSize() = %d, want %d", stream.FrameSize(), frameSize)
+	}
+	buf := make([]byte, frameSize)
+	got, err := stream.ReadFrame(buf, 50)
+	if err != nil || !got {
+		t.Fatalf("ReadFrame(BGRA) = (%v, %v), want (true, nil)", got, err)
+	}
+	if buf[0] != 1 || buf[frameSize-1] != 0xff {
+		t.Fatalf("unexpected BGRA frame bytes: first=%d last=0x%x", buf[0], buf[frameSize-1])
+	}
+}

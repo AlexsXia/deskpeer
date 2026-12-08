@@ -6,10 +6,12 @@ import (
 	"log/slog"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"syngnat.top/deskpeer/internal/hostsession"
+	"syngnat.top/deskpeer/internal/privacycurtain"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/unattended"
 )
@@ -671,5 +673,130 @@ func TestHostPresenceSessionKindAndAgentOnlyControlNoOps(t *testing.T) {
 	agentSess.auditMu.Unlock()
 	if auditCount != 0 {
 		t.Fatalf("agentOnly control no-ops unexpectedly added %d audit events", auditCount)
+	}
+}
+
+func TestShouldApplyDeferredPrivacyCurtainPreventsDoubleEnable(t *testing.T) {
+	// When startHostPresence did NOT defer the curtain (deferCurtain=false),
+	// maybeAutoUnlockLockedScreen must never concurrently call applyPrivacyCurtain.
+	if shouldApplyDeferredPrivacyCurtain(false, true, false) {
+		t.Fatal("must not apply privacy curtain in unlock goroutine when startHostPresence did not defer it")
+	}
+	if !shouldApplyDeferredPrivacyCurtain(true, true, false) {
+		t.Fatal("expected deferred privacy curtain to apply when policy enables it and it is not active yet")
+	}
+	if shouldApplyDeferredPrivacyCurtain(true, false, false) {
+		t.Fatal("must not apply privacy curtain when policy.PrivacyCurtain is false")
+	}
+	if shouldApplyDeferredPrivacyCurtain(true, true, true) {
+		t.Fatal("must not re-apply privacy curtain when already active")
+	}
+}
+
+func TestSessionClosedWaitsForInFlightCurtainBeforeAutoLock(t *testing.T) {
+	dir := t.TempDir()
+	policyPath := filepath.Join(dir, "host-policy.json")
+	if err := hostsession.SavePolicy(policyPath, hostsession.Policy{
+		PrivacyCurtain:       true,
+		AutoLockOnDisconnect: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	curtain := &blockingCurtain{
+		entering: make(chan struct{}),
+		release:  make(chan struct{}),
+	}
+	var lockCalledBeforeRelease atomic.Bool
+	lockDone := make(chan struct{})
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	a := &agent{
+		curtain:        curtain,
+		hostPolicyPath: policyPath,
+		log:            logger,
+		gate:           unattended.NewGate(),
+		pending:        make(map[string]*pendingApproval),
+		lockScreen: func() error {
+			select {
+			case <-curtain.release:
+			default:
+				lockCalledBeforeRelease.Store(true)
+			}
+			close(lockDone)
+			return nil
+		},
+	}
+	s := &liveSession{
+		id:           "session-lock-order",
+		controllerID: "ctrl-1",
+		agent:        a,
+		done:         make(chan struct{}),
+	}
+	s.hostStartedAt.Store(time.Now().UTC().Unix())
+	a.current = s
+
+	applyDone := make(chan struct{})
+	go func() {
+		defer close(applyDone)
+		a.applyPrivacyCurtain(s, true, true)
+	}()
+
+	<-curtain.entering
+
+	closeDone := make(chan struct{})
+	go func() {
+		defer close(closeDone)
+		a.sessionClosed(s)
+	}()
+
+	// Give sessionClosed time to reach waitPrivacyCurtainIdle; auto-lock must
+	// NOT fire while applyPrivacyCurtain is still in flight.
+	select {
+	case <-lockDone:
+		t.Fatal("auto-lock fired while applyPrivacyCurtain was still in flight")
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	close(curtain.release)
+	<-applyDone
+	<-closeDone
+
+	if lockCalledBeforeRelease.Load() {
+		t.Fatal("auto-lock ran before in-flight applyPrivacyCurtain finished")
+	}
+	if curtain.Active() {
+		t.Fatal("privacy curtain remained active after sessionClosed + auto-lock")
+	}
+}
+
+func TestApplyPrivacyCurtainCanceledEnableDoesNotFlipActiveOrEmitError(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "host-session.json")
+	curtain := &fakeCurtain{enableErr: privacycurtain.ErrCanceled}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	a := &agent{
+		hostStatePath: statePath,
+		curtain:       curtain,
+		log:           logger,
+		gate:          unattended.NewGate(),
+		pending:       make(map[string]*pendingApproval),
+	}
+	s := &liveSession{
+		id:           "session-canceled-enable",
+		controllerID: "ctrl-1",
+		agent:        a,
+		done:         make(chan struct{}),
+	}
+	a.current = s
+
+	a.applyPrivacyCurtain(s, true, true)
+	if s.privacyCurtain.Load() {
+		t.Fatal("canceled Enable must not mark s.privacyCurtain=true")
+	}
+	s.auditMu.Lock()
+	auditCount := len(s.auditEvents)
+	s.auditMu.Unlock()
+	if auditCount != 0 {
+		t.Fatalf("canceled Enable must not emit failure audit events, got %d", auditCount)
 	}
 }

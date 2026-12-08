@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -235,6 +236,45 @@ func TestVideoReorderTimeoutP2PAndRelay(t *testing.T) {
 	}
 	if got := videoReorderTimeoutForRTT(true, 500*time.Millisecond); got != 350*time.Millisecond {
 		t.Fatalf("videoReorderTimeoutForRTT(true, 500ms) = %s, want 350ms", got)
+	}
+}
+
+func TestVideoReorderTimeoutForNetworkIncludesJitterHeadroom(t *testing.T) {
+	// Field diagnostic: 34.3ms RTT + 39.26ms jitter on P2P previously gave
+	// 108.6ms and prematurely discarded NACK recoveries, causing 0-1 FPS loops.
+	// With 2*rtt + max(40ms, 3*jitter), it scales to ~186.38ms.
+	rtt := 34300 * time.Microsecond
+	jitter := 39260 * time.Microsecond
+	got := videoReorderTimeoutForNetwork(false, rtt, jitter)
+	want := 2*rtt + 3*jitter
+	if got != want {
+		t.Fatalf("P2P (rtt=34.3ms, jitter=39.26ms) = %s, want %s", got, want)
+	}
+	if got < 180*time.Millisecond || got > 200*time.Millisecond {
+		t.Fatalf("P2P jitter-aware timeout = %s, out of expected 180..200ms range", got)
+	}
+
+	// Moderate/high jitter P2P scales up to 360ms cap.
+	if got := videoReorderTimeoutForNetwork(false, 50*time.Millisecond, 60*time.Millisecond); got != 280*time.Millisecond {
+		t.Fatalf("P2P (rtt=50ms, jitter=60ms) = %s, want 280ms", got)
+	}
+	if got := videoReorderTimeoutForNetwork(false, 120*time.Millisecond, 80*time.Millisecond); got != 360*time.Millisecond {
+		t.Fatalf("P2P (rtt=120ms, jitter=80ms) = %s, want cap 360ms", got)
+	}
+	// Unknown RTT with measured jitter still incorporates jitter headroom.
+	if got := videoReorderTimeoutForNetwork(false, 0, 40*time.Millisecond); got != 120*time.Millisecond {
+		t.Fatalf("P2P (rtt=0, jitter=40ms) = %s, want 120ms", got)
+	}
+	// Negative jitter clamps to zero.
+	if got := videoReorderTimeoutForNetwork(false, 40*time.Millisecond, -10*time.Millisecond); got != 120*time.Millisecond {
+		t.Fatalf("P2P negative jitter = %s, want 120ms", got)
+	}
+	// Relay with jitter scales up to 400ms cap.
+	if got := videoReorderTimeoutForNetwork(true, 110*time.Millisecond, 50*time.Millisecond); got != 370*time.Millisecond {
+		t.Fatalf("relay (rtt=110ms, jitter=50ms) = %s, want 370ms", got)
+	}
+	if got := videoReorderTimeoutForNetwork(true, 200*time.Millisecond, 80*time.Millisecond); got != 400*time.Millisecond {
+		t.Fatalf("relay (rtt=200ms, jitter=80ms) = %s, want cap 400ms", got)
 	}
 }
 
@@ -786,5 +826,182 @@ func TestCaptureOwnedFramePreviewDetachesRGBAFromRecycledBuffer(t *testing.T) {
 	r8, g8, b8 := uint8(r>>8), uint8(g>>8), uint8(b>>8)
 	if r8 > 0x40 || g8 < 0x55 || g8 > 0x95 || b8 < 0xaa {
 		t.Fatalf("preview bitmap was corrupted by recycled buffer overwrite: got RGB(%#x,%#x,%#x), want near (0x22,0x77,0xcc)", r8, g8, b8)
+	}
+}
+
+func TestNativeRTPIngestTreatsSingleBadAnnexBFrameAsRecoverableDropAndRequestsPLI(t *testing.T) {
+	// 1. Direct helper check for H.264 FU-A missing start bit and truncated HEVC FU.
+	badH264 := []*rtp.Packet{{
+		Header:  rtp.Header{SequenceNumber: 1, Timestamp: 3000, Marker: true},
+		Payload: []byte{0x7c, 0x45, 0x01, 0x02}, // FU-A (28), end=1, start=0
+	}}
+	if bp, recoverable, err := depacketizeNativeFrameForIngest(protocol.VideoCodecH264, badH264); err == nil || !recoverable || bp != nil {
+		t.Fatalf("depacketizeNativeFrameForIngest(bad H264) = (bp=%v, rec=%v, err=%v), want (nil, true, err)", bp, recoverable, err)
+	}
+
+	badHEVC := []*rtp.Packet{{
+		Header:  rtp.Header{SequenceNumber: 2, Timestamp: 6000, Marker: true},
+		Payload: []byte{0x62}, // truncated 1-byte HEVC payload
+	}}
+	if bp, recoverable, err := depacketizeNativeFrameForIngest(protocol.VideoCodecHEVC, badHEVC); err == nil || !recoverable || bp != nil {
+		t.Fatalf("depacketizeNativeFrameForIngest(bad HEVC) = (bp=%v, rec=%v, err=%v), want (nil, true, err)", bp, recoverable, err)
+	}
+
+	// Unsupported codec remains non-recoverable (fatal).
+	if _, recoverable, err := depacketizeNativeFrameForIngest(protocol.VideoCodecVP8, badH264); err == nil || recoverable {
+		t.Fatalf("unsupported codec = (rec=%v, err=%v), want (false, err)", recoverable, err)
+	}
+
+	// 2. Full assembler + writeFrame flow: bad single H.264 frame drops cleanly,
+	// triggers PLI, waits for keyframe, and decodes the very next valid IDR without
+	// failing pushBatch (which would otherwise markNativeDecodeBlocked).
+	assembler := newRTPFrameAssembler(protocol.VideoCodecH264)
+	seenKeyframe := false
+	pliCount := 0
+	var delivered [][]byte
+
+	writeFrame := func(framePackets []*rtp.Packet) error {
+		isKey := isKeyframeFrameWithSeq(protocol.VideoCodecH264, framePackets, true)
+		if !seenKeyframe && !isKey {
+			return nil
+		}
+		bp, recoverable, err := depacketizeNativeFrameForIngest(protocol.VideoCodecH264, framePackets)
+		if err != nil {
+			if recoverable {
+				seenKeyframe = false
+				pliCount++
+				return errRecoverableFrameDrop
+			}
+			return err
+		}
+		if bp == nil {
+			return nil
+		}
+		seenKeyframe = true
+		cp := append([]byte(nil), (*bp)...)
+		releaseIVFFrameBuf(bp)
+		delivered = append(delivered, cp)
+		return nil
+	}
+
+	// Frame 1: valid initial H.264 keyframe (SPS + PPS + IDR via single-NAL packets).
+	goodIDR1 := []*rtp.Packet{
+		{Header: rtp.Header{SequenceNumber: 9, Timestamp: 9000, Marker: false}, Payload: []byte{0x67, 0x42, 0x00, 0x1e}},
+		{Header: rtp.Header{SequenceNumber: 10, Timestamp: 9000, Marker: false}, Payload: []byte{0x68, 0xce, 0x38, 0x80}},
+		{Header: rtp.Header{SequenceNumber: 11, Timestamp: 9000, Marker: true}, Payload: []byte{0x65, 0x88, 0x84, 0x21}},
+	}
+	if ok := assembler.pushBatch(goodIDR1, false, writeFrame); !ok {
+		t.Fatal("pushBatch failed on valid initial IDR")
+	}
+	if len(delivered) != 1 {
+		t.Fatalf("delivered after initial IDR = %d, want 1", len(delivered))
+	}
+
+	// Frame 2: malformed FU-A P-frame (missing start bit) — MUST NOT fail pushBatch!
+	badP := []*rtp.Packet{
+		{Header: rtp.Header{SequenceNumber: 12, Timestamp: 12000, Marker: true}, Payload: []byte{0x7c, 0x41, 0xaa, 0xbb}},
+	}
+	if ok := assembler.pushBatch(badP, false, writeFrame); !ok {
+		t.Fatal("pushBatch aborted ingest on single malformed Annex-B frame; expected recoverable drop")
+	}
+	if pliCount != 1 {
+		t.Fatalf("pliCount after malformed frame = %d, want 1", pliCount)
+	}
+	if !assembler.waitingForKeyframe() {
+		t.Fatal("expected assembler to wait for keyframe after recoverable depacketizer drop")
+	}
+
+	// Frame 3: P-frame while waiting for keyframe is dropped cleanly.
+	pWhileWaiting := []*rtp.Packet{
+		{Header: rtp.Header{SequenceNumber: 13, Timestamp: 15000, Marker: true}, Payload: []byte{0x41, 0x9a, 0x01}},
+	}
+	if ok := assembler.pushBatch(pWhileWaiting, false, writeFrame); !ok {
+		t.Fatal("pushBatch failed while dropping P-frame awaiting keyframe")
+	}
+	if len(delivered) != 1 {
+		t.Fatalf("delivered while waiting for keyframe = %d, want 1", len(delivered))
+	}
+
+	// Frame 4: clean IDR after PLI recovers immediately.
+	goodIDR2 := []*rtp.Packet{
+		{Header: rtp.Header{SequenceNumber: 14, Timestamp: 18000, Marker: true}, Payload: []byte{0x65, 0x88, 0x99, 0x00}},
+	}
+	if ok := assembler.pushBatch(goodIDR2, false, writeFrame); !ok {
+		t.Fatal("pushBatch failed on recovery IDR")
+	}
+	if len(delivered) != 2 || assembler.waitingForKeyframe() {
+		t.Fatalf("after recovery IDR: delivered=%d waitingForKeyframe=%v, want (2, false)", len(delivered), assembler.waitingForKeyframe())
+	}
+}
+
+func TestRunVideoRTPIngestStreamSurvivesSingleBadH264FrameAndTruncatedFramePLI(t *testing.T) {
+	cs := &controllerSession{id: "test-native-ingest-resilience"}
+	pkts := []*rtp.Packet{
+		// Frame 1: valid H.264 IDR (SPS + PPS + IDR).
+		{Header: rtp.Header{SequenceNumber: 100, Timestamp: 9000, Marker: false}, Payload: []byte{0x67, 0x42, 0x00, 0x1e}},
+		{Header: rtp.Header{SequenceNumber: 101, Timestamp: 9000, Marker: false}, Payload: []byte{0x68, 0xce, 0x38, 0x80}},
+		{Header: rtp.Header{SequenceNumber: 102, Timestamp: 9000, Marker: true}, Payload: []byte{0x65, 0x88, 0x84, 0x21}},
+		// Frame 2: single corrupted FU-A frame (missing Start bit) — must drop & request PLI without aborting ingest.
+		{Header: rtp.Header{SequenceNumber: 103, Timestamp: 12000, Marker: true}, Payload: []byte{0x7c, 0x41, 0xaa, 0xbb}},
+		// Frame 3: P-frame while waiting for keyframe — skipped.
+		{Header: rtp.Header{SequenceNumber: 104, Timestamp: 15000, Marker: true}, Payload: []byte{0x41, 0x9a, 0x01}},
+		// Frame 4: valid recovery IDR.
+		{Header: rtp.Header{SequenceNumber: 105, Timestamp: 18000, Marker: true}, Payload: []byte{0x65, 0x88, 0x99, 0x00}},
+		// Frame 5: truncated P-frame (no Marker), immediately followed by Frame 6 P-frame (new Timestamp, no seq gap).
+		// Must transition assembler to waitingForKeyframe and immediately trigger PLI!
+		{Header: rtp.Header{SequenceNumber: 106, Timestamp: 21000, Marker: false}, Payload: []byte{0x41, 0x11, 0x22}},
+		{Header: rtp.Header{SequenceNumber: 107, Timestamp: 24000, Marker: true}, Payload: []byte{0x41, 0x33, 0x44}},
+		// Frame 7: final valid recovery IDR.
+		{Header: rtp.Header{SequenceNumber: 108, Timestamp: 27000, Marker: true}, Payload: []byte{0x65, 0x88, 0xaa, 0xbb}},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	var idx int
+	var pliCount atomic.Int32
+	var decodedFrames atomic.Int64
+	var receivedAUs int
+
+	readRTP := func() (*rtp.Packet, error) {
+		if idx < len(pkts) {
+			p := pkts[idx]
+			idx++
+			return p, nil
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	err := cs.runVideoRTPIngestStream(
+		ctx,
+		cancel,
+		readRTP,
+		nil,
+		func() { pliCount.Add(1) },
+		protocol.VideoCodecH264,
+		true,
+		&decodedFrames,
+		func(au VideoAccessUnit) error {
+			receivedAUs++
+			decodedFrames.Add(1)
+			if au.Release != nil {
+				au.Release()
+			}
+			if receivedAUs == 3 {
+				cancel()
+			}
+			return nil
+		},
+	)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("runVideoRTPIngestStream returned fatal error on recoverable frames: %v", err)
+	}
+	if receivedAUs != 3 {
+		t.Fatalf("receivedAUs = %d, want 3 (initial IDR + 2 recovery IDRs)", receivedAUs)
+	}
+	// Initial PLI (1) + bad FU-A drop PLI (1) + truncated-frame PLI (1) = 3.
+	if got := pliCount.Load(); got < 3 {
+		t.Fatalf("pliCount = %d, want >= 3 (initial + bad FU-A + truncated frame)", got)
 	}
 }

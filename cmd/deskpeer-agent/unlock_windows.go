@@ -10,7 +10,7 @@ import (
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
-func (s *liveSession) maybeAutoUnlockLockedScreen(policy hostsession.Policy) {
+func (s *liveSession) maybeAutoUnlockLockedScreen(policy hostsession.Policy, deferCurtain bool) {
 	if s == nil || s.agentOnly || s.shellOnly || s.filesOnly {
 		return
 	}
@@ -31,10 +31,9 @@ func (s *liveSession) maybeAutoUnlockLockedScreen(policy hostsession.Policy) {
 				desk, _ := winlock.ActiveInputDesktopName()
 				s.agent.log.Info("auto-unlock skipped: Windows session is not locked", "session_id", s.id, "desktop", desk)
 			}
-			// If startHostPresence deferred privacy curtain because the host
-			// appeared locked right before this check, ensure it still activates
-			// now that the desktop is unlocked.
-			if policy.PrivacyCurtain && !s.privacyCurtain.Load() && s.agent != nil && s.agent.isLiveSessionActive(s) {
+			// Only activate privacy curtain here when startHostPresence actually
+			// deferred it because the host appeared locked right before this check.
+			if shouldApplyDeferredPrivacyCurtain(deferCurtain, policy.PrivacyCurtain, s.privacyCurtain.Load()) && s.agent != nil && s.agent.isLiveSessionActive(s) {
 				s.agent.applyPrivacyCurtain(s, true, true)
 			}
 			return
@@ -78,7 +77,7 @@ func (s *liveSession) maybeAutoUnlockLockedScreen(policy hostsession.Policy) {
 		}
 		s.addHostAudit("unlock", "已为可信同账号设备自动解锁 Windows 锁屏")
 		s.requestVideoReconfigure()
-		if policy.PrivacyCurtain && !s.privacyCurtain.Load() && s.agent != nil {
+		if shouldApplyDeferredPrivacyCurtain(deferCurtain, policy.PrivacyCurtain, s.privacyCurtain.Load()) && s.agent != nil {
 			timer := time.NewTimer(350 * time.Millisecond)
 			select {
 			case <-s.done:

@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"io"
 	"log/slog"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/pion/rtcp"
+	"syngnat.top/deskpeer/internal/media"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
@@ -632,7 +635,7 @@ func TestRTCPCurrentEffectiveBitrateUsesEncoderAndChroma444Ceiling(t *testing.T)
 		wantBps        int
 		wantPLIScale   int
 	}{
-		{"1080p60_vp9_444", 1920, 1080, 24_000_000, 100},
+		{"1080p60_vp9_444", 1920, 1080, 24_000_000, 50},
 		{"1440p60_vp9_444", 2560, 1440, 32_000_000, 50},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -653,7 +656,7 @@ func TestRTCPCurrentEffectiveBitrateUsesEncoderAndChroma444Ceiling(t *testing.T)
 			}
 			<-s.videoChanged
 
-			// Reset to 100%; confirmed PLI storm with fresh loss halves only > 24M streams.
+			// Reset to 100%; confirmed PLI storm with fresh loss halves >= 24M streams (including exact 24 Mbps 1080p60 VP9 4:4:4).
 			s.videoBitrateScale.Store(100)
 			s.adjustVideoBitrate(26)
 			for i := 0; i < rtcpPLIStormThreshold; i++ {
@@ -797,5 +800,174 @@ func TestRTCPHandlesFIRAndMild5To9PercentLossAndSettleTokenPreservation(t *testi
 	p.pliMu.Unlock()
 	if burst != 1 {
 		t.Fatalf("first settled PLI burstCount = %d, want 1", burst)
+	}
+}
+
+func TestConsecutivePLIStormsStepDownBitrateEvenWithZeroRTCPLoss(t *testing.T) {
+	videoCodecSupportMu.Lock()
+	prevLoaded := videoCodecSupportLoaded
+	prevData := videoCodecSupportData
+	prevNeg := videoCodecSupportNegUntil
+	videoCodecSupportLoaded = true
+	videoCodecSupportNegUntil = time.Time{}
+	videoCodecSupportData = videoCodecSupport{
+		codecs:   []protocol.VideoCodec{protocol.VideoCodecVP9},
+		encoders: map[protocol.VideoCodec]string{protocol.VideoCodecVP9: "libvpx-vp9"},
+		encoderCandidates: map[protocol.VideoCodec][]string{
+			protocol.VideoCodecVP9: {"libvpx-vp9"},
+		},
+	}
+	videoCodecSupportMu.Unlock()
+	t.Cleanup(func() {
+		videoCodecSupportMu.Lock()
+		videoCodecSupportLoaded = prevLoaded
+		videoCodecSupportData = prevData
+		videoCodecSupportNegUntil = prevNeg
+		videoCodecSupportMu.Unlock()
+	})
+
+	s := &liveSession{
+		agent:        &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		videoChanged: make(chan struct{}, 8),
+	}
+	s.setVideoCodec(protocol.VideoCodecVP9)
+	s.videoBitrateScale.Store(100)
+	s.videoFrameSent.Store(true)
+	s.videoFrameAt.Store(time.Now().Add(-10 * time.Second).UnixNano())
+	s.videoSettings.Store(&protocol.VideoSettings{
+		Width:             1920,
+		Height:            1080,
+		FPS:               60,
+		Codec:             protocol.VideoCodecVP9,
+		ChromaSubsampling: protocol.ChromaSubsampling444,
+		MaxBitrateKbps:    100_000,
+	})
+	// Simulate NACK masking late losses so RTCP ReceiverReport reports 0% loss.
+	s.adjustVideoBitrate(0)
+
+	triggerStorm := func() {
+		s.pliMu.Lock()
+		s.lastPLIRecovery = time.Now().Add(-(rtcpPLIStormRecoveryBackoff + time.Second))
+		s.pliMu.Unlock()
+		for i := 0; i < rtcpPLIStormThreshold; i++ {
+			s.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
+			s.requestKeyframe()
+		}
+		select {
+		case <-s.videoChanged:
+		default:
+			t.Fatal("expected PLI storm to request encoder reconfigure")
+		}
+	}
+
+	// Storm #1 with lastLossPct==0: restarts without stepping down yet.
+	triggerStorm()
+	if got := int(s.videoBitrateScale.Load()); got != 100 {
+		t.Fatalf("scale after 1st zero-loss PLI storm = %d, want 100", got)
+	}
+
+	// Non-PLI encoder restart resets pliBurstCount/pliWindowStart without wiping pliStormCount.
+	s.pliMu.Lock()
+	s.pliBurstCount = 2
+	s.pliWindowStart = time.Now()
+	s.pliMu.Unlock()
+	s.resetPLIBurstState()
+	s.pliMu.Lock()
+	if s.pliBurstCount != 0 || !s.pliWindowStart.IsZero() {
+		s.pliMu.Unlock()
+		t.Fatal("resetPLIBurstState did not clear burst count/window")
+	}
+	s.pliMu.Unlock()
+	if got := s.recentPLIStormCount(time.Now()); got != 1 {
+		t.Fatalf("recentPLIStormCount after resetPLIBurstState = %d, want 1", got)
+	}
+
+	// Storm #2 within rolling window with lastLossPct==0 MUST step down scale (100 -> 70).
+	triggerStorm()
+	if got := int(s.videoBitrateScale.Load()); got != 70 {
+		t.Fatalf("scale after 2nd consecutive zero-loss PLI storm = %d, want 70", got)
+	}
+	if s.bitrateCeilingScale != 85 {
+		t.Fatalf("congestion ceiling after 2nd PLI storm = %d, want 85", s.bitrateCeilingScale)
+	}
+
+	// Storm #3 steps down further (70 -> 52, since 70% of 24M = 16.8M < 24M uses 75% step).
+	triggerStorm()
+	if got := int(s.videoBitrateScale.Load()); got != 52 {
+		t.Fatalf("scale after 3rd consecutive zero-loss PLI storm = %d, want 52", got)
+	}
+
+	// resetAdaptiveBitrateCeiling clears storm history.
+	s.resetAdaptiveBitrateCeiling()
+	if got := s.recentPLIStormCount(time.Now()); got != 0 {
+		t.Fatalf("recentPLIStormCount after resetAdaptiveBitrateCeiling = %d, want 0", got)
+	}
+
+	// Uninitialized videoBitrateScale (0 meaning 100%) must also CAS cleanly on 2nd storm.
+	s.videoBitrateScale.Store(0)
+	triggerStorm()
+	triggerStorm()
+	if got := int(s.videoBitrateScale.Load()); got != 70 {
+		t.Fatalf("scale from zero-initialized atomic after 2nd PLI storm = %d, want 70", got)
+	}
+}
+
+type fakeNativePLIEncoder struct {
+	forceIDRCount atomic.Int32
+}
+
+func (f *fakeNativePLIEncoder) Backend() string { return "fake-native" }
+func (f *fakeNativePLIEncoder) Encode(context.Context, media.FrameSurface) (media.EncodedPacket, error) {
+	return media.EncodedPacket{}, nil
+}
+func (f *fakeNativePLIEncoder) SetBitrate(int64) error     { return nil }
+func (f *fakeNativePLIEncoder) SetIntraRefresh(int) error  { return nil }
+func (f *fakeNativePLIEncoder) Close() error               { return nil }
+func (f *fakeNativePLIEncoder) ForceIDR() error {
+	f.forceIDRCount.Add(1)
+	return nil
+}
+
+func TestRequestKeyframeTriggersFastNativeForceIDRWithRateLimit(t *testing.T) {
+	s := &liveSession{
+		agent:        &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		videoChanged: make(chan struct{}, 4),
+	}
+	s.setVideoCodec(protocol.VideoCodecHEVC)
+	enc := &fakeNativePLIEncoder{}
+	s.nativeCtrl.setActive(enc, videoEncoderFingerprint{codec: protocol.VideoCodecHEVC, width: 1920, height: 1080, fps: 60}, 120, nil)
+
+	// Even during the 3s encoder settle window (and before videoFrameSent), the
+	// very first PLI must trigger ForceIDR immediately without waiting for a 3-PLI storm.
+	s.videoFrameSent.Store(true)
+	s.videoFrameAt.Store(time.Now().Add(-500 * time.Millisecond).UnixNano())
+	s.requestKeyframe()
+	if got := enc.forceIDRCount.Load(); got != 1 {
+		t.Fatalf("ForceIDR count after 1st PLI during settle = %d, want 1", got)
+	}
+	select {
+	case <-s.videoChanged:
+		t.Fatal("1st native PLI should not trigger full encoder reconfigure/restart")
+	default:
+	}
+
+	// Second PLI within 500ms cooldown is suppressed.
+	s.requestKeyframe()
+	if got := enc.forceIDRCount.Load(); got != 1 {
+		t.Fatalf("ForceIDR count within 500ms cooldown = %d, want 1", got)
+	}
+
+	// After 500ms cooldown elapses, the next PLI triggers ForceIDR again.
+	s.nativeCtrl.lastForceIDR.Store(time.Now().Add(-(rtcpNativeForceIDRCooldown + 50*time.Millisecond)).UnixNano())
+	s.requestKeyframe()
+	if got := enc.forceIDRCount.Load(); got != 2 {
+		t.Fatalf("ForceIDR count after cooldown = %d, want 2", got)
+	}
+
+	// Once cleared, PLI does not call ForceIDR on the inactive encoder.
+	s.nativeCtrl.clearActive(enc)
+	s.requestKeyframe()
+	if got := enc.forceIDRCount.Load(); got != 2 {
+		t.Fatalf("ForceIDR count after clearActive = %d, want 2", got)
 	}
 }

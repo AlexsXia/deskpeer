@@ -171,10 +171,13 @@ func runNativeVideoDecoder(ctx context.Context, cs *controllerSession, track *we
 }
 
 const (
-	fecPrimaryRingSize = 512
-	fecBlockRingSize   = 64
-	fecDstBufMinCap    = 1600
-	fecFlagLastBlock   = 0x01
+	fecPrimaryRingSize   = 2048
+	fecBlockRingSize     = 128
+	fecDstBufMinCap      = 1600
+	fecFlagLastBlock     = 0x01
+	fecMaxMissingSeqs    = 256
+	fecMissingEvictAge   = 512
+	fecSeqJumpResetLimit = 512
 )
 
 type fecPrimarySlot struct {
@@ -195,13 +198,40 @@ type fecBlockEntry struct {
 }
 
 type videoFECReceiver struct {
-	mu              sync.Mutex
-	decoder         *videostream.FECDecoder
-	primary         [fecPrimaryRingSize]fecPrimarySlot
-	blocks          [fecBlockRingSize]fecBlockEntry
-	blockAt         int
-	dataBuf, dstBuf [videostream.MaxFECDataShards][]byte
-	rawPars         [videostream.MaxFECParityShards][]byte
+	mu               sync.Mutex
+	decoder          *videostream.FECDecoder
+	primary          [fecPrimaryRingSize]fecPrimarySlot
+	blocks           [fecBlockRingSize]fecBlockEntry
+	blockAt          int
+	hasLatestPrimary bool
+	latestPrimarySeq uint16
+	dataBuf, dstBuf  [videostream.MaxFECDataShards][]byte
+	rawPars          [videostream.MaxFECParityShards][]byte
+	notifyCh         chan struct{}
+}
+
+func (r *videoFECReceiver) parityNotify() <-chan struct{} {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	if r.notifyCh == nil {
+		r.notifyCh = make(chan struct{}, 1)
+	}
+	ch := r.notifyCh
+	r.mu.Unlock()
+	return ch
+}
+
+func (r *videoFECReceiver) isPresent(seq uint16) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	slot := &r.primary[seq%fecPrimaryRingSize]
+	present := slot.valid && slot.seq == seq
+	r.mu.Unlock()
+	return present
 }
 
 func (r *videoFECReceiver) reset() {
@@ -218,6 +248,8 @@ func (r *videoFECReceiver) reset() {
 		r.blocks[i].reserved = 0
 	}
 	r.blockAt = 0
+	r.hasLatestPrimary = false
+	r.latestPrimarySeq = 0
 	r.mu.Unlock()
 }
 
@@ -238,6 +270,28 @@ func (r *videoFECReceiver) recordPrimary(pkt *rtp.Packet) {
 	slot := &r.primary[pkt.SequenceNumber%fecPrimaryRingSize]
 	slot.valid, slot.seq, slot.ts = true, pkt.SequenceNumber, pkt.Timestamp
 	copy(allocResizedBytes(&slot.payload, len(pkt.Payload)), pkt.Payload)
+	if !r.hasLatestPrimary || int16(pkt.SequenceNumber-r.latestPrimarySeq) > 0 {
+		r.hasLatestPrimary = true
+		r.latestPrimarySeq = pkt.SequenceNumber
+	}
+	// If FEC parity already arrived ahead of this primary packet (common across
+	// separate video/FEC RTP tracks under jitter), wake drainRecoverable so lost
+	// tail packets recover immediately as soon as the final primary arrives.
+	if r.notifyCh != nil {
+		for i := range r.blocks {
+			b := &r.blocks[i]
+			if !b.valid || b.seenMask == 0 || b.dataCount == 0 {
+				continue
+			}
+			if int(uint16(pkt.SequenceNumber-b.baseSeq)) < int(b.dataCount) {
+				select {
+				case r.notifyCh <- struct{}{}:
+				default:
+				}
+				break
+			}
+		}
+	}
 	r.mu.Unlock()
 }
 
@@ -280,6 +334,117 @@ func (r *videoFECReceiver) onFECPacket(hdr videostream.FECPacketHeader, payload 
 	_ = hdr.MarshalTo(buf[:videostream.FECHeaderSize])
 	copy(buf[videostream.FECHeaderSize:], payload)
 	entry.seenMask |= 1 << hdr.ShardIdx
+	if r.notifyCh != nil {
+		select {
+		case r.notifyCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// drainRecoverable checks all active FEC blocks and immediately recovers any
+// missing primary packets (including lost tail packets) as soon as sufficient
+// parity shards have arrived, without waiting for the next primary RTP packet.
+func (r *videoFECReceiver) drainRecoverable() []*rtp.Packet {
+	if r == nil || r.decoder == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var recovered []*rtp.Packet
+	for i := range r.blocks {
+		b := &r.blocks[i]
+		if !b.valid || b.seenMask == 0 || b.dataCount == 0 {
+			continue
+		}
+		k := int(b.dataCount)
+		if k > videostream.MaxFECDataShards {
+			continue
+		}
+		if r.hasLatestPrimary {
+			blockLastSeq := b.baseSeq + uint16(k-1)
+			if age := int16(r.latestPrimarySeq - blockLastSeq); age > fecMissingEvictAge {
+				b.valid = false
+				b.seenMask = 0
+				continue
+			}
+		}
+		parCount := 0
+		maxParPayload := fecDstBufMinCap
+		for p := 0; p < int(b.parityCount) && p < videostream.MaxFECParityShards; p++ {
+			if b.seenMask&(1<<p) != 0 {
+				raw := b.parity[p]
+				r.rawPars[parCount] = raw
+				if len(raw) > maxParPayload {
+					maxParPayload = len(raw)
+				}
+				parCount++
+			}
+		}
+		if parCount == 0 {
+			continue
+		}
+		presentCount := 0
+		missingCount := 0
+		var blockTS uint32
+		var missingCols [videostream.MaxFECParityShards]int
+		for c := 0; c < k; c++ {
+			seq := b.baseSeq + uint16(c)
+			if slot := &r.primary[seq%fecPrimaryRingSize]; slot.valid && slot.seq == seq {
+				r.dataBuf[c] = slot.payload
+				presentCount++
+				if blockTS == 0 {
+					blockTS = slot.ts
+				}
+			} else {
+				r.dataBuf[c] = nil
+				if missingCount < len(missingCols) {
+					missingCols[missingCount] = c
+				}
+				missingCount++
+			}
+			if cap(r.dstBuf[c]) < maxParPayload {
+				r.dstBuf[c] = make([]byte, 0, maxParPayload)
+			} else {
+				r.dstBuf[c] = r.dstBuf[c][:0]
+			}
+		}
+		if missingCount == 0 {
+			b.valid = false
+			b.seenMask = 0
+			continue
+		}
+		if presentCount == 0 || missingCount > parCount {
+			continue
+		}
+		nRec, err := r.decoder.RecoverRawInto(b.baseSeq, r.dataBuf[:k], r.rawPars[:parCount], r.dstBuf[:k])
+		if err != nil || nRec == 0 {
+			continue
+		}
+		isLastBlock := (b.reserved&fecFlagLastBlock) != 0 || (b.reserved == 0 && k < videostream.MaxFECDataShards)
+		allRecovered := true
+		for m := 0; m < missingCount && m < len(missingCols); m++ {
+			c := missingCols[m]
+			if r.dataBuf[c] == nil {
+				allRecovered = false
+				continue
+			}
+			seq := b.baseSeq + uint16(c)
+			recPayload := append([]byte(nil), r.dataBuf[c]...)
+			slot := &r.primary[seq%fecPrimaryRingSize]
+			slot.valid, slot.seq, slot.ts = true, seq, blockTS
+			copy(allocResizedBytes(&slot.payload, len(recPayload)), recPayload)
+			recovered = append(recovered, &rtp.Packet{
+				Header:  rtp.Header{Version: 2, SequenceNumber: seq, Timestamp: blockTS, Marker: c == k-1 && isLastBlock},
+				Payload: recPayload,
+			})
+		}
+		if allRecovered {
+			b.valid = false
+			b.seenMask = 0
+		}
+	}
+	return recovered
 }
 
 func (r *videoFECReceiver) tryRecoverSeq(seq uint16) (*rtp.Packet, bool) {
@@ -377,7 +542,7 @@ func wrapPacketReaderWithFEC(rx *videoFECReceiver, fecEnabled func() bool, readR
 		}
 		diff := int16(pkt.SequenceNumber - expectedSeq)
 		switch {
-		case diff > 32 || diff < -64:
+		case diff > fecSeqJumpResetLimit || diff < -fecSeqJumpResetLimit:
 			// Large forward or backward sequence jump (e.g. prolonged burst loss
 			// or SSRC/track restart): flush stale FEC rings and resync cleanly.
 			rx.reset()
@@ -389,9 +554,12 @@ func wrapPacketReaderWithFEC(rx *videoFECReceiver, fecEnabled func() bool, readR
 		case diff > 0:
 			rx.recordPrimary(pkt)
 			for s := expectedSeq; s != pkt.SequenceNumber; s++ {
+				if rx.isPresent(s) {
+					continue
+				}
 				if rec, ok := rx.tryRecoverSeq(s); ok {
 					pending = append(pending, rec)
-				} else if len(missing) < 32 {
+				} else if len(missing) < fecMaxMissingSeqs {
 					missing = append(missing, s)
 				}
 			}
@@ -399,7 +567,7 @@ func wrapPacketReaderWithFEC(rx *videoFECReceiver, fecEnabled func() bool, readR
 		case diff == 0:
 			rx.recordPrimary(pkt)
 			expectedSeq = pkt.SequenceNumber + 1
-		default: // -64 <= diff < 0: out-of-order late arrival
+		default: // -fecSeqJumpResetLimit <= diff < 0: out-of-order late arrival
 			rx.recordPrimary(pkt)
 			kept := missing[:0]
 			for _, mseq := range missing {
@@ -411,9 +579,12 @@ func wrapPacketReaderWithFEC(rx *videoFECReceiver, fecEnabled func() bool, readR
 		}
 		kept := missing[:0]
 		for _, mseq := range missing {
+			if rx.isPresent(mseq) {
+				continue
+			}
 			if rec, ok := rx.tryRecoverSeq(mseq); ok {
 				pending = append(pending, rec)
-			} else if age := int16(expectedSeq - mseq); age >= 0 && age <= 64 {
+			} else if age := int16(expectedSeq - mseq); age >= 0 && age <= fecMissingEvictAge {
 				kept = append(kept, mseq)
 			}
 		}
