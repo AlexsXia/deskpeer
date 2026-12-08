@@ -937,13 +937,21 @@ func TestRequestKeyframeTriggersFastNativeForceIDRWithRateLimit(t *testing.T) {
 	enc := &fakeNativePLIEncoder{}
 	s.nativeCtrl.setActive(enc, videoEncoderFingerprint{codec: protocol.VideoCodecHEVC, width: 1920, height: 1080, fps: 60}, 120, nil)
 
-	// Even during the 3s encoder settle window (and before videoFrameSent), the
-	// very first PLI must trigger ForceIDR immediately without waiting for a 3-PLI storm.
+	// During the 3s encoder settle window, PLI must NOT fire ForceIDR (the
+	// fresh encoder already emitted its initial keyframe; early ForceIDR caused
+	// back-to-back IDR bursts and P2P packet loss storms).
 	s.videoFrameSent.Store(true)
 	s.videoFrameAt.Store(time.Now().Add(-500 * time.Millisecond).UnixNano())
 	s.requestKeyframe()
+	if got := enc.forceIDRCount.Load(); got != 0 {
+		t.Fatalf("ForceIDR count during settle = %d, want 0", got)
+	}
+
+	// Once settled, the first PLI triggers ForceIDR immediately without restarting encoder.
+	s.videoFrameAt.Store(time.Now().Add(-5 * time.Second).UnixNano())
+	s.requestKeyframe()
 	if got := enc.forceIDRCount.Load(); got != 1 {
-		t.Fatalf("ForceIDR count after 1st PLI during settle = %d, want 1", got)
+		t.Fatalf("ForceIDR count after 1st settled PLI = %d, want 1", got)
 	}
 	select {
 	case <-s.videoChanged:
@@ -951,23 +959,45 @@ func TestRequestKeyframeTriggersFastNativeForceIDRWithRateLimit(t *testing.T) {
 	default:
 	}
 
-	// Second PLI within 500ms cooldown is suppressed.
+	// Second PLI within 2s cooldown is suppressed (prevents 500ms IDR storms).
 	s.requestKeyframe()
 	if got := enc.forceIDRCount.Load(); got != 1 {
-		t.Fatalf("ForceIDR count within 500ms cooldown = %d, want 1", got)
+		t.Fatalf("ForceIDR count within 2s cooldown = %d, want 1", got)
 	}
 
-	// After 500ms cooldown elapses, the next PLI triggers ForceIDR again.
-	s.nativeCtrl.lastForceIDR.Store(time.Now().Add(-(rtcpNativeForceIDRCooldown + 50*time.Millisecond)).UnixNano())
-	s.requestKeyframe()
-	if got := enc.forceIDRCount.Load(); got != 2 {
-		t.Fatalf("ForceIDR count after cooldown = %d, want 2", got)
+	// After 2s cooldown elapses, the next PLI triggers ForceIDR again, and 3
+	// PLIs handled by ForceIDR must NOT tear down the healthy native encoder.
+	for i := 0; i < 2; i++ {
+		s.nativeCtrl.lastForceIDR.Store(time.Now().Add(-(rtcpNativeForceIDRCooldown + 50*time.Millisecond)).UnixNano())
+		s.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
+		s.requestKeyframe()
+	}
+	if got := enc.forceIDRCount.Load(); got != 3 {
+		t.Fatalf("ForceIDR count after 3 spaced PLIs = %d, want 3", got)
+	}
+	select {
+	case <-s.videoChanged:
+		t.Fatal("3 native PLIs handled by ForceIDR must not restart hardware encoder")
+	default:
+	}
+
+	// Sustained 5 PLIs still escalate to encoder reconfigure as a safety net.
+	for i := 0; i < 2; i++ {
+		s.nativeCtrl.lastForceIDR.Store(time.Now().Add(-(rtcpNativeForceIDRCooldown + 50*time.Millisecond)).UnixNano())
+		s.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
+		s.requestKeyframe()
+	}
+	select {
+	case <-s.videoChanged:
+	default:
+		t.Fatal("5 sustained native PLIs should escalate to reconfigure safety net")
 	}
 
 	// Once cleared, PLI does not call ForceIDR on the inactive encoder.
 	s.nativeCtrl.clearActive(enc)
+	s.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
 	s.requestKeyframe()
-	if got := enc.forceIDRCount.Load(); got != 2 {
-		t.Fatalf("ForceIDR count after clearActive = %d, want 2", got)
+	if got := enc.forceIDRCount.Load(); got != 5 {
+		t.Fatalf("ForceIDR count after clearActive = %d, want 5", got)
 	}
 }

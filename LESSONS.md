@@ -803,3 +803,15 @@
 - **证据**：2026-12-08 根因审计与全量跨端回归单测：`TestNV12StagingCopyRespectsRowPitchAndValidatesBounds`、`TestMFTOutputQueueFIFONeverDropsIDRAndSurfaceLengthFallback`、`TestTryMFTCandidatesPreferredTriesD3D11AwareFirstAndFallsThrough`、`TestTryMFTCandidatesLazyPreferredActivatesOneAtATimeAndShortCircuits`、`TestD3D11AcquireFrameClassificationOutputBoundsAndBlackSampling`、`TestRequestKeyframeTriggersFastNativeForceIDRWithRateLimit`、`TestNativePipelineCurtainGuardObservesProtectedContentAndBlackFrames`、`TestRunNativeMediaVideoRunFallsBackOnReadSurfaceNativeUnavailable`、`TestNativeRTPIngestTreatsSingleBadAnnexBFrameAsRecoverableDropAndRequestsPLI`、`TestRunVideoRTPIngestStreamSurvivesSingleBadH264FrameAndTruncatedFramePLI`、Android `VideoStatsPolicyTest.keepsFpsNullBeforeFirstFrameAndPreservesZeroFpsStallAfterFirstFrame` 与 Windows/Linux 交叉 `go vet` / `verify-local.sh`。
 - **Seen**：1×（2026-12-08）
 - **正确做法**：所有 Windows D3D11 平面 NV12 上传一律走 `STAGING` + `CopyResource` + `Flush`，异步 MFT 必须设置 `SetCurrentLength`、保留 FIFO 输出队列并做全候选回退；跨端 HUD 在 `videoFrameSeen == false` 前绝不得用目标配置帧率冒充实测渲染帧率。
+
+### L-080 P2P 高帧率严禁把发送限速压至 `1.5x`、在零丢包链路无条件叠加每帧 FEC 或对未稳态流做 500ms `ForceIDR` 风暴
+
+- **规则**：
+  1. **P2P 发送限速必须保持常规帧 `3x` / 大关键帧 `2x` 且发送队列保持 `>= 6` 帧缓冲**：`cmd/deskpeer-agent/video_pacing.go` 不可把 P2P 限速压到 `2x / 1.5x`，否则 90/120fps 大帧后 `largeBurstActive` 叠加 RTP/UDP 与 FEC 开销长期无法排空 `debtEnd`，会填满 `rtpSendQueue` 并直接阻塞采集/编码主循环；
+  2. **零丢包 P2P 链路禁止对每帧 P 帧无条件发送 FEC 或对关键帧强发 4 片 RS 校验**：`cmd/deskpeer-agent/video_rtp_common.go` 经 `shouldEmitVideoFrameFEC` 与 `fecMinParityForFrame` 仅在关键帧、实测丢包 `> 0.2%` 或近期 PLI 风暴下的多包帧按需发 FEC，避免 120fps 下凭空推高 UDP 发包率引发路由器/Wi-Fi 队列持续丢包；
+  3. **原生 `ForceIDR()` 必须位于 `encoderSettled()` 之后且冷却 `>= 2s`，且正常生效时不轻易穿透重启硬件编码器**：`cmd/deskpeer-agent/video_rtcp.go` 禁止在未稳态期或 `500ms` 间隔连发巨型 IDR，且原生硬编正常响应 `ForceIDR()` 时将整路重启门限提升至 `rtcpNativePLIStormThreshold = 5`；
+  4. **接收端 `videoFECReceiver` 必须保持无待恢复块时 O(1) 快路径，且 `fecNotify` 消费前必须先排空 `packets` 缓冲通道**：`cmd/deskpeer/video_native_decoder.go` 以 `activeBlocks` 避免每包扫描 128 个 FEC 块并在块未达恢复法定人数时不发无效唤醒，`session_video_rtp.go` 在 `case <-fecNotify:` 内先非阻塞排空 `packets` 再调用 `drainRecoverable()`。
+- **原因**：`v0.1.1` 发布后用户实测反馈 P2P 持续丢包且 120fps 与其余档位帧率大幅下跌不稳，根因为 `1.5x` 大帧限速 + 3 帧浅队列 + 零丢包高频 FEC 发包 + 500ms `ForceIDR()` 正反馈自激，叠加接收端高频锁竞争。
+- **证据**：2026-12-09 用户 `v0.1.1` 实测反馈与回归测试 `TestRTPStreamPacerP2P3xAndTransportQueueCapacity`、`TestRTPStreamPacerP2PDualRateNormal3xLargeKeyframe2x`、`TestWritePooledFrameWithBlockHookInterleavesPerBlockFECAndKeyframeRS`、`TestRequestKeyframeTriggersFastNativeForceIDRWithRateLimit`、`TestVideoFECReceiverLargeJumpLateArrivalMarkerAndFrameID`。
+- **Seen**：1×（2026-12-09）
+- **正确做法**：凡调优公网抖动/弱网策略（pacing、FEC、PLI/ForceIDR）必须同时在 120fps 零丢包 P2P 与弱网两种极端工况下核对发包率、队列深度与冷却节拍，避免为救弱网拖垮正常 P2P 高帧率体验。

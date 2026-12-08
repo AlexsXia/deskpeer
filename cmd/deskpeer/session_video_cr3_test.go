@@ -684,8 +684,8 @@ func TestVideoFECReceiverLargeJumpLateArrivalMarkerAndFrameID(t *testing.T) {
 		rx.onFECPacket(hdr, parityPkts[0].Payload()[videostream.FECHeaderSize:])
 		select {
 		case <-notify:
+			t.Fatal("onFECPacket with 2 missing and 1 parity should not spuriously wake parityNotify before quorum")
 		default:
-			t.Fatal("expected onFECPacket to signal parityNotify")
 		}
 		if got := rx.drainRecoverable(); len(got) != 0 {
 			t.Fatalf("drainRecoverable with 2 missing and 1 parity = %d, want 0", len(got))

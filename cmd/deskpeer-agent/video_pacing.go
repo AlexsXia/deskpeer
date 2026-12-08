@@ -26,16 +26,17 @@ import (
 // even on keyframes).
 const (
 	// rtpPacingFactor: wide TURN and legacy stateless pacing drain at 2x target;
-	// P2P stream pacing uses rtpP2PPacingFactorNum (2x) for normal P-frames and
-	// rtpP2PLargeFramePacingFactorNum (1.5x) for large keyframes (> 120 KB) so
-	// high-bitrate streams (e.g. 24-100 Mbps caps) do not blast 72+ Mbps
-	// microbursts into congested cross-ISP WAN links.
+	// P2P stream pacing uses rtpP2PPacingFactorNum (3x) for normal P-frames so
+	// active 60/90/120fps mouse-move / scroll bursts clear in <1 frame, and
+	// rtpP2PLargeFramePacingFactorNum (2x) for large keyframes (> 120 KB) so
+	// keyframes drain smoothly without pinning largeBurstActive or stalling
+	// high-refresh capture loops.
 	rtpPacingFactorNum              = 2
 	rtpPacingFactorDen              = 1
-	rtpP2PPacingFactorNum           = 2
+	rtpP2PPacingFactorNum           = 3
 	rtpP2PPacingFactorDen           = 1
-	rtpP2PLargeFramePacingFactorNum = 3
-	rtpP2PLargeFramePacingFactorDen = 2
+	rtpP2PLargeFramePacingFactorNum = 2
+	rtpP2PLargeFramePacingFactorDen = 1
 	// rtpRelayPacingFactor: TURN relay drains at 1.1x target so even the
 	// 3.2 Mbps relay ceiling stays under 4.0 Mbps on the wire (including
 	// ~8–10% RTP/SRTP/TURN/UDP/IP overhead) during keyframe bursts.

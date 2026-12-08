@@ -500,12 +500,20 @@ final class DeskPeerCoreTests: XCTestCase {
     }
 
     func testSessionOrientationDefaultsToPortraitAndToggles() {
-        XCTAssertEqual(SessionOrientation.default, .portrait)
+        XCTAssertEqual(SessionOrientation.default, .auto)
+        XCTAssertTrue(SessionOrientation.default.isAuto)
         XCTAssertFalse(SessionOrientation.default.isLandscape)
+        XCTAssertFalse(SessionOrientation.auto.isEffectivelyLandscape(viewportIsLandscape: false))
+        XCTAssertTrue(SessionOrientation.auto.isEffectivelyLandscape(viewportIsLandscape: true))
+        XCTAssertEqual(SessionOrientation.auto.toggled(currentlyLandscape: false), .landscape)
+        XCTAssertEqual(SessionOrientation.auto.toggled(currentlyLandscape: true), .portrait)
         let landscape = SessionOrientation.portrait.toggled()
         XCTAssertEqual(landscape, .landscape)
         XCTAssertTrue(landscape.isLandscape)
         XCTAssertEqual(landscape.toggled(), .portrait)
+        XCTAssertEqual(SessionOrientation.portrait.withAutoRotate(true, currentlyLandscape: false), .auto)
+        XCTAssertEqual(SessionOrientation.auto.withAutoRotate(false, currentlyLandscape: true), .landscape)
+        XCTAssertEqual(SessionOrientation.auto.withAutoRotate(false, currentlyLandscape: false), .portrait)
     }
 
     func testSessionBackgroundPolicyTransitionsAndAutoReconnect() {

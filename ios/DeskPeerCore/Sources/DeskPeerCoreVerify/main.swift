@@ -577,9 +577,12 @@ struct DeskPeerCoreVerify {
         let noNatReqJson = String(data: noNatReqData, encoding: .utf8) ?? ""
         expect(!noNatReqJson.contains("nat_type") && !noNatReqJson.contains("nat_port_step"), "SessionRequestPayload omits nil NAT hints")
 
-        expect(SessionOrientation.default == .portrait && !SessionOrientation.default.isLandscape, "SessionOrientation defaults to portrait")
+        expect(SessionOrientation.default == .auto && SessionOrientation.default.isAuto && !SessionOrientation.default.isLandscape, "SessionOrientation defaults to auto")
+        expect(SessionOrientation.auto.isEffectivelyLandscape(viewportIsLandscape: true) && !SessionOrientation.auto.isEffectivelyLandscape(viewportIsLandscape: false), "SessionOrientation auto follows viewport orientation")
+        expect(SessionOrientation.auto.toggled(currentlyLandscape: false) == .landscape && SessionOrientation.auto.toggled(currentlyLandscape: true) == .portrait, "SessionOrientation auto toggles opposite")
         expect(SessionOrientation.portrait.toggled() == .landscape && SessionOrientation.landscape.isLandscape, "SessionOrientation toggles to landscape")
         expect(SessionOrientation.landscape.toggled() == .portrait, "SessionOrientation toggles back to portrait")
+        expect(SessionOrientation.portrait.withAutoRotate(true, currentlyLandscape: false) == .auto && SessionOrientation.auto.withAutoRotate(false, currentlyLandscape: true) == .landscape, "SessionOrientation withAutoRotate transitions cleanly")
 
         expect(PointerControlMode.default == .directTouch && !PointerControlMode.default.isVirtualMouse, "PointerControlMode defaults to directTouch")
         expect(PointerControlMode.directTouch.toggled() == .virtualMouse && PointerControlMode.virtualMouse.isVirtualMouse, "PointerControlMode toggles to virtualMouse")

@@ -78,58 +78,72 @@ struct N4SessionView: View {
     }
 
     private func desktopSessionBody(chrome: SessionChromeSnapshot) -> some View {
-        let isLandscape = (sessionOrientation == .landscape)
-        let showDeck = chrome.phase == .connected && !isLandscape && portraitSplitDeck && chrome.permissions.mouse && !keyboardOpen
-        let showVirtualCursor = pointerMode.isVirtualMouse || showDeck
-        return ZStack {
-            n4.videoCanvasBg.ignoresSafeArea()
+        GeometryReader { proxy in
+            let viewportLandscape = proxy.size.width > proxy.size.height
+            let isLandscape = sessionOrientation.isEffectivelyLandscape(viewportIsLandscape: viewportLandscape)
+            let showDeck = chrome.phase == .connected && !isLandscape && portraitSplitDeck && chrome.permissions.mouse && !keyboardOpen
+            let showVirtualCursor = pointerMode.isVirtualMouse || showDeck
+            let autoRotateBinding = Binding<Bool>(
+                get: { sessionOrientation.isAuto },
+                set: { sessionOrientation = sessionOrientation.withAutoRotate($0, currentlyLandscape: isLandscape) }
+            )
+            ZStack {
+                n4.videoCanvasBg.ignoresSafeArea()
 
-            VStack(spacing: 0) {
-                ZStack {
-                    if chrome.phase == .connected {
-                        connectedStage(chrome: chrome, isLandscape: isLandscape, showDeck: showDeck)
-                    } else {
-                        N4SessionLifecycleOverlay(
-                            chrome: chrome,
-                            onRetryWithTurn: onRetryWithTurn,
-                            onExit: onDisconnect
+                VStack(spacing: 0) {
+                    ZStack {
+                        if chrome.phase == .connected {
+                            connectedStage(chrome: chrome, isLandscape: isLandscape, showDeck: showDeck)
+                        } else {
+                            N4SessionLifecycleOverlay(
+                                chrome: chrome,
+                                onRetryWithTurn: onRetryWithTurn,
+                                onExit: onDisconnect
+                            )
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if showDeck {
+                        N4PortraitSplitDeck(
+                            sensitivity: sensitivity,
+                            hapticEnabled: hapticEnabled,
+                            dragLocked: leftDragLocked,
+                            canControlMouse: chrome.permissions.mouse,
+                            onMoveDelta: { dxNorm, dyNorm in
+                                viewportStore.moveCursorRelative(dxNorm: dxNorm, dyNorm: dyNorm, engine: engine)
+                            },
+                            onScroll: { dy in engine.wheelLast(delta: dy) },
+                            onLeftClick: { engine.clickLast(button: "left") },
+                            onRightClick: { engine.clickLast(button: "right") },
+                            onToggleDragLock: {
+                                leftDragLocked.toggle()
+                                if leftDragLocked { engine.mouseDownLast(button: "left") } else { engine.mouseUpLast(button: "left") }
+                            }
                         )
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if showDeck {
-                    N4PortraitSplitDeck(
-                        sensitivity: sensitivity,
-                        hapticEnabled: hapticEnabled,
-                        dragLocked: leftDragLocked,
-                        canControlMouse: chrome.permissions.mouse,
-                        onMoveDelta: { dxNorm, dyNorm in
-                            viewportStore.moveCursorRelative(dxNorm: dxNorm, dyNorm: dyNorm, engine: engine)
-                        },
-                        onScroll: { dy in engine.wheelLast(delta: dy) },
-                        onLeftClick: { engine.clickLast(button: "left") },
-                        onRightClick: { engine.clickLast(button: "right") },
-                        onToggleDragLock: {
-                            leftDragLocked.toggle()
-                            if leftDragLocked { engine.mouseDownLast(button: "left") } else { engine.mouseUpLast(button: "left") }
-                        }
-                    )
-                }
+                N4SessionDrawerHost(
+                    activeDrawer: $activeDrawer, landscape: isLandscape, chrome: chrome, telemetry: telemetry,
+                    pointerMode: $pointerMode, showMouseButtons: $showMouseButtons, showEdgeMouseButtons: $showEdgeMouseButtons,
+                    portraitSplitDeck: $portraitSplitDeck, autoRotate: autoRotateBinding, sensitivity: $sensitivity, hapticEnabled: $hapticEnabled,
+                    onSelectMonitor: { id in engine.switchMonitor(id); viewportStore.resetZoom(); activeDrawer = .none },
+                    onFps: { engine.selectFps($0) }, onResolution: { engine.selectResolution($0) },
+                    onCodec: { codec in engine.selectCodec(codec); onCodecChange(codec) },
+                    onEncoderSpeed: { speed in engine.selectEncoderSpeed(speed); onEncoderSpeedChange(speed) },
+                    onBitrateMbps: { mbps in engine.selectBitrateCapMbps(mbps); onBitrateChange(mbps) },
+                    onRetryWithTurn: { activeDrawer = .none; onRetryWithTurn() },
+                    onSensitivityChange: onSensitivityChange, onHapticsChange: onHapticsChange
+                )
             }
-
-            N4SessionDrawerHost(
-                activeDrawer: $activeDrawer, landscape: isLandscape, chrome: chrome, telemetry: telemetry,
-                pointerMode: $pointerMode, showMouseButtons: $showMouseButtons, showEdgeMouseButtons: $showEdgeMouseButtons,
-                portraitSplitDeck: $portraitSplitDeck, sensitivity: $sensitivity, hapticEnabled: $hapticEnabled,
-                onSelectMonitor: { id in engine.switchMonitor(id); viewportStore.resetZoom(); activeDrawer = .none },
-                onFps: { engine.selectFps($0) }, onResolution: { engine.selectResolution($0) },
-                onCodec: { codec in engine.selectCodec(codec); onCodecChange(codec) },
-                onEncoderSpeed: { speed in engine.selectEncoderSpeed(speed); onEncoderSpeedChange(speed) },
-                onBitrateMbps: { mbps in engine.selectBitrateCapMbps(mbps); onBitrateChange(mbps) },
-                onRetryWithTurn: { activeDrawer = .none; onRetryWithTurn() },
-                onSensitivityChange: onSensitivityChange, onHapticsChange: onHapticsChange
-            )
+            .onAppear {
+                AppOrientationController.shared.apply(sessionOrientation: sessionOrientation)
+                engine.setHideRemoteCursor(showVirtualCursor)
+            }
+            .onChange(of: showVirtualCursor) { hide in
+                engine.setHideRemoteCursor(hide)
+            }
         }
         .preferredColorScheme(n4.dark ? .dark : .light)
         .statusBarHidden(chrome.phase == .connected && !controlsVisible && !showFileManager)
@@ -141,18 +155,11 @@ struct N4SessionView: View {
             )
             .environment(\.n4Palette, n4)
         }
-        .onAppear {
-            AppOrientationController.shared.apply(sessionOrientation: sessionOrientation)
-            engine.setHideRemoteCursor(showVirtualCursor)
-        }
         .onChange(of: sessionOrientation) { next in
             AppOrientationController.shared.apply(sessionOrientation: next)
         }
         .onChange(of: pointerMode) { _ in
             releaseDragLockIfNeeded()
-        }
-        .onChange(of: showVirtualCursor) { hide in
-            engine.setHideRemoteCursor(hide)
         }
         .onDisappear {
             releaseDragLockIfNeeded()
@@ -310,7 +317,7 @@ struct N4SessionView: View {
                             portraitSplitDeck: portraitSplitDeck,
                             onTogglePointerMode: { pointerMode = pointerMode.toggled() },
                             onToggleSplitDeck: { portraitSplitDeck.toggle() },
-                            onToggleOrientation: { sessionOrientation = sessionOrientation.toggled(); dockTouchSeq += 1 },
+                            onToggleOrientation: { sessionOrientation = sessionOrientation.toggled(currentlyLandscape: isLandscape); dockTouchSeq += 1 },
                             onShowAllWindows: { engine.triggerSystemAction(InputMappings.systemActionShowAllWindows) },
                             onShowDesktop: { engine.triggerSystemAction(InputMappings.systemActionShowDesktop) },
                             onKeyboard: { controlsVisible = false; keyboardOpen = true },

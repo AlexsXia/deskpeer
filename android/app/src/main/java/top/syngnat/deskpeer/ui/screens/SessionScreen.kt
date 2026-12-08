@@ -3,6 +3,7 @@ package top.syngnat.deskpeer.ui.screens
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.res.Configuration
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -89,6 +90,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -216,6 +218,9 @@ fun SessionScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val effectiveLandscape = sessionOrientation.isEffectivelyLandscape(
+        LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE,
+    )
     val nonVideoMode = state.agentMode || state.shellMode || state.filesMode
     val connectedVideo = state.phase == SessionPhase.CONNECTED && !nonVideoMode
     DisposableEffect(activity, nonVideoMode) {
@@ -420,7 +425,7 @@ fun SessionScreen(
         if (state.phase == SessionPhase.CONNECTED) {
             if (
                 FloatingDockMath.shouldShowEdgeMouseHoldBar(
-                    isLandscape = sessionOrientation.isLandscape,
+                    isLandscape = effectiveLandscape,
                     canControlMouse = state.permissions.mouse,
                     keyboardOpen = showInlineKeyboard,
                     showEdgeMouseButtons = showEdgeMouseButtons,
@@ -563,10 +568,10 @@ fun SessionScreen(
                     SessionToolRail(
                         state = state,
                         pointerMode = pointerMode,
-                        orientation = sessionOrientation,
+                        isLandscape = effectiveLandscape,
                         onTogglePointerMode = { pointerMode = pointerMode.toggled() },
                         onToggleOrientation = {
-                            sessionOrientation = sessionOrientation.toggled()
+                            sessionOrientation = sessionOrientation.toggled(effectiveLandscape)
                             dockTouchSeq++
                         },
                         onShowAllWindows = { engine?.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_ALL_WINDOWS) },
@@ -694,9 +699,11 @@ fun SessionScreen(
             pointerMode = pointerMode,
             showMouseButtons = showMouseButtons,
             showEdgeMouseButtons = showEdgeMouseButtons,
+            autoRotate = sessionOrientation.isAuto,
             onPointerModeChange = { pointerMode = it },
             onShowMouseButtonsChange = { showMouseButtons = it },
             onShowEdgeMouseButtonsChange = { showEdgeMouseButtons = it },
+            onAutoRotateChange = { sessionOrientation = sessionOrientation.withAutoRotate(it, effectiveLandscape) },
             onDismiss = { showGestures = false },
         )
     }
@@ -1111,7 +1118,7 @@ private fun SessionTopHud(viewModel: AppViewModel, onDisconnect: () -> Unit) {
 private fun SessionToolRail(
     state: SessionChromeState,
     pointerMode: PointerControlMode,
-    orientation: SessionOrientation,
+    isLandscape: Boolean,
     onTogglePointerMode: () -> Unit,
     onToggleOrientation: () -> Unit,
     onShowAllWindows: () -> Unit,
@@ -1128,7 +1135,7 @@ private fun SessionToolRail(
     onDisconnect: () -> Unit,
 ) {
     val orientationStateDesc = stringResource(
-        if (orientation.isLandscape) R.string.session_orientation_landscape else R.string.session_orientation_portrait,
+        if (isLandscape) R.string.session_orientation_landscape else R.string.session_orientation_portrait,
     )
     Row(
         modifier = Modifier
@@ -1148,7 +1155,7 @@ private fun SessionToolRail(
         HudTool(
             icon = Icons.Outlined.ScreenRotation,
             label = stringResource(R.string.session_tool_rotate),
-            selected = orientation.isLandscape,
+            selected = isLandscape,
             accessibilityLabel = stringResource(R.string.accessibility_rotate_screen),
             stateText = orientationStateDesc,
             onClick = onToggleOrientation,

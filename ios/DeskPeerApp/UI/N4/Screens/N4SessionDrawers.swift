@@ -26,6 +26,7 @@ struct N4SessionDrawerHost: View {
     @Binding var showMouseButtons: Bool
     @Binding var showEdgeMouseButtons: Bool
     @Binding var portraitSplitDeck: Bool
+    @Binding var autoRotate: Bool
     @Binding var sensitivity: Double
     @Binding var hapticEnabled: Bool
     let onSelectMonitor: (Int) -> Void
@@ -70,6 +71,7 @@ struct N4SessionDrawerHost: View {
                     showMouseButtons: $showMouseButtons,
                     showEdgeMouseButtons: $showEdgeMouseButtons,
                     portraitSplitDeck: $portraitSplitDeck,
+                    autoRotate: $autoRotate,
                     sensitivity: $sensitivity,
                     hapticEnabled: $hapticEnabled,
                     onSensitivityChange: onSensitivityChange,
@@ -158,6 +160,7 @@ struct N4GesturesDrawerContent: View {
     @Binding var showMouseButtons: Bool
     @Binding var showEdgeMouseButtons: Bool
     @Binding var portraitSplitDeck: Bool
+    @Binding var autoRotate: Bool
     @Binding var sensitivity: Double
     @Binding var hapticEnabled: Bool
     let onSensitivityChange: (Double) -> Void
@@ -180,6 +183,11 @@ struct N4GesturesDrawerContent: View {
                 isOn: $showEdgeMouseButtons
             )
             stageToggleRow(L10n.t("竖屏单手分屏触控舱"), isOn: $portraitSplitDeck)
+            stageToggleRow(
+                L10n.t("自动旋转屏幕"),
+                subtitle: L10n.t("跟随手机握持方向自动切换横屏与竖屏"),
+                isOn: $autoRotate
+            )
             stageToggleRow(L10n.t("触感振动反馈"), isOn: $hapticEnabled)
                 .onChange(of: hapticEnabled) { onHapticsChange($0) }
 

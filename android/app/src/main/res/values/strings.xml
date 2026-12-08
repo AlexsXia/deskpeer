@@ -286,6 +286,8 @@
     <string name="accessibility_video">Remote computer screen</string>
     <string name="accessibility_controls">Show or hide remote controls</string>
     <string name="accessibility_rotate_screen">Rotate screen</string>
+    <string name="session_auto_rotate_title">Auto-rotate screen</string>
+    <string name="session_auto_rotate_hint">Automatically follow phone orientation between portrait and landscape</string>
     <string name="accessibility_disconnect">Disconnect remote session</string>
     <string name="accessibility_reset_zoom">Reset screen zoom</string>
     <string name="accessibility_zoom_in">Zoom in</string>

@@ -9,18 +9,23 @@ final class AppOrientationController {
     private init() {}
 
     func apply(sessionOrientation: SessionOrientation) {
-        let supported: UIInterfaceOrientationMask = sessionOrientation.isLandscape ? .landscape : .portrait
-        let preferredGeometry: UIInterfaceOrientationMask = sessionOrientation.isLandscape ? .landscapeRight : .portrait
-        apply(supported: supported, preferredGeometry: preferredGeometry)
+        switch sessionOrientation {
+        case .auto:
+            apply(supported: .allButUpsideDown, preferredGeometry: nil)
+        case .landscape:
+            apply(supported: .landscape, preferredGeometry: .landscapeRight)
+        case .portrait:
+            apply(supported: .portrait, preferredGeometry: .portrait)
+        }
     }
 
     func resetToDefault() {
-        apply(sessionOrientation: .default)
+        apply(sessionOrientation: .portrait)
     }
 
     private func apply(
         supported: UIInterfaceOrientationMask,
-        preferredGeometry: UIInterfaceOrientationMask
+        preferredGeometry: UIInterfaceOrientationMask?
     ) {
         let update = {
             self.supportedOrientations = supported
@@ -29,8 +34,10 @@ final class AppOrientationController {
                 for window in windowScene.windows {
                     Self.invalidateSupportedOrientations(from: window.rootViewController)
                 }
-                let preferences = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: preferredGeometry)
-                windowScene.requestGeometryUpdate(preferences) { _ in }
+                if let preferredGeometry {
+                    let preferences = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: preferredGeometry)
+                    windowScene.requestGeometryUpdate(preferences) { _ in }
+                }
             }
         }
         if Thread.isMainThread {

@@ -203,11 +203,43 @@ type videoFECReceiver struct {
 	primary          [fecPrimaryRingSize]fecPrimarySlot
 	blocks           [fecBlockRingSize]fecBlockEntry
 	blockAt          int
+	activeBlocks     int
 	hasLatestPrimary bool
 	latestPrimarySeq uint16
 	dataBuf, dstBuf  [videostream.MaxFECDataShards][]byte
 	rawPars          [videostream.MaxFECParityShards][]byte
 	notifyCh         chan struct{}
+}
+
+func (r *videoFECReceiver) clearBlockLocked(b *fecBlockEntry) {
+	if b.valid {
+		b.valid = false
+		if r.activeBlocks > 0 {
+			r.activeBlocks--
+		}
+	}
+	b.seenMask = 0
+}
+
+func (r *videoFECReceiver) blockStatusLocked(b *fecBlockEntry) (missing, present, parCount int) {
+	k := int(b.dataCount)
+	if !b.valid || b.seenMask == 0 || k <= 0 || k > videostream.MaxFECDataShards {
+		return 0, 0, 0
+	}
+	for p := 0; p < int(b.parityCount) && p < videostream.MaxFECParityShards; p++ {
+		if b.seenMask&(1<<p) != 0 {
+			parCount++
+		}
+	}
+	for c := 0; c < k; c++ {
+		seq := b.baseSeq + uint16(c)
+		if slot := &r.primary[seq%fecPrimaryRingSize]; slot.valid && slot.seq == seq {
+			present++
+		} else {
+			missing++
+		}
+	}
+	return missing, present, parCount
 }
 
 func (r *videoFECReceiver) parityNotify() <-chan struct{} {
@@ -248,6 +280,7 @@ func (r *videoFECReceiver) reset() {
 		r.blocks[i].reserved = 0
 	}
 	r.blockAt = 0
+	r.activeBlocks = 0
 	r.hasLatestPrimary = false
 	r.latestPrimarySeq = 0
 	r.mu.Unlock()
@@ -274,21 +307,28 @@ func (r *videoFECReceiver) recordPrimary(pkt *rtp.Packet) {
 		r.hasLatestPrimary = true
 		r.latestPrimarySeq = pkt.SequenceNumber
 	}
-	// If FEC parity already arrived ahead of this primary packet (common across
-	// separate video/FEC RTP tracks under jitter), wake drainRecoverable so lost
-	// tail packets recover immediately as soon as the final primary arrives.
-	if r.notifyCh != nil {
+	// O(1) fast path when no incomplete FEC parity block is pending. Only scan
+	// and wake drainRecoverable when a pending parity block covering this seq
+	// actually has recoverable missing packet(s); retire complete blocks immediately.
+	if r.activeBlocks > 0 && r.notifyCh != nil {
 		for i := range r.blocks {
 			b := &r.blocks[i]
 			if !b.valid || b.seenMask == 0 || b.dataCount == 0 {
 				continue
 			}
 			if int(uint16(pkt.SequenceNumber-b.baseSeq)) < int(b.dataCount) {
-				select {
-				case r.notifyCh <- struct{}{}:
-				default:
+				missing, present, parCount := r.blockStatusLocked(b)
+				if missing == 0 {
+					r.clearBlockLocked(b)
+					continue
 				}
-				break
+				if present > 0 && missing <= parCount {
+					select {
+					case r.notifyCh <- struct{}{}:
+					default:
+					}
+					break
+				}
 			}
 		}
 	}
@@ -312,12 +352,14 @@ func (r *videoFECReceiver) onFECPacket(hdr videostream.FECPacketHeader, payload 
 			break
 		}
 		// Invalidate stale block for the same BaseSeq from an earlier FrameID/wrap.
-		b.valid = false
-		b.seenMask = 0
+		r.clearBlockLocked(b)
 	}
 	if entry == nil {
 		entry = &r.blocks[r.blockAt]
 		r.blockAt = (r.blockAt + 1) % fecBlockRingSize
+		if !entry.valid {
+			r.activeBlocks++
+		}
 		entry.valid = true
 		entry.frameID = hdr.FrameID
 		entry.baseSeq = hdr.BaseSeq
@@ -334,7 +376,12 @@ func (r *videoFECReceiver) onFECPacket(hdr videostream.FECPacketHeader, payload 
 	_ = hdr.MarshalTo(buf[:videostream.FECHeaderSize])
 	copy(buf[videostream.FECHeaderSize:], payload)
 	entry.seenMask |= 1 << hdr.ShardIdx
-	if r.notifyCh != nil {
+	missing, present, parCount := r.blockStatusLocked(entry)
+	if missing == 0 {
+		r.clearBlockLocked(entry)
+		return
+	}
+	if r.notifyCh != nil && present > 0 && missing <= parCount {
 		select {
 		case r.notifyCh <- struct{}{}:
 		default:
@@ -351,6 +398,9 @@ func (r *videoFECReceiver) drainRecoverable() []*rtp.Packet {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.activeBlocks == 0 {
+		return nil
+	}
 	var recovered []*rtp.Packet
 	for i := range r.blocks {
 		b := &r.blocks[i]
@@ -364,8 +414,7 @@ func (r *videoFECReceiver) drainRecoverable() []*rtp.Packet {
 		if r.hasLatestPrimary {
 			blockLastSeq := b.baseSeq + uint16(k-1)
 			if age := int16(r.latestPrimarySeq - blockLastSeq); age > fecMissingEvictAge {
-				b.valid = false
-				b.seenMask = 0
+				r.clearBlockLocked(b)
 				continue
 			}
 		}
@@ -410,8 +459,7 @@ func (r *videoFECReceiver) drainRecoverable() []*rtp.Packet {
 			}
 		}
 		if missingCount == 0 {
-			b.valid = false
-			b.seenMask = 0
+			r.clearBlockLocked(b)
 			continue
 		}
 		if presentCount == 0 || missingCount > parCount {
@@ -440,8 +488,7 @@ func (r *videoFECReceiver) drainRecoverable() []*rtp.Packet {
 			})
 		}
 		if allRecovered {
-			b.valid = false
-			b.seenMask = 0
+			r.clearBlockLocked(b)
 		}
 	}
 	return recovered

@@ -826,6 +826,26 @@ func (cs *controllerSession) feedVideoRTPStream(
 			}
 			return errors.New("video RTP track ended")
 		case <-fecNotify:
+			// Drain immediately buffered primary RTP packets first so FEC never
+			// synthesizes or injects packets ahead of primaries already queued.
+			for drained := 0; drained < 64; drained++ {
+				select {
+				case packet := <-packets:
+					ready, gap := reorderer.push(packet)
+					if len(ready) > 0 && !writePackets(ready, gap) {
+						stopTimer()
+						if err := counters.err(); err != nil {
+							return err
+						}
+						if encodeErr != nil {
+							return encodeErr
+						}
+						return errors.New("video IVF write failed")
+					}
+				default:
+					drained = 64
+				}
+			}
 			if cs != nil && cs.nativeMedia.fecEnabled.Load() && fecRx != nil {
 				for _, rec := range fecRx.drainRecoverable() {
 					ready, gap := reorderer.push(rec)
@@ -840,8 +860,8 @@ func (cs *controllerSession) feedVideoRTPStream(
 						return errors.New("video IVF write failed")
 					}
 				}
-				syncTimer()
 			}
+			syncTimer()
 		case packet := <-packets:
 			ready, gap := reorderer.push(packet)
 			if len(ready) > 0 && !writePackets(ready, gap) {
@@ -1732,6 +1752,26 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 			}
 			return errors.New("video RTP track ended")
 		case <-fecNotify:
+			// Drain immediately buffered primary RTP packets first so FEC never
+			// synthesizes or injects packets ahead of primaries already queued.
+			for drained := 0; drained < 64; drained++ {
+				select {
+				case packet := <-packets:
+					ready, gap := reorderer.push(packet)
+					if len(ready) > 0 && !writePackets(ready, gap) {
+						stopTimer()
+						if err := counters.err(); err != nil {
+							return err
+						}
+						if sinkErr != nil {
+							return sinkErr
+						}
+						return errors.New("video access unit dispatch failed")
+					}
+				default:
+					drained = 64
+				}
+			}
 			if cs != nil && cs.nativeMedia.fecEnabled.Load() && fecRx != nil {
 				for _, rec := range fecRx.drainRecoverable() {
 					ready, gap := reorderer.push(rec)
@@ -1746,8 +1786,8 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 						return errors.New("video access unit dispatch failed")
 					}
 				}
-				syncTimer()
 			}
+			syncTimer()
 		case packet := <-packets:
 			ready, gap := reorderer.push(packet)
 			if len(ready) > 0 && !writePackets(ready, gap) {

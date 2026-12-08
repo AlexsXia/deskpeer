@@ -59,10 +59,12 @@ fun N4SessionDrawerHost(
     showMouseButtons: Boolean,
     showEdgeMouseButtons: Boolean = true,
     portraitSplitDeck: Boolean,
+    autoRotate: Boolean = true,
     onPointerModeChange: (PointerControlMode) -> Unit,
     onShowMouseButtonsChange: (Boolean) -> Unit,
     onShowEdgeMouseButtonsChange: (Boolean) -> Unit = {},
     onPortraitSplitDeckChange: (Boolean) -> Unit,
+    onAutoRotateChange: (Boolean) -> Unit = {},
     onMonitorSelected: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -133,10 +135,12 @@ fun N4SessionDrawerHost(
                 showMouseButtons = showMouseButtons,
                 showEdgeMouseButtons = showEdgeMouseButtons,
                 portraitSplitDeck = portraitSplitDeck,
+                autoRotate = autoRotate,
                 onPointerModeChange = onPointerModeChange,
                 onShowMouseButtonsChange = onShowMouseButtonsChange,
                 onShowEdgeMouseButtonsChange = onShowEdgeMouseButtonsChange,
                 onPortraitSplitDeckChange = onPortraitSplitDeckChange,
+                onAutoRotateChange = onAutoRotateChange,
             )
             N4SessionDrawer.NONE -> Unit
         }
@@ -242,10 +246,12 @@ fun N4GesturesDrawerContent(
     showMouseButtons: Boolean,
     showEdgeMouseButtons: Boolean = true,
     portraitSplitDeck: Boolean,
+    autoRotate: Boolean = true,
     onPointerModeChange: (PointerControlMode) -> Unit,
     onShowMouseButtonsChange: (Boolean) -> Unit,
     onShowEdgeMouseButtonsChange: (Boolean) -> Unit = {},
     onPortraitSplitDeckChange: (Boolean) -> Unit,
+    onAutoRotateChange: (Boolean) -> Unit = {},
 ) {
     val n4 = LocalN4Palette.current
     Column(
@@ -280,6 +286,14 @@ fun N4GesturesDrawerContent(
                 Text(stringResource(R.string.portrait_deck_hint), color = n4.stageMuted, fontSize = N4TokensGen.TextXs)
             }
             N4ToggleSwitch(checked = portraitSplitDeck, onCheckedChange = onPortraitSplitDeckChange, onStage = true)
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Column(modifier = Modifier.weight(1f).padding(end = N4TokensGen.SpaceS2)) {
+                Text(stringResource(R.string.session_auto_rotate_title), color = n4.stageText, fontSize = N4TokensGen.TextSm, fontWeight = FontWeight.Medium)
+                Text(stringResource(R.string.session_auto_rotate_hint), color = n4.stageMuted, fontSize = N4TokensGen.TextXs)
+            }
+            N4ToggleSwitch(checked = autoRotate, onCheckedChange = onAutoRotateChange, onStage = true)
         }
 
         HorizontalDivider(color = n4.stageBorder)

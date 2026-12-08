@@ -55,33 +55,58 @@ struct SessionView: View {
     var body: some View {
         let state = chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
         let isVideoStage = state.phase == .connected && !state.filesMode && !state.shellMode && !state.headlessMode
-        ZStack {
-            (isVideoStage ? p.videoCanvasBg : p.stageBlack).ignoresSafeArea()
+        GeometryReader { proxy in
+            let effectiveLandscape = sessionOrientation.isEffectivelyLandscape(viewportIsLandscape: proxy.size.width > proxy.size.height)
+            ZStack {
+                (isVideoStage ? p.videoCanvasBg : p.stageBlack).ignoresSafeArea()
 
-            if state.phase == .connected {
-                if state.filesMode {
-                    ClassicFileManagerView(
-                        presentation: .standalone,
-                        engine: engine,
-                        chromeStore: chromeStore,
-                        fileStore: vm.sessionFileManagerStore,
-                        telemetry: telemetry,
-                        onRetryWithTurn: { Task { await vm.retrySessionWithTurn() } },
-                        onDisconnect: { vm.disconnectSession() }
-                    )
-                } else if state.shellMode || state.headlessMode {
-                    TerminalSessionView(
-                        engine: engine,
-                        state: engine.state,
-                        terminalStore: vm.sessionTerminalStore,
-                        telemetry: telemetry,
-                        onDisconnect: { vm.disconnectSession() }
-                    )
+                if state.phase == .connected {
+                    if state.filesMode {
+                        ClassicFileManagerView(
+                            presentation: .standalone,
+                            engine: engine,
+                            chromeStore: chromeStore,
+                            fileStore: vm.sessionFileManagerStore,
+                            telemetry: telemetry,
+                            onRetryWithTurn: { Task { await vm.retrySessionWithTurn() } },
+                            onDisconnect: { vm.disconnectSession() }
+                        )
+                    } else if state.shellMode || state.headlessMode {
+                        TerminalSessionView(
+                            engine: engine,
+                            state: engine.state,
+                            terminalStore: vm.sessionTerminalStore,
+                            telemetry: telemetry,
+                            onDisconnect: { vm.disconnectSession() }
+                        )
+                    } else {
+                        connectedStage(state: state, isLandscape: effectiveLandscape)
+                    }
                 } else {
-                    connectedStage(state: state)
+                    connectingStage(state: state)
                 }
-            } else {
-                connectingStage(state: state)
+            }
+            .sheet(isPresented: $showGestures) {
+                GestureGuideSheet(
+                    pointerMode: $pointerMode,
+                    showMouseButtons: $showMouseButtons,
+                    showEdgeMouseButtons: $showEdgeMouseButtons,
+                    autoRotate: Binding(
+                        get: { sessionOrientation.isAuto },
+                        set: { sessionOrientation = sessionOrientation.withAutoRotate($0, currentlyLandscape: effectiveLandscape) }
+                    ),
+                    initialSensitivity: sensitivity,
+                    hapticsEnabled: $hapticEnabled,
+                    onSensitivityChange: {
+                        sensitivity = $0
+                        vm.setTrackpadSensitivity($0)
+                    },
+                    onHapticsChange: {
+                        hapticEnabled = $0
+                        vm.setHapticFeedback($0)
+                    }
+                )
+                .environment(\.deskPeerPalette, p)
             }
         }
         .preferredColorScheme(p.dark ? .dark : .light)
@@ -186,24 +211,6 @@ struct SessionView: View {
             )
             .environment(\.deskPeerPalette, p)
         }
-        .sheet(isPresented: $showGestures) {
-            GestureGuideSheet(
-                pointerMode: $pointerMode,
-                showMouseButtons: $showMouseButtons,
-                showEdgeMouseButtons: $showEdgeMouseButtons,
-                initialSensitivity: sensitivity,
-                hapticsEnabled: $hapticEnabled,
-                onSensitivityChange: {
-                    sensitivity = $0
-                    vm.setTrackpadSensitivity($0)
-                },
-                onHapticsChange: {
-                    hapticEnabled = $0
-                    vm.setHapticFeedback($0)
-                }
-            )
-            .environment(\.deskPeerPalette, p)
-        }
         .fullScreenCover(isPresented: $showFileManager) {
             ClassicFileManagerView(
                 presentation: .overlay(onClose: { showFileManager = false }),
@@ -222,7 +229,7 @@ struct SessionView: View {
     }
 
     @ViewBuilder
-    private func connectedStage(state: SessionChromeSnapshot) -> some View {
+    private func connectedStage(state: SessionChromeSnapshot, isLandscape: Bool) -> some View {
         ZStack {
             MetalVideoView(
                 engine: engine,
@@ -328,7 +335,7 @@ struct SessionView: View {
                     SessionToolRail(
                         state: state,
                         pointerMode: pointerMode,
-                        isLandscape: sessionOrientation.isLandscape,
+                        isLandscape: isLandscape,
                         keyboardOpen: keyboardOpen,
                         onTogglePointerMode: {
                             triggerHaptic(.medium)
@@ -337,7 +344,7 @@ struct SessionView: View {
                         onToggleOrientation: {
                             triggerHaptic(.medium)
                             bumpDockActivity()
-                            sessionOrientation = sessionOrientation.toggled()
+                            sessionOrientation = sessionOrientation.toggled(currentlyLandscape: isLandscape)
                         },
                         onShowAllWindows: {
                             guard state.permissions.keyboard else { return }
@@ -434,7 +441,7 @@ struct SessionView: View {
 
             GeometryReader { geo in
                 if FloatingDockMath.shouldShowEdgeMouseHoldBar(
-                    isLandscape: sessionOrientation.isLandscape,
+                    isLandscape: isLandscape,
                     canControlMouse: state.permissions.mouse,
                     keyboardOpen: keyboardOpen,
                     showEdgeMouseButtons: showEdgeMouseButtons,
@@ -1513,6 +1520,7 @@ private struct GestureGuideSheet: View {
     @Binding var pointerMode: PointerControlMode
     @Binding var showMouseButtons: Bool
     @Binding var showEdgeMouseButtons: Bool
+    @Binding var autoRotate: Bool
     let initialSensitivity: Double
     @Binding var hapticsEnabled: Bool
     let onSensitivityChange: (Double) -> Void
@@ -1571,6 +1579,21 @@ private struct GestureGuideSheet: View {
                                         .font(.subheadline.weight(.medium))
                                         .foregroundColor(p.stageText)
                                     Text(L10n.t("触控模式横屏时在左侧黑边显示按住左键与按住右键，开启指针模式时自动隐藏"))
+                                        .font(.caption)
+                                        .foregroundColor(p.stageMuted)
+                                }
+                            }
+                            .tint(p.stageAccent)
+
+                            Divider()
+                                .overlay(p.stageBorder)
+
+                            Toggle(isOn: $autoRotate) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L10n.t("自动旋转屏幕"))
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundColor(p.stageText)
+                                    Text(L10n.t("跟随手机握持方向自动切换横屏与竖屏"))
                                         .font(.caption)
                                         .foregroundColor(p.stageMuted)
                                 }
