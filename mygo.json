@@ -9,7 +9,12 @@
   "buildCommand": "go run ./cmd/deskpeer-buildprep -targets all",
   "devCommand": "go run ./cmd/deskpeer-devprep",
   "devUrl": "http://127.0.0.1:47831/ready",
+  "bindings": ".mygo/mygo.ts",
   "resourcesExclude": ["windows-amd64/.gitkeep"],
+  "i18n": {
+    "dir": "internal/locales",
+    "source": "en"
+  },
   "out": "build",
   "macos": {
     "dmgTitle": "DeskPeer",

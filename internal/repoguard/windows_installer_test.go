@@ -1,6 +1,7 @@
 package repoguard
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -545,6 +546,66 @@ func TestWindowsInstallerStopsServiceWithPollingAndConditionallyRestarts(t *test
 	})
 }
 
+func TestWindowsInstallerFollowsSystemLanguage(t *testing.T) {
+	var cfg struct {
+		Bindings string `json:"bindings"`
+		I18n     *struct {
+			Dir    string `json:"dir"`
+			Source string `json:"source"`
+		} `json:"i18n"`
+	}
+	mygoRaw := readRepoFile(t, "mygo.json")
+	if err := json.Unmarshal([]byte(mygoRaw), &cfg); err != nil {
+		t.Fatalf("parse mygo.json: %v", err)
+	}
+	if cfg.I18n == nil {
+		t.Fatal("mygo.json must configure \"i18n\" so MyGo emits multi-language NSIS MUI_LANGUAGE tables (English + SimpChinese)")
+	}
+	if !strings.HasPrefix(filepath.ToSlash(strings.TrimSpace(cfg.Bindings)), ".mygo/") {
+		t.Fatalf("mygo.json bindings = %q; must live under .mygo/ so mygo build/generate does not write a stray locales.ts in repo root", cfg.Bindings)
+	}
+	dir := strings.TrimSpace(cfg.I18n.Dir)
+	if dir == "" {
+		dir = "locales"
+	}
+	source := strings.TrimSpace(cfg.I18n.Source)
+	if source == "" {
+		source = "en"
+	}
+	if source != "en" {
+		t.Fatalf("mygo.json i18n.source = %q, want \"en\" (fallback language for non-Chinese Windows)", source)
+	}
+
+	dirParts := strings.Split(filepath.ToSlash(dir), "/")
+	for _, tag := range []string{"en", "zh-Hans"} {
+		parts := append(append([]string{}, dirParts...), tag+".json")
+		raw := readRepoFile(t, parts...)
+		var catalog map[string]any
+		if err := json.Unmarshal([]byte(raw), &catalog); err != nil {
+			t.Fatalf("%s is not a valid JSON object: %v", filepath.Join(parts...), err)
+		}
+	}
+
+	genParts := append(append([]string{}, dirParts...), "catalog_gen.go")
+	genSrc := readRepoFile(t, genParts...)
+	if !strings.Contains(genSrc, `_ "github.com/egoist/mygo/locales/zh-Hans"`) {
+		t.Errorf("%s must import github.com/egoist/mygo/locales/zh-Hans (run `go tool mygo generate`)", filepath.Join(genParts...))
+	}
+
+	mainGo := readRepoFile(t, "cmd", "deskpeer", "main.go")
+	wantImport := `"syngnat.top/deskpeer/` + filepath.ToSlash(dir) + `"`
+	if !strings.Contains(mainGo, wantImport) {
+		t.Errorf("cmd/deskpeer/main.go must import %s so mygo build registers the app catalog", wantImport)
+	}
+
+	nsh := readRepoFile(t, "packaging", "windows", "installer.nsh")
+	for i := 0; i < len(nsh); i++ {
+		if nsh[i] >= 0x80 {
+			t.Fatalf("packaging/windows/installer.nsh byte %d (0x%02x) is non-ASCII; keep installer.nsh pure ASCII so NSIS !include is immune to Windows ANSI code-page decoding", i, nsh[i])
+		}
+	}
+}
+
 func TestWindowsInstallerNSISCompilesWhenMakensisAvailable(t *testing.T) {
 	tool := findMakensis()
 	if tool == "" {
@@ -561,7 +622,7 @@ func TestWindowsInstallerNSISCompilesWhenMakensisAvailable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Compile full MyGo-style MUI2 wrapper to verify installer.nsh hooks compile cleanly.
+	// 1. Compile full MyGo-style multi-language MUI2 wrapper to verify installer.nsh hooks compile cleanly.
 	muiNSI := filepath.Join(dir, "compile-check.nsi")
 	muiOut := filepath.Join(dir, "compile-check.exe")
 	muiScript := fmt.Sprintf(`Unicode true
@@ -569,10 +630,20 @@ Name "DeskPeer"
 OutFile %q
 InstallDir "$LOCALAPPDATA\Programs\DeskPeer"
 RequestExecutionLevel user
+!define MUI_FINISHPAGE_RUN "$INSTDIR\DeskPeer.exe"
+!define MUI_FINISHPAGE_SHOWREADME
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "$(MYGO_DESKTOP_SHORTCUT)"
+!define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateDesktopShortcut
 !include "MUI2.nsh"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "SimpChinese"
+LangString MYGO_DESKTOP_SHORTCUT ${LANG_ENGLISH} "Create a desktop shortcut"
+LangString MYGO_DESKTOP_SHORTCUT ${LANG_SIMPCHINESE} "创建桌面快捷方式"
 !include %q
 !ifmacrodef customInit
 Function .onInit
@@ -587,6 +658,10 @@ Section
     !insertmacro customInstall
   !endif
 SectionEnd
+Function CreateDesktopShortcut
+  SetOutPath "$INSTDIR"
+  CreateShortCut "$DESKTOP\DeskPeer.lnk" "$INSTDIR\DeskPeer.exe"
+FunctionEnd
 Section "Uninstall"
   !ifmacrodef customUnInstall
     !insertmacro customUnInstall
@@ -597,8 +672,8 @@ SectionEnd
 	if err := writeUTF8BOMFile(muiNSI, muiScript); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command(tool, "-V2", muiNSI).CombinedOutput(); err != nil {
-		t.Fatalf("makensis compile failed: %v\n%s", err, out)
+	if out, err := exec.Command(tool, "-V2", muiNSI).CombinedOutput(); err != nil || strings.Contains(strings.ToLower(string(out)), "warning") {
+		t.Fatalf("makensis compile failed or warned: %v\n%s", err, out)
 	}
 
 	if runtime.GOOS != "windows" {
