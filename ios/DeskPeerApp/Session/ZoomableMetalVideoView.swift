@@ -72,7 +72,7 @@ final class ZoomableMetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer, 
     private var displayLink: CADisplayLink?
     private var targetFps: Int = 120
 
-    init?(frame: CGRect) {
+    init?(metalFrame frame: CGRect) {
         guard let metalDevice = MTLCreateSystemDefaultDevice(),
               let queue = metalDevice.makeCommandQueue() else {
             return nil
@@ -494,7 +494,7 @@ final class ZoomableMetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer, 
 
     // MARK: - Helpers
 
-    private func uploadI420Textures(_ i420: RTCI420Buffer) -> (MTLTexture, MTLTexture, MTLTexture)? {
+    private func uploadI420Textures(_ i420: RTCI420BufferProtocol) -> (MTLTexture, MTLTexture, MTLTexture)? {
         guard let device = self.device else { return nil }
         let lw = Int(i420.width)
         let lh = Int(i420.height)

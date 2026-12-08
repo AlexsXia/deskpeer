@@ -109,7 +109,7 @@ struct MetalVideoView: UIViewRepresentable {
         container.isMultipleTouchEnabled = true
 
         let renderer: UIView & RTCVideoRenderer
-        if let customMetal = ZoomableMetalVideoView(frame: container.bounds) {
+        if let customMetal = ZoomableMetalVideoView(metalFrame: container.bounds) {
             customMetal.renderDelegate = context.coordinator
             renderer = customMetal
         } else {
