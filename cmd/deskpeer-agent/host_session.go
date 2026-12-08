@@ -198,6 +198,7 @@ func (a *agent) setHostInputPaused(sessionID string, paused bool) {
 	}
 	current.paused.Store(paused)
 	if paused {
+		current.releaseGamepads()
 		current.addHostAudit("shield", "已暂停远端键鼠控制")
 	} else {
 		current.addHostAudit("shield", "已恢复远端键鼠控制")
@@ -466,6 +467,9 @@ func (a *agent) updateHostPermissions(sessionID string, perms protocol.Permissio
 	current.audioSystemEnabled.Store(normalized.AudioSystem)
 	current.audioMicEnabled.Store(normalized.AudioMic)
 
+	if !normalized.Mouse && !normalized.Keyboard {
+		current.releaseGamepads()
+	}
 	if normalized.Clipboard && !prev.Clipboard {
 		current.clipboardOnce.Do(current.startClipboard)
 	}

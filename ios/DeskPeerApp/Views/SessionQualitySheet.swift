@@ -42,12 +42,32 @@ struct SessionQualitySheet: View {
     @Environment(\.deskPeerPalette) private var p
     @Environment(\.dismiss) private var dismiss
 
-    private let codecs: [(VideoCodec, String)] = [
-        (.auto, "自动 (AV1 / VP9 / VP8)"),
-        (.av1, "AV1 极省带宽"),
-        (.vp9, "VP9 高压缩比"),
-        (.vp8, "VP8 兼容性优先")
-    ]
+    private var codecs: [(VideoCodec, String)] {
+        let negotiated = negotiatedCodecs.filter { $0.isRtp }
+        let ordered = negotiated.isEmpty ? [VideoCodec.hevc, .av1, .h264, .vp9, .vp8] : negotiated
+        var seen = Set<VideoCodec>()
+        var uniqueOrdered: [VideoCodec] = []
+        for codec in ordered where seen.insert(codec).inserted {
+            uniqueOrdered.append(codec)
+        }
+        let autoSummary = uniqueOrdered.map(\.hudLabel).joined(separator: " / ")
+        var items: [(VideoCodec, String)] = [(.auto, "自动 (\(autoSummary))")]
+        for codec in uniqueOrdered {
+            items.append((codec, codecLabel(for: codec)))
+        }
+        return items
+    }
+
+    private func codecLabel(for codec: VideoCodec) -> String {
+        switch codec {
+        case .hevc: return "HEVC 硬件高效"
+        case .av1: return "AV1 极省带宽"
+        case .h264: return "H.264 硬件低延迟"
+        case .vp9: return "VP9 高压缩比"
+        case .vp8: return "VP8 兼容性优先"
+        case .auto: return "自动"
+        }
+    }
 
     private let fpsOptions: [Int] = VideoCodecNegotiation.supportedFpsOptions
     private let fpsColumns: [GridItem] = [
@@ -75,13 +95,25 @@ struct SessionQualitySheet: View {
                         }
 
                         sectionHeading("分辨率")
-                        HStack(spacing: 8) {
-                            ForEach(ResolutionPreset.allCases, id: \.rawValue) { preset in
-                                choiceChip(
-                                    title: preset.label,
-                                    selected: resolutionPreset == preset
-                                ) {
-                                    onSelectResolution(preset)
+                        VStack(spacing: 8) {
+                            HStack(spacing: 8) {
+                                ForEach([ResolutionPreset.p720, .p1080, .p1440], id: \.rawValue) { preset in
+                                    choiceChip(
+                                        title: preset.label,
+                                        selected: resolutionPreset == preset
+                                    ) {
+                                        onSelectResolution(preset)
+                                    }
+                                }
+                            }
+                            HStack(spacing: 8) {
+                                ForEach([ResolutionPreset.p2160, .native], id: \.rawValue) { preset in
+                                    choiceChip(
+                                        title: preset.label,
+                                        selected: resolutionPreset == preset
+                                    ) {
+                                        onSelectResolution(preset)
+                                    }
                                 }
                             }
                         }

@@ -20,70 +20,151 @@ const (
 	// AgentMaxEventTextBytes is a recommended safe upper bound for a single
 	// AgentStreamEvent text or tool_output chunk before JSON escaping overhead.
 	AgentMaxEventTextBytes = 40 * 1024
+
+	// AgentMaxUploadChunk caps raw binary attachment bytes per upload_chunk frame.
+	// 32 KiB base64-encodes to ~43.7 KiB, staying comfortably below
+	// AgentMaxMessageBytes (58 KiB).
+	AgentMaxUploadChunk = 32 * 1024
+
+	// AgentMaxAttachmentBytes caps a single attachment uploaded to a remote
+	// Agent CLI workspace (20 MiB).
+	AgentMaxAttachmentBytes = 20 * 1024 * 1024
+
+	// AgentMaxAttachmentsPerRun caps how many attachments can be attached to a
+	// single Agent CLI prompt run.
+	AgentMaxAttachmentsPerRun = 8
 )
 
 const (
-	AgentMsgCatalog     = "catalog"
-	AgentMsgListDirs    = "list_dirs"
-	AgentMsgDirs        = "dirs"
-	AgentMsgAddRoot     = "add_root"
-	AgentMsgRun         = "run"
-	AgentMsgCancel      = "cancel"
-	AgentMsgEvent       = "event"
-	AgentMsgHistoryList = "history_list"
-	AgentMsgHistory     = "history"
-	AgentMsgPtyOpen     = "pty_open"
-	AgentMsgPtyReady    = "pty_ready"
-	AgentMsgPtyInput    = "pty_input"
-	AgentMsgPtyOutput   = "pty_output"
-	AgentMsgPtyResize   = "pty_resize"
-	AgentMsgPtyClose    = "pty_close"
-	AgentMsgPtyExit     = "pty_exit"
-	AgentMsgError       = "error"
+	AgentMsgCatalog      = "catalog"
+	AgentMsgListDirs     = "list_dirs"
+	AgentMsgDirs         = "dirs"
+	AgentMsgAddRoot      = "add_root"
+	AgentMsgRun          = "run"
+	AgentMsgCancel       = "cancel"
+	AgentMsgEvent        = "event"
+	AgentMsgHistoryList  = "history_list"
+	AgentMsgHistory      = "history"
+	AgentMsgPtyOpen      = "pty_open"
+	AgentMsgPtyReady     = "pty_ready"
+	AgentMsgPtyInput     = "pty_input"
+	AgentMsgPtyOutput    = "pty_output"
+	AgentMsgPtyResize    = "pty_resize"
+	AgentMsgPtyClose     = "pty_close"
+	AgentMsgPtyExit      = "pty_exit"
+	AgentMsgUploadStart        = "upload_start"
+	AgentMsgUploadChunk        = "upload_chunk"
+	AgentMsgUploadFinish       = "upload_finish"
+	AgentMsgUploadAck          = "upload_ack"
+	AgentMsgUploadCancel       = "upload_cancel"
+	AgentMsgGitDiff            = "git_diff"
+	AgentMsgGitDiffResult      = "git_diff_result"
+	AgentMsgGitRevertFile      = "git_revert_file"
+	AgentMsgGitRevertResult    = "git_revert_result"
+	AgentMsgReadFile           = "read_file"
+	AgentMsgFilePreview        = "file_preview"
+	AgentMsgSearchFiles        = "search_files"
+	AgentMsgSearchFilesResult  = "search_files_result"
+	AgentMsgHostSnapshot       = "host_snapshot"
+	AgentMsgDownloadArtifact   = "download_artifact"
+	AgentMsgArtifactMeta       = "artifact_meta"
+	AgentMsgArtifactChunk      = "artifact_chunk"
+	AgentMsgArtifactDone       = "artifact_done"
+	AgentMsgApprovalDecision   = "approval_decision"
+	AgentMsgRollbackCheckpoint = "rollback_checkpoint"
+	AgentMsgRollbackResult     = "rollback_result"
+	AgentMsgTaskList           = "task_list"
+	AgentMsgTaskListResult     = "task_list_result"
+	AgentMsgTaskSubscribe      = "task_subscribe"
+	AgentMsgTaskSubscribed     = "task_subscribed"
+	AgentMsgTaskCancel         = "task_cancel"
+	AgentMsgTaskDelete         = "task_delete"
+	AgentMsgTaskUpdate         = "task_update"
+	AgentMsgHandoff            = "agent_handoff"
+	AgentMsgHandoffResult      = "agent_handoff_result"
+	AgentMsgCrossReview        = "agent_cross_review"
+	AgentMsgReviewResult       = "review_result"
+	AgentMsgError              = "error"
 )
 
 const (
-	AgentEventSessionInit   = "session_init"
-	AgentEventThinkingDelta = "thinking_delta"
-	AgentEventTextDelta     = "text_delta"
-	AgentEventToolStart     = "tool_start"
-	AgentEventToolUpdate    = "tool_update"
-	AgentEventToolEnd       = "tool_end"
-	AgentEventStatus        = "status"
-	AgentEventTurnDone      = "turn_done"
-	AgentEventError         = "error"
+	AgentEventSessionInit      = "session_init"
+	AgentEventThinkingDelta    = "thinking_delta"
+	AgentEventTextDelta        = "text_delta"
+	AgentEventToolStart        = "tool_start"
+	AgentEventToolUpdate       = "tool_update"
+	AgentEventToolEnd          = "tool_end"
+	AgentEventStatus           = "status"
+	AgentEventApprovalRequest  = "approval_request"
+	AgentEventApprovalResolved = "approval_resolved"
+	AgentEventTurnDone         = "turn_done"
+	AgentEventError            = "error"
 )
 
 var validAgentMessageTypes = map[string]struct{}{
-	AgentMsgCatalog:     {},
-	AgentMsgListDirs:    {},
-	AgentMsgDirs:        {},
-	AgentMsgAddRoot:     {},
-	AgentMsgRun:         {},
-	AgentMsgCancel:      {},
-	AgentMsgEvent:       {},
-	AgentMsgHistoryList: {},
-	AgentMsgHistory:     {},
-	AgentMsgPtyOpen:     {},
-	AgentMsgPtyReady:    {},
-	AgentMsgPtyInput:    {},
-	AgentMsgPtyOutput:   {},
-	AgentMsgPtyResize:   {},
-	AgentMsgPtyClose:    {},
-	AgentMsgPtyExit:     {},
-	AgentMsgError:       {},
+	AgentMsgCatalog:            {},
+	AgentMsgListDirs:           {},
+	AgentMsgDirs:               {},
+	AgentMsgAddRoot:            {},
+	AgentMsgRun:                {},
+	AgentMsgCancel:             {},
+	AgentMsgEvent:              {},
+	AgentMsgHistoryList:        {},
+	AgentMsgHistory:            {},
+	AgentMsgPtyOpen:            {},
+	AgentMsgPtyReady:           {},
+	AgentMsgPtyInput:           {},
+	AgentMsgPtyOutput:          {},
+	AgentMsgPtyResize:          {},
+	AgentMsgPtyClose:           {},
+	AgentMsgPtyExit:            {},
+	AgentMsgUploadStart:        {},
+	AgentMsgUploadChunk:        {},
+	AgentMsgUploadFinish:       {},
+	AgentMsgUploadAck:          {},
+	AgentMsgUploadCancel:       {},
+	AgentMsgGitDiff:            {},
+	AgentMsgGitDiffResult:      {},
+	AgentMsgGitRevertFile:      {},
+	AgentMsgGitRevertResult:    {},
+	AgentMsgReadFile:           {},
+	AgentMsgFilePreview:        {},
+	AgentMsgSearchFiles:        {},
+	AgentMsgSearchFilesResult:  {},
+	AgentMsgHostSnapshot:       {},
+	AgentMsgDownloadArtifact:   {},
+	AgentMsgArtifactMeta:       {},
+	AgentMsgArtifactChunk:      {},
+	AgentMsgArtifactDone:       {},
+	AgentMsgApprovalDecision:   {},
+	AgentMsgRollbackCheckpoint: {},
+	AgentMsgRollbackResult:     {},
+	AgentMsgTaskList:           {},
+	AgentMsgTaskListResult:     {},
+	AgentMsgTaskSubscribe:      {},
+	AgentMsgTaskSubscribed:     {},
+	AgentMsgTaskCancel:         {},
+	AgentMsgTaskDelete:         {},
+	AgentMsgTaskUpdate:         {},
+	AgentMsgHandoff:            {},
+	AgentMsgHandoffResult:      {},
+	AgentMsgCrossReview:        {},
+	AgentMsgReviewResult:       {},
+	AgentMsgError:              {},
 }
 
 var validAgentEventKinds = map[string]struct{}{
-	AgentEventSessionInit:   {},
-	AgentEventThinkingDelta: {},
-	AgentEventTextDelta:     {},
-	AgentEventToolStart:     {},
-	AgentEventToolUpdate:    {},
-	AgentEventToolEnd:       {},
-	AgentEventStatus:        {},
-	AgentEventTurnDone:      {},
-	AgentEventError:         {},
+	AgentEventSessionInit:      {},
+	AgentEventThinkingDelta:    {},
+	AgentEventTextDelta:        {},
+	AgentEventToolStart:        {},
+	AgentEventToolUpdate:       {},
+	AgentEventToolEnd:          {},
+	AgentEventStatus:           {},
+	AgentEventApprovalRequest:  {},
+	AgentEventApprovalResolved: {},
+	AgentEventTurnDone:         {},
+	AgentEventError:            {},
 }
 
 // IsValidAgentMessageType reports whether msgType is a recognized DataChannelAgent
@@ -131,9 +212,13 @@ type AgentCatalog struct {
 	AllowedRoots         []string                   `json:"allowed_roots,omitempty"`
 	DefaultAgentID       string                     `json:"default_agent_id,omitempty"`
 	DefaultCwd           string                     `json:"default_cwd,omitempty"`
-	RecentSessions       []AgentHistoryItem         `json:"recent_sessions,omitempty"`
-	DiscoveredWorkspaces []AgentDiscoveredWorkspace `json:"discovered_workspaces,omitempty"`
-	CanManageRoots       bool                       `json:"can_manage_roots,omitempty"`
+	RecentSessions        []AgentHistoryItem         `json:"recent_sessions,omitempty"`
+	DiscoveredWorkspaces  []AgentDiscoveredWorkspace `json:"discovered_workspaces,omitempty"`
+	CanManageRoots        bool                       `json:"can_manage_roots,omitempty"`
+	DefaultApprovalPolicy string                     `json:"default_approval_policy,omitempty"`
+	SupportsSnapshot      bool                       `json:"supports_snapshot,omitempty"`
+	SupportsTasks         bool                       `json:"supports_tasks,omitempty"`
+	ActiveTasks           []AgentTaskSummary         `json:"active_tasks,omitempty"`
 }
 
 // AgentDirEntry represents one immediate subdirectory inside an allowed root.
@@ -168,10 +253,29 @@ type AgentStreamEvent struct {
 	ToolSuccess    *bool  `json:"tool_success,omitempty"`
 	Status         string `json:"status,omitempty"`
 	DurationMs     int64  `json:"duration_ms,omitempty"`
-	InputTokens    int    `json:"input_tokens,omitempty"`
-	OutputTokens   int    `json:"output_tokens,omitempty"`
-	ExitCode       int    `json:"exit_code,omitempty"`
-	Error          string `json:"error,omitempty"`
+	InputTokens    int                   `json:"input_tokens,omitempty"`
+	OutputTokens   int                   `json:"output_tokens,omitempty"`
+	ExitCode       int                   `json:"exit_code,omitempty"`
+	Error          string                `json:"error,omitempty"`
+	Seq            int64                 `json:"seq,omitempty"`
+	CheckpointID   string                `json:"checkpoint_id,omitempty"`
+	ChangedFiles   int                   `json:"changed_files,omitempty"`
+	Additions      int                   `json:"additions,omitempty"`
+	Deletions      int                   `json:"deletions,omitempty"`
+	Approval       *AgentApprovalRequest `json:"approval,omitempty"`
+	Artifacts      []AgentArtifact       `json:"artifacts,omitempty"`
+	EscalateHint   *AgentEscalateHint    `json:"escalate_hint,omitempty"`
+}
+
+// AgentAttachment describes an image or file staged inside the remote host's
+// allowed workspace directory for use by a remote Agent CLI run.
+type AgentAttachment struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	MimeType string `json:"mime_type,omitempty"`
+	Size     int64  `json:"size,omitempty"`
+	IsImage  bool   `json:"is_image,omitempty"`
+	RelPath  string `json:"rel_path,omitempty"`
 }
 
 // AgentMessage is exchanged over the reliable, ordered "agent" WebRTC
@@ -195,8 +299,75 @@ type AgentMessage struct {
 	Cols           int                `json:"cols,omitempty"`
 	Rows           int                `json:"rows,omitempty"`
 	ExitCode       int                `json:"exit_code,omitempty"`
+	UploadID       string             `json:"upload_id,omitempty"`
+	FileName       string             `json:"file_name,omitempty"`
+	MimeType       string             `json:"mime_type,omitempty"`
+	Size           int64              `json:"size,omitempty"`
+	Offset         int64              `json:"offset,omitempty"`
+	Sha256         string             `json:"sha256,omitempty"`
+	Attachment     *AgentAttachment   `json:"attachment,omitempty"`
+	AttachmentIDs  []string           `json:"attachment_ids,omitempty"`
+	TaskID         string             `json:"task_id,omitempty"`
+	Seq            int64              `json:"seq,omitempty"`
+	SinceSeq       int64              `json:"since_seq,omitempty"`
+	Replay         bool               `json:"replay,omitempty"`
+	Path           string             `json:"path,omitempty"`
+	Query          string             `json:"query,omitempty"`
+	StartLine      int                `json:"start_line,omitempty"`
+	MaxLines       int                `json:"max_lines,omitempty"`
+	Limit          int                `json:"limit,omitempty"`
+	MonitorID      int                `json:"monitor_id,omitempty"`
+	MaxWidth       int                `json:"max_width,omitempty"`
+	CheckpointID   string             `json:"checkpoint_id,omitempty"`
+	ApprovalPolicy string             `json:"approval_policy,omitempty"`
+	ApprovalID     string             `json:"approval_id,omitempty"`
+	Decision       string             `json:"decision,omitempty"`
+	ArtifactID     string             `json:"artifact_id,omitempty"`
+	SourceTaskID   string             `json:"source_task_id,omitempty"`
+	SourceAgentID  string             `json:"source_agent_id,omitempty"`
+	OK             bool               `json:"ok,omitempty"`
+	Message        string             `json:"message,omitempty"`
+	Truncated      bool               `json:"truncated,omitempty"`
+	LastSeq        int64              `json:"last_seq,omitempty"`
+	GitDiff        *AgentGitDiff      `json:"git_diff,omitempty"`
+	FilePreview    *AgentFilePreview  `json:"file_preview,omitempty"`
+	Files          []AgentFileMatch   `json:"files,omitempty"`
+	Artifact       *AgentArtifact     `json:"artifact,omitempty"`
+	Tasks          []AgentTaskSummary `json:"tasks,omitempty"`
+	Task           *AgentTaskSummary  `json:"task,omitempty"`
+	Review         *AgentReviewResult `json:"review,omitempty"`
+	RestoredFiles  []string           `json:"restored_files,omitempty"`
+	RemovedFiles   []string           `json:"removed_files,omitempty"`
 	Error          string             `json:"error,omitempty"`
 	ErrorCode      string             `json:"error_code,omitempty"`
+}
+
+// EncodeAgentUploadData encodes raw attachment chunk bytes into base64 for
+// AgentMessage.Data.
+func EncodeAgentUploadData(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(raw)
+}
+
+// DecodeAgentUploadData decodes base64-encoded attachment chunk bytes from
+// AgentMessage.Data and enforces the AgentMaxUploadChunk size limit.
+func DecodeAgentUploadData(encoded string) ([]byte, error) {
+	if encoded == "" {
+		return nil, nil
+	}
+	if base64.StdEncoding.DecodedLen(len(encoded)) > AgentMaxUploadChunk+4 {
+		return nil, fmt.Errorf("agent upload chunk exceeds %d bytes", AgentMaxUploadChunk)
+	}
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("decode agent upload chunk: %w", err)
+	}
+	if len(raw) > AgentMaxUploadChunk {
+		return nil, fmt.Errorf("agent upload chunk exceeds %d bytes", AgentMaxUploadChunk)
+	}
+	return raw, nil
 }
 
 // EncodeAgentPtyData encodes raw PTY stdin/stdout bytes into base64 for
@@ -235,17 +406,33 @@ func ValidateAgentMessage(msg AgentMessage) error {
 	}
 	if len(msg.RequestID) > 256 || len(msg.RunID) > 256 || len(msg.AgentID) > 256 ||
 		len(msg.ConversationID) > 256 || len(msg.Mode) > 128 || len(msg.Model) > 256 ||
-		len(msg.ErrorCode) > 128 {
+		len(msg.UploadID) > 256 || len(msg.FileName) > 512 || len(msg.MimeType) > 128 ||
+		len(msg.Sha256) > 128 || len(msg.ErrorCode) > 128 ||
+		len(msg.TaskID) > 256 || len(msg.CheckpointID) > 256 || len(msg.ApprovalPolicy) > 64 ||
+		len(msg.ApprovalID) > 256 || len(msg.Decision) > 64 || len(msg.ArtifactID) > 256 ||
+		len(msg.SourceTaskID) > 256 || len(msg.SourceAgentID) > 256 || len(msg.Query) > 512 {
 		return errors.New("agent message identifier exceeds maximum length")
 	}
-	if len(msg.Cwd) > 4096 {
-		return errors.New("agent message cwd exceeds maximum length")
+	if len(msg.Cwd) > 4096 || len(msg.Path) > 4096 {
+		return errors.New("agent message path exceeds maximum length")
 	}
 	if len(msg.Prompt) > AgentMaxMessageBytes {
 		return fmt.Errorf("agent prompt exceeds %d bytes", AgentMaxMessageBytes)
 	}
 	if msg.Cols < 0 || msg.Rows < 0 {
 		return errors.New("agent pty dimensions must be non-negative")
+	}
+	if msg.Size < 0 || msg.Offset < 0 || msg.Seq < 0 || msg.SinceSeq < 0 || msg.LastSeq < 0 ||
+		msg.StartLine < 0 || msg.MaxLines < 0 || msg.Limit < 0 || msg.MonitorID < 0 || msg.MaxWidth < 0 {
+		return errors.New("agent message numeric bounds must be non-negative")
+	}
+	if len(msg.AttachmentIDs) > AgentMaxAttachmentsPerRun {
+		return fmt.Errorf("agent run exceeds maximum of %d attachments", AgentMaxAttachmentsPerRun)
+	}
+	for _, aid := range msg.AttachmentIDs {
+		if aid == "" || len(aid) > 256 {
+			return errors.New("agent attachment_id is invalid")
+		}
 	}
 
 	switch msg.Type {
@@ -257,8 +444,11 @@ func ValidateAgentMessage(msg AgentMessage) error {
 		if msg.AgentID == "" {
 			return errors.New("agent run requires agent_id")
 		}
-		if msg.Prompt == "" {
-			return errors.New("agent run requires prompt")
+		if msg.Prompt == "" && len(msg.AttachmentIDs) == 0 {
+			return errors.New("agent run requires prompt or attachments")
+		}
+		if msg.ApprovalPolicy != "" && !IsValidAgentApprovalPolicy(msg.ApprovalPolicy) {
+			return fmt.Errorf("unknown agent approval_policy %q", msg.ApprovalPolicy)
 		}
 	case AgentMsgEvent:
 		if msg.Event == nil {
@@ -269,6 +459,9 @@ func ValidateAgentMessage(msg AgentMessage) error {
 		}
 		if len(msg.Event.Text) > AgentMaxMessageBytes || len(msg.Event.ToolOutput) > AgentMaxMessageBytes {
 			return fmt.Errorf("agent event payload exceeds %d bytes", AgentMaxMessageBytes)
+		}
+		if msg.Event.Kind == AgentEventApprovalRequest && (msg.Event.Approval == nil || msg.Event.Approval.ID == "") {
+			return errors.New("agent approval_request event requires approval.id")
 		}
 	case AgentMsgPtyOpen:
 		if msg.AgentID == "" {
@@ -281,6 +474,80 @@ func ValidateAgentMessage(msg AgentMessage) error {
 	case AgentMsgPtyResize:
 		if msg.Cols <= 0 || msg.Rows <= 0 {
 			return errors.New("agent pty_resize requires positive cols and rows")
+		}
+	case AgentMsgUploadStart:
+		if msg.UploadID == "" {
+			return errors.New("agent upload_start requires upload_id")
+		}
+		if msg.FileName == "" {
+			return errors.New("agent upload_start requires file_name")
+		}
+		if msg.Size > AgentMaxAttachmentBytes {
+			return fmt.Errorf("agent attachment exceeds maximum size of %d bytes", AgentMaxAttachmentBytes)
+		}
+	case AgentMsgUploadChunk:
+		if msg.UploadID == "" {
+			return errors.New("agent upload_chunk requires upload_id")
+		}
+		if _, err := DecodeAgentUploadData(msg.Data); err != nil {
+			return err
+		}
+	case AgentMsgUploadFinish, AgentMsgUploadCancel:
+		if msg.UploadID == "" {
+			return fmt.Errorf("agent %s requires upload_id", msg.Type)
+		}
+	case AgentMsgUploadAck:
+		if msg.UploadID == "" || msg.Attachment == nil {
+			return errors.New("agent upload_ack requires upload_id and attachment")
+		}
+	case AgentMsgGitRevertFile:
+		if msg.Path == "" {
+			return errors.New("agent git_revert_file requires path")
+		}
+	case AgentMsgReadFile:
+		if msg.Path == "" {
+			return errors.New("agent read_file requires path")
+		}
+	case AgentMsgDownloadArtifact:
+		if msg.Path == "" && msg.ArtifactID == "" {
+			return errors.New("agent download_artifact requires path or artifact_id")
+		}
+	case AgentMsgArtifactMeta:
+		if msg.ArtifactID == "" || msg.Artifact == nil {
+			return errors.New("agent artifact_meta requires artifact_id and artifact")
+		}
+	case AgentMsgArtifactChunk:
+		if msg.ArtifactID == "" {
+			return errors.New("agent artifact_chunk requires artifact_id")
+		}
+		if _, err := DecodeAgentArtifactData(msg.Data); err != nil {
+			return err
+		}
+	case AgentMsgArtifactDone:
+		if msg.ArtifactID == "" {
+			return errors.New("agent artifact_done requires artifact_id")
+		}
+	case AgentMsgApprovalDecision:
+		if msg.ApprovalID == "" {
+			return errors.New("agent approval_decision requires approval_id")
+		}
+		if !IsValidAgentApprovalDecision(msg.Decision) {
+			return fmt.Errorf("unknown agent approval decision %q", msg.Decision)
+		}
+	case AgentMsgRollbackCheckpoint:
+		if msg.CheckpointID == "" {
+			return errors.New("agent rollback_checkpoint requires checkpoint_id")
+		}
+	case AgentMsgTaskSubscribe, AgentMsgTaskCancel, AgentMsgTaskDelete:
+		if msg.TaskID == "" {
+			return fmt.Errorf("agent %s requires task_id", msg.Type)
+		}
+	case AgentMsgHandoff:
+		if msg.AgentID == "" {
+			return errors.New("agent agent_handoff requires target agent_id")
+		}
+		if msg.ApprovalPolicy != "" && !IsValidAgentApprovalPolicy(msg.ApprovalPolicy) {
+			return fmt.Errorf("unknown agent approval_policy %q", msg.ApprovalPolicy)
 		}
 	}
 	return nil

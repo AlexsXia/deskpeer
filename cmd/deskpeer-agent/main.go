@@ -65,11 +65,16 @@ type agent struct {
 	hostCommandPath  string
 	hostPolicyPath   string
 	hostPolicyMu     sync.Mutex
-	agentPolicyPath  string
-	agentHistoryPath string
-	agentNativeHome  string
-	agentPolicyMu    sync.Mutex
-	agentDetectFn    func(context.Context, agentcli.Policy) []agentcli.DetectedAgent
+	agentPolicyPath   string
+	agentHistoryPath  string
+	agentNativeHome   string
+	agentPolicyMu     sync.Mutex
+	agentTaskMu       sync.Mutex
+	agentTasks        *agentTaskManager
+	agentBgCtx        context.Context
+	agentBgCancel     context.CancelFunc
+	agentDetectFn     func(context.Context, agentcli.Policy) []agentcli.DetectedAgent
+	snapshotCaptureFn func() capture.Backend
 	shellDiscoverFn  func(defaultShellID string) []protocol.ShellProfile
 	terminalStartFn  func(cols, rows int, shellPath string, shellArgs []string) (*terminal.Session, error)
 	curtainMu        sync.Mutex
@@ -93,6 +98,7 @@ type agent struct {
 	peerNATs        map[string]peerNATHint
 	peerKeysMu         sync.RWMutex
 	peerKeys           map[string]string
+	peerVideoCaps      map[string]*protocol.VideoCodecCapabilities
 	trustedMu          sync.RWMutex
 	trustedControllers map[string]bool
 	hostStateMu        sync.Mutex
@@ -296,9 +302,11 @@ type liveSession struct {
 	agentPendingRuns    map[string]context.CancelFunc
 	agentReqSem         chan struct{}
 	agentGuestConvs     map[string]bool
+	agentUploads        *agentUploadStore
 	agentPolicyChkAt    atomic.Int64
 	agentPolicyChkMu    sync.Mutex
 	agentSendMu         sync.Mutex
+	initialCwd          string
 	done             chan struct{}
 	hostStartedAt    atomic.Int64
 
@@ -363,9 +371,9 @@ type liveSession struct {
 	videoFrameSent      atomic.Bool
 	videoFramesSent     atomic.Uint64
 	videoFrameAt        atomic.Int64
-	videoTracks         map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP
-	videoSenders        map[protocol.VideoCodec]*webrtc.RTPSender
-	videoPacketizers    map[protocol.VideoCodec]*videostream.Packetizer
+	videoTracks            map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP
+	videoSenders           map[protocol.VideoCodec]*webrtc.RTPSender
+	videoPacketizers       map[protocol.VideoCodec]*videostream.Packetizer
 	videoCodec             atomic.Value
 	requestedVideoCodec    atomic.Value
 	videoCodecs            []protocol.VideoCodec
@@ -373,6 +381,15 @@ type liveSession struct {
 	activeCaptureBackend   atomic.Value
 	curtainGuard           curtainBlackFrameGuard
 	disableNativeCapture   atomic.Bool
+	disableNativeEncoder   atomic.Bool
+	hevc444TrackNegotiated atomic.Bool
+	remoteVideoCaps        *protocol.VideoCodecCapabilities
+	localVideoCaps         *protocol.VideoCodecCapabilities
+	fecSender              *session.VideoFECSender
+	fecFrameID             atomic.Uint32
+	videoPacketPool        *videostream.PacketPool
+	nativeCtrl             nativeVideoControl
+	gamepads               sessionGamepadManager
 	videoMidStreamStalls   atomic.Int32
 	encoderSpeedDowngrades atomic.Int32
 	disabledEncoderMu    sync.Mutex
@@ -667,6 +684,7 @@ func run() error {
 		unattendedSem: make(chan struct{}, 2),
 	}
 	defer a.closePrivacyCurtain()
+	defer a.shutdownAgentTaskManager()
 	stopSignals := a.installShutdownCleanup()
 	defer stopSignals()
 	logger.Info("turn settings", "force_turn", a.forceRelay, "turn_ip", os.Getenv("DESKPEER_TURN_IP"))
@@ -1076,6 +1094,7 @@ func (a *agent) handleRequest(env protocol.Envelope) error {
 	a.setSessionTransport(env.SessionID, transport)
 	a.setSessionTURNHost(env.SessionID, turnHost)
 	a.setSessionPeerNAT(env.SessionID, payload.NATType, payload.NATPortStep)
+	a.setSessionPeerVideoCaps(env.SessionID, payload.VideoCaps)
 	a.log.Info("session transport requested", "session_id", env.SessionID, "transport", transport, "turn_host", turnHost, "peer_nat", payload.NATType, "peer_step", payload.NATPortStep)
 	mode := payload.Mode
 	if mode == "" {
@@ -1380,6 +1399,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	}
 	cName, cOS, cEmail, cFP := a.peekPendingMeta(env.SessionID, env.DeviceID)
 	monitorIdx := a.peekPendingMonitor(env.SessionID, env.DeviceID)
+	initialCwd := a.peekPendingInitialCwd(env.SessionID, env.DeviceID)
 	agentOnly := sessionKind == protocol.SessionKindAgent
 	shellOnly := sessionKind == protocol.SessionKindShell
 	filesOnly := sessionKind == protocol.SessionKindFiles
@@ -1413,6 +1433,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		agentOnly:             agentOnly,
 		shellOnly:             shellOnly,
 		filesOnly:             filesOnly,
+		initialCwd:            initialCwd,
 		peer:                  peer,
 		iceCreds:              creds,
 		permissions:           permissions,
@@ -1489,46 +1510,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		return failOffer(ls, err)
 	}
 	if !ls.headless && !ls.agentOnly && !ls.shellOnly && (runtime.GOOS == "windows" || runtime.GOOS == "darwin" || runtime.GOOS == "linux") && strings.Contains(payload.SDP, "m=video") {
-		support := detectVideoCodecSupportWithLogger(a.log)
-		ffmpeg := support.ffmpegPath
-		if ffmpeg == "" {
-			ffmpeg = a.videoFFmpegPath()
-		}
-		if ffmpeg != "" {
-			offered, parseErr := session.VideoCodecsFromSDP(payload.SDP)
-			if parseErr != nil {
-				a.log.Warn("parse video codecs from offer", "err", parseErr)
-			}
-			supported := append([]protocol.VideoCodec(nil), support.codecs...)
-			ls.videoTracks = make(map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP)
-			ls.videoSenders = make(map[protocol.VideoCodec]*webrtc.RTPSender)
-			ls.videoPacketizers = make(map[protocol.VideoCodec]*videostream.Packetizer)
-			for _, codec := range offered {
-				if !protocol.VideoCodecSupported(codec, supported) {
-					a.log.Warn("video codec offered by controller is not supported; skipping", "codec", codec, "supported", supported)
-					continue
-				}
-				track, sender, trackErr := peer.AddVideoTrack(codec)
-				if trackErr != nil {
-					a.log.Warn("add RTP video track failed; keeping other codecs", "codec", codec, "err", trackErr)
-					continue
-				}
-				ls.videoTracks[codec] = track
-				ls.videoSenders[codec] = sender
-				ls.videoCodecs = append(ls.videoCodecs, codec)
-				go ls.readVideoRTCP(codec, sender)
-			}
-			if len(ls.videoCodecs) > 0 {
-				ls.setVideoCodec(protocol.AutoVideoCodec(ls.videoCodecs))
-				ls.ffmpegPath = ffmpeg
-				ls.videoRTP.Store(true)
-				a.log.Info("video tracks ready", "codecs", ls.videoCodecs, "ffmpeg", ffmpeg)
-			} else {
-				a.log.Warn("video disabled: no common RTP codec", "offered", offered, "supported", supported, "reason", support.probeErr)
-			}
-		} else {
-			a.log.Warn("video disabled: ffmpeg unavailable", "reason", support.probeErr)
-		}
+		ls.setupOfferVideoTracks(a, env.SessionID, payload.SDP)
 	}
 	answerCtx, answerCancel := context.WithTimeout(context.Background(), 20*time.Second)
 	answer, err := peer.CreateAnswer(answerCtx)
@@ -1668,17 +1650,7 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 		s.agent.log.Info("input channel attached", "mouse", perms.Mouse, "keyboard", perms.Keyboard)
 		s.ensureInputQueue()
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-			var event input.Event
-			if err := json.Unmarshal(msg.Data, &event); err != nil {
-				return
-			}
-			if !s.inputPermitted(event.Type) {
-				return
-			}
-			if event.Type == "mouse" && event.Seq > 0 {
-				s.advancePointerSeq(event.Seq)
-			}
-			s.ensureInputQueue().push(event)
+			s.handleInputChannelMessage(msg.Data)
 		})
 	case protocol.DataChannelPointer:
 		if s.agentOnly || s.shellOnly || s.filesOnly {
@@ -1693,7 +1665,14 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			if err := json.Unmarshal(msg.Data, &event); err != nil {
 				return
 			}
-			if event.Type != "mouse" || event.Action != "move" || !s.inputPermitted(event.Type) {
+			isRelMove := event.Relative && (event.Kind == input.KindMouseMove || (event.Type == "mouse" && event.Action == "move"))
+			if !isRelMove && (event.Type != "mouse" || event.Action != "move") {
+				return
+			}
+			if !s.inputPermitted("mouse") {
+				return
+			}
+			if err := event.Validate(); err != nil {
 				return
 			}
 			if event.Seq > 0 && !s.acceptPointerSeq(event.Seq) {
@@ -1869,12 +1848,14 @@ func (s *liveSession) inputPermitted(eventType string) bool {
 	}
 	perms := s.currentPermissions()
 	switch eventType {
-	case "mouse":
+	case "mouse", input.KindMouseMove:
 		return perms.Mouse
 	case "key", "text":
 		return perms.Keyboard
+	case "gamepad":
+		return perms.Mouse || perms.Keyboard
 	default:
-		return true
+		return false
 	}
 }
 
@@ -1922,7 +1903,7 @@ func (s *liveSession) sendVideoPolicy() {
 	relayCapKbps := int(s.relayMaxBitrateKbps.Load())
 	codec := s.currentVideoCodec()
 	encoder, _ := s.selectVideoEncoder(codec)
-	chroma444 := effectiveChroma444WithRelayCap(settings, codec, encoder, relay, relayCapKbps)
+	chroma444 := s.effectiveSessionChroma444(settings, codec, encoder, relay, relayCapKbps)
 	chroma := ""
 	if chroma444 {
 		chroma = protocol.ChromaSubsampling444
@@ -1936,6 +1917,7 @@ func (s *liveSession) sendVideoPolicy() {
 	activeSpeed := s.activeEncoderSpeedWithChroma(encoder, settings, width, height, fps, chroma444)
 	_ = session.SendControl(control, protocol.ControlMessage{
 		Type: protocol.ControlVideoStatus, Transport: transport, Relay: relay, Codec: codec, Codecs: codecs,
+		VideoCaps: s.effectiveLocalVideoCaps(),
 		Video: &protocol.VideoSettings{
 			FPS:                fps,
 			Width:              width,
@@ -2610,9 +2592,12 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 		s.requestedVideoCodec.Store(requested)
 		if requested == protocol.VideoCodecAuto &&
 			normalized.ChromaSubsampling == protocol.ChromaSubsampling444 &&
-			(!relay || effectiveRelayCapBps(relayCapKbps) >= 12_000_000) &&
-			protocol.VideoCodecSupported(protocol.VideoCodecVP9, s.videoCodecs) {
-			requested = protocol.VideoCodecVP9
+			(!relay || effectiveRelayCapBps(relayCapKbps) >= 12_000_000) {
+			if s.hevc444Negotiated() && protocol.VideoCodecSupported(protocol.VideoCodecHEVC, s.videoCodecs) {
+				requested = protocol.VideoCodecHEVC
+			} else if protocol.VideoCodecSupported(protocol.VideoCodecVP9, s.videoCodecs) {
+				requested = protocol.VideoCodecVP9
+			}
 		}
 		effW, effH := videoFrameSizeForCodecWithRelayCap(normalized, relay, protocol.VideoCodecAV1, relayCapKbps)
 		effFPS := effectiveVideoFPSWithRelayCap(protocol.VideoCodecAV1, normalized.FPS, effW, effH, relay, monitor.RefreshRate, relayCapKbps)
@@ -2696,13 +2681,19 @@ func videoFrameSizeForCodecWithRelayCap(settings protocol.VideoSettings, relay b
 	if codec == protocol.VideoCodecAuto {
 		return width, height
 	}
-	maxWidth, maxHeight := 2560, 1440
+	maxWidth, maxHeight := 4096, 2400
 	// Narrow TURN relays (<= 4 Mbps, e.g. 3M/4M official nodes) cannot sustain
-	// crisp 1440p/4K at 60 fps (~0.01 bpp). Cap unconditionally to 1920x1080
-	// (matching how 4K is already capped to 2560x1440) because Desktop/Android/iOS
-	// clients all send concrete monitor dimensions for their "Native" preset.
-	if relay && effectiveRelayCapBps(relayNodeMaxKbps) <= 4_000_000 {
-		maxWidth, maxHeight = 1920, 1080
+	// crisp 1440p/4K at 60 fps (~0.01 bpp); cap them to 1080p. Medium TURN
+	// (< 20 Mbps) caps at 1440p, while P2P and high-bandwidth TURN (>= 20 Mbps)
+	// stream full 4K (3840x2160 / 3840x2400) unscaled.
+	if relay {
+		capBps := effectiveRelayCapBps(relayNodeMaxKbps)
+		switch {
+		case capBps <= 4_000_000:
+			maxWidth, maxHeight = 1920, 1080
+		case capBps < 20_000_000:
+			maxWidth, maxHeight = 2560, 1440
+		}
 	}
 	if width > maxWidth {
 		height = max(2, height*maxWidth/width)
@@ -2830,6 +2821,7 @@ func (s *liveSession) close() {
 		s.stopAudio(audio.SourceSystem)
 		s.stopAudio(audio.SourceMicrophone)
 		s.stopVideo()
+		s.closeGamepads()
 		if s.cancel != nil {
 			s.cancel()
 		}
@@ -3015,35 +3007,7 @@ func (s *liveSession) ensureInputQueue() *inputQueue {
 	s.inputQueueOnce.Do(func() {
 		q := newInputQueue(s.done)
 		s.inputQueue = q
-		go q.run(func(event input.Event) {
-			if !s.inputAllowed(event.Type) {
-				return
-			}
-			mapped, mapErr := s.mapInput(event)
-			if mapErr != nil {
-				s.reportInputError(mapErr)
-				return
-			}
-			if mapped.Type == "mouse" {
-				s.lastRemoteMouseAt.Store(time.Now().UnixMilli())
-			}
-			if err := s.agent.injector.Inject(mapped); err != nil {
-				s.reportInputError(err)
-			} else if mapped.Type == "mouse" && s.localPriority.Load() {
-				nowMs := time.Now().UnixMilli()
-				prevTrackMs := s.lastCursorTrackAt.Load()
-				if mapped.Action != "move" || nowMs-prevTrackMs >= 50 {
-					if cx, cy, ok := input.CurrentCursorPosition(); ok {
-						s.lastCursorTrackAt.Store(nowMs)
-						s.cursorTrackMu.Lock()
-						s.lastCursorX = cx
-						s.lastCursorY = cy
-						s.hasLastCursor = true
-						s.cursorTrackMu.Unlock()
-					}
-				}
-			}
-		}, func() {
+		go q.run(s.dispatchQueuedInput, func() {
 			if resetter, ok := s.agent.injector.(input.Resetter); ok {
 				resetter.Reset()
 			}
@@ -3053,7 +3017,7 @@ func (s *liveSession) ensureInputQueue() *inputQueue {
 }
 
 func (s *liveSession) mapInput(event input.Event) (input.Event, error) {
-	if event.Type != "mouse" {
+	if (event.Type != "mouse" && event.Kind != input.KindMouseMove) || event.Relative {
 		return event, nil
 	}
 	s.monitorsMu.RLock()

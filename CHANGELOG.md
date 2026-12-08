@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.0
+
+### 中文
+
+- **新增**：全新进程内零拷贝原生硬件编解码与直出显示引擎，支持系统原生 HEVC（含 4:4:4 清晰文字）、H.264 与硬件 AV1 加速，并保持内置免专利编解码体积精简。
+- **新增**：桌面端新增 GPU 锐化缩放着色器，全面放行 4K 60/90/120 FPS 与全端 2K/4K 清晰度档位，显著改善非 1:1 窗口及 macOS 缩放高分屏下的文字清晰度。
+- **新增**：新增电竞级低延迟能力，包括自适应前向纠错抗轻度丢包、相对鼠标锁定模式（Ctrl+Alt+G / ESC）以及 125 Hz 虚拟游戏手柄透传。
+- **新增**：远程 AI 助手全面升级为掌上本地 AI 驾驶舱，支持图片与文件附件上传、粘贴截图、圈画标注、语音输入、实时代码差异与单轮回滚、后台多任务看板及多助手交接审查。
+- **优化**：重构采集与播放稳帧节拍，修复 30/60/90/120 FPS 掉帧抖动，放大桌面被控端侧边悬浮窗并全面同步浅深色与主题风格，同时适配新版本地 AI 命令行工具。
+
+### English
+
+- **New**: Introduced an in-process zero-copy native hardware media and direct-to-display engine supporting OS-native HEVC (including 4:4:4 Sharp Text), H.264, and hardware AV1 while keeping bundled binaries lean and royalty-free.
+- **New**: Added a desktop GPU sharp-scaling shader and unlocked 4K at 60/90/120 FPS alongside 2K/4K mobile presets for crisp text on scaled windows and macOS HiDPI displays.
+- **New**: Added esports-grade remote gaming capabilities, including adaptive forward error correction for minor packet loss, relative mouse lock (Ctrl+Alt+G / ESC), and 125 Hz virtual gamepad passthrough.
+- **New**: Upgraded Remote AI Agent into a local AI cockpit with image/file uploads, clipboard paste, mobile annotation and voice input, live diff, turn rollback, background tasks, and cross-review.
+- **Improved**: Reworked capture and playout pacing for rock-steady 30/60/90/120 FPS delivery, refreshed the host floating dock to follow Light/Dark themes clearly, and adapted to newer local AI CLI releases.
+
 ## 0.0.71
 
 ### 中文

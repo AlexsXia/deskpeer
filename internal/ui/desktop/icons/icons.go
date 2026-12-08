@@ -88,6 +88,11 @@ const (
 	FileImage
 	FileMedia
 	FileCode
+	Camera
+	GitDiff
+	RotateCcw
+	ListChecks
+	ArrowLeftRight
 	maxIconSentinel
 )
 
@@ -163,6 +168,11 @@ var registry = map[Name]*ui.SVG{
 	FileImage:     wrapStrokeSVG(`<rect x="3.5" y="4.5" width="17" height="15" rx="2.2"/><circle cx="9" cy="9.5" r="1.4"/><path d="m20.5 15.5-4.5-4.5-6.5 6.5"/>`),
 	FileMedia:     wrapStrokeSVG(`<rect x="3.5" y="4.5" width="17" height="15" rx="2.2"/><polygon points="10 9 16 12 10 15 10 9"/>`),
 	FileCode:      wrapStrokeSVG(`<rect x="3.5" y="4.5" width="17" height="15" rx="2.2"/><polyline points="8 10 11 12.5 8 15"/><line x1="13" y1="15" x2="16.5" y2="15"/>`),
+	Camera:        wrapStrokeSVG(`<path d="M4 8.5A2 2 0 0 1 6 6.5h2.2l1.5-2h4.6l1.5 2H18a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-9z"/><circle cx="12" cy="13" r="3.2"/>`),
+	GitDiff:       wrapStrokeSVG(`<circle cx="6" cy="6" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="M6 8.2v7.6"/><path d="M18 15.8V9.5a2.5 2.5 0 0 0-2.5-2.5H12"/><polyline points="14 5 11.5 7 14 9"/>`),
+	RotateCcw:     wrapStrokeSVG(`<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6.1L3.5 8.5"/><path d="M3.5 4v4.5H8"/>`),
+	ListChecks:    wrapStrokeSVG(`<polyline points="3.5 7 5 8.5 7.5 5.5"/><line x1="10.5" y1="7" x2="20.5" y2="7"/><polyline points="3.5 12.5 5 14 7.5 11"/><line x1="10.5" y1="12.5" x2="20.5" y2="12.5"/><polyline points="3.5 18 5 19.5 7.5 16.5"/><line x1="10.5" y1="18" x2="20.5" y2="18"/>`),
+	ArrowLeftRight: wrapStrokeSVG(`<path d="M16 4l4 4-4 4"/><path d="M20 8H4"/><path d="M8 20l-4-4 4-4"/><path d="M4 16h16"/>`),
 }
 
 type FileCategory uint8

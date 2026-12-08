@@ -39,11 +39,123 @@ public struct AgentToolItem: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct AgentAttachmentItem: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public var mimeType: String
+    public var size: Int64
+    public var isImage: Bool
+    public var relPath: String
+    public var uploading: Bool
+    public var progress: Double
+    public var ready: Bool
+    public var error: String?
+
+    public init(
+        id: String,
+        name: String,
+        mimeType: String = "",
+        size: Int64 = 0,
+        isImage: Bool = false,
+        relPath: String = "",
+        uploading: Bool = false,
+        progress: Double = 0,
+        ready: Bool = false,
+        error: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.mimeType = mimeType
+        self.size = size
+        self.isImage = isImage
+        self.relPath = relPath
+        self.uploading = uploading
+        self.progress = progress
+        self.ready = ready
+        self.error = error
+    }
+}
+
+public enum AgentAttachmentHelper {
+    private static let imageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "tif", "tiff", "avif", "svg",
+    ]
+
+    public static func sanitizeFileName(_ raw: String) -> String {
+        let base = raw
+            .split(whereSeparator: { $0 == "/" || $0 == "\\" })
+            .last
+            .map(String.init)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var out = ""
+        out.reserveCapacity(base.count)
+        for ch in base {
+            if let ascii = ch.asciiValue, ascii < 0x20 {
+                out.append("_")
+            } else if "/\\:*?\"<>|".contains(ch) {
+                out.append("_")
+            } else {
+                out.append(ch)
+            }
+        }
+        let cleaned = out.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        if cleaned.isEmpty { return "attachment" }
+        if cleaned.count > 120 { return String(cleaned.prefix(120)) }
+        return cleaned
+    }
+
+    public static func isImage(name: String, mimeType: String) -> Bool {
+        if mimeType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("image/") {
+            return true
+        }
+        let ext = (name as NSString).pathExtension.lowercased()
+        return imageExtensions.contains(ext)
+    }
+
+    public static func formatCompactFileSize(_ bytes: Int64) -> String {
+        let clamped = max(0, bytes)
+        if clamped < 1024 { return "\(clamped) B" }
+        let kb = Double(clamped) / 1024.0
+        if kb < 1024.0 { return String(format: "%.1f KB", kb) }
+        return String(format: "%.1f MB", kb / 1024.0)
+    }
+}
+
+public enum AgentModeLabel {
+    public static func localized(for mode: String) -> String {
+        switch mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "approve-for-me", "full-auto":
+            return CoreL10n.t("自动审批")
+        case "accept-edits", "acceptedits":
+            return CoreL10n.t("自动应用编辑")
+        case "auto":
+            return CoreL10n.t("全自动")
+        case "plan":
+            return CoreL10n.t("仅规划")
+        case "read-only":
+            return CoreL10n.t("只读")
+        case "workspace-write":
+            return CoreL10n.t("工作区可写")
+        case "default":
+            return CoreL10n.t("默认")
+        case "dontask":
+            return CoreL10n.t("免确认")
+        case "auto_edit":
+            return CoreL10n.t("自动编辑")
+        case "yolo":
+            return CoreL10n.t("无审批 (YOLO)")
+        default:
+            return mode.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+}
+
 public struct AgentChatMessage: Identifiable, Equatable, Sendable {
     public var id: String
     public var runId: String
     public var role: AgentMessageRole
     public var text: String
+    public var attachments: [AgentAttachmentItem]
     public var thinking: String
     public var tools: [AgentToolItem]
     public var statusText: String
@@ -56,12 +168,20 @@ public struct AgentChatMessage: Identifiable, Equatable, Sendable {
     public var error: String?
     public var agentId: String
     public var agentName: String
+    public var checkpointId: String
+    public var changedFiles: Int
+    public var additions: Int
+    public var deletions: Int
+    public var approval: AgentApprovalRequest?
+    public var artifacts: [AgentArtifact]
+    public var escalateHint: AgentEscalateHint?
 
     public init(
         id: String,
         runId: String = "",
         role: AgentMessageRole,
         text: String = "",
+        attachments: [AgentAttachmentItem] = [],
         thinking: String = "",
         tools: [AgentToolItem] = [],
         statusText: String = "",
@@ -73,12 +193,20 @@ public struct AgentChatMessage: Identifiable, Equatable, Sendable {
         exitCode: Int? = nil,
         error: String? = nil,
         agentId: String = "",
-        agentName: String = ""
+        agentName: String = "",
+        checkpointId: String = "",
+        changedFiles: Int = 0,
+        additions: Int = 0,
+        deletions: Int = 0,
+        approval: AgentApprovalRequest? = nil,
+        artifacts: [AgentArtifact] = [],
+        escalateHint: AgentEscalateHint? = nil
     ) {
         self.id = id
         self.runId = runId
         self.role = role
         self.text = text
+        self.attachments = attachments
         self.thinking = thinking
         self.tools = tools
         self.statusText = statusText
@@ -91,6 +219,13 @@ public struct AgentChatMessage: Identifiable, Equatable, Sendable {
         self.error = error
         self.agentId = agentId
         self.agentName = agentName
+        self.checkpointId = checkpointId
+        self.changedFiles = changedFiles
+        self.additions = additions
+        self.deletions = deletions
+        self.approval = approval
+        self.artifacts = artifacts
+        self.escalateHint = escalateHint
     }
 }
 
@@ -112,6 +247,11 @@ public enum AgentSendError: Error, Equatable, Sendable {
 }
 
 public enum AgentErrorText {
+    public static var attachmentTooLarge: String { CoreL10n.t("单个附件不能超过 20 MB。") }
+    public static var workspaceRequired: String { CoreL10n.t("请先选择一个已授权的工作目录。") }
+    public static var attachmentLimitReached: String { CoreL10n.t("每条消息最多附加 8 个文件。") }
+    public static var attachmentsStillUploading: String { CoreL10n.t("请等待附件上传完成后再发送。") }
+
     public static func localized(code: String?, fallback: String?) -> String {
         let normCode = code?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         switch normCode {
@@ -155,6 +295,40 @@ public enum AgentErrorText {
             return CoreL10n.t("调整远程终端窗口尺寸失败。")
         case "invalid_pty_input":
             return CoreL10n.t("发送的终端输入数据无效。")
+        case "attachment_too_large":
+            return CoreL10n.t("附件超过被控端大小上限（20 MB）。")
+        case "attachment_limit":
+            return CoreL10n.t("本次会话的附件数量或总大小已达上限。")
+        case "attachment_not_found":
+            return CoreL10n.t("部分附件在被控端已失效，请重新上传后再发送。")
+        case "upload_failed":
+            return CoreL10n.t("上传附件到被控端工作区失败。")
+        case "upload_not_found":
+            return CoreL10n.t("附件上传会话已过期，请重新选择上传。")
+        case "upload_exists":
+            return CoreL10n.t("被控端拒绝了重复的附件上传 ID。")
+        case "not_git_repo":
+            return CoreL10n.t("当前工作目录不是 Git 仓库，无法执行该操作。")
+        case "file_not_found":
+            return CoreL10n.t("未找到目标文件。")
+        case "file_too_large":
+            return CoreL10n.t("目标文件过大，超出预览上限。")
+        case "binary_file":
+            return CoreL10n.t("目标文件为二进制文件，无法以文本预览。")
+        case "snapshot_unavailable":
+            return CoreL10n.t("当前无法截取被控端桌面画面。")
+        case "artifact_not_found":
+            return CoreL10n.t("未找到对应的输出产物或文件已失效。")
+        case "checkpoint_not_found":
+            return CoreL10n.t("未找到对应的 Git 检查点，无法回滚。")
+        case "approval_not_found":
+            return CoreL10n.t("该审批请求已失效或已处理。")
+        case "task_not_found":
+            return CoreL10n.t("未找到对应的后台任务。")
+        case "task_limit":
+            return CoreL10n.t("被控端后台任务数量已达上限，请先清理已完成任务。")
+        case "no_reviewer_available":
+            return CoreL10n.t("没有可用于交叉审查的其他已启用 Agent CLI。")
         default:
             let trimmed = fallback?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return trimmed.isEmpty ? CoreL10n.t("远程 Agent CLI 发生错误") : trimmed
@@ -182,6 +356,7 @@ public struct AgentSessionState: Equatable, Sendable {
     public var addingRootPath: String?
     public var pendingAddRootRequestId: String?
     public var messages: [AgentChatMessage]
+    public var pendingAttachments: [AgentAttachmentItem]
     public var activeRunId: String?
     public var discardedRunIds: Set<String>
     var discardedRunOrder: [String]
@@ -195,6 +370,29 @@ public struct AgentSessionState: Equatable, Sendable {
     public var ptyTitle: String
     public var statusBanner: String?
     public var errorBanner: String?
+    public var approvalPolicy: String
+    public var supportsSnapshot: Bool
+    public var supportsTasks: Bool
+    public var activeTaskId: String?
+    public var lastSeq: Int64
+    public var tasks: [AgentTaskSummary]
+    public var isLoadingTasks: Bool
+    public var latestDiff: AgentGitDiff?
+    public var isLoadingDiff: Bool
+    public var diffError: String?
+    public var filePreview: AgentFilePreview?
+    public var isLoadingFilePreview: Bool
+    public var filePreviewError: String?
+    public var searchFilesResults: [AgentFileMatch]
+    public var isSearchingFiles: Bool
+    public var downloadedArtifacts: [String: AgentDownloadedArtifact]
+    public var latestSnapshot: AgentDownloadedArtifact?
+    public var isCapturingSnapshot: Bool
+    public var reviewResult: AgentReviewResult?
+    public var isRunningReview: Bool
+    public var reviewError: String?
+    public var pendingApproval: AgentApprovalRequest?
+    public var cockpitNotice: String?
 
     public init(
         catalogLoaded: Bool = false,
@@ -215,6 +413,7 @@ public struct AgentSessionState: Equatable, Sendable {
         addingRootPath: String? = nil,
         pendingAddRootRequestId: String? = nil,
         messages: [AgentChatMessage] = [],
+        pendingAttachments: [AgentAttachmentItem] = [],
         activeRunId: String? = nil,
         discardedRunIds: Set<String> = [],
         ptyGeneration: UInt64 = 0,
@@ -226,7 +425,30 @@ public struct AgentSessionState: Equatable, Sendable {
         ptyTitle: String = "",
         statusBanner: String? = nil,
         errorBanner: String? = nil,
-        pendingListDirsRequestId: String? = nil
+        pendingListDirsRequestId: String? = nil,
+        approvalPolicy: String = AgentCockpitPolicy.approvalPolicyBalanced,
+        supportsSnapshot: Bool = false,
+        supportsTasks: Bool = false,
+        activeTaskId: String? = nil,
+        lastSeq: Int64 = 0,
+        tasks: [AgentTaskSummary] = [],
+        isLoadingTasks: Bool = false,
+        latestDiff: AgentGitDiff? = nil,
+        isLoadingDiff: Bool = false,
+        diffError: String? = nil,
+        filePreview: AgentFilePreview? = nil,
+        isLoadingFilePreview: Bool = false,
+        filePreviewError: String? = nil,
+        searchFilesResults: [AgentFileMatch] = [],
+        isSearchingFiles: Bool = false,
+        downloadedArtifacts: [String: AgentDownloadedArtifact] = [:],
+        latestSnapshot: AgentDownloadedArtifact? = nil,
+        isCapturingSnapshot: Bool = false,
+        reviewResult: AgentReviewResult? = nil,
+        isRunningReview: Bool = false,
+        reviewError: String? = nil,
+        pendingApproval: AgentApprovalRequest? = nil,
+        cockpitNotice: String? = nil
     ) {
         self.catalogLoaded = catalogLoaded
         self.agents = agents
@@ -247,6 +469,7 @@ public struct AgentSessionState: Equatable, Sendable {
         self.addingRootPath = addingRootPath
         self.pendingAddRootRequestId = pendingAddRootRequestId
         self.messages = messages
+        self.pendingAttachments = pendingAttachments
         self.activeRunId = activeRunId
         self.discardedRunIds = discardedRunIds
         self.discardedRunOrder = Array(discardedRunIds)
@@ -260,6 +483,29 @@ public struct AgentSessionState: Equatable, Sendable {
         self.ptyTitle = ptyTitle
         self.statusBanner = statusBanner
         self.errorBanner = errorBanner
+        self.approvalPolicy = AgentCockpitPolicy.normalizeApprovalPolicy(approvalPolicy)
+        self.supportsSnapshot = supportsSnapshot
+        self.supportsTasks = supportsTasks
+        self.activeTaskId = activeTaskId
+        self.lastSeq = lastSeq
+        self.tasks = tasks
+        self.isLoadingTasks = isLoadingTasks
+        self.latestDiff = latestDiff
+        self.isLoadingDiff = isLoadingDiff
+        self.diffError = diffError
+        self.filePreview = filePreview
+        self.isLoadingFilePreview = isLoadingFilePreview
+        self.filePreviewError = filePreviewError
+        self.searchFilesResults = searchFilesResults
+        self.isSearchingFiles = isSearchingFiles
+        self.downloadedArtifacts = downloadedArtifacts
+        self.latestSnapshot = latestSnapshot
+        self.isCapturingSnapshot = isCapturingSnapshot
+        self.reviewResult = reviewResult
+        self.isRunningReview = isRunningReview
+        self.reviewError = reviewError
+        self.pendingApproval = pendingApproval
+        self.cockpitNotice = cockpitNotice
     }
 
     public var isRunning: Bool { activeRunId != nil }
@@ -282,8 +528,16 @@ public struct AgentSessionState: Equatable, Sendable {
         return agent.supportsPty
     }
 
+    public var hasUploadingAttachments: Bool {
+        pendingAttachments.contains { $0.uploading }
+    }
+
+    public var hasReadyAttachments: Bool {
+        pendingAttachments.contains { $0.ready && ($0.error?.isEmpty ?? true) }
+    }
+
     public var canSendPrompt: Bool {
-        hasSelectableAgent && !selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isRunning
+        hasSelectableAgent && !selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isRunning && !hasUploadingAttachments
     }
 
     public var currentDirEntries: [AgentDirEntry] {
@@ -396,7 +650,7 @@ public enum AgentStreamReducer {
 
         case AgentMessage.typeEvent:
             if let ev = message.event {
-                applyStreamEvent(ev, runId: message.runId, to: &next)
+                applyStreamEvent(ev, runId: message.runId, taskId: message.taskId, replay: message.replay ?? false, to: &next)
             }
 
         case AgentMessage.typePtyReady:
@@ -413,6 +667,21 @@ public enum AgentStreamReducer {
             next.ptyReady = false
             next.ptyExited = true
             next.ptyExitCode = message.exitCode ?? 0
+
+        case AgentMessage.typeUploadAck:
+            applyUploadAck(message, to: &next)
+
+        case AgentMessage.typeGitDiffResult,
+             AgentMessage.typeGitRevertResult,
+             AgentMessage.typeFilePreview,
+             AgentMessage.typeSearchFilesResult,
+             AgentMessage.typeRollbackResult,
+             AgentMessage.typeTaskListResult,
+             AgentMessage.typeTaskSubscribed,
+             AgentMessage.typeTaskUpdate,
+             AgentMessage.typeHandoffResult,
+             AgentMessage.typeReviewResult:
+            AgentCockpitReducer.reduce(message: message, state: &next)
 
         case AgentMessage.typeError:
             let rawRunId = message.runId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -465,7 +734,15 @@ public enum AgentStreamReducer {
             } else {
                 matchedAddRootError = false
             }
-            next.errorBanner = resolved
+            let incomingUploadId = message.uploadId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !incomingUploadId.isEmpty,
+               let attIdx = next.pendingAttachments.firstIndex(where: { $0.id == incomingUploadId }) {
+                next.pendingAttachments[attIdx].uploading = false
+                next.pendingAttachments[attIdx].ready = false
+                next.pendingAttachments[attIdx].error = resolved
+                next.errorBanner = resolved
+                return next
+            }
             if !rawRunId.isEmpty {
                 recordDiscardedRunId(rawRunId, in: &next)
                 if let idx = next.messages.lastIndex(where: { $0.role == .assistant && $0.runId == rawRunId }) {
@@ -473,11 +750,14 @@ public enum AgentStreamReducer {
                     next.messages[idx].statusText = ""
                     next.messages[idx].error = resolved
                     finishRunningTools(in: &next.messages[idx], failed: true)
+                } else {
+                    next.errorBanner = resolved
                 }
                 if next.activeRunId == rawRunId {
                     next.activeRunId = nil
                 }
             } else {
+                next.errorBanner = resolved
                 let errCode = message.errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
                 let isTransientPty = Self.transientPtyErrorCodes.contains(errCode)
                 let isGlobalRevocation = Self.globalRevocationErrorCodes.contains(errCode)
@@ -502,7 +782,49 @@ public enum AgentStreamReducer {
         return next
     }
 
-    public static func appendUserPrompt(state: AgentSessionState, runId: String, prompt: String) -> AgentSessionState {
+    public static func beginAttachmentUpload(state: AgentSessionState, item: AgentAttachmentItem) -> AgentSessionState {
+        var next = state
+        next.pendingAttachments.removeAll { $0.id == item.id }
+        next.pendingAttachments.append(item)
+        next.errorBanner = nil
+        return next
+    }
+
+    public static func updateAttachmentProgress(state: AgentSessionState, uploadId: String, progress: Double) -> AgentSessionState {
+        var next = state
+        if let idx = next.pendingAttachments.firstIndex(where: { $0.id == uploadId && $0.uploading }) {
+            next.pendingAttachments[idx].progress = min(1.0, max(0.0, progress))
+        }
+        return next
+    }
+
+    public static func failAttachmentUpload(state: AgentSessionState, uploadId: String, error: String) -> AgentSessionState {
+        var next = state
+        let cleaned = error.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let idx = next.pendingAttachments.firstIndex(where: { $0.id == uploadId }) {
+            next.pendingAttachments[idx].uploading = false
+            next.pendingAttachments[idx].ready = false
+            next.pendingAttachments[idx].error = cleaned.isEmpty ? CoreL10n.t("上传附件失败") : cleaned
+        }
+        if !cleaned.isEmpty {
+            next.errorBanner = cleaned
+        }
+        return next
+    }
+
+    public static func removeAttachment(state: AgentSessionState, uploadId: String) -> AgentSessionState {
+        var next = state
+        next.pendingAttachments.removeAll { $0.id == uploadId }
+        return next
+    }
+
+    public static func appendUserPrompt(
+        state: AgentSessionState,
+        runId: String,
+        prompt: String,
+        attachments: [AgentAttachmentItem] = [],
+        clearPendingAttachments: Bool = true
+    ) -> AgentSessionState {
         var next = state
         next.discardedRunIds.remove(runId)
         next.discardedRunOrder.removeAll { $0 == runId }
@@ -513,6 +835,7 @@ public enum AgentStreamReducer {
             runId: runId,
             role: .user,
             text: prompt,
+            attachments: attachments,
             isStreaming: false
         )
         let assistantMsg = AgentChatMessage(
@@ -526,6 +849,9 @@ public enum AgentStreamReducer {
         )
         next.messages.append(userMsg)
         next.messages.append(assistantMsg)
+        if clearPendingAttachments {
+            next.pendingAttachments = []
+        }
         next.activeRunId = runId
         next.errorBanner = nil
         next.statusBanner = nil
@@ -553,6 +879,7 @@ public enum AgentStreamReducer {
         next.isRefreshingCatalog = false
         next.addingRootPath = nil
         next.pendingAddRootRequestId = nil
+        next.pendingAttachments = []
         next.errorBanner = nil
         return next
     }
@@ -612,6 +939,7 @@ public enum AgentStreamReducer {
             next.selectedCwd = trimmed
             next.browsingDir = trimmed
             next.conversationId = ""
+            next.pendingAttachments = []
             next.errorBanner = nil
         }
         return next
@@ -664,6 +992,7 @@ public enum AgentStreamReducer {
         }
         next.conversationId = item.conversationId
         next.messages = []
+        next.pendingAttachments = []
         next.activeRunId = nil
         next.errorBanner = nil
         next.statusBanner = item.title.isEmpty ? nil : item.title
@@ -678,6 +1007,7 @@ public enum AgentStreamReducer {
         }
         next.conversationId = ""
         next.messages = []
+        next.pendingAttachments = []
         next.activeRunId = nil
         next.errorBanner = nil
         next.statusBanner = nil
@@ -771,12 +1101,21 @@ public enum AgentStreamReducer {
         let isUnrelatedCatalogReply = !pendingAddReq.isEmpty && !requestId.isEmpty && !matchedAddReq
         let pendingExplicitlyInRoots = !pendingRoot.isEmpty &&
             catalog.allowedRoots.contains(where: { AgentPathHelper.pathsEqual($0, pendingRoot) })
+        let wasLoaded = state.catalogLoaded
         state.catalogLoaded = true
         state.agents = catalog.agents
         state.allowedRoots = catalog.allowedRoots
         state.discoveredWorkspaces = catalog.discoveredWorkspaces
         state.canManageRoots = catalog.canManageRoots
         state.recentSessions = catalog.recentSessions
+        if (!wasLoaded || state.approvalPolicy.isEmpty) && !catalog.defaultApprovalPolicy.isEmpty {
+            state.approvalPolicy = AgentCockpitPolicy.normalizeApprovalPolicy(catalog.defaultApprovalPolicy)
+        }
+        state.supportsSnapshot = catalog.supportsSnapshot
+        state.supportsTasks = catalog.supportsTasks
+        if !catalog.activeTasks.isEmpty {
+            state.tasks = catalog.activeTasks
+        }
         state.dirsByPath = [:]
         state.pendingListDirsRequestId = nil
         state.isLoadingDirs = false
@@ -853,11 +1192,41 @@ public enum AgentStreamReducer {
         if agentChanged || cwdChanged {
             state.conversationId = ""
         }
+        if cwdChanged || catalog.allowedRoots.isEmpty {
+            state.pendingAttachments = []
+        }
     }
 
-    private static func applyStreamEvent(_ ev: AgentStreamEvent, runId rawRunId: String?, to state: inout AgentSessionState) {
+    private static func applyUploadAck(_ message: AgentMessage, to state: inout AgentSessionState) {
+        let uploadId = (message.uploadId?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? message.attachment?.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? ""
+        guard !uploadId.isEmpty else { return }
+        guard let idx = state.pendingAttachments.firstIndex(where: { $0.id == uploadId }) else { return }
+        if let meta = message.attachment {
+            if !meta.name.isEmpty { state.pendingAttachments[idx].name = meta.name }
+            if !meta.mimeType.isEmpty { state.pendingAttachments[idx].mimeType = meta.mimeType }
+            if meta.size >= 0 { state.pendingAttachments[idx].size = meta.size }
+            state.pendingAttachments[idx].isImage = meta.isImage
+            if !meta.relPath.isEmpty { state.pendingAttachments[idx].relPath = meta.relPath }
+        }
+        state.pendingAttachments[idx].uploading = false
+        state.pendingAttachments[idx].progress = 1.0
+        state.pendingAttachments[idx].ready = true
+        state.pendingAttachments[idx].error = nil
+    }
+
+    private static func applyStreamEvent(_ ev: AgentStreamEvent, runId rawRunId: String?, taskId rawTaskId: String? = nil, replay: Bool = false, to state: inout AgentSessionState) {
+        if ev.seq > 0 {
+            if replay && ev.seq <= state.lastSeq {
+                return
+            }
+            if ev.seq > state.lastSeq {
+                state.lastSeq = ev.seq
+            }
+        }
         let trimmedRawRunId = rawRunId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !trimmedRawRunId.isEmpty && state.discardedRunIds.contains(trimmedRawRunId) {
+        if !replay && !trimmedRawRunId.isEmpty && state.discardedRunIds.contains(trimmedRawRunId) {
             return
         }
         let resolvedRunId: String
@@ -865,24 +1234,27 @@ public enum AgentStreamReducer {
             resolvedRunId = trimmedRawRunId
         } else if let active = state.activeRunId, !active.isEmpty {
             resolvedRunId = active
+        } else if let taskId = rawTaskId?.trimmingCharacters(in: .whitespacesAndNewlines), !taskId.isEmpty {
+            resolvedRunId = taskId
         } else {
             return
         }
-        if state.discardedRunIds.contains(resolvedRunId) {
+        if !replay && state.discardedRunIds.contains(resolvedRunId) {
             return
         }
-        if let active = state.activeRunId, !active.isEmpty, resolvedRunId != active {
+        if !replay, let active = state.activeRunId, !active.isEmpty, resolvedRunId != active {
             return
         }
 
         let msgIndex: Int
         if let existing = state.messages.lastIndex(where: { $0.role == .assistant && $0.runId == resolvedRunId }) {
-            if state.activeRunId == nil && !state.messages[existing].isStreaming {
+            if !replay && state.activeRunId == nil && !state.messages[existing].isStreaming {
                 return
             }
             msgIndex = existing
         } else {
-            guard let active = state.activeRunId, !active.isEmpty, active == resolvedRunId else {
+            let allowCreate = replay || (state.activeRunId == resolvedRunId) || (rawTaskId != nil && state.activeTaskId == rawTaskId)
+            guard allowCreate else {
                 return
             }
             let aid = state.selectedAgentId
@@ -1007,6 +1379,20 @@ public enum AgentStreamReducer {
             let statusLine = !ev.status.isEmpty ? ev.status : ev.text
             state.messages[msgIndex].statusText = statusLine
 
+        case AgentStreamEvent.kindApprovalRequest:
+            if let req = ev.approval {
+                state.messages[msgIndex].approval = req
+                state.pendingApproval = req
+            }
+
+        case AgentStreamEvent.kindApprovalResolved:
+            if let req = ev.approval {
+                state.messages[msgIndex].approval = req
+                if state.pendingApproval?.id == req.id {
+                    state.pendingApproval = nil
+                }
+            }
+
         case AgentStreamEvent.kindTurnDone:
             state.messages[msgIndex].isStreaming = false
             state.messages[msgIndex].statusText = ""
@@ -1025,6 +1411,24 @@ public enum AgentStreamReducer {
             if ev.outputTokens > 0 {
                 state.messages[msgIndex].outputTokens = ev.outputTokens
             }
+            if !ev.checkpointId.isEmpty {
+                state.messages[msgIndex].checkpointId = ev.checkpointId
+            }
+            if ev.changedFiles > 0 {
+                state.messages[msgIndex].changedFiles = ev.changedFiles
+            }
+            if ev.additions > 0 {
+                state.messages[msgIndex].additions = ev.additions
+            }
+            if ev.deletions > 0 {
+                state.messages[msgIndex].deletions = ev.deletions
+            }
+            if !ev.artifacts.isEmpty {
+                state.messages[msgIndex].artifacts = ev.artifacts
+            }
+            if let hint = ev.escalateHint {
+                state.messages[msgIndex].escalateHint = hint
+            }
             state.messages[msgIndex].exitCode = ev.exitCode
             if !ev.error.isEmpty {
                 state.messages[msgIndex].error = ev.error
@@ -1042,7 +1446,6 @@ public enum AgentStreamReducer {
             state.messages[msgIndex].statusText = ""
             state.messages[msgIndex].error = errText
             finishRunningTools(in: &state.messages[msgIndex], failed: true)
-            state.errorBanner = errText
             if state.activeRunId == resolvedRunId {
                 state.activeRunId = nil
             }

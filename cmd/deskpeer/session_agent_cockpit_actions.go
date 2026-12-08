@@ -1,0 +1,794 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+
+	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
+	"syngnat.top/deskpeer/internal/protocol"
+)
+
+func (cs *controllerSession) toggleAgentToolsGroup(msgID string) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	for _, m := range as.messages {
+		if m.id == msgID {
+			m.toolsExpanded = !m.toolsExpanded
+			break
+		}
+	}
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) openAgentDiffDrawer() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	ck.diffOpen = true
+	ck.diffErr = ""
+	as.mu.Unlock()
+	cs.requestAgentDiff()
+}
+
+func (cs *controllerSession) closeAgentDiffDrawer() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	ck.diffOpen = false
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) requestAgentDiff() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	reqID := protocol.NewID()
+	as.mu.Lock()
+	cwd := strings.TrimSpace(as.currentCwd)
+	ck := as.ensureCockpitLocked()
+	if cwd == "" {
+		ck.diffLoading = false
+		ck.diffErr = tr("Select an allowed workspace directory first.")
+		as.mu.Unlock()
+		cs.updateSessionUI(func() {})
+		return
+	}
+	ck.diffLoading = true
+	ck.diffErr = ""
+	ck.diffReqID = reqID
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+
+	if err := cs.sendAgentMsg(protocol.AgentMessage{
+		Type:      protocol.AgentMsgGitDiff,
+		RequestID: reqID,
+		Cwd:       cwd,
+	}); err != nil {
+		as.mu.Lock()
+		ck := as.ensureCockpitLocked()
+		ck.diffLoading = false
+		ck.diffErr = err.Error()
+		as.mu.Unlock()
+		cs.updateSessionUI(func() {})
+	}
+}
+
+func (cs *controllerSession) revertAgentDiffFile(path string) {
+	as := cs.ensureAgentState()
+	if as == nil || strings.TrimSpace(path) == "" {
+		return
+	}
+	as.mu.Lock()
+	cwd := strings.TrimSpace(as.currentCwd)
+	as.mu.Unlock()
+	if cwd == "" {
+		return
+	}
+	if err := cs.sendAgentMsg(protocol.AgentMessage{
+		Type:      protocol.AgentMsgGitRevertFile,
+		RequestID: protocol.NewID(),
+		Cwd:       cwd,
+		Path:      strings.TrimSpace(path),
+	}); err != nil {
+		cs.setAgentErrText(err.Error())
+	}
+}
+
+func (cs *controllerSession) openAgentFilePreview(path string, line int) {
+	as := cs.ensureAgentState()
+	if as == nil || strings.TrimSpace(path) == "" {
+		return
+	}
+	reqID := protocol.NewID()
+	startLine := 1
+	if line > 20 {
+		startLine = line - 20
+	}
+	as.mu.Lock()
+	cwd := strings.TrimSpace(as.currentCwd)
+	ck := as.ensureCockpitLocked()
+	ck.filePreviewOpen = true
+	ck.filePreviewLoading = true
+	ck.filePreviewErr = ""
+	ck.filePreviewReqID = reqID
+	ck.filePreview = &protocol.AgentFilePreview{Path: strings.TrimSpace(path)}
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+
+	if err := cs.sendAgentMsg(protocol.AgentMessage{
+		Type:      protocol.AgentMsgReadFile,
+		RequestID: reqID,
+		Cwd:       cwd,
+		Path:      strings.TrimSpace(path),
+		StartLine: startLine,
+		MaxLines:  200,
+	}); err != nil {
+		as.mu.Lock()
+		ck := as.ensureCockpitLocked()
+		ck.filePreviewLoading = false
+		ck.filePreviewErr = err.Error()
+		as.mu.Unlock()
+		cs.updateSessionUI(func() {})
+	}
+}
+
+func (cs *controllerSession) closeAgentFilePreview() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	ck.filePreviewOpen = false
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) updateAgentComposerMenus(draft string) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	slashCmds := uibridge.FilterSlashCommands(draft, tr)
+	atQuery, atActive := uibridge.ExtractAtQuery(draft)
+
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	ck.slashMenuOpen = len(slashCmds) > 0
+	ck.atMenuOpen = atActive
+	prevQuery := ck.atQuery
+	ck.atQuery = atQuery
+	cwd := strings.TrimSpace(as.currentCwd)
+	needSearch := atActive && cwd != "" && (atQuery != prevQuery || len(ck.atMatches) == 0) && time.Since(ck.atLastSentAt) > 120*time.Millisecond
+	var reqID string
+	if needSearch {
+		reqID = protocol.NewID()
+		ck.atReqID = reqID
+		ck.atLoading = true
+		ck.atLastSentAt = time.Now()
+	}
+	as.mu.Unlock()
+
+	if needSearch {
+		_ = cs.sendAgentMsg(protocol.AgentMessage{
+			Type:      protocol.AgentMsgSearchFiles,
+			RequestID: reqID,
+			Cwd:       cwd,
+			Query:     atQuery,
+			Limit:     20,
+		})
+	}
+}
+
+func (cs *controllerSession) selectAgentSlashCommand(cmd string) {
+	c := strings.ToLower(strings.TrimSpace(cmd))
+	cs.setAgentDraft("")
+	as := cs.ensureAgentState()
+	if as != nil {
+		as.mu.Lock()
+		as.ensureCockpitLocked().slashMenuOpen = false
+		as.mu.Unlock()
+	}
+	switch c {
+	case "/diff":
+		cs.openAgentDiffDrawer()
+	case "/test":
+		_ = cs.submitAgentDraft("Run the project tests and report any failures.")
+	case "/undo":
+		cs.rollbackLatestCheckpoint()
+	case "/status":
+		cs.toggleAgentTasksDrawer()
+	case "/screenshot":
+		cs.captureHostSnapshot()
+	case "/review":
+		cs.runAgentCrossReview("")
+	case "/handoff":
+		cs.openAgentHandoffModal()
+	}
+}
+
+func (cs *controllerSession) selectAgentAtFile(path string) {
+	as := cs.ensureAgentState()
+	if as == nil || strings.TrimSpace(path) == "" {
+		return
+	}
+	as.mu.Lock()
+	as.draft = uibridge.ApplyAtCompletion(as.draft, path)
+	ck := as.ensureCockpitLocked()
+	ck.atMenuOpen = false
+	ck.atQuery = ""
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) captureHostSnapshot() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	reqID := protocol.NewID()
+	as.mu.Lock()
+	cwd := strings.TrimSpace(as.currentCwd)
+	ck := as.ensureCockpitLocked()
+	ck.snapshotLoading = true
+	ck.snapshotReqID = reqID
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+
+	if err := cs.sendAgentMsg(protocol.AgentMessage{
+		Type:      protocol.AgentMsgHostSnapshot,
+		RequestID: reqID,
+		Cwd:       cwd,
+		MaxWidth:  1280,
+	}); err != nil {
+		as.mu.Lock()
+		as.ensureCockpitLocked().snapshotLoading = false
+		as.mu.Unlock()
+		cs.setAgentErrText(err.Error())
+	}
+}
+
+func (cs *controllerSession) attachSnapshotToPrompt(artifactID string) {
+	as := cs.ensureAgentState()
+	if as == nil || strings.TrimSpace(artifactID) == "" {
+		return
+	}
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	dl, ok := ck.artifactsByID[strings.TrimSpace(artifactID)]
+	if !ok {
+		as.mu.Unlock()
+		return
+	}
+	attID := strings.TrimSpace(dl.state.AttachmentID)
+	if attID == "" && dl.attachment != nil {
+		attID = strings.TrimSpace(dl.attachment.ID)
+	}
+	if attID == "" {
+		as.mu.Unlock()
+		cs.showSessionToast(tr("Snapshot is not staged as an attachment"), badgeNeutral)
+		return
+	}
+	for _, existing := range as.pendingAttachments {
+		if existing.id == attID {
+			as.mu.Unlock()
+			return
+		}
+	}
+	var snapPreview []byte
+	if len(dl.state.Data) > 0 {
+		snapPreview = append([]byte(nil), dl.state.Data...)
+	}
+	as.pendingAttachments = append(as.pendingAttachments, &agentPendingAttachment{
+		id:          attID,
+		name:        nonEmptyString(dl.state.Name, "host-snapshot.png"),
+		mimeType:    nonEmptyString(dl.state.MimeType, "image/png"),
+		size:        dl.state.Size,
+		isImage:     true,
+		relPath:     dl.state.RelPath,
+		previewData: snapPreview,
+		ready:       true,
+		progress:    1,
+	})
+	if len(snapPreview) > 0 {
+		ck.artifactsByID[attID] = &agentArtifactDownload{
+			state: uibridge.AgentArtifactState{
+				ID:       attID,
+				Name:     nonEmptyString(dl.state.Name, "host-snapshot.png"),
+				MimeType: nonEmptyString(dl.state.MimeType, "image/png"),
+				Size:     dl.state.Size,
+				IsImage:  true,
+				RelPath:  dl.state.RelPath,
+				Data:     snapPreview,
+			},
+		}
+	}
+	as.mu.Unlock()
+	cs.showSessionToast(tr("Snapshot attached to prompt"), badgeSuccess)
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) downloadAgentArtifact(artifactID, relPath string) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	cwd := strings.TrimSpace(as.currentCwd)
+	as.mu.Unlock()
+	if err := cs.sendAgentMsg(protocol.AgentMessage{
+		Type:       protocol.AgentMsgDownloadArtifact,
+		RequestID:  protocol.NewID(),
+		Cwd:        cwd,
+		ArtifactID: strings.TrimSpace(artifactID),
+		Path:       strings.TrimSpace(relPath),
+	}); err != nil {
+		cs.setAgentErrText(err.Error())
+	}
+}
+
+func (cs *controllerSession) findMessageArtifactLocked(as *sessionAgentState, artifactID string) (uibridge.AgentArtifactState, bool) {
+	for i := len(as.messages) - 1; i >= 0; i-- {
+		for _, art := range as.messages[i].artifacts {
+			if art.ID == artifactID {
+				return art, true
+			}
+		}
+		for _, att := range as.messages[i].attachments {
+			if att.ID == artifactID {
+				return uibridge.AgentArtifactState{
+					ID:       att.ID,
+					Name:     att.Name,
+					MimeType: att.MimeType,
+					Size:     att.Size,
+					IsImage:  att.IsImage,
+					RelPath:  att.RelPath,
+					Data:     att.PreviewData,
+				}, true
+			}
+		}
+	}
+	for _, att := range as.pendingAttachments {
+		if att.id == artifactID {
+			return uibridge.AgentArtifactState{
+				ID:       att.id,
+				Name:     att.name,
+				MimeType: att.mimeType,
+				Size:     att.size,
+				IsImage:  att.isImage,
+				RelPath:  att.relPath,
+				Data:     att.previewData,
+			}, true
+		}
+	}
+	return uibridge.AgentArtifactState{}, false
+}
+
+func (cs *controllerSession) openArtifactPreview(artifactID string) {
+	as := cs.ensureAgentState()
+	id := strings.TrimSpace(artifactID)
+	if as == nil || id == "" {
+		return
+	}
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	ck.previewArtifactID = id
+	dl, ok := ck.artifactsByID[id]
+	if !ok {
+		if art, found := cs.findMessageArtifactLocked(as, id); found {
+			dl = &agentArtifactDownload{state: art}
+		} else {
+			dl = &agentArtifactDownload{state: uibridge.AgentArtifactState{ID: id, Name: id}}
+		}
+		ck.artifactsByID[id] = dl
+	}
+	needDownload := !dl.state.Loading && len(dl.state.Data) == 0
+	if needDownload {
+		dl.state.Loading = true
+		dl.state.ErrorText = ""
+	}
+	relPath := dl.state.RelPath
+	as.mu.Unlock()
+	if needDownload {
+		cs.downloadAgentArtifact(id, relPath)
+	}
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) closeArtifactPreview() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	as.ensureCockpitLocked().previewArtifactID = ""
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) saveArtifactLocal(artifactID string) {
+	as := cs.ensureAgentState()
+	id := strings.TrimSpace(artifactID)
+	if as == nil || id == "" {
+		return
+	}
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	dl, ok := ck.artifactsByID[id]
+	if !ok {
+		if art, found := cs.findMessageArtifactLocked(as, id); found {
+			dl = &agentArtifactDownload{state: art}
+		} else {
+			dl = &agentArtifactDownload{state: uibridge.AgentArtifactState{ID: id, Name: id}}
+		}
+		ck.artifactsByID[id] = dl
+	}
+	if len(dl.state.Data) == 0 {
+		dl.saveOnDone = true
+		needDownload := !dl.state.Loading
+		if needDownload {
+			dl.state.Loading = true
+			dl.state.ErrorText = ""
+		}
+		relPath := dl.state.RelPath
+		as.mu.Unlock()
+		if needDownload {
+			cs.downloadAgentArtifact(id, relPath)
+		}
+		cs.updateSessionUI(func() {})
+		return
+	}
+	name := nonEmptyString(dl.state.Name, "artifact.bin")
+	data := append([]byte(nil), dl.state.Data...)
+	as.mu.Unlock()
+	cs.promptSaveArtifactBytes(name, data)
+}
+
+func (cs *controllerSession) promptSaveArtifactBytes(name string, data []byte) {
+	var parent *mygo.Window
+	if cs.app != nil {
+		parent = cs.app.sessionWin.Load()
+	}
+	go func() {
+		dest, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+			Parent:      parent,
+			Title:       tr("Save artifact"),
+			DefaultPath: filepath.Base(name),
+		})
+		if err != nil || strings.TrimSpace(dest) == "" {
+			return
+		}
+		if err := os.WriteFile(dest, data, 0o644); err != nil {
+			cs.showSessionToast(readableError(err), badgeDanger)
+			return
+		}
+		cs.showSessionToast(trf("Saved %s", filepath.Base(dest)), badgeSuccess)
+	}()
+}
+
+func (cs *controllerSession) selectApprovalPolicy(policy string) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	ck.approvalPolicyUserSet = true
+	ck.approvalPolicy = protocol.NormalizeAgentApprovalPolicy(policy)
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) submitApprovalDecision(taskID, runID, approvalID, decision string) {
+	as := cs.ensureAgentState()
+	if as == nil || strings.TrimSpace(approvalID) == "" {
+		return
+	}
+	dec := strings.ToLower(strings.TrimSpace(decision))
+	if !protocol.IsValidAgentApprovalDecision(dec) {
+		return
+	}
+	if err := cs.sendAgentMsg(protocol.AgentMessage{
+		Type:       protocol.AgentMsgApprovalDecision,
+		RequestID:  protocol.NewID(),
+		TaskID:     strings.TrimSpace(taskID),
+		RunID:      strings.TrimSpace(runID),
+		ApprovalID: strings.TrimSpace(approvalID),
+		Decision:   dec,
+	}); err != nil {
+		cs.setAgentErrText(err.Error())
+		return
+	}
+	as.mu.Lock()
+	for _, m := range as.messages {
+		if m.approval != nil && m.approval.ID == approvalID {
+			m.approval.Decision = dec
+		}
+	}
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) rollbackLatestCheckpoint() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	var cpID string
+	as.mu.Lock()
+	for i := len(as.messages) - 1; i >= 0; i-- {
+		if strings.TrimSpace(as.messages[i].checkpointID) != "" {
+			cpID = strings.TrimSpace(as.messages[i].checkpointID)
+			break
+		}
+	}
+	as.mu.Unlock()
+	if cpID == "" {
+		cs.showSessionToast(tr("No checkpoint available to rollback"), badgeNeutral)
+		return
+	}
+	cs.rollbackAgentCheckpoint(cpID)
+}
+
+func (cs *controllerSession) rollbackAgentCheckpoint(checkpointID string) {
+	as := cs.ensureAgentState()
+	if as == nil || strings.TrimSpace(checkpointID) == "" {
+		return
+	}
+	as.mu.Lock()
+	cwd := strings.TrimSpace(as.currentCwd)
+	as.mu.Unlock()
+	if err := cs.sendAgentMsg(protocol.AgentMessage{
+		Type:         protocol.AgentMsgRollbackCheckpoint,
+		RequestID:    protocol.NewID(),
+		Cwd:          cwd,
+		CheckpointID: strings.TrimSpace(checkpointID),
+	}); err != nil {
+		cs.setAgentErrText(err.Error())
+	}
+}
+
+func (cs *controllerSession) toggleAgentTasksDrawer() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	ck.tasksOpen = !ck.tasksOpen
+	open := ck.tasksOpen
+	as.mu.Unlock()
+	if open {
+		cs.refreshAgentTasks()
+	} else {
+		cs.updateSessionUI(func() {})
+	}
+}
+
+func (cs *controllerSession) refreshAgentTasks() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	as.ensureCockpitLocked().tasksLoading = true
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+	if err := cs.sendAgentMsg(protocol.AgentMessage{
+		Type:      protocol.AgentMsgTaskList,
+		RequestID: protocol.NewID(),
+	}); err != nil {
+		as.mu.Lock()
+		as.ensureCockpitLocked().tasksLoading = false
+		as.mu.Unlock()
+		cs.setAgentErrText(err.Error())
+	}
+}
+
+func (cs *controllerSession) subscribeAgentTask(taskID string) {
+	as := cs.ensureAgentState()
+	tid := strings.TrimSpace(taskID)
+	if as == nil || tid == "" {
+		return
+	}
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	sinceSeq := ck.taskSeqs[tid]
+	ck.tasksOpen = false
+	as.mu.Unlock()
+	if err := cs.sendAgentMsg(protocol.AgentMessage{
+		Type:      protocol.AgentMsgTaskSubscribe,
+		RequestID: protocol.NewID(),
+		TaskID:    tid,
+		SinceSeq:  sinceSeq,
+	}); err != nil {
+		cs.setAgentErrText(err.Error())
+	}
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) cancelAgentTask(taskID string) {
+	if strings.TrimSpace(taskID) == "" {
+		return
+	}
+	_ = cs.sendAgentMsg(protocol.AgentMessage{
+		Type:      protocol.AgentMsgTaskCancel,
+		RequestID: protocol.NewID(),
+		TaskID:    strings.TrimSpace(taskID),
+	})
+}
+
+func (cs *controllerSession) deleteAgentTask(taskID string) {
+	if strings.TrimSpace(taskID) == "" {
+		return
+	}
+	_ = cs.sendAgentMsg(protocol.AgentMessage{
+		Type:      protocol.AgentMsgTaskDelete,
+		RequestID: protocol.NewID(),
+		TaskID:    strings.TrimSpace(taskID),
+	})
+}
+
+func (cs *controllerSession) openAgentHandoffModal() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	as.ensureCockpitLocked().handoffOpen = true
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) closeAgentHandoffModal() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	as.ensureCockpitLocked().handoffOpen = false
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) setAgentHandoffNote(note string) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	as.ensureCockpitLocked().handoffNote = note
+	as.mu.Unlock()
+}
+
+func (cs *controllerSession) handoffToAgent(targetAgentID, note string) {
+	as := cs.ensureAgentState()
+	if as == nil || strings.TrimSpace(targetAgentID) == "" {
+		return
+	}
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	msg := protocol.AgentMessage{
+		Type:           protocol.AgentMsgHandoff,
+		RequestID:      protocol.NewID(),
+		AgentID:        strings.TrimSpace(targetAgentID),
+		SourceTaskID:   ck.activeTaskID,
+		SourceAgentID:  as.selectedAgentID,
+		ConversationID: as.conversationID,
+		Cwd:            as.currentCwd,
+		Prompt:         strings.TrimSpace(note),
+		ApprovalPolicy: ck.approvalPolicy,
+	}
+	as.mu.Unlock()
+	if err := cs.sendAgentMsg(msg); err != nil {
+		cs.setAgentErrText(err.Error())
+	}
+}
+
+func (cs *controllerSession) runAgentCrossReview(reviewerAgentID string) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	reqID := protocol.NewID()
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	ck.reviewOpen = true
+	ck.reviewLoading = true
+	ck.reviewErr = ""
+	ck.reviewReqID = reqID
+	cwd := as.currentCwd
+	srcAgent := as.selectedAgentID
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+
+	if err := cs.sendAgentMsg(protocol.AgentMessage{
+		Type:          protocol.AgentMsgCrossReview,
+		RequestID:     reqID,
+		Cwd:           cwd,
+		AgentID:       strings.TrimSpace(reviewerAgentID),
+		SourceAgentID: srcAgent,
+	}); err != nil {
+		as.mu.Lock()
+		ck := as.ensureCockpitLocked()
+		ck.reviewLoading = false
+		ck.reviewErr = err.Error()
+		as.mu.Unlock()
+		cs.updateSessionUI(func() {})
+	}
+}
+
+func (cs *controllerSession) closeAgentCrossReview() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	as.ensureCockpitLocked().reviewOpen = false
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) toggleReviewFinding(findingID string) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	ck.reviewChecked[findingID] = !ck.reviewChecked[findingID]
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) fixSelectedReviewFindings() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	var items []uibridge.AgentReviewFindingState
+	if ck.review != nil {
+		for _, f := range ck.review.Findings {
+			items = append(items, uibridge.AgentReviewFindingState{
+				ID:         f.ID,
+				Severity:   f.Severity,
+				File:       f.File,
+				Line:       f.Line,
+				Title:      f.Title,
+				Detail:     f.Detail,
+				Suggestion: f.Suggestion,
+				Selected:   ck.reviewChecked[f.ID],
+			})
+		}
+	}
+	prompt := uibridge.FormatReviewFindingsPrompt(items, tr)
+	if prompt == "" {
+		as.mu.Unlock()
+		cs.showSessionToast(tr("Select at least one finding to fix"), badgeNeutral)
+		return
+	}
+	ck.reviewOpen = false
+	as.mu.Unlock()
+	_ = cs.submitAgentDraft(prompt)
+}
+
+var _ = fmt.Sprintf

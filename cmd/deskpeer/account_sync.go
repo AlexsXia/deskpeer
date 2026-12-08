@@ -192,6 +192,7 @@ func (a *app) applyAccountPreferences(prefs client.AccountPreferences, persist b
 		prefs.Language = normalizeLangTag(prefs.Language)
 	}
 
+	prevPreset := ResolveThemePreset(a.accountPrefs.ThemePreset).ID
 	a.accountPrefs = prefs
 	a.settingsBitrateMbps = a.effectiveBitrateForPref(prefs.BitrateCapMbps)
 	a.settingsCodecIdx = codecIndex(prefs.DefaultCodec)
@@ -211,6 +212,11 @@ func (a *app) applyAccountPreferences(prefs client.AccountPreferences, persist b
 	desiredAppearance := appearanceStringToMode(prefs.ColorMode)
 	if a.appearance != desiredAppearance {
 		a.setAppearance(desiredAppearance)
+	}
+	if prevPreset != ResolveThemePreset(a.accountPrefs.ThemePreset).ID {
+		a.syncSessionWindowTheme()
+		a.invalidateSessionWindow()
+		a.syncHostOverlayWindowTheme()
 	}
 	desiredLangIdx := languageStringToIdx(prefs.Language)
 	if a.languageIdx != desiredLangIdx || currentLanguageIndex() != desiredLangIdx {

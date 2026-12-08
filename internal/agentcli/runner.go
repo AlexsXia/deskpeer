@@ -40,6 +40,7 @@ type StreamRunRequest struct {
 	ConversationID string
 	Mode           string
 	Model          string
+	Attachments    []StagedAttachment
 	OnEvent        func(protocol.AgentStreamEvent)
 	// OnPTYClosed, when non-nil, is invoked right as RunStream tears down an
 	// active restricted PTY after pre-flight validation succeeds.
@@ -116,12 +117,14 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 	if !adapter.SupportsStream() {
 		return StreamRunResult{}, ErrStreamNotSupported
 	}
+	ensureAgentCapabilities(ctx, &req.Agent)
 	absBin, args, err := adapter.BuildStreamCmd(req.Agent, CommandRequest{
 		Cwd:            realCwd,
 		Prompt:         req.Prompt,
 		ConversationID: req.ConversationID,
 		Mode:           req.Mode,
 		Model:          req.Model,
+		Attachments:    req.Attachments,
 	})
 	if err != nil {
 		return StreamRunResult{}, err
@@ -316,12 +319,25 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 				ExitCode:       exitCode,
 			})
 		} else if exitCode != 0 || waitErr != nil {
-			errMsg := formatStderrFailure(stderrBuf.String(), exitCode, waitErr)
-			emit(protocol.AgentStreamEvent{
-				Kind:     protocol.AgentEventError,
-				Error:    errMsg,
-				ExitCode: exitCode,
-			})
+			stderrStr := strings.TrimSpace(stderrBuf.String())
+			priorErr := parser.LastError()
+			errMsg := priorErr
+			if stderrStr != "" {
+				errMsg = formatStderrFailure(stderrStr, exitCode, waitErr)
+			} else if errMsg == "" {
+				if notice := strings.TrimSpace(parser.LastNotice()); notice != "" {
+					errMsg = notice
+				} else {
+					errMsg = formatStderrFailure("", exitCode, waitErr)
+				}
+			}
+			if priorErr == "" || (stderrStr != "" && errMsg != priorErr) {
+				emit(protocol.AgentStreamEvent{
+					Kind:     protocol.AgentEventError,
+					Error:    errMsg,
+					ExitCode: exitCode,
+				})
+			}
 			emit(protocol.AgentStreamEvent{
 				Kind:           protocol.AgentEventTurnDone,
 				ConversationID: convID,
@@ -389,6 +405,7 @@ func (r *Runner) OpenPTY(req PTYOpenRequest) (*terminal.Session, error) {
 	if !adapter.SupportsPTY() {
 		return nil, ErrPTYNotSupported
 	}
+	ensureAgentCapabilities(context.Background(), &req.Agent)
 	absBin, args, err := adapter.BuildPTYCmd(req.Agent, CommandRequest{
 		Cwd:            realCwd,
 		ConversationID: req.ConversationID,
@@ -583,7 +600,11 @@ func readStreamLines(r io.Reader, maxLineBytes int, onLine func(string, bool)) {
 }
 
 func formatStderrFailure(stderr string, exitCode int, waitErr error) string {
-	trimmed := truncateStderr(stderr)
+	cleaned := stripANSISequences(stderr)
+	if agyMsg := parseAgyErrorLine(cleaned); agyMsg != "" {
+		return agyMsg
+	}
+	trimmed := truncateStderr(cleaned)
 	if trimmed != "" {
 		return fmt.Sprintf("agent exited with code %d: %s", exitCode, trimmed)
 	}
@@ -593,12 +614,68 @@ func formatStderrFailure(stderr string, exitCode int, waitErr error) string {
 	return fmt.Sprintf("agent exited with code %d", exitCode)
 }
 
+func stripANSISequences(raw string) string {
+	if !strings.ContainsRune(raw, '\x1b') {
+		return raw
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\x1b' {
+			b.WriteByte(raw[i])
+			continue
+		}
+		if i+1 < len(raw) && raw[i+1] == '[' {
+			i += 2
+			for i < len(raw) && (raw[i] < 0x40 || raw[i] > 0x7e) {
+				i++
+			}
+			continue
+		}
+		if i+1 < len(raw) && raw[i+1] == ']' {
+			i += 2
+			for i < len(raw) {
+				if raw[i] == '\x07' {
+					break
+				}
+				if raw[i] == '\x1b' && i+1 < len(raw) && raw[i+1] == '\\' {
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+	}
+	return b.String()
+}
+
 func truncateStderr(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if len(trimmed) > 1024 {
 		return trimmed[:1024] + " ... (truncated)"
 	}
 	return trimmed
+}
+
+func ensureUTF8LocaleEnv(env []string) []string {
+	if runtime.GOOS == "windows" {
+		return env
+	}
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		switch strings.ToUpper(strings.TrimSpace(k)) {
+		case "LC_ALL", "LC_CTYPE", "LANG":
+			upperVal := strings.ToUpper(v)
+			if strings.Contains(upperVal, "UTF-8") || strings.Contains(upperVal, "UTF8") {
+				return env
+			}
+		}
+	}
+	return append(env, "LC_CTYPE=UTF-8")
 }
 
 func mergePathIntoEnv(base []string, extraDirs []string) []string {
@@ -651,7 +728,7 @@ func mergePathIntoEnv(base []string, extraDirs []string) []string {
 }
 
 func enrichedEnv() []string {
-	return mergePathIntoEnv(terminal.SanitizeChildEnv(os.Environ()), candidateSearchDirs())
+	return ensureUTF8LocaleEnv(mergePathIntoEnv(terminal.SanitizeChildEnv(os.Environ()), candidateSearchDirs()))
 }
 
 func extraPATHOverlay() []string {

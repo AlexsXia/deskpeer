@@ -1,3 +1,4 @@
+import CryptoKit
 import DeskPeerCore
 import Foundation
 import WebRTC
@@ -131,9 +132,11 @@ extension WebRTCSessionEngine {
             guard !self.isClosed() else { return }
             let previousCwd = self.state.agentState.selectedCwd
             let trimmed = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty && !AgentPathHelper.pathsEqual(previousCwd, trimmed),
-               let activeRun = self.state.agentState.activeRunId, !activeRun.isEmpty {
-                _ = self.sendAgentMessage(AgentMessage(type: AgentMessage.typeCancel, requestId: Wire.newId(), runId: activeRun))
+            if !trimmed.isEmpty && !AgentPathHelper.pathsEqual(previousCwd, trimmed) {
+                if let activeRun = self.state.agentState.activeRunId, !activeRun.isEmpty {
+                    _ = self.sendAgentMessage(AgentMessage(type: AgentMessage.typeCancel, requestId: Wire.newId(), runId: activeRun))
+                }
+                self.cancelPendingAgentUploadsOnHost(self.state.agentState.pendingAttachments)
             }
             let nextAgentState = AgentStreamReducer.selectWorkspace(state: self.state.agentState, cwd: cwd)
             var next = self.state
@@ -156,10 +159,127 @@ extension WebRTCSessionEngine {
     }
 
     @MainActor
+    public func reportAgentAttachmentError(_ message: String) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isClosed() else { return }
+        var next = state
+        next.agentState.errorBanner = trimmed
+        state = next
+    }
+
+    @MainActor
+    public func uploadAgentAttachment(name: String, mimeType: String, data: Data) {
+        guard !isClosed() else { return }
+        if Int64(data.count) > AgentPolicy.maxAttachmentBytes {
+            var next = state
+            next.agentState.errorBanner = AgentErrorText.attachmentTooLarge
+            state = next
+            return
+        }
+        let current = state.agentState
+        let cwd = current.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cwd.isEmpty else {
+            var next = state
+            next.agentState.errorBanner = AgentErrorText.workspaceRequired
+            state = next
+            return
+        }
+        if current.pendingAttachments.count >= AgentPolicy.maxAttachmentsPerRun {
+            var next = state
+            next.agentState.errorBanner = AgentErrorText.attachmentLimitReached
+            state = next
+            return
+        }
+        let safeName = AgentAttachmentHelper.sanitizeFileName(name)
+        let cleanMime = mimeType.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isImg = AgentAttachmentHelper.isImage(name: safeName, mimeType: cleanMime)
+        let uploadId = Wire.newId()
+        if isImg, !data.isEmpty {
+            AgentAttachmentPreviewStore.shared.put(id: uploadId, data: data)
+        }
+        let item = AgentAttachmentItem(
+            id: uploadId,
+            name: safeName,
+            mimeType: cleanMime,
+            size: Int64(data.count),
+            isImage: isImg,
+            uploading: true,
+            progress: 0,
+            ready: false
+        )
+        var next = state
+        next.agentState = AgentStreamReducer.beginAttachmentUpload(state: current, item: item)
+        state = next
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            self.streamAgentAttachmentUpload(
+                uploadId: uploadId,
+                cwd: cwd,
+                fileName: safeName,
+                mimeType: cleanMime,
+                data: data
+            )
+        }
+    }
+
+    @MainActor
+    public func removeAgentAttachment(_ uploadId: String) {
+        let trimmed = uploadId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        withStateLock {
+            agentCancelledUploadIds.insert(trimmed)
+        }
+        var next = state
+        next.agentState = AgentStreamReducer.removeAttachment(state: next.agentState, uploadId: trimmed)
+        state = next
+        guard !isClosed() else { return }
+        _ = sendAgentMessage(
+            AgentMessage(
+                type: AgentMessage.typeUploadCancel,
+                requestId: Wire.newId(),
+                uploadId: trimmed
+            )
+        )
+    }
+
+    @MainActor
+    @discardableResult
+    public func retryAgentMessage(_ messageId: String) -> Bool {
+        guard !isClosed() else { return false }
+        let current = state.agentState
+        guard !current.isRunning else { return false }
+        guard let idx = current.messages.firstIndex(where: { $0.id == messageId }) else { return false }
+        let target = current.messages[idx]
+        let userMsg: AgentChatMessage?
+        if target.role == .user {
+            userMsg = target
+        } else if !target.runId.isEmpty {
+            userMsg = current.messages.last(where: { $0.role == .user && $0.runId == target.runId })
+        } else {
+            userMsg = current.messages[..<idx].last(where: { $0.role == .user })
+        }
+        guard let userMsg else { return false }
+        let reuse = userMsg.attachments.filter { !$0.id.isEmpty }
+        return sendAgentPromptInternal(
+            userMsg.text,
+            overrideAttachments: reuse
+        )
+    }
+
+    @MainActor
     @discardableResult
     public func sendAgentPrompt(_ rawPrompt: String) -> Bool {
+        sendAgentPromptInternal(rawPrompt, overrideAttachments: nil)
+    }
+
+    @MainActor
+    private func sendAgentPromptInternal(
+        _ rawPrompt: String,
+        overrideAttachments: [AgentAttachmentItem]?
+    ) -> Bool {
         let prompt = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty, !isClosed() else { return false }
+        guard !isClosed() else { return false }
         let current = state.agentState
         let cwd = current.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !current.isRunning,
@@ -167,7 +287,22 @@ extension WebRTCSessionEngine {
               !cwd.isEmpty else {
             return false
         }
+        let attachmentsToSend: [AgentAttachmentItem]
+        if let overrideAttachments {
+            attachmentsToSend = overrideAttachments
+        } else {
+            if current.hasUploadingAttachments {
+                var next = state
+                next.agentState.errorBanner = AgentErrorText.attachmentsStillUploading
+                state = next
+                return false
+            }
+            attachmentsToSend = current.pendingAttachments.filter { $0.ready && ($0.error?.isEmpty ?? true) }
+        }
+        guard !prompt.isEmpty || !attachmentsToSend.isEmpty else { return false }
+        let attachmentIds = attachmentsToSend.map(\.id).filter { !$0.isEmpty }
         let runId = Wire.newId()
+        let taskId = (current.activeTaskId?.isEmpty == false) ? current.activeTaskId! : runId
         let msg = AgentMessage(
             type: AgentMessage.typeRun,
             requestId: Wire.newId(),
@@ -176,12 +311,22 @@ extension WebRTCSessionEngine {
             cwd: cwd,
             prompt: prompt,
             conversationId: current.conversationId.isEmpty ? nil : current.conversationId,
-            mode: current.selectedMode.isEmpty ? nil : current.selectedMode
+            mode: current.selectedMode.isEmpty ? nil : current.selectedMode,
+            attachmentIds: attachmentIds.isEmpty ? nil : attachmentIds,
+            taskId: taskId,
+            approvalPolicy: current.approvalPolicy
         )
         switch sendAgentMessage(msg) {
         case .success:
             var next = state
-            next.agentState = AgentStreamReducer.appendUserPrompt(state: current, runId: runId, prompt: prompt)
+            next.agentState = AgentStreamReducer.appendUserPrompt(
+                state: current,
+                runId: runId,
+                prompt: prompt,
+                attachments: attachmentsToSend,
+                clearPendingAttachments: overrideAttachments == nil
+            )
+            next.agentState.activeTaskId = taskId
             state = next
             return true
         case .failure(let err):
@@ -189,6 +334,123 @@ extension WebRTCSessionEngine {
             next.agentState.errorBanner = err.localizedMessage
             state = next
             return false
+        }
+    }
+
+    private func streamAgentAttachmentUpload(
+        uploadId: String,
+        cwd: String,
+        fileName: String,
+        mimeType: String,
+        data: Data
+    ) {
+        let fail: (String) -> Void = { [weak self] msg in
+            guard let self else { return }
+            self.updateState {
+                $0.agentState = AgentStreamReducer.failAttachmentUpload(
+                    state: $0.agentState,
+                    uploadId: uploadId,
+                    error: msg
+                )
+            }
+        }
+        let isCancelled: () -> Bool = { [weak self] in
+            guard let self else { return true }
+            return self.withStateLock { self.closed || self.agentCancelledUploadIds.contains(uploadId) }
+        }
+
+        if case .failure(let err) = sendAgentMessage(
+            AgentMessage(
+                type: AgentMessage.typeUploadStart,
+                requestId: Wire.newId(),
+                cwd: cwd,
+                uploadId: uploadId,
+                fileName: fileName,
+                mimeType: mimeType.isEmpty ? nil : mimeType,
+                size: Int64(data.count)
+            )
+        ) {
+            fail(err.localizedMessage)
+            return
+        }
+
+        var hasher = SHA256()
+        let total = data.count
+        var offset = 0
+        while offset < total {
+            if isCancelled() { return }
+            waitAgentUploadBackpressure(isCancelled: isCancelled)
+            if isCancelled() { return }
+            let end = min(total, offset + AgentPolicy.maxUploadChunk)
+            let chunk = Data(data[offset..<end])
+            hasher.update(data: chunk)
+            if case .failure(let err) = sendAgentMessage(
+                AgentMessage(
+                    type: AgentMessage.typeUploadChunk,
+                    data: AgentPolicy.encodeUploadData(chunk),
+                    uploadId: uploadId,
+                    offset: Int64(offset)
+                )
+            ) {
+                fail(err.localizedMessage)
+                return
+            }
+            offset = end
+            let progress = total > 0 ? Double(offset) / Double(total) : 1.0
+            updateState {
+                $0.agentState = AgentStreamReducer.updateAttachmentProgress(
+                    state: $0.agentState,
+                    uploadId: uploadId,
+                    progress: progress
+                )
+            }
+        }
+
+        if isCancelled() { return }
+        let digest = hasher.finalize()
+        let shaHex = digest.map { String(format: "%02x", $0) }.joined()
+        if case .failure(let err) = sendAgentMessage(
+            AgentMessage(
+                type: AgentMessage.typeUploadFinish,
+                requestId: Wire.newId(),
+                uploadId: uploadId,
+                sha256: shaHex
+            )
+        ) {
+            fail(err.localizedMessage)
+        }
+    }
+
+    private func waitAgentUploadBackpressure(isCancelled: () -> Bool) {
+        let deadline = Date().addingTimeInterval(3.0)
+        while !isCancelled() && Date() < deadline {
+            let buffered = withStateLock { () -> UInt64 in
+                guard !closed, let ch = agentChannel, ch.readyState == .open else { return 0 }
+                return ch.bufferedAmount
+            }
+            if buffered <= 256 * 1024 {
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+    }
+
+    private func cancelPendingAgentUploadsOnHost(_ attachments: [AgentAttachmentItem]) {
+        guard !attachments.isEmpty else { return }
+        withStateLock {
+            for att in attachments {
+                agentCancelledUploadIds.insert(att.id)
+            }
+        }
+        guard !isClosed() else { return }
+        for att in attachments {
+            _ = sendAgentMessage(
+                AgentMessage(
+                    type: AgentMessage.typeUploadCancel,
+                    requestId: Wire.newId(),
+                    uploadId: att.id
+                )
+            )
         }
     }
 
@@ -275,6 +537,7 @@ extension WebRTCSessionEngine {
             if let activeRun = self.state.agentState.activeRunId, !activeRun.isEmpty {
                 _ = self.sendAgentMessage(AgentMessage(type: AgentMessage.typeCancel, requestId: Wire.newId(), runId: activeRun))
             }
+            self.cancelPendingAgentUploadsOnHost(self.state.agentState.pendingAttachments)
             var next = self.state
             next.agentState = AgentStreamReducer.openHistory(state: next.agentState, item: item)
             self.state = next
@@ -292,6 +555,7 @@ extension WebRTCSessionEngine {
             if let activeRun = self.state.agentState.activeRunId, !activeRun.isEmpty {
                 _ = self.sendAgentMessage(AgentMessage(type: AgentMessage.typeCancel, requestId: Wire.newId(), runId: activeRun))
             }
+            self.cancelPendingAgentUploadsOnHost(self.state.agentState.pendingAttachments)
             var next = self.state
             next.agentState = AgentStreamReducer.startNewConversation(state: next.agentState)
             self.state = next
@@ -450,6 +714,13 @@ extension WebRTCSessionEngine {
         let msgType = msg.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let msgReqId = msg.requestId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let capturedGen = withStateLock { agentPtyGeneration }
+
+        if msgType == AgentMessage.typeArtifactMeta ||
+            msgType == AgentMessage.typeArtifactChunk ||
+            msgType == AgentMessage.typeArtifactDone {
+            handleArtifactCockpitMessage(msg)
+            return
+        }
 
         if msgType == AgentMessage.typePtyOutput {
             guard let encoded = msg.data, !encoded.isEmpty,
@@ -617,6 +888,12 @@ extension WebRTCSessionEngine {
             let wasPtyReady = self.state.agentState.ptyReady
             var reduced = AgentStreamReducer.reduce(state: self.state.agentState, message: msg)
             if msgType == AgentMessage.typeError {
+                reduced.isLoadingDiff = false
+                reduced.isLoadingFilePreview = false
+                reduced.isSearchingFiles = false
+                reduced.isCapturingSnapshot = false
+                reduced.isLoadingTasks = false
+                reduced.isRunningReview = false
                 if capturedPtyFailure {
                     reduced.ptyReady = false
                     if reduced.interactionMode == .pty {
@@ -649,6 +926,11 @@ extension WebRTCSessionEngine {
                 if !reduced.browsingDir.isEmpty && (browsingChanged || finishedAddingRoot) {
                     self.listAgentDirs(cwd: reduced.browsingDir)
                 }
+                if reduced.supportsTasks,
+                   let taskIdToReplay = reduced.activeTaskId ?? reduced.activeRunId,
+                   !taskIdToReplay.isEmpty {
+                    self.subscribeToAgentTask(taskIdToReplay, sinceSeq: reduced.lastSeq)
+                }
                 if previousMode == .pty && reduced.interactionMode == .chat {
                     self.closeAgentPtyChannelOnMain()
                 } else if reduced.interactionMode == .pty {
@@ -665,6 +947,10 @@ extension WebRTCSessionEngine {
                         self.state = failed
                     }
                 }
+            } else if (msgType == AgentMessage.typeGitRevertResult || msgType == AgentMessage.typeRollbackResult),
+                      msg.ok == true,
+                      self.state.agentState.latestDiff != nil {
+                self.requestAgentGitDiff()
             }
         }
     }
@@ -839,7 +1125,7 @@ extension WebRTCSessionEngine {
     }
 
     @discardableResult
-    private func sendAgentMessage(_ message: AgentMessage, on channel: RTCDataChannel? = nil) -> Result<Void, AgentSendError> {
+    func sendAgentMessage(_ message: AgentMessage, on channel: RTCDataChannel? = nil) -> Result<Void, AgentSendError> {
         let ch = channel ?? withStateLock { closed ? nil : agentChannel }
         guard let ch, ch.readyState == .open else {
             return .failure(.channelNotOpen)

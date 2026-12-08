@@ -35,6 +35,7 @@ const (
 	ControlTerminalMode   ControlType = "terminal.mode"
 	ControlAgentMode      ControlType = "agent.mode"
 	ControlFilesMode      ControlType = "files.mode"
+	ControlMouseLock      ControlType = "mouse_lock"
 	ControlError          ControlType = "error"
 )
 
@@ -101,8 +102,10 @@ type ControlMessage struct {
 	Type        ControlType    `json:"type"`
 	Monitors    []MonitorInfo  `json:"monitors,omitempty"`
 	MonitorID   int            `json:"monitor_id,omitempty"`
-	Enabled     *bool          `json:"enabled,omitempty"`
-	Video       *VideoSettings `json:"video,omitempty"`
+	Enabled     *bool                   `json:"enabled,omitempty"`
+	Locked      *bool                   `json:"locked,omitempty"`
+	Video       *VideoSettings          `json:"video,omitempty"`
+	VideoCaps   *VideoCodecCapabilities `json:"video_caps,omitempty"`
 	Transport   string         `json:"transport,omitempty"`
 	Relay       bool           `json:"relay,omitempty"`
 	Codec       VideoCodec     `json:"codec,omitempty"`

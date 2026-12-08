@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/input"
@@ -195,6 +196,14 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 	b.WriteString(fmt.Sprintf("- **Remote Ed25519 Fingerprint**: `%s`\n", fp))
 	b.WriteString(fmt.Sprintf("- **Transport**: %s\n", mode))
 	b.WriteString(fmt.Sprintf("- **Active Codec**: `%s`\n", codecLabel))
+	if w, h := cs.remoteFrameSize(); w > 0 && h > 0 {
+		if targetFPS := int(cs.targetVideoFPSAtomic.Load()); targetFPS > 0 {
+			b.WriteString(fmt.Sprintf("- **Stream Resolution**: `%dx%d @ %d fps`\n", w, h, targetFPS))
+		} else {
+			b.WriteString(fmt.Sprintf("- **Stream Resolution**: `%dx%d`\n", w, h))
+		}
+	}
+	b.WriteString(fmt.Sprintf("- **Fit Mode**: `%s`\n", fitModeName(cs.fitMode)))
 	b.WriteString(fmt.Sprintf("- **RTT / Jitter / Loss**: %.1f ms / %.2f ms / %.2f%%\n", snap.RTTMs, snap.JitterMs, lossPct))
 	b.WriteString(fmt.Sprintf("- **Inbound Video Bitrate**: %.2f Mbps\n", mbps))
 	if cs.hasMeasuredFPS.Load() {
@@ -206,8 +215,15 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 			b.WriteString(fmt.Sprintf("- **Video FPS**: %d fps\n", presFPS))
 		}
 	}
+	panel := cs.displayPanelInfo()
 	if scalePct := int(cs.lastRenderScalePct.Load()); scalePct > 0 {
-		b.WriteString(fmt.Sprintf("- **Display Scale**: %d%%\n", scalePct))
+		if panel.IsVirtuallyDownscaled() {
+			netPct := max(1, int(math.Round(float64(scalePct)*panel.VirtualDownscaleRatio())))
+			b.WriteString(fmt.Sprintf("- **Display Scale**: %d%% (backing %dx%d -> native panel %dx%d, net %d%%)\n",
+				scalePct, panel.BackingW, panel.BackingH, panel.NativeW, panel.NativeH, netPct))
+		} else {
+			b.WriteString(fmt.Sprintf("- **Display Scale**: %d%%\n", scalePct))
+		}
 	}
 	if hint := cs.clarityDiagnosticHint(int(cs.lastRenderScalePct.Load())); hint != "" {
 		b.WriteString(fmt.Sprintf("- **Clarity Hint**: %s\n", hint))
@@ -266,16 +282,32 @@ func formatRenderScaleLabel(pct, drawW, drawH int) string {
 	return fmt.Sprintf("%d%%", pct)
 }
 
+func fitModeName(mode int) string {
+	switch mode {
+	case sessionFitActual:
+		return "1:1 Actual"
+	case sessionFitFill:
+		return "Fill"
+	default:
+		return "Fit"
+	}
+}
+
 func (cs *controllerSession) clarityDiagnosticHint(scalePct int) string {
 	if cs == nil {
 		return ""
 	}
 	narrowTURN := cs.sharpTextDisabledForRelay()
-	return clarityDiagnosticHintForState(narrowTURN, cs.activeTURNBitrateCapKbps(), scalePct)
+	return clarityDiagnosticHintForPanel(narrowTURN, cs.activeTURNBitrateCapKbps(), scalePct, cs.displayPanelInfo())
 }
 
 func clarityDiagnosticHintForState(narrowTURN bool, relayCapKbps, scalePct int) string {
+	return clarityDiagnosticHintForPanel(narrowTURN, relayCapKbps, scalePct, capture.DisplayPanelInfo{})
+}
+
+func clarityDiagnosticHintForPanel(narrowTURN bool, relayCapKbps, scalePct int, panel capture.DisplayPanelInfo) string {
 	scaledDown := scalePct > 0 && scalePct < 95
+	scaledUp := scalePct > 115
 	if narrowTURN {
 		capMbps := float64(relayCapKbps) / 1000.0
 		if scaledDown {
@@ -289,8 +321,15 @@ func clarityDiagnosticHintForState(narrowTURN bool, relayCapKbps, scalePct int) 
 		}
 		return tr("TURN relay limits bandwidth and disables 4:4:4. Switch to P2P in Settings for sharper text.")
 	}
+	if panel.IsVirtuallyDownscaled() {
+		return fmt.Sprintf(tr("macOS scaled HiDPI renders %dx%d and downscales to your %dx%d native panel (GPU sharp scaling active). Switch display to native %dx%d for 1:1 text clarity."),
+			panel.BackingW, panel.BackingH, panel.NativeW, panel.NativeH, panel.NativeW, panel.NativeH)
+	}
 	if scaledDown {
 		return fmt.Sprintf(tr("Window scaled to %d%% — maximize or enter fullscreen for 1:1 sharpness."), scalePct)
+	}
+	if scaledUp {
+		return fmt.Sprintf(tr("Video upscaled to %d%% (GPU sharp scaling active) — match remote resolution or use 1:1 Actual for native pixels."), scalePct)
 	}
 	return ""
 }

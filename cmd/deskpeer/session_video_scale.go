@@ -6,6 +6,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"syngnat.top/deskpeer/internal/capture"
 )
 
 const (
@@ -18,6 +20,7 @@ const (
 	prescaleMinSide         = 64
 	prescaleSyncDebounce    = 350 * time.Millisecond
 	displayScaleCacheTTL    = 500 * time.Millisecond
+	displayPanelCacheTTL    = 2 * time.Second
 	videoDrawIdleTimeout    = 250 * time.Millisecond
 	actualEdgePanBand       = 0.10
 	actualEdgePanMaxStep    = 0.04
@@ -302,6 +305,53 @@ func (cs *controllerSession) updateActualPanOnPointer(c *ui.Context, localX, loc
 	}
 }
 
+func (cs *controllerSession) displayPanelInfo() capture.DisplayPanelInfo {
+	if cs == nil {
+		return capture.DisplayPanelInfo{}
+	}
+	if cs.displayPanelFn != nil {
+		return cs.displayPanelFn()
+	}
+	now := time.Now()
+	cs.mu.Lock()
+	cached := cs.cachedPanelInfo
+	cachedAt := cs.cachedPanelInfoAt
+	cs.mu.Unlock()
+	if !cachedAt.IsZero() && now.Sub(cachedAt) < displayPanelCacheTTL {
+		return cached
+	}
+	var cx, cy float64
+	if cs.app != nil {
+		if win := cs.app.sessionWin.Load(); win != nil && !win.IsDestroyed() {
+			b := win.Bounds()
+			cx = float64(b.X) + float64(b.Width)/2
+			cy = float64(b.Y) + float64(b.Height)/2
+		}
+	}
+	info := capture.DisplayPanelInfoAtPoint(cx, cy)
+	cs.mu.Lock()
+	cs.cachedPanelInfo = info
+	cs.cachedPanelInfoAt = now
+	cs.mu.Unlock()
+	return info
+}
+
+// SetNativeStageHooks attaches optional callbacks used by the native
+// Direct-to-Display presenter bridge (M10) to consume presented frames and
+// handle viewport geometry + overlay occlusion without editing scale logic.
+func (cs *controllerSession) SetNativeStageHooks(
+	presentFn func(frame *decodedVideoFrame) bool,
+	stageDrawFn func(r, dstRect ui.Rect, srcW, srcH int, dpr float64, fitMode int, panX, panY float32) bool,
+) {
+	if cs == nil {
+		return
+	}
+	cs.videoPresent.mu.Lock()
+	cs.videoPresent.nativePresentHook = presentFn
+	cs.videoPresent.stageDrawHook = stageDrawFn
+	cs.videoPresent.mu.Unlock()
+}
+
 func (cs *controllerSession) drawVideoStage(p *ui.Painter, r ui.Rect) {
 	if cs == nil || p == nil {
 		return
@@ -312,22 +362,55 @@ func (cs *controllerSession) drawVideoStage(p *ui.Painter, r ui.Rect) {
 	cs.recordViewportPhysicalSizeDims(r.W, r.H)
 	cs.commitPendingVideoFrame()
 
-	if cs.bitmap != nil && r.W > 0 && r.H > 0 {
-		switch cs.fitMode {
-		case sessionFitActual:
-			dipW, dipH := cs.actualModeDipSize()
-			if dipW > 0 && dipH > 0 {
-				offX, offY := computeActualPixelPlacementSnapped(r.W, r.H, dipW, dipH, cs.actualPanX, cs.actualPanY, cs.displayScaleFactor())
-				p.Clip(r, 0, func() {
-					p.Image(cs.bitmap, ui.Rect{X: r.X + offX, Y: r.Y + offY, W: dipW, H: dipH}, ui.FillBox)
-				})
-			} else {
-				p.Image(cs.bitmap, r, ui.NaturalSize)
+	cs.videoPresent.mu.Lock()
+	stageDrawHook := cs.videoPresent.stageDrawHook
+	cs.videoPresent.mu.Unlock()
+
+	dpr := cs.displayScaleFactor()
+	skipMyGoDraw := false
+	if stageDrawHook != nil && r.W > 0 && r.H > 0 {
+		srcW, srcH := cs.remoteFrameSize()
+		if (srcW <= 0 || srcH <= 0) && cs.bitmap != nil {
+			srcW, srcH = cs.bitmap.Size()
+		}
+		var actualDipW, actualDipH float32
+		if cs.fitMode == sessionFitActual {
+			actualDipW, actualDipH = cs.actualModeDipSize()
+		}
+		dstRect, _ := computeVideoStageDrawRect(r, srcW, srcH, cs.fitMode, actualDipW, actualDipH, cs.actualPanX, cs.actualPanY, dpr)
+		skipMyGoDraw = stageDrawHook(r, dstRect, srcW, srcH, dpr, cs.fitMode, cs.actualPanX, cs.actualPanY)
+	}
+
+	if !skipMyGoDraw && cs.bitmap != nil && r.W > 0 && r.H > 0 {
+		srcW, srcH := cs.bitmap.Size()
+		var actualDipW, actualDipH float32
+		if cs.fitMode == sessionFitActual {
+			actualDipW, actualDipH = cs.actualModeDipSize()
+		}
+		dstRect, clip := computeVideoStageDrawRect(r, srcW, srcH, cs.fitMode, actualDipW, actualDipH, cs.actualPanX, cs.actualPanY, dpr)
+		drawPhysW := float64(dstRect.W) * dpr
+		drawPhysH := float64(dstRect.H) * dpr
+		panel := cs.displayPanelInfo()
+		sharpen := videoShaderSharpenStrength(srcW, srcH, drawPhysW, drawPhysH, panel)
+		drawnSharp := false
+		if sharpen > 0 && srcW > 1 && srcH > 1 && cs.sharpVideoShaderAllowed() {
+			drawnSharp = cs.drawVideoBitmapSharp(p, r, dstRect, clip, srcW, srcH, sharpen)
+		}
+		if !drawnSharp {
+			switch cs.fitMode {
+			case sessionFitActual:
+				if actualDipW > 0 && actualDipH > 0 {
+					p.Clip(r, 0, func() {
+						p.Image(cs.bitmap, dstRect, ui.FillBox)
+					})
+				} else {
+					p.Image(cs.bitmap, r, ui.NaturalSize)
+				}
+			case sessionFitFill:
+				p.Image(cs.bitmap, r, ui.FillBox)
+			default:
+				p.Image(cs.bitmap, r, ui.Contain)
 			}
-		case sessionFitFill:
-			p.Image(cs.bitmap, r, ui.FillBox)
-		default:
-			p.Image(cs.bitmap, r, ui.Contain)
 		}
 	}
 
@@ -360,6 +443,9 @@ func (cs *controllerSession) renderVideoStageImage(c *ui.Context, interactive bo
 			Focusable().
 			AutoFocus().
 			TextCaret(ui.Rect{X: 0, Y: 0, W: 1, H: 16})
+		if cs.relMouse.focusScreenPending.Swap(false) {
+			target.Focus(ui.FocusOptions{PreventScroll: true})
+		}
 		if cursor, ok := cs.activePointerCursor(); ok {
 			target = target.Cursor(cursor)
 		}

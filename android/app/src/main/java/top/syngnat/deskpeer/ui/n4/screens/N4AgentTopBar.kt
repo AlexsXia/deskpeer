@@ -19,14 +19,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.ViewAgenda
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,6 +54,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.model.SessionKind
+import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.core.session.AgentInteractionMode
 import top.syngnat.deskpeer.core.session.AgentSessionState
 import top.syngnat.deskpeer.core.session.SessionUiState
@@ -57,9 +72,18 @@ internal fun N4AgentTopBar(
     onOpenPicker: (Int) -> Unit,
     onSwitchMode: (AgentInteractionMode) -> Unit,
     onNewChat: () -> Unit,
+    onOpenDiff: () -> Unit,
+    onOpenTasks: () -> Unit,
+    onOpenCollab: () -> Unit,
+    onCycleApprovalPolicy: () -> Unit,
+    onEscalate: (String) -> Unit,
     onExit: () -> Unit,
 ) {
     val n4 = LocalN4Palette.current
+    var escalateOpen by remember { mutableStateOf(false) }
+    val activeTaskCount = agentState.tasks.count {
+        it.status == Wire.AGENT_TASK_STATUS_RUNNING || it.status == Wire.AGENT_TASK_STATUS_AWAITING_APPROVAL
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -71,7 +95,7 @@ internal fun N4AgentTopBar(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Row(
                 modifier = Modifier.weight(1f),
@@ -88,16 +112,45 @@ internal fun N4AgentTopBar(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 N4StatusPill(stringResource(R.string.agent_mode_badge), n4.stageAccent, n4.stageAccent.copy(alpha = 0.16f))
-                val route = buildString {
-                    append(sessionState.pathLabel.ifBlank { if (isForceTurn) "TURN" else "P2P" })
-                    sessionState.rttMs?.let { append(" · ${it}ms") }
-                }
-                N4StatusPill(route, n4.stageMuted, n4.stageRaised)
             }
+            N4AgentTopIconButton(
+                icon = Icons.Outlined.ViewAgenda,
+                contentDescription = stringResource(R.string.agent_tasks_open_desc),
+                tint = if (activeTaskCount > 0) n4.stageAccent else n4.stageMuted,
+                onClick = onOpenTasks,
+            )
+            N4AgentTopIconButton(Icons.Outlined.Code, stringResource(R.string.agent_diff_open_desc), n4.stageMuted, onOpenDiff)
+            N4AgentTopIconButton(Icons.Outlined.SwapHoriz, stringResource(R.string.agent_collab_title), n4.stageMuted, onOpenCollab)
             N4AgentTopIconButton(Icons.Outlined.History, stringResource(R.string.agent_open_history_desc), n4.stageMuted) {
                 onOpenPicker(2)
             }
             N4AgentTopIconButton(Icons.Outlined.AddComment, stringResource(R.string.agent_new_chat), n4.stageMuted, onNewChat)
+            Box {
+                N4AgentTopIconButton(Icons.Outlined.MoreVert, stringResource(R.string.agent_escalate_desc), n4.stageMuted) {
+                    escalateOpen = true
+                }
+                DropdownMenu(
+                    expanded = escalateOpen,
+                    onDismissRequest = { escalateOpen = false },
+                    containerColor = n4.stageSurface,
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.agent_escalate_desktop), color = n4.stageText, fontSize = N4TokensGen.TextSm) },
+                        leadingIcon = { Icon(Icons.Outlined.Computer, null, tint = n4.stageAccent, modifier = Modifier.size(18.dp)) },
+                        onClick = { escalateOpen = false; onEscalate(SessionKind.DESKTOP) },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.agent_escalate_files), color = n4.stageText, fontSize = N4TokensGen.TextSm) },
+                        leadingIcon = { Icon(Icons.Outlined.Folder, null, tint = n4.stageAccent, modifier = Modifier.size(18.dp)) },
+                        onClick = { escalateOpen = false; onEscalate(SessionKind.FILES) },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.agent_escalate_shell), color = n4.stageText, fontSize = N4TokensGen.TextSm) },
+                        leadingIcon = { Icon(Icons.Outlined.Terminal, null, tint = n4.stageAccent, modifier = Modifier.size(18.dp)) },
+                        onClick = { escalateOpen = false; onEscalate(SessionKind.SHELL) },
+                    )
+                }
+            }
             N4AgentTopIconButton(Icons.Outlined.PowerSettingsNew, stringResource(R.string.accessibility_disconnect), n4.stageDanger, onExit)
         }
 
@@ -117,7 +170,7 @@ internal fun N4AgentTopBar(
                 label = agentTitle,
                 contentDesc = stringResource(R.string.agent_open_agents_desc),
                 warn = agentWarn,
-                modifier = Modifier.weight(0.46f),
+                modifier = Modifier.weight(0.42f),
                 onClick = { onOpenPicker(0) },
             )
             N4AgentPickerChip(
@@ -125,10 +178,13 @@ internal fun N4AgentTopBar(
                 label = cwdShort,
                 contentDesc = stringResource(R.string.agent_open_workspace_desc),
                 warn = workspaceWarn,
-                modifier = Modifier.weight(0.54f),
+                modifier = Modifier.weight(0.48f),
                 onClick = { onOpenPicker(1) },
             )
-
+            N4AgentPolicyChip(
+                policy = agentState.approvalPolicy,
+                onClick = onCycleApprovalPolicy,
+            )
             N4AgentModeToggle(
                 mode = agentState.interactionMode,
                 supportsStream = agentState.supportsStream,
@@ -137,6 +193,38 @@ internal fun N4AgentTopBar(
                 onSelect = onSwitchMode,
             )
         }
+    }
+}
+
+@Composable
+private fun N4AgentPolicyChip(
+    policy: String,
+    onClick: () -> Unit,
+) {
+    val n4 = LocalN4Palette.current
+    val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
+    val (labelRes, tint) = when (policy) {
+        Wire.AGENT_APPROVAL_POLICY_SAFE_AUTO -> R.string.agent_policy_safe_auto to n4.success
+        Wire.AGENT_APPROVAL_POLICY_STRICT -> R.string.agent_policy_strict to n4.stageDanger
+        else -> R.string.agent_policy_balanced to n4.stageAccent
+    }
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(n4.stageRaised, shape)
+            .border(1.dp, n4.stageBorder, shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(Icons.Outlined.Shield, contentDescription = null, tint = tint, modifier = Modifier.size(13.dp))
+        Text(
+            text = stringResource(labelRes),
+            color = n4.stageText,
+            fontSize = N4TokensGen.TextXs,
+            maxLines = 1,
+        )
     }
 }
 

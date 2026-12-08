@@ -18,43 +18,7 @@ func renderAgentChatStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 	opt, hasOpt := activeAgentOption(ag)
 
 	ui.Column(c).Fill().Background(tok.ColorCanvasBG).Padding(12, 16, 14, 16).Gap(10).Children(func() {
-		// Session context strip: active agent + workspace + History / New Chat
-		kit.GrooveRow(c, tok, 8, 12, 8, styles.RadiusMD, func() {
-			agentTitle := ag.SelectedAgentID
-			if hasOpt {
-				agentTitle = opt.Name
-				if opt.Version != "" {
-					agentTitle += " · " + opt.Version
-				}
-			}
-			if agentTitle == "" {
-				agentTitle = act.Translate("Agent CLI")
-			}
-			agentTone := styles.ToneAccent
-			if hasOpt && !opt.Selectable() {
-				agentTone = styles.ToneNeutral
-			}
-			kit.StatusPill(c, tok, agentTitle, agentTone, ag.Running)
-			cwd := strings.TrimSpace(ag.CurrentCwd)
-			if cwd == "" {
-				cwd = act.Translate("No workspace selected")
-			}
-			ui.Text(c, cwd).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).Grow(1).SingleLine().TruncateMiddle()
-			histLbl := act.Translate("History")
-			if len(ag.RecentSessions) > 0 {
-				histLbl = fmt.Sprintf("%s (%d)", histLbl, len(ag.RecentSessions))
-			}
-			kit.KeycapButton(c, tok, histLbl, kit.ButtonOpts{
-				Icon:         icons.Clock,
-				Height:       28,
-				ReduceMotion: reduceMotion,
-			}, aAct.ToggleHistory)
-			kit.KeycapButton(c, tok, act.Translate("New Chat"), kit.ButtonOpts{
-				Icon:         icons.Plus,
-				Height:       28,
-				ReduceMotion: reduceMotion,
-			}, aAct.NewChat)
-		})
+		renderAgentCockpitStrip(c, tok, ag, act, reduceMotion)
 
 		if ag.CatalogLoaded && !hasSelectableAgent(ag.Agents) {
 			kit.Banner(c, tok, icons.Alert,
@@ -93,7 +57,9 @@ func renderAgentChatStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 		}
 
 		if ag.ErrorText != "" {
-			kit.Banner(c, tok, icons.ShieldAlert, act.Translate("Agent CLI error"), ag.ErrorText, styles.ToneDanger, nil)
+			kit.Banner(c, tok, icons.ShieldAlert, act.Translate("Agent CLI error"), ag.ErrorText, styles.ToneDanger, func() {
+				kit.IconKeycap(c, tok, icons.Close, act.Translate("Close"), 24, true, false, reduceMotion, aAct.DismissError)
+			})
 		} else if ag.StatusBanner != "" {
 			kit.Banner(c, tok, icons.Info, act.Translate("Status"), ag.StatusBanner, styles.ToneNeutral, nil)
 		}
@@ -105,14 +71,16 @@ func renderAgentChatStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 			chatScroll.TrackScroll(ag.ChatScroll)
 		}
 		chatScroll.Children(func() {
-			ui.Column(c).WidthPercent(100).Padding(4, 4, 10, 4).Gap(12).Children(func() {
-				if len(ag.Messages) == 0 {
-					renderAgentChatEmpty(c, tok, ag, opt, hasOpt, act)
-					return
-				}
-				for _, m := range ag.Messages {
-					renderAgentMessage(c, tok, m, act, reduceMotion)
-				}
+			ui.Column(c).WidthPercent(100).AlignItems(ui.Center).Padding(4, 4, 10, 4).Children(func() {
+				ui.Column(c).Width(920).MaxWidthPercent(100).Gap(12).Children(func() {
+					if len(ag.Messages) == 0 {
+						renderAgentChatEmpty(c, tok, ag, opt, hasOpt, act, reduceMotion)
+						return
+					}
+					for idx, m := range ag.Messages {
+						renderAgentMessage(c, tok, ag, m, idx > 0 && m.Role == "user", act, reduceMotion)
+					}
+				})
 			})
 		})
 
@@ -120,9 +88,10 @@ func renderAgentChatStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 	})
 }
 
-func renderAgentChatEmpty(c *ui.Context, tok styles.Tokens, ag uibridge.AgentSessionState, opt uibridge.AgentOption, hasOpt bool, act uibridge.SessionActions) {
-	ui.Column(c).WidthPercent(100).Padding(24, 16).AlignItems(ui.Center).Children(func() {
-		kit.Card(c, tok, 22, 24, 10, func() {
+func renderAgentChatEmpty(c *ui.Context, tok styles.Tokens, ag uibridge.AgentSessionState, opt uibridge.AgentOption, hasOpt bool, act uibridge.SessionActions, reduceMotion bool) {
+	canRun := (!hasOpt || opt.Selectable()) && ag.SelectedAgentID != "" && ag.CurrentCwd != "" && !ag.Running
+	ui.Column(c).WidthPercent(100).Padding(42, 16, 20, 16).AlignItems(ui.Center).Children(func() {
+		kit.Card(c, tok, 24, 26, 14, func() {
 			title := act.Translate("Remote Agent CLI")
 			if hasOpt && opt.Selectable() && ag.CurrentCwd != "" {
 				if opt.Name != "" {
@@ -131,35 +100,64 @@ func renderAgentChatEmpty(c *ui.Context, tok styles.Tokens, ag uibridge.AgentSes
 					title = act.Translate("Remote Agent CLI ready")
 				}
 			}
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icons.SVG(icons.Cpu)).Size(18, 18).TextColor(tok.ColorTextPrimary)
-				ui.Text(c, title).FontSize(styles.TextMD).FontWeight(600).TextColor(tok.ColorTextPrimary)
+			ui.Row(c).WidthPercent(100).Gap(12).AlignItems(ui.Center).Children(func() {
+				badge := ui.Column(c).Width(40).Height(40).Radius(styles.RadiusMD).Center().Shrink(0)
+				styles.ApplySurface(badge, tok, styles.SurfacePrimary, false, false).Children(func() {
+					ui.Icon(c, icons.SVG(icons.Cpu)).Size(20, 20).TextColor(tok.ColorTextOnPrimary)
+				})
+				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+					ui.Text(c, title).FontSize(styles.TextMD).FontWeight(700).TextColor(tok.ColorTextPrimary).SingleLine().TruncateMiddle()
+					ui.Text(c, act.Translate("Send a prompt to inspect code, edit files, or run tasks inside the allowed workspace. No screen video or free shell is active.")).
+						FontSize(styles.TextXS).LineHeight(1.45).TextColor(tok.ColorTextSecondary)
+				})
 			})
-			ui.Text(c, act.Translate("Send a prompt to inspect code, edit files, or run tasks inside the allowed workspace. No screen video or free shell is active.")).
-				FontSize(styles.TextSM).LineHeight(1.45).TextColor(tok.ColorTextSecondary)
 			if ag.CurrentCwd != "" {
-				kit.GrooveRow(c, tok, 8, 10, 8, styles.RadiusSM, func() {
+				kit.ListRow(c, tok, ag.CurrentCwd, false, act.Agent.ToggleDirPicker, func() {
 					ui.Icon(c, icons.SVG(icons.Folder)).Size(14, 14).TextColor(tok.ColorTextMuted)
-					ui.Text(c, ag.CurrentCwd).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorTextPrimary).SingleLine().TruncateMiddle()
+					ui.Text(c, ag.CurrentCwd).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorTextPrimary).Grow(1).SingleLine().TruncateMiddle()
+					ui.Icon(c, icons.SVG(icons.ChevronDown)).Size(14, 14).TextColor(tok.ColorTextMuted)
 				})
 			}
-		}).MaxWidth(560)
+			ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
+				ui.Text(c, act.Translate("Quick prompts")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextMuted)
+				ui.Row(c).WidthPercent(100).Gap(8).Wrap().Children(func() {
+					kit.KeycapButton(c, tok, act.Translate("Inspect Git changes"), kit.ButtonOpts{
+						Icon: icons.GitDiff, Height: 30, Disabled: !canRun, ReduceMotion: reduceMotion,
+					}, act.Agent.Cockpit.OpenDiff)
+					kit.KeycapButton(c, tok, act.Translate("Run project tests"), kit.ButtonOpts{
+						Icon: icons.Terminal, Height: 30, Disabled: !canRun, ReduceMotion: reduceMotion,
+					}, func() { act.Agent.SubmitDraft("/test") })
+					kit.KeycapButton(c, tok, act.Translate("Summarize this project"), kit.ButtonOpts{
+						Icon: icons.FileCode, Height: 30, Disabled: !canRun, ReduceMotion: reduceMotion,
+					}, func() { act.Agent.SubmitDraft(act.Translate("Please summarize the current project structure and recent changes.")) })
+				})
+			})
+		}).Width(560).MaxWidthPercent(100)
 	})
 }
 
 func renderAgentMessage(
 	c *ui.Context,
 	tok styles.Tokens,
+	ag uibridge.AgentSessionState,
 	msg uibridge.AgentChatMessageState,
+	addTurnGap bool,
 	act uibridge.SessionActions,
 	reduceMotion bool,
 ) {
 	aAct := act.Agent
 	if msg.Role == "user" {
-		ui.Row(c).Key("msg-"+msg.ID).WidthPercent(100).Justify(ui.End).Children(func() {
+		topPad := float32(0)
+		if addTurnGap {
+			topPad = 10
+		}
+		ui.Row(c).Key("msg-"+msg.ID).WidthPercent(100).Padding(topPad, 0, 0, 0).Justify(ui.End).Children(func() {
 			bubble := ui.Column(c).MaxWidthPercent(76).Padding(11, 14).Gap(6).Radius(styles.RadiusLG)
 			styles.ApplySurface(bubble, tok, styles.SurfacePrimary, false, false).Children(func() {
-				ui.Text(c, msg.Text).FontSize(styles.TextBase).LineHeight(1.45).TextColor(tok.ColorTextOnPrimary).Selectable()
+				renderAgentUserAttachments(c, tok, msg.Attachments, act)
+				if strings.TrimSpace(msg.Text) != "" {
+					ui.Text(c, msg.Text).FontSize(styles.TextBase).LineHeight(1.45).TextColor(tok.ColorTextOnPrimary).Selectable()
+				}
 			})
 		})
 		return
@@ -197,42 +195,73 @@ func renderAgentMessage(
 			}
 
 			if len(msg.Blocks) > 0 {
-				toolMap := make(map[string]uibridge.AgentToolCardState, len(msg.Tools))
-				for _, tc := range msg.Tools {
-					toolMap[tc.ID] = tc
+				if len(msg.Tools) > 0 {
+					renderAgentGroupedTools(c, tok, msg, act, reduceMotion)
 				}
 				for _, blk := range msg.Blocks {
-					if blk.Kind == "tool" {
-						if tc, ok := toolMap[blk.ToolID]; ok {
-							renderAgentToolCard(c, tok, msg.ID, tc, act, reduceMotion)
-						}
-					} else if strings.TrimSpace(blk.Text) != "" {
+					if blk.Kind != "tool" && strings.TrimSpace(blk.Text) != "" {
 						renderAgentTextSegments(c, tok, blk.Text, act, reduceMotion)
 					}
 				}
 			} else {
-				for _, tc := range msg.Tools {
-					renderAgentToolCard(c, tok, msg.ID, tc, act, reduceMotion)
+				if len(msg.Tools) > 0 {
+					renderAgentGroupedTools(c, tok, msg, act, reduceMotion)
 				}
 				if strings.TrimSpace(msg.Text) != "" {
 					renderAgentTextSegments(c, tok, msg.Text, act, reduceMotion)
 				}
 			}
 
+			renderAgentFileRefsStrip(c, tok, msg.ID, msg.Text, act, reduceMotion)
+			renderAgentApprovalCard(c, tok, msg.Approval, act, reduceMotion)
+			renderAgentArtifactCards(c, tok, msg.Artifacts, act, reduceMotion)
+			renderAgentCheckpointRow(c, tok, msg, act, reduceMotion)
+			renderAgentEscalateHint(c, tok, msg.EscalateHint, act, reduceMotion)
+
 			if strings.TrimSpace(msg.StatusText) != "" {
 				ui.Text(c, msg.StatusText).FontSize(styles.TextSM).TextColor(tok.ColorTextMuted)
 			} else if strings.TrimSpace(msg.Text) == "" && msg.Streaming && len(msg.Tools) == 0 && msg.Thinking == "" {
 				ui.Text(c, act.Translate("Waiting for agent output…")).FontSize(styles.TextSM).TextColor(tok.ColorTextMuted)
+			} else if !msg.Streaming && strings.TrimSpace(msg.Text) == "" && len(msg.Tools) == 0 && strings.TrimSpace(msg.ErrorText) == "" && msg.Approval == nil && len(msg.Artifacts) == 0 {
+				renderAgentEmptyReplyNotice(c, tok, ag, msg, act, reduceMotion)
 			}
 
 			if msg.ErrorText != "" {
-				kit.Banner(c, tok, icons.Alert, act.Translate("Agent CLI error"), msg.ErrorText, styles.ToneDanger, nil)
+				renderAgentAssistantErrorBanner(c, tok, msg, act, reduceMotion)
 			}
 
 			if meta := formatAgentTurnFooter(msg, act); meta != "" {
 				ui.Text(c, meta).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
 			}
-		}).MaxWidthPercent(90)
+		}).WidthPercent(100)
+	})
+}
+
+func renderAgentEmptyReplyNotice(
+	c *ui.Context,
+	tok styles.Tokens,
+	ag uibridge.AgentSessionState,
+	msg uibridge.AgentChatMessageState,
+	act uibridge.SessionActions,
+	reduceMotion bool,
+) {
+	tone := styles.ToneNeutral
+	detail := act.Translate("Turn completed with no text output.")
+	if !ag.Cockpit.SupportsTasks {
+		tone = styles.ToneWarning
+		detail = act.Translate("No text reply received — the remote host is running an older DeskPeer version that does not parse this CLI's streaming output yet. Update DeskPeer on the remote host or switch to Raw CLI Terminal.")
+	}
+	kit.Banner(c, tok, icons.Alert, detail, "", tone, func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+			if !ag.Cockpit.SupportsTasks {
+				kit.KeycapButton(c, tok, act.Translate("Switch to Raw Terminal"), kit.ButtonOpts{
+					Icon: icons.Terminal, Height: 26, ReduceMotion: reduceMotion,
+				}, func() { act.Agent.SwitchViewMode(1) })
+			}
+			kit.KeycapButton(c, tok, act.Translate("Retry"), kit.ButtonOpts{
+				Icon: icons.Refresh, Height: 26, ReduceMotion: reduceMotion,
+			}, func() { act.Agent.RetryMessage(msg.ID) })
+		})
 	})
 }
 
@@ -247,34 +276,21 @@ func renderAgentComposer(
 ) {
 	aAct := act.Agent
 	agentReadyToSend := (!hasOpt || opt.Selectable()) && ag.SelectedAgentID != "" && ag.CurrentCwd != ""
-	kit.Card(c, tok, 12, 14, 10, func() {
-		if hasOpt && len(opt.Modes) > 0 {
-			ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, act.Translate("Agent mode")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextMuted)
-				for _, m := range opt.Modes {
-					modeVal := m
-					active := ag.SelectedMode == modeVal
-					btnKey := "agent-mode-" + modeVal
-					if active {
-						kit.PrimaryButton(c, tok, modeVal, kit.ButtonOpts{Key: btnKey, Height: 24, Radius: styles.RadiusPill, ReduceMotion: reduceMotion}, func() {
-							aAct.SelectMode(modeVal)
-						})
-					} else {
-						kit.KeycapButton(c, tok, modeVal, kit.ButtonOpts{Key: btnKey, Height: 24, Radius: styles.RadiusPill, ReduceMotion: reduceMotion}, func() {
-							aAct.SelectMode(modeVal)
-						})
-					}
-				}
-			})
-		}
+	hasReadyAtt, hasUploadingAtt := hasReadyOrUploadingAttachments(ag.PendingAttachments)
+	draft := ag.Draft
 
-		draft := ag.Draft
-		ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.End).Children(func() {
-			box := ui.Box(c).Grow(1).MinWidth(0).Padding(8, 12).Radius(styles.RadiusMD)
+	ui.Column(c).WidthPercent(100).AlignItems(ui.Center).Shrink(0).Children(func() {
+		kit.Card(c, tok, 12, 14, 8, func() {
+			renderAgentSnapshotBanner(c, tok, ag.Cockpit.LatestSnapshot, act, reduceMotion)
+			renderAgentSlashMenu(c, tok, ag.Cockpit, act, reduceMotion)
+			renderAgentAtMenu(c, tok, ag.Cockpit, act, reduceMotion)
+			renderAgentPendingAttachmentsStrip(c, tok, ag.PendingAttachments, act, reduceMotion)
+
+			box := ui.Box(c).WidthPercent(100).Padding(8, 12).Radius(styles.RadiusMD)
 			styles.ApplySurface(box, tok, styles.SurfaceGroove, false, box.FocusWithin()).Children(func() {
 				ta := ui.TextAreaBase(c, &draft).
 					Label(act.Translate("Prompt")).
-					Placeholder(act.Translate("Ask the remote Agent CLI…")).
+					Placeholder(act.Translate("Ask the remote Agent CLI… (/ for commands, @ for files)")).
 					Lines(2, 5).
 					WidthPercent(100).
 					FocusRing(false).
@@ -288,7 +304,7 @@ func renderAgentComposer(
 						if k.Mods != 0 && k.Mods != ui.Ctrl && k.Mods != ui.Super {
 							return false
 						}
-						if ag.Running || !agentReadyToSend || strings.TrimSpace(k.Text()) == "" {
+						if ag.Running || !agentReadyToSend || hasUploadingAtt || (strings.TrimSpace(k.Text()) == "" && !hasReadyAtt) {
 							return true
 						}
 						if aAct.SubmitDraft(k.Text()) {
@@ -301,20 +317,56 @@ func renderAgentComposer(
 				}
 			})
 
-			if ag.Running {
-				kit.DangerButton(c, tok, act.Translate("Stop"), true, kit.ButtonOpts{
-					Height:       38,
+			ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+				if hasOpt && len(opt.Modes) > 0 {
+					ui.Text(c, act.Translate("Agent mode")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextMuted)
+					for _, m := range opt.Modes {
+						modeVal := m
+						modeLabel := uibridge.FormatAgentModeLabel(modeVal, act.Translate)
+						active := ag.SelectedMode == modeVal
+						btnKey := "agent-mode-" + modeVal
+						if active {
+							kit.PrimaryButton(c, tok, modeLabel, kit.ButtonOpts{Key: btnKey, Height: 26, Radius: styles.RadiusPill, ReduceMotion: reduceMotion}, func() {
+								aAct.SelectMode(modeVal)
+							})
+						} else {
+							kit.KeycapButton(c, tok, modeLabel, kit.ButtonOpts{Key: btnKey, Height: 26, Radius: styles.RadiusPill, ReduceMotion: reduceMotion}, func() {
+								aAct.SelectMode(modeVal)
+							})
+						}
+					}
+				}
+				ui.Box(c).Grow(1).MinWidth(4)
+				renderAgentComposerCockpitTools(c, tok, ag, agentReadyToSend, act, reduceMotion)
+				kit.KeycapButton(c, tok, act.Translate("Attach"), kit.ButtonOpts{
+					Icon:         icons.FileUpload,
+					Height:       26,
+					Radius:       styles.RadiusPill,
+					Disabled:     !agentReadyToSend || ag.Running,
 					ReduceMotion: reduceMotion,
-				}, aAct.CancelRun)
-			} else {
-				canSend := strings.TrimSpace(draft) != "" && agentReadyToSend
-				kit.PrimaryButton(c, tok, act.Translate("Send"), kit.ButtonOpts{
-					Icon:         icons.ArrowRight,
-					Height:       38,
-					Disabled:     !canSend,
+				}, aAct.PickAttachments)
+				kit.KeycapButton(c, tok, act.Translate("Paste image"), kit.ButtonOpts{
+					Icon:         icons.Clipboard,
+					Height:       26,
+					Radius:       styles.RadiusPill,
+					Disabled:     !agentReadyToSend || ag.Running,
 					ReduceMotion: reduceMotion,
-				}, aAct.SendPrompt)
-			}
-		})
-	}).Shrink(0)
+				}, aAct.PasteClipboardImage)
+				if ag.Running {
+					kit.DangerButton(c, tok, act.Translate("Stop"), true, kit.ButtonOpts{
+						Height:       30,
+						ReduceMotion: reduceMotion,
+					}, aAct.CancelRun)
+				} else {
+					canSend := (strings.TrimSpace(draft) != "" || hasReadyAtt) && !hasUploadingAtt && agentReadyToSend
+					kit.PrimaryButton(c, tok, act.Translate("Send"), kit.ButtonOpts{
+						Icon:         icons.ArrowRight,
+						Height:       30,
+						Disabled:     !canSend,
+						ReduceMotion: reduceMotion,
+					}, aAct.SendPrompt)
+				}
+			})
+		}).Width(920).MaxWidthPercent(100)
+	})
 }

@@ -171,14 +171,17 @@ tar -xzf "$ffmpeg_archive" --strip-components=1 -C "$ffmpeg_build"
     --enable-libdav1d \
     --enable-avfoundation \
     --enable-videotoolbox \
+    --enable-appkit \
+    --enable-coreimage \
     --enable-indev=avfoundation \
     --enable-encoder=libsvtav1,libvpx_vp8,libvpx_vp9,rawvideo,wrapped_avframe,pcm_s16le \
     --enable-decoder=rawvideo,libdav1d,vp8,vp9,av1,bmp,pcm_s16le,pcm_s32le,pcm_f32le \
     --enable-demuxer=rawvideo,ivf,obu,pcm_s16le \
     --enable-muxer=ivf,yuv4mpegpipe,rawvideo,pcm_s16le \
     --enable-parser=vp8,vp9,av1 \
+    --enable-bsf=av1_frame_split,vp9_superframe_split \
     --enable-hwaccel=vp9_videotoolbox,av1_videotoolbox \
-    --enable-filter=scale,format,buffer,buffersink,aresample,hwdownload \
+    --enable-filter=scale,format,buffer,buffersink,aresample,hwdownload,fps,setpts \
     --enable-protocol=pipe,file \
     --disable-iconv \
     --disable-zlib \
@@ -222,7 +225,7 @@ SVT-AV1 source: https://gitlab.com/AOMediaCodec/SVT-AV1/-/tags/v${svtav1_version
 SVT-AV1 source archive SHA-256: $svtav1_sha256
 dav1d source: https://code.videolan.org/videolan/dav1d/-/tags/${dav1d_version}
 dav1d source archive SHA-256: $dav1d_sha256
-Build: static FFmpeg linked with static libvpx, SVT-AV1, and dav1d; AVFoundation video/audio input, VideoToolbox VP9/AV1 hardware decode (hwdownload), rawvideo & PCM decoders/encoders, libsvtav1 AV1 and libvpx VP8/VP9 encoders, libdav1d & native VP8/VP9/AV1 decoders, IVF, Y4M, rawvideo, and s16le PCM
+Build: static FFmpeg linked with static libvpx, SVT-AV1, and dav1d; AVFoundation video/audio input, VideoToolbox VP9/AV1 hardware decode (hwdownload), rawvideo & PCM decoders/encoders, libsvtav1 AV1 and libvpx VP8/VP9 encoders, libdav1d & native VP8/VP9/AV1 decoders, IVF, Y4M, rawvideo, and s16le PCM muxers & demuxers, AV1/VP9 bitstream filters, and fps/setpts filters
 License: FFmpeg LGPL-2.1-or-later; libvpx BSD; SVT-AV1 BSD-3-Clause-Clear/AOM-Patent; dav1d BSD-2-Clause
 EOF
 
@@ -231,10 +234,18 @@ if [[ " $actual_arch " != *" $platform_arch "* ]]; then
   echo "FFmpeg architecture is '$actual_arch', want $platform_arch" >&2
   exit 1
 fi
-if otool -L "$dest/ffmpeg" | awk 'NR > 1 {print $1}' | grep -Ev '^(/usr/lib/|/System/Library/)'; then
+otool_deps="$(otool -L "$dest/ffmpeg" | awk 'NR > 1 {print $1}')"
+if printf '%s\n' "$otool_deps" | grep -Ev '^(/usr/lib/|/System/Library/)'; then
   echo "FFmpeg has a non-system dynamic dependency" >&2
   exit 1
 fi
+if printf '%s\n' "$otool_deps" | grep '^/System/Library/' | grep -Ev '^/System/Library/Frameworks/(VideoToolbox|CoreMedia|CoreVideo|AudioToolbox|AVFoundation|AppKit|CoreImage|CoreFoundation|CoreGraphics|Metal|CoreAudio|CoreServices|Foundation|QuartzCore|Security|IOKit)\.framework/'; then
+  echo "FFmpeg links an unexpected macOS framework" >&2
+  exit 1
+fi
+for fw in VideoToolbox CoreMedia CoreVideo AVFoundation CoreFoundation; do
+  printf '%s\n' "$otool_deps" | grep -Fq "/System/Library/Frameworks/${fw}.framework/"
+done
 "$dest/ffmpeg" -hide_banner -devices | grep -F avfoundation
 "$dest/ffmpeg" -hide_banner -encoders | grep -F libsvtav1
 "$dest/ffmpeg" -hide_banner -encoders | grep -F libvpx-vp9
@@ -250,10 +261,14 @@ fi
 "$dest/ffmpeg" -hide_banner -h decoder=vp9 | grep -Fi videotoolbox
 "$dest/ffmpeg" -hide_banner -h decoder=av1 | grep -Fi videotoolbox
 "$dest/ffmpeg" -hide_banner -filters | grep -E ' hwdownload '
+"$dest/ffmpeg" -hide_banner -filters | grep -E ' fps '
+"$dest/ffmpeg" -hide_banner -filters | grep -E ' setpts '
 "$dest/ffmpeg" -hide_banner -muxers | grep -E ' ivf '
 "$dest/ffmpeg" -hide_banner -muxers | grep -E ' yuv4mpegpipe '
 "$dest/ffmpeg" -hide_banner -muxers | grep -E ' rawvideo '
 "$dest/ffmpeg" -hide_banner -muxers | grep -E ' s16le '
+"$dest/ffmpeg" -hide_banner -bsfs | grep -E ' av1_frame_split '
+"$dest/ffmpeg" -hide_banner -bsfs | grep -E ' vp9_superframe_split '
 smoke_ivf="$(mktemp)"
 smoke_y4m="$(mktemp)"
 smoke_nv12="$(mktemp)"

@@ -1,11 +1,19 @@
 package top.syngnat.deskpeer.core.session
 
+import top.syngnat.deskpeer.core.model.AgentApprovalRequest
+import top.syngnat.deskpeer.core.model.AgentArtifact
 import top.syngnat.deskpeer.core.model.AgentDescriptor
 import top.syngnat.deskpeer.core.model.AgentDirEntry
 import top.syngnat.deskpeer.core.model.AgentDiscoveredWorkspace
+import top.syngnat.deskpeer.core.model.AgentEscalateHint
+import top.syngnat.deskpeer.core.model.AgentFileMatch
+import top.syngnat.deskpeer.core.model.AgentFilePreview
+import top.syngnat.deskpeer.core.model.AgentGitDiff
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
 import top.syngnat.deskpeer.core.model.AgentMessage
+import top.syngnat.deskpeer.core.model.AgentReviewResult
 import top.syngnat.deskpeer.core.model.AgentStreamEvent
+import top.syngnat.deskpeer.core.model.AgentTaskSummary
 import top.syngnat.deskpeer.core.model.Wire
 
 enum class AgentInteractionMode {
@@ -32,6 +40,19 @@ data class AgentToolCard(
     val status: AgentToolStatus = AgentToolStatus.RUNNING,
 )
 
+data class AgentAttachmentItem(
+    val id: String,
+    val name: String,
+    val mimeType: String = "",
+    val size: Long = 0L,
+    val isImage: Boolean = false,
+    val relPath: String = "",
+    val uploading: Boolean = false,
+    val progress: Float = 0f,
+    val ready: Boolean = false,
+    val error: String? = null,
+)
+
 data class AgentChatMessage(
     val id: String,
     val role: AgentMessageRole,
@@ -39,6 +60,7 @@ data class AgentChatMessage(
     val agentId: String = "",
     val agentName: String = "",
     val text: String = "",
+    val attachments: List<AgentAttachmentItem> = emptyList(),
     val thinking: String = "",
     val tools: List<AgentToolCard> = emptyList(),
     val model: String = "",
@@ -48,6 +70,13 @@ data class AgentChatMessage(
     val inputTokens: Int = 0,
     val outputTokens: Int = 0,
     val streaming: Boolean = false,
+    val checkpointId: String = "",
+    val changedFiles: Int = 0,
+    val additions: Int = 0,
+    val deletions: Int = 0,
+    val pendingApproval: AgentApprovalRequest? = null,
+    val artifacts: List<AgentArtifact> = emptyList(),
+    val escalateHint: AgentEscalateHint? = null,
 )
 
 data class AgentSessionSnapshot(
@@ -57,6 +86,9 @@ data class AgentSessionSnapshot(
     val conversationId: String = "",
     val messages: List<AgentChatMessage> = emptyList(),
     val interactionMode: AgentInteractionMode = AgentInteractionMode.CHAT,
+    val activeTaskId: String = "",
+    val lastTaskSeq: Long = 0L,
+    val approvalPolicy: String = Wire.AGENT_APPROVAL_POLICY_BALANCED,
 )
 
 data class AgentSessionState(
@@ -79,6 +111,7 @@ data class AgentSessionState(
     val conversationId: String = "",
     val interactionMode: AgentInteractionMode = AgentInteractionMode.CHAT,
     val messages: List<AgentChatMessage> = emptyList(),
+    val pendingAttachments: List<AgentAttachmentItem> = emptyList(),
     val activeRunId: String? = null,
     val discardedRunIds: Set<String> = emptySet(),
     val status: String = "",
@@ -90,6 +123,28 @@ data class AgentSessionState(
     val ptyLines: List<String> = emptyList(),
     val ptyTitle: String = "",
     val ptyAppCursorKeys: Boolean = false,
+    val approvalPolicy: String = Wire.AGENT_APPROVAL_POLICY_BALANCED,
+    val supportsSnapshot: Boolean = false,
+    val supportsTasks: Boolean = false,
+    val tasks: List<AgentTaskSummary> = emptyList(),
+    val activeTaskId: String = "",
+    val lastTaskSeq: Long = 0L,
+    val tasksLoading: Boolean = false,
+    val gitDiff: AgentGitDiff? = null,
+    val gitDiffLoading: Boolean = false,
+    val revertingPath: String? = null,
+    val rollingBackCheckpointId: String? = null,
+    val filePreview: AgentFilePreview? = null,
+    val filePreviewLoading: Boolean = false,
+    val fileSearchQuery: String = "",
+    val fileSearchResults: List<AgentFileMatch> = emptyList(),
+    val fileSearchLoading: Boolean = false,
+    val snapshotLoading: Boolean = false,
+    val pendingHostSnapshot: AgentArtifactDownload? = null,
+    val downloadedArtifacts: Map<String, AgentArtifactDownload> = emptyMap(),
+    val reviewResult: AgentReviewResult? = null,
+    val reviewLoading: Boolean = false,
+    val handoffLoading: Boolean = false,
 ) {
     val selectedAgent: AgentDescriptor?
         get() = agents.firstOrNull { it.id == selectedAgentId }
@@ -97,8 +152,14 @@ data class AgentSessionState(
     val hasSelectableAgent: Boolean
         get() = selectedAgent?.isSelectable == true
 
+    val hasUploadingAttachments: Boolean
+        get() = pendingAttachments.any { it.uploading }
+
+    val hasReadyAttachments: Boolean
+        get() = pendingAttachments.any { it.ready && it.error.isNullOrBlank() }
+
     val canSend: Boolean
-        get() = hasSelectableAgent && selectedCwd.isNotBlank() && !isRunning
+        get() = hasSelectableAgent && selectedCwd.isNotBlank() && !isRunning && !hasUploadingAttachments
 
     val supportsStream: Boolean
         get() = selectedAgent?.supportsStream ?: true
@@ -155,6 +216,9 @@ object AgentStreamReducer {
             conversationId = snapshot.conversationId,
             messages = settledMessages,
             interactionMode = snapshot.interactionMode,
+            activeTaskId = snapshot.activeTaskId,
+            lastTaskSeq = snapshot.lastTaskSeq,
+            approvalPolicy = normalizeApprovalPolicy(snapshot.approvalPolicy),
         )
     }
 
@@ -165,6 +229,9 @@ object AgentStreamReducer {
         conversationId = state.conversationId,
         messages = state.messages,
         interactionMode = state.interactionMode,
+        activeTaskId = state.activeTaskId,
+        lastTaskSeq = state.lastTaskSeq,
+        approvalPolicy = state.approvalPolicy,
     )
 
     fun reduce(
@@ -205,18 +272,68 @@ object AgentStreamReducer {
                 ptyExited = true,
                 ptyExitCode = message.exitCode ?: 0,
             )
+            Wire.AGENT_MSG_UPLOAD_ACK -> reduceUploadAck(state, message)
             Wire.AGENT_MSG_ERROR -> reduceError(state, message, defaultErrorMessage, resolveErrorCode, errorMatch)
-            else -> state
+            else -> AgentCockpitReducer.reduceCockpitMessage(state, message, defaultErrorMessage) ?: state
         }
     }
+
+    fun onAttachmentUploadStarted(
+        state: AgentSessionState,
+        item: AgentAttachmentItem,
+    ): AgentSessionState = state.copy(
+        pendingAttachments = state.pendingAttachments.filterNot { it.id == item.id } + item,
+        error = null,
+    )
+
+    fun onAttachmentUploadProgress(
+        state: AgentSessionState,
+        uploadId: String,
+        progress: Float,
+    ): AgentSessionState = state.copy(
+        pendingAttachments = state.pendingAttachments.map { att ->
+            if (att.id == uploadId && att.uploading) {
+                att.copy(progress = progress.coerceIn(0f, 1f))
+            } else {
+                att
+            }
+        },
+    )
+
+    fun onAttachmentUploadFailed(
+        state: AgentSessionState,
+        uploadId: String,
+        errText: String,
+    ): AgentSessionState {
+        val cleaned = errText.trim().ifBlank { null }
+        return state.copy(
+            pendingAttachments = state.pendingAttachments.map { att ->
+                if (att.id == uploadId) {
+                    att.copy(uploading = false, ready = false, error = cleaned)
+                } else {
+                    att
+                }
+            },
+            error = cleaned ?: state.error,
+        )
+    }
+
+    fun onAttachmentRemoved(
+        state: AgentSessionState,
+        uploadId: String,
+    ): AgentSessionState = state.copy(
+        pendingAttachments = state.pendingAttachments.filterNot { it.id == uploadId },
+    )
 
     fun onPromptSubmitted(
         state: AgentSessionState,
         runId: String,
         prompt: String,
+        attachments: List<AgentAttachmentItem> = emptyList(),
+        clearPendingAttachments: Boolean = true,
     ): AgentSessionState {
         val trimmed = prompt.trim()
-        if (trimmed.isEmpty()) return state
+        if (trimmed.isEmpty() && attachments.isEmpty()) return state
         val agentId = state.selectedAgentId
         val agentName = state.selectedAgent?.name?.ifBlank { agentId } ?: agentId
         val userMsg = AgentChatMessage(
@@ -224,6 +341,7 @@ object AgentStreamReducer {
             role = AgentMessageRole.USER,
             runId = runId,
             text = trimmed,
+            attachments = attachments,
             streaming = false,
         )
         val assistantMsg = AgentChatMessage(
@@ -236,7 +354,10 @@ object AgentStreamReducer {
         )
         return state.copy(
             messages = state.messages + userMsg + assistantMsg,
+            pendingAttachments = if (clearPendingAttachments) emptyList() else state.pendingAttachments,
             activeRunId = runId,
+            activeTaskId = runId,
+            lastTaskSeq = 0L,
             error = null,
             status = "",
         )
@@ -278,6 +399,7 @@ object AgentStreamReducer {
             selectedCwd = trimmed,
             browsingDir = trimmed,
             conversationId = if (changed) "" else base.conversationId,
+            pendingAttachments = if (changed) emptyList() else base.pendingAttachments,
             error = null,
         )
     }
@@ -325,6 +447,7 @@ object AgentStreamReducer {
             conversationId = item.conversationId,
             interactionMode = nextInteractionMode,
             messages = emptyList(),
+            pendingAttachments = emptyList(),
             activeRunId = null,
             status = "",
             error = null,
@@ -336,6 +459,7 @@ object AgentStreamReducer {
         return base.copy(
             conversationId = "",
             messages = emptyList(),
+            pendingAttachments = emptyList(),
             activeRunId = null,
             status = "",
             error = null,
@@ -406,8 +530,16 @@ object AgentStreamReducer {
         } else {
             state.discardedRunIds
         }
+        val updatedAttachments = state.pendingAttachments.map { att ->
+            if (att.uploading) {
+                att.copy(uploading = false, ready = false, error = att.error ?: errText)
+            } else {
+                att
+            }
+        }
         return state.copy(
             messages = updatedMessages,
+            pendingAttachments = updatedAttachments,
             activeRunId = null,
             discardedRunIds = nextDiscarded,
             status = if (hadActiveStreaming) "" else state.status,
@@ -518,6 +650,16 @@ object AgentStreamReducer {
             chosenAgent != null && chosenAgent.supportsStream && !chosenAgent.supportsPty -> AgentInteractionMode.CHAT
             else -> state.interactionMode
         }
+        val nextApprovalPolicy = if (state.catalogLoaded) {
+            state.approvalPolicy
+        } else {
+            normalizeApprovalPolicy(catalog.defaultApprovalPolicy)
+        }
+        val mergedTasks = if (catalog.activeTasks.isNotEmpty()) {
+            AgentCockpitReducer.sortTasks(catalog.activeTasks)
+        } else {
+            state.tasks
+        }
         return state.copy(
             catalogLoaded = true,
             catalogLoading = false,
@@ -535,9 +677,42 @@ object AgentStreamReducer {
             browsingDir = nextBrowsingDir,
             selectedMode = nextMode,
             conversationId = if (agentChanged || cwdChanged) "" else state.conversationId,
+            pendingAttachments = if (cwdChanged || roots.isEmpty()) emptyList() else state.pendingAttachments,
             interactionMode = nextInteractionMode,
+            approvalPolicy = nextApprovalPolicy,
+            supportsSnapshot = catalog.supportsSnapshot,
+            supportsTasks = catalog.supportsTasks,
+            tasks = mergedTasks,
             error = null,
         )
+    }
+
+    private fun reduceUploadAck(
+        state: AgentSessionState,
+        message: AgentMessage,
+    ): AgentSessionState {
+        val uploadId = message.uploadId?.takeIf { it.isNotBlank() }
+            ?: message.attachment?.id?.takeIf { it.isNotBlank() }
+            ?: return state
+        val attMeta = message.attachment
+        val updated = state.pendingAttachments.map { att ->
+            if (att.id == uploadId) {
+                att.copy(
+                    name = attMeta?.name?.takeIf { it.isNotBlank() } ?: att.name,
+                    mimeType = attMeta?.mimeType?.takeIf { it.isNotBlank() } ?: att.mimeType,
+                    size = attMeta?.size?.takeIf { it >= 0L } ?: att.size,
+                    isImage = attMeta?.isImage ?: att.isImage,
+                    relPath = attMeta?.relPath?.takeIf { it.isNotBlank() } ?: att.relPath,
+                    uploading = false,
+                    progress = 1f,
+                    ready = true,
+                    error = null,
+                )
+            } else {
+                att
+            }
+        }
+        return state.copy(pendingAttachments = updated)
     }
 
     private fun reduceEvent(
@@ -560,6 +735,12 @@ object AgentStreamReducer {
         val fallbackAgentId = message.agentId?.takeIf { it.isNotBlank() } ?: state.selectedAgentId
         val fallbackAgentName = state.agents.firstOrNull { it.id == fallbackAgentId }?.name?.ifBlank { fallbackAgentId }
             ?: fallbackAgentId
+        val eventSeq = maxOf(event.seq, message.seq ?: 0L)
+        val nextTaskId = message.taskId?.takeIf { it.isNotBlank() } ?: state.activeTaskId
+        if (message.replay == true && eventSeq > 0L && eventSeq <= state.lastTaskSeq && nextTaskId == state.activeTaskId) {
+            return state
+        }
+        val nextTaskSeq = if (eventSeq > state.lastTaskSeq) eventSeq else state.lastTaskSeq
 
         return when (event.kind.trim().lowercase()) {
             Wire.AGENT_EVENT_SESSION_INIT -> {
@@ -574,6 +755,8 @@ object AgentStreamReducer {
                     conversationId = nextConvId,
                     messages = updated,
                     status = event.status.ifBlank { state.status },
+                    activeTaskId = nextTaskId,
+                    lastTaskSeq = nextTaskSeq,
                     error = null,
                 )
             }
@@ -584,7 +767,7 @@ object AgentStreamReducer {
                         streaming = true,
                     )
                 }
-                state.copy(conversationId = nextConvId, messages = updated)
+                state.copy(conversationId = nextConvId, messages = updated, activeTaskId = nextTaskId, lastTaskSeq = nextTaskSeq)
             }
             Wire.AGENT_EVENT_TEXT_DELTA -> {
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
@@ -593,7 +776,7 @@ object AgentStreamReducer {
                         streaming = true,
                     )
                 }
-                state.copy(conversationId = nextConvId, messages = updated)
+                state.copy(conversationId = nextConvId, messages = updated, activeTaskId = nextTaskId, lastTaskSeq = nextTaskSeq)
             }
             Wire.AGENT_EVENT_TOOL_START -> {
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
@@ -602,7 +785,7 @@ object AgentStreamReducer {
                         streaming = true,
                     )
                 }
-                state.copy(conversationId = nextConvId, messages = updated)
+                state.copy(conversationId = nextConvId, messages = updated, activeTaskId = nextTaskId, lastTaskSeq = nextTaskSeq)
             }
             Wire.AGENT_EVENT_TOOL_UPDATE -> {
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
@@ -611,7 +794,7 @@ object AgentStreamReducer {
                         streaming = true,
                     )
                 }
-                state.copy(conversationId = nextConvId, messages = updated)
+                state.copy(conversationId = nextConvId, messages = updated, activeTaskId = nextTaskId, lastTaskSeq = nextTaskSeq)
             }
             Wire.AGENT_EVENT_TOOL_END -> {
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
@@ -620,7 +803,7 @@ object AgentStreamReducer {
                         streaming = true,
                     )
                 }
-                state.copy(conversationId = nextConvId, messages = updated)
+                state.copy(conversationId = nextConvId, messages = updated, activeTaskId = nextTaskId, lastTaskSeq = nextTaskSeq)
             }
             Wire.AGENT_EVENT_STATUS -> {
                 val text = event.status.ifBlank { event.text }
@@ -635,6 +818,41 @@ object AgentStreamReducer {
                     conversationId = nextConvId,
                     messages = updated,
                     status = text,
+                    activeTaskId = nextTaskId,
+                    lastTaskSeq = nextTaskSeq,
+                )
+            }
+            Wire.AGENT_EVENT_APPROVAL_REQUEST -> {
+                val req = event.approval
+                val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
+                    msg.copy(
+                        pendingApproval = req ?: msg.pendingApproval,
+                        statusText = req?.title?.ifBlank { event.status } ?: event.status,
+                        streaming = true,
+                    )
+                }
+                state.copy(
+                    conversationId = nextConvId,
+                    messages = updated,
+                    activeTaskId = nextTaskId,
+                    lastTaskSeq = nextTaskSeq,
+                )
+            }
+            Wire.AGENT_EVENT_APPROVAL_RESOLVED -> {
+                val resolvedId = event.approval?.id?.takeIf { it.isNotBlank() }
+                val updated = state.messages.map { msg ->
+                    val curApproval = msg.pendingApproval
+                    if (curApproval != null && (resolvedId == null || curApproval.id == resolvedId)) {
+                        msg.copy(pendingApproval = null)
+                    } else {
+                        msg
+                    }
+                }
+                state.copy(
+                    conversationId = nextConvId,
+                    messages = updated,
+                    activeTaskId = nextTaskId,
+                    lastTaskSeq = nextTaskSeq,
                 )
             }
             Wire.AGENT_EVENT_TURN_DONE -> {
@@ -659,6 +877,13 @@ object AgentStreamReducer {
                         durationMs = if (event.durationMs > 0L) event.durationMs else msg.durationMs,
                         inputTokens = if (event.inputTokens > 0) event.inputTokens else msg.inputTokens,
                         outputTokens = if (event.outputTokens > 0) event.outputTokens else msg.outputTokens,
+                        checkpointId = event.checkpointId.ifBlank { msg.checkpointId },
+                        changedFiles = if (event.changedFiles > 0) event.changedFiles else msg.changedFiles,
+                        additions = if (event.additions > 0) event.additions else msg.additions,
+                        deletions = if (event.deletions > 0) event.deletions else msg.deletions,
+                        pendingApproval = null,
+                        artifacts = if (event.artifacts.isNotEmpty()) event.artifacts else msg.artifacts,
+                        escalateHint = event.escalateHint ?: msg.escalateHint,
                         error = turnError ?: msg.error,
                         statusText = "",
                         streaming = false,
@@ -678,9 +903,10 @@ object AgentStreamReducer {
                     conversationId = nextConvId,
                     messages = updated,
                     activeRunId = nextActiveRun,
+                    activeTaskId = nextTaskId,
+                    lastTaskSeq = nextTaskSeq,
                     discardedRunIds = nextDiscarded,
                     status = "",
-                    error = turnError ?: state.error,
                 )
             }
             Wire.AGENT_EVENT_ERROR -> {
@@ -714,12 +940,13 @@ object AgentStreamReducer {
                     conversationId = nextConvId,
                     messages = updated,
                     activeRunId = nextActiveRun,
+                    activeTaskId = nextTaskId,
+                    lastTaskSeq = nextTaskSeq,
                     discardedRunIds = nextDiscarded,
                     status = "",
-                    error = errText.ifBlank { state.error },
                 )
             }
-            else -> state.copy(conversationId = nextConvId)
+            else -> state.copy(conversationId = nextConvId, activeTaskId = nextTaskId, lastTaskSeq = nextTaskSeq)
         }
     }
 
@@ -769,6 +996,10 @@ object AgentStreamReducer {
                 error = resolvedErr,
             )
         }
+        val incomingUploadId = message.uploadId?.takeIf { it.isNotBlank() }
+        if (incomingUploadId != null && state.pendingAttachments.any { it.id == incomingUploadId }) {
+            return onAttachmentUploadFailed(state, incomingUploadId, resolvedErr.orEmpty())
+        }
         val isRunLess = incomingRunId == null
         val ptyInactive = message.errorCode.equals("pty_not_active", ignoreCase = true)
         val effectiveMatch = errorMatch ?: AgentErrorMatch(
@@ -784,6 +1015,15 @@ object AgentStreamReducer {
             catalogError = if (effectiveMatch.matchesCatalog && !state.catalogLoaded) resolvedErr else state.catalogError,
             ptyOpening = if (effectiveMatch.matchesPty) false else state.ptyOpening,
             ptyReady = if (effectiveMatch.matchesPty) false else state.ptyReady,
+            gitDiffLoading = if (isRunLess) false else state.gitDiffLoading,
+            revertingPath = if (isRunLess) null else state.revertingPath,
+            rollingBackCheckpointId = if (isRunLess) null else state.rollingBackCheckpointId,
+            filePreviewLoading = if (isRunLess) false else state.filePreviewLoading,
+            fileSearchLoading = if (isRunLess) false else state.fileSearchLoading,
+            snapshotLoading = if (isRunLess) false else state.snapshotLoading,
+            tasksLoading = if (isRunLess) false else state.tasksLoading,
+            reviewLoading = if (isRunLess) false else state.reviewLoading,
+            handoffLoading = if (isRunLess) false else state.handoffLoading,
             error = resolvedErr,
         )
     }

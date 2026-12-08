@@ -12,20 +12,22 @@ import (
 	"sync"
 	"time"
 
+	"syngnat.top/deskpeer/internal/media"
 	"syngnat.top/deskpeer/internal/mediaexec"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
 const (
-	ffmpegProbeTimeout      = 5 * time.Second
-	hardwareProbeTimeout    = 3 * time.Second
-	videoCodecNegativeTTL   = 10 * time.Second
+	ffmpegProbeTimeout    = 5 * time.Second
+	hardwareProbeTimeout  = 3 * time.Second
+	videoCodecNegativeTTL = 10 * time.Second
 )
 
 type videoCodecSupport struct {
 	codecs            []protocol.VideoCodec
 	encoders          map[protocol.VideoCodec]string
 	encoderCandidates map[protocol.VideoCodec][]string
+	hevc444           bool
 	ffmpegPath        string
 	probeErr          string
 }
@@ -39,6 +41,7 @@ var (
 	findFFmpegCandidates   = mediaexec.FindFFmpegCandidates
 	probeFFmpegEncodersFn  = probeFFmpegEncoders
 	probeHardwareEncoderFn = probeHardwareEncoder
+	probeNativeEncoderFn   = media.ProbeNativeEncoder
 	videoCodecNow          = time.Now
 )
 
@@ -80,6 +83,54 @@ func warmVideoCodecSupport(logger *slog.Logger) {
 	}
 }
 
+func probeNativeVideoSupport(support *videoCodecSupport, logger *slog.Logger) {
+	if support == nil {
+		return
+	}
+	hevcBackend, hasHEVC := probeNativeEncoderFn(media.CodecHEVC, false)
+	hevc444Backend, hasHEVC444 := probeNativeEncoderFn(media.CodecHEVC, true)
+	if hasHEVC444 && !hasHEVC {
+		hasHEVC = true
+		hevcBackend = hevc444Backend
+	}
+	h264Backend, hasH264 := probeNativeEncoderFn(media.CodecH264, false)
+
+	var ordered []protocol.VideoCodec
+	if hasHEVC {
+		if hevcBackend == "" {
+			hevcBackend = "native"
+		}
+		ordered = append(ordered, protocol.VideoCodecHEVC)
+		support.encoders[protocol.VideoCodecHEVC] = hevcBackend
+		support.encoderCandidates[protocol.VideoCodecHEVC] = []string{hevcBackend}
+		support.hevc444 = hasHEVC444
+		if logger != nil {
+			logger.Info("native HEVC encoder ready", "backend", hevcBackend, "hevc_444", hasHEVC444)
+		}
+	}
+	if protocol.VideoCodecSupported(protocol.VideoCodecAV1, support.codecs) {
+		ordered = append(ordered, protocol.VideoCodecAV1)
+	}
+	if hasH264 {
+		if h264Backend == "" {
+			h264Backend = "native"
+		}
+		ordered = append(ordered, protocol.VideoCodecH264)
+		support.encoders[protocol.VideoCodecH264] = h264Backend
+		support.encoderCandidates[protocol.VideoCodecH264] = []string{h264Backend}
+		if logger != nil {
+			logger.Info("native H264 encoder ready", "backend", h264Backend)
+		}
+	}
+	if protocol.VideoCodecSupported(protocol.VideoCodecVP9, support.codecs) {
+		ordered = append(ordered, protocol.VideoCodecVP9)
+	}
+	if protocol.VideoCodecSupported(protocol.VideoCodecVP8, support.codecs) {
+		ordered = append(ordered, protocol.VideoCodecVP8)
+	}
+	support.codecs = ordered
+}
+
 func loadVideoCodecSupport(logger *slog.Logger) videoCodecSupport {
 	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return videoCodecSupport{
@@ -92,11 +143,16 @@ func loadVideoCodecSupport(logger *slog.Logger) videoCodecSupport {
 		if logger != nil {
 			logger.Warn("no ffmpeg executable found for RTP video")
 		}
-		return videoCodecSupport{
+		nativeOnly := videoCodecSupport{
 			encoders:          map[protocol.VideoCodec]string{},
 			encoderCandidates: map[protocol.VideoCodec][]string{},
-			probeErr:          "ffmpeg is not available",
 		}
+		probeNativeVideoSupport(&nativeOnly, logger)
+		if len(nativeOnly.codecs) > 0 {
+			return nativeOnly
+		}
+		nativeOnly.probeErr = "ffmpeg is not available"
+		return nativeOnly
 	}
 
 	var failures []string
@@ -112,6 +168,7 @@ func loadVideoCodecSupport(logger *slog.Logger) videoCodecSupport {
 		}
 		support := parseVideoEncoderSupport(string(output))
 		verifyHardwareAV1Candidates(ffmpeg, &support, logger)
+		probeNativeVideoSupport(&support, logger)
 		if len(support.codecs) > 0 {
 			support.ffmpegPath = ffmpeg
 			return support
@@ -121,6 +178,15 @@ func loadVideoCodecSupport(logger *slog.Logger) videoCodecSupport {
 		if logger != nil {
 			logger.Warn("ffmpeg candidate lacks AV1/VP9/VP8 encoders", "path", ffmpeg)
 		}
+	}
+
+	nativeOnly := videoCodecSupport{
+		encoders:          map[protocol.VideoCodec]string{},
+		encoderCandidates: map[protocol.VideoCodec][]string{},
+	}
+	probeNativeVideoSupport(&nativeOnly, logger)
+	if len(nativeOnly.codecs) > 0 {
+		return nativeOnly
 	}
 
 	return videoCodecSupport{
@@ -169,11 +235,19 @@ func probeFFmpegEncoders(ffmpeg string) (string, error) {
 
 func isHardwareAV1Encoder(name string) bool {
 	switch name {
-	case "av1_nvenc", "av1_qsv", "av1_amf", "av1_mf":
+	case "av1_nvenc", "av1_qsv", "av1_amf", "av1_mf", "av1_vaapi":
 		return true
 	default:
 		return false
 	}
+}
+
+func isProhibitedFFmpegEncoder(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return strings.Contains(lower, "h264") ||
+		strings.Contains(lower, "hevc") ||
+		strings.Contains(lower, "265") ||
+		strings.Contains(lower, "x264")
 }
 
 func verifyHardwareAV1Candidates(ffmpeg string, support *videoCodecSupport, logger *slog.Logger) {
@@ -215,13 +289,24 @@ func verifyHardwareAV1Candidates(ffmpeg string, support *videoCodecSupport, logg
 }
 
 func hardwareProbeArgs(encoder string) []string {
+	if isProhibitedFFmpegEncoder(encoder) {
+		return nil
+	}
 	pixFmt := videoCapturePixelFormat(encoder)
 	args := []string{
 		"-hide_banner", "-loglevel", "error",
 		"-probesize", "32", "-analyzeduration", "0",
+	}
+	if isVAAPIEncoder(encoder) {
+		args = append(args, "-vaapi_device", vaapiRenderDevice())
+	}
+	args = append(args,
 		"-f", "rawvideo", "-pixel_format", pixFmt, "-video_size", "256x256", "-framerate", "30",
 		"-i", "pipe:0",
 		"-frames:v", "1",
+	)
+	if isVAAPIEncoder(encoder) {
+		args = append(args, "-vf", "format=nv12,hwupload")
 	}
 	// Probe at a P2P bitrate (> narrowTurnEncoderBitrateCeiling) so HW AV1
 	// encoders receive a healthy 200ms VBV buffer instead of narrow-TURN's
@@ -230,9 +315,15 @@ func hardwareProbeArgs(encoder string) []string {
 }
 
 func probeHardwareEncoder(ffmpeg, encoder string) error {
+	if isProhibitedFFmpegEncoder(encoder) {
+		return fmt.Errorf("encoder %q is disallowed on FFmpeg under Route B", encoder)
+	}
+	args := hardwareProbeArgs(encoder)
+	if len(args) == 0 {
+		return fmt.Errorf("no FFmpeg probe args for encoder %q", encoder)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), hardwareProbeTimeout)
 	defer cancel()
-	args := hardwareProbeArgs(encoder)
 	cmd := exec.CommandContext(ctx, ffmpeg, args...)
 	mediaexec.ConfigureProcess(cmd)
 	// Single zeroed 256x256 YUV420P/NV12 frame = 256*256*3/2 = 98304 bytes.
@@ -255,13 +346,16 @@ func probeHardwareEncoder(ffmpeg, encoder string) error {
 	return nil
 }
 
+// parseVideoEncoderSupport parses FFmpeg -encoders strictly for royalty-free
+// codecs (AV1 / VP9 / VP8). H.264 and HEVC are exclusively probed and run
+// through internal/media native OS/GPU APIs under Route B.
 func parseVideoEncoderSupport(text string) videoCodecSupport {
 	support := videoCodecSupport{
 		encoders:          map[protocol.VideoCodec]string{},
 		encoderCandidates: map[protocol.VideoCodec][]string{},
 	}
 	var av1Candidates []string
-	for _, name := range []string{"av1_nvenc", "av1_qsv", "av1_amf", "av1_mf", "libsvtav1", "libaom-av1"} {
+	for _, name := range []string{"av1_nvenc", "av1_qsv", "av1_amf", "av1_mf", "av1_vaapi", "libsvtav1", "libaom-av1"} {
 		if hasEncoder(text, name) {
 			av1Candidates = append(av1Candidates, name)
 		}
@@ -303,6 +397,10 @@ func (a *agent) loggerOrNil() *slog.Logger {
 
 func (a *agent) videoCodecCapabilities() []protocol.VideoCodec {
 	return append([]protocol.VideoCodec(nil), detectVideoCodecSupportWithLogger(a.loggerOrNil()).codecs...)
+}
+
+func (a *agent) supportsHEVC444() bool {
+	return detectVideoCodecSupportWithLogger(a.loggerOrNil()).hevc444
 }
 
 func (a *agent) videoEncoder(codec protocol.VideoCodec) string {

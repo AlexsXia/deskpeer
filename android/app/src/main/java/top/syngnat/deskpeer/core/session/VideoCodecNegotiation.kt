@@ -5,19 +5,28 @@ import kotlin.math.roundToInt
 
 enum class VideoCodec(val wireValue: String, val transport: String) {
     AUTO("auto", ""),
+    HEVC("hevc", "hevc-rtp"),
     AV1("av1", "av1-rtp"),
+    H264("h264", "h264-rtp"),
     VP9("vp9", "vp9-rtp"),
     VP8("vp8", "vp8-rtp");
 
     val isRtp: Boolean
-        get() = this == VP9 || this == VP8 || this == AV1
+        get() = this != AUTO
 
     val hudLabel: String
         get() = if (this == AUTO) "—" else name
 
     companion object {
-        fun fromWire(value: String?): VideoCodec? = entries.firstOrNull {
-            it.wireValue.equals(value?.trim(), ignoreCase = true)
+        fun fromWire(value: String?): VideoCodec? {
+            val normalized = value?.trim()?.lowercase() ?: return null
+            if (normalized.isEmpty()) return null
+            entries.firstOrNull { it.wireValue == normalized }?.let { return it }
+            return when (normalized) {
+                "h265", "h.265" -> HEVC
+                "h.264", "avc" -> H264
+                else -> null
+            }
         }
 
         fun fromTransport(value: String?): VideoCodec? = entries.firstOrNull {
@@ -33,9 +42,11 @@ enum class VideoCodec(val wireValue: String, val transport: String) {
                 ?.uppercase()
                 ?: return null
             return when (normalized) {
+                "HEVC", "H265", "H.265" -> HEVC
+                "AV1", "AV1X" -> AV1
+                "H264", "H.264", "AVC" -> H264
                 "VP9" -> VP9
                 "VP8" -> VP8
-                "AV1", "AV1X" -> AV1
                 else -> null
             }
         }
@@ -48,14 +59,16 @@ fun videoCodecNegotiationOrder(
 ): List<VideoCodec> {
     val localSet = local.toSet()
     val remoteSet = remote.toSet()
-    return listOf(VideoCodec.AV1, VideoCodec.VP9, VideoCodec.VP8)
+    return listOf(VideoCodec.HEVC, VideoCodec.AV1, VideoCodec.H264, VideoCodec.VP9, VideoCodec.VP8)
         .filter { it in localSet && it in remoteSet }
 }
 
 fun automaticVideoCodec(negotiated: Collection<VideoCodec>): VideoCodec? {
-    // Prefer AV1 -> VP9 -> VP8 automatically when mutually supported.
+    // Prefer HEVC -> AV1 -> H264 -> VP9 -> VP8 automatically when mutually supported.
     return when {
+        VideoCodec.HEVC in negotiated -> VideoCodec.HEVC
         VideoCodec.AV1 in negotiated -> VideoCodec.AV1
+        VideoCodec.H264 in negotiated -> VideoCodec.H264
         VideoCodec.VP9 in negotiated -> VideoCodec.VP9
         VideoCodec.VP8 in negotiated -> VideoCodec.VP8
         else -> null
@@ -121,7 +134,20 @@ internal fun computeScaledVideoWidth(nativeWidth: Int, nativeHeight: Int, target
 
 fun nextVideoCodecFallback(active: VideoCodec, negotiated: Collection<VideoCodec>): VideoCodec? {
     return when (active) {
+        VideoCodec.HEVC -> when {
+            VideoCodec.AV1 in negotiated -> VideoCodec.AV1
+            VideoCodec.H264 in negotiated -> VideoCodec.H264
+            VideoCodec.VP9 in negotiated -> VideoCodec.VP9
+            VideoCodec.VP8 in negotiated -> VideoCodec.VP8
+            else -> null
+        }
         VideoCodec.AV1 -> when {
+            VideoCodec.H264 in negotiated -> VideoCodec.H264
+            VideoCodec.VP9 in negotiated -> VideoCodec.VP9
+            VideoCodec.VP8 in negotiated -> VideoCodec.VP8
+            else -> null
+        }
+        VideoCodec.H264 -> when {
             VideoCodec.VP9 in negotiated -> VideoCodec.VP9
             VideoCodec.VP8 in negotiated -> VideoCodec.VP8
             else -> null
@@ -140,7 +166,7 @@ internal fun normalizeVideoFps(fps: Int): Int =
 
 internal fun videoFirstFrameWatchdogTimeoutMs(codec: VideoCodec): Long = when (codec) {
     VideoCodec.AV1 -> 17_000L
-    VideoCodec.VP9, VideoCodec.VP8, VideoCodec.AUTO -> 12_000L
+    VideoCodec.HEVC, VideoCodec.H264, VideoCodec.VP9, VideoCodec.VP8, VideoCodec.AUTO -> 12_000L
 }
 
 internal fun shouldIgnoreStalePendingCodecStatus(

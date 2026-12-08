@@ -92,6 +92,23 @@ internal fun agentErrorStringRes(code: String?): Int? = when (code?.trim()?.lowe
     "policy_error" -> R.string.agent_error_code_policy_error
     "invalid_message" -> R.string.agent_error_code_invalid_message
     "no_active_console_user" -> R.string.agent_error_code_no_active_console_user
+    "attachment_too_large" -> R.string.agent_error_code_attachment_too_large
+    "attachment_limit" -> R.string.agent_error_code_attachment_limit
+    "attachment_not_found" -> R.string.agent_error_code_attachment_not_found
+    "upload_failed" -> R.string.agent_error_code_upload_failed
+    "upload_not_found" -> R.string.agent_error_code_upload_not_found
+    "upload_exists" -> R.string.agent_error_code_upload_exists
+    "not_git_repo" -> R.string.agent_error_code_not_git_repo
+    "file_not_found" -> R.string.agent_error_code_file_not_found
+    "file_too_large" -> R.string.agent_error_code_file_too_large
+    "binary_file" -> R.string.agent_error_code_binary_file
+    "snapshot_unavailable" -> R.string.agent_error_code_snapshot_unavailable
+    "artifact_not_found" -> R.string.agent_error_code_artifact_not_found
+    "checkpoint_not_found" -> R.string.agent_error_code_checkpoint_not_found
+    "approval_not_found" -> R.string.agent_error_code_approval_not_found
+    "task_not_found" -> R.string.agent_error_code_task_not_found
+    "task_limit" -> R.string.agent_error_code_task_limit
+    "no_reviewer_available" -> R.string.agent_error_code_no_reviewer_available
     else -> null
 }
 

@@ -1,0 +1,565 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"strings"
+	"time"
+
+	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
+	"syngnat.top/deskpeer/internal/protocol"
+)
+
+type agentArtifactDownload struct {
+	state      uibridge.AgentArtifactState
+	attachment *protocol.AgentAttachment
+	buf        []byte
+	saveOnDone bool
+}
+
+type agentCockpitState struct {
+	approvalPolicy        string
+	approvalPolicyUserSet bool
+	supportsSnapshot      bool
+	supportsTasks    bool
+	snapshotLoading  bool
+	snapshotReqID    string
+	latestSnapshot   *uibridge.AgentArtifactState
+	previewArtifactID string
+	artifactsByID    map[string]*agentArtifactDownload
+
+	diffOpen    bool
+	diffLoading bool
+	diffErr     string
+	diffReqID   string
+	diff        *protocol.AgentGitDiff
+
+	filePreviewOpen    bool
+	filePreviewLoading bool
+	filePreviewErr     string
+	filePreviewReqID   string
+	filePreview        *protocol.AgentFilePreview
+
+	atMenuOpen   bool
+	atQuery      string
+	atLoading    bool
+	atReqID      string
+	atMatches    []protocol.AgentFileMatch
+	atLastSentAt time.Time
+
+	slashMenuOpen bool
+
+	tasksOpen    bool
+	tasksLoading bool
+	activeTaskID string
+	taskSeqs     map[string]int64
+	tasks        []protocol.AgentTaskSummary
+
+	handoffOpen bool
+	handoffNote string
+
+	reviewOpen    bool
+	reviewLoading bool
+	reviewErr     string
+	reviewReqID   string
+	review        *protocol.AgentReviewResult
+	reviewChecked map[string]bool
+}
+
+func newAgentCockpitState() *agentCockpitState {
+	return &agentCockpitState{
+		approvalPolicy: protocol.AgentApprovalPolicyBalanced,
+		artifactsByID:  make(map[string]*agentArtifactDownload),
+		taskSeqs:       make(map[string]int64),
+		reviewChecked:  make(map[string]bool),
+	}
+}
+
+func (as *sessionAgentState) ensureCockpitLocked() *agentCockpitState {
+	if as.cockpit == nil {
+		as.cockpit = newAgentCockpitState()
+	}
+	return as.cockpit
+}
+
+func (cs *controllerSession) handleAgentCockpitCatalogLocked(cat *protocol.AgentCatalog) {
+	if cs == nil || cs.agent == nil || cat == nil {
+		return
+	}
+	ck := cs.agent.ensureCockpitLocked()
+	if !ck.approvalPolicyUserSet && strings.TrimSpace(cat.DefaultApprovalPolicy) != "" {
+		ck.approvalPolicy = protocol.NormalizeAgentApprovalPolicy(cat.DefaultApprovalPolicy)
+	} else if ck.approvalPolicy == "" {
+		ck.approvalPolicy = protocol.AgentApprovalPolicyBalanced
+	}
+	ck.supportsSnapshot = cat.SupportsSnapshot
+	ck.supportsTasks = cat.SupportsTasks
+	if len(cat.ActiveTasks) > 0 {
+		ck.tasks = append([]protocol.AgentTaskSummary(nil), cat.ActiveTasks...)
+	}
+}
+
+func (cs *controllerSession) handleAgentCockpitMessage(msg protocol.AgentMessage) bool {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return false
+	}
+	switch msg.Type {
+	case protocol.AgentMsgGitDiffResult:
+		cs.handleGitDiffResult(msg)
+	case protocol.AgentMsgGitRevertResult:
+		cs.handleGitRevertResult(msg)
+	case protocol.AgentMsgFilePreview:
+		cs.handleFilePreviewResult(msg)
+	case protocol.AgentMsgSearchFilesResult:
+		cs.handleSearchFilesResult(msg)
+	case protocol.AgentMsgArtifactMeta:
+		cs.handleArtifactMeta(msg)
+	case protocol.AgentMsgArtifactChunk:
+		cs.handleArtifactChunk(msg)
+	case protocol.AgentMsgArtifactDone:
+		cs.handleArtifactDone(msg)
+	case protocol.AgentMsgRollbackResult:
+		cs.handleRollbackResult(msg)
+	case protocol.AgentMsgTaskListResult:
+		cs.handleTaskListResult(msg)
+	case protocol.AgentMsgTaskSubscribed:
+		cs.handleTaskSubscribed(msg)
+	case protocol.AgentMsgTaskUpdate:
+		cs.handleTaskUpdate(msg)
+	case protocol.AgentMsgHandoffResult:
+		cs.handleHandoffResult(msg)
+	case protocol.AgentMsgReviewResult:
+		cs.handleReviewResult(msg)
+	default:
+		return false
+	}
+	return true
+}
+
+func (cs *controllerSession) handleGitDiffResult(msg protocol.AgentMessage) {
+	as := cs.ensureAgentState()
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	if msg.RequestID != "" && ck.diffReqID != "" && msg.RequestID != ck.diffReqID {
+		as.mu.Unlock()
+		return
+	}
+	ck.diffLoading = false
+	ck.diffErr = ""
+	ck.diff = msg.GitDiff
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) handleGitRevertResult(msg protocol.AgentMessage) {
+	as := cs.ensureAgentState()
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	if !msg.OK {
+		ck.diffErr = nonEmptyString(msg.Message, nonEmptyString(msg.Error, tr("Failed to revert file.")))
+		as.mu.Unlock()
+		cs.updateSessionUI(func() {})
+		return
+	}
+	as.mu.Unlock()
+	cs.showSessionToast(trf("Reverted %s", msg.Path), badgeSuccess)
+	cs.requestAgentDiff()
+}
+
+func (cs *controllerSession) handleFilePreviewResult(msg protocol.AgentMessage) {
+	as := cs.ensureAgentState()
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	if msg.RequestID != "" && ck.filePreviewReqID != "" && msg.RequestID != ck.filePreviewReqID {
+		as.mu.Unlock()
+		return
+	}
+	ck.filePreviewLoading = false
+	ck.filePreviewErr = ""
+	ck.filePreview = msg.FilePreview
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) handleSearchFilesResult(msg protocol.AgentMessage) {
+	as := cs.ensureAgentState()
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	if msg.RequestID != "" && ck.atReqID != "" && msg.RequestID != ck.atReqID {
+		as.mu.Unlock()
+		return
+	}
+	ck.atLoading = false
+	ck.atMatches = append([]protocol.AgentFileMatch(nil), msg.Files...)
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) handleArtifactMeta(msg protocol.AgentMessage) {
+	if msg.Artifact == nil {
+		return
+	}
+	as := cs.ensureAgentState()
+	art := *msg.Artifact
+	artID := strings.TrimSpace(msg.ArtifactID)
+	if artID == "" {
+		artID = strings.TrimSpace(art.ID)
+	}
+	if artID == "" {
+		return
+	}
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	state := uibridge.AgentArtifactState{
+		ID:           artID,
+		Name:         art.Name,
+		MimeType:     art.MimeType,
+		Size:         art.Size,
+		Sha256:       art.Sha256,
+		IsImage:      art.IsImage,
+		RelPath:      art.RelPath,
+		Kind:         art.Kind,
+		Width:        art.Width,
+		Height:       art.Height,
+		AttachmentID: art.AttachmentID,
+		Loading:      true,
+	}
+	if msg.Attachment != nil && state.AttachmentID == "" {
+		state.AttachmentID = msg.Attachment.ID
+	}
+	dl := &agentArtifactDownload{
+		state:      state,
+		attachment: msg.Attachment,
+	}
+	if art.Size > 0 && art.Size <= protocol.AgentMaxArtifactBytes {
+		dl.buf = make([]byte, 0, art.Size)
+	}
+	ck.artifactsByID[artID] = dl
+	if art.Kind == "snapshot" || (ck.snapshotReqID != "" && ck.snapshotReqID == msg.RequestID) {
+		ck.snapshotLoading = false
+		cp := state
+		ck.latestSnapshot = &cp
+	}
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) handleArtifactChunk(msg protocol.AgentMessage) {
+	artID := strings.TrimSpace(msg.ArtifactID)
+	if artID == "" {
+		return
+	}
+	chunk, err := protocol.DecodeAgentArtifactData(msg.Data)
+	if err != nil {
+		return
+	}
+	as := cs.ensureAgentState()
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	dl, ok := ck.artifactsByID[artID]
+	if !ok {
+		as.mu.Unlock()
+		return
+	}
+	if int64(len(dl.buf)+len(chunk)) > protocol.AgentMaxArtifactBytes {
+		dl.state.Loading = false
+		dl.state.ErrorText = tr("Artifact exceeds maximum size.")
+		as.mu.Unlock()
+		cs.updateSessionUI(func() {})
+		return
+	}
+	dl.buf = append(dl.buf, chunk...)
+	if dl.state.Size > 0 {
+		dl.state.Progress = float32(len(dl.buf)) / float32(dl.state.Size)
+	}
+	if ck.latestSnapshot != nil && ck.latestSnapshot.ID == artID {
+		cp := dl.state
+		ck.latestSnapshot = &cp
+	}
+	as.mu.Unlock()
+	cs.scheduleAgentUIRefresh()
+}
+
+func (cs *controllerSession) handleArtifactDone(msg protocol.AgentMessage) {
+	artID := strings.TrimSpace(msg.ArtifactID)
+	if artID == "" {
+		return
+	}
+	as := cs.ensureAgentState()
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	dl, ok := ck.artifactsByID[artID]
+	if !ok {
+		as.mu.Unlock()
+		return
+	}
+	dl.state.Loading = false
+	dl.state.Progress = 1
+	expectedHash := strings.TrimSpace(msg.Sha256)
+	if expectedHash == "" {
+		expectedHash = strings.TrimSpace(dl.state.Sha256)
+	}
+	if expectedHash != "" && len(dl.buf) > 0 {
+		sum := sha256.Sum256(dl.buf)
+		if !strings.EqualFold(hex.EncodeToString(sum[:]), expectedHash) {
+			dl.state.ErrorText = tr("Artifact checksum verification failed.")
+		}
+	}
+	if dl.state.ErrorText == "" {
+		dl.state.Data = append([]byte(nil), dl.buf...)
+		if msg.Size > 0 {
+			dl.state.Size = msg.Size
+		}
+	}
+	if ck.latestSnapshot != nil && ck.latestSnapshot.ID == artID {
+		cp := dl.state
+		ck.latestSnapshot = &cp
+	}
+	var saveName string
+	var saveData []byte
+	if dl.saveOnDone && dl.state.ErrorText == "" && len(dl.state.Data) > 0 {
+		dl.saveOnDone = false
+		saveName = nonEmptyString(dl.state.Name, "artifact.bin")
+		saveData = append([]byte(nil), dl.state.Data...)
+	}
+	as.mu.Unlock()
+	if len(saveData) > 0 {
+		cs.promptSaveArtifactBytes(saveName, saveData)
+	}
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) handleRollbackResult(msg protocol.AgentMessage) {
+	as := cs.ensureAgentState()
+	if !msg.OK {
+		cs.setAgentErrText(nonEmptyString(msg.Message, nonEmptyString(msg.Error, tr("Checkpoint rollback failed."))))
+		return
+	}
+	as.mu.Lock()
+	for _, m := range as.messages {
+		if m.checkpointID == msg.CheckpointID {
+			m.checkpointID = ""
+		}
+	}
+	ck := as.ensureCockpitLocked()
+	diffOpen := ck.diffOpen
+	as.mu.Unlock()
+	cs.showSessionToast(trf("Rolled back %d files", len(msg.RestoredFiles)+len(msg.RemovedFiles)), badgeSuccess)
+	if diffOpen {
+		cs.requestAgentDiff()
+	}
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) handleTaskListResult(msg protocol.AgentMessage) {
+	as := cs.ensureAgentState()
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	ck.tasksLoading = false
+	ck.tasks = append([]protocol.AgentTaskSummary(nil), msg.Tasks...)
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) handleTaskSubscribed(msg protocol.AgentMessage) {
+	as := cs.ensureAgentState()
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	delete(as.discardedRuns, strings.TrimSpace(msg.TaskID))
+	if msg.Task != nil {
+		delete(as.discardedRuns, strings.TrimSpace(msg.Task.TaskID))
+		delete(as.discardedRuns, strings.TrimSpace(msg.Task.RunID))
+		upsertTaskLocked(ck, *msg.Task)
+		ck.activeTaskID = msg.Task.TaskID
+		if msg.Task.Cwd != "" {
+			as.currentCwd = msg.Task.Cwd
+		}
+		if msg.Task.AgentID != "" {
+			as.selectedAgentID = msg.Task.AgentID
+		}
+		if msg.Task.ConversationID != "" {
+			as.conversationID = msg.Task.ConversationID
+		}
+		if msg.Task.RunID != "" && (msg.Task.Status == protocol.AgentTaskStatusRunning || msg.Task.Status == protocol.AgentTaskStatusAwaitingApproval) {
+			as.activeRunID = msg.Task.RunID
+		} else {
+			as.activeRunID = ""
+		}
+		if msg.Task.PendingApproval != nil {
+			runID := nonEmptyString(strings.TrimSpace(msg.Task.RunID), msg.Task.TaskID)
+			m := as.ensureAssistantMessageLocked(runID)
+			m.approval = &uibridge.AgentApprovalState{
+				ID:        msg.Task.PendingApproval.ID,
+				TaskID:    msg.Task.TaskID,
+				RunID:     runID,
+				Action:    msg.Task.PendingApproval.Action,
+				Title:     msg.Task.PendingApproval.Title,
+				Detail:    msg.Task.PendingApproval.Detail,
+				Risk:      msg.Task.PendingApproval.Risk,
+				Reason:    msg.Task.PendingApproval.Reason,
+				ExpiresAt: msg.Task.PendingApproval.ExpiresAt,
+				Decision:  msg.Task.PendingApproval.Decision,
+			}
+		}
+	}
+	if msg.LastSeq > 0 && msg.TaskID != "" {
+		ck.taskSeqs[msg.TaskID] = msg.LastSeq
+	}
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) handleTaskUpdate(msg protocol.AgentMessage) {
+	if msg.Task == nil {
+		return
+	}
+	as := cs.ensureAgentState()
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	upsertTaskLocked(ck, *msg.Task)
+	if msg.Task.LastSeq > 0 {
+		ck.taskSeqs[msg.Task.TaskID] = msg.Task.LastSeq
+	}
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) handleHandoffResult(msg protocol.AgentMessage) {
+	as := cs.ensureAgentState()
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	ck.handoffOpen = false
+	ck.handoffNote = ""
+	if msg.Task != nil {
+		upsertTaskLocked(ck, *msg.Task)
+		ck.activeTaskID = msg.Task.TaskID
+	} else if msg.TaskID != "" {
+		ck.activeTaskID = msg.TaskID
+	}
+	if msg.AgentID != "" {
+		as.selectedAgentID = msg.AgentID
+	}
+	if msg.Cwd != "" {
+		as.currentCwd = msg.Cwd
+	}
+	runID := strings.TrimSpace(msg.RunID)
+	if runID == "" {
+		runID = strings.TrimSpace(msg.TaskID)
+	}
+	if runID != "" {
+		as.activeRunID = runID
+		as.msgSeq++
+		as.messages = append(as.messages, &agentChatMessage{
+			id:    fmt.Sprintf("u-%d", as.msgSeq),
+			runID: runID,
+			role:  "user",
+			text:  nonEmptyString(strings.TrimSpace(msg.Prompt), tr("Handoff task started")),
+		})
+		agentID, agentName := as.currentAgentIdentityLocked()
+		as.msgSeq++
+		as.messages = append(as.messages, &agentChatMessage{
+			id:        fmt.Sprintf("a-%d", as.msgSeq),
+			runID:     runID,
+			role:      "assistant",
+			agentID:   agentID,
+			agentName: agentName,
+			streaming: true,
+		})
+		as.chatScrollSeq++
+		as.chatForceScrollBottom = true
+	}
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) handleReviewResult(msg protocol.AgentMessage) {
+	as := cs.ensureAgentState()
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	if msg.RequestID != "" && ck.reviewReqID != "" && msg.RequestID != ck.reviewReqID {
+		as.mu.Unlock()
+		return
+	}
+	ck.reviewLoading = false
+	ck.reviewErr = ""
+	ck.review = msg.Review
+	ck.reviewChecked = make(map[string]bool)
+	if msg.Review != nil {
+		for _, f := range msg.Review.Findings {
+			sev := strings.ToLower(strings.TrimSpace(f.Severity))
+			if sev == protocol.AgentReviewSeverityCritical || sev == protocol.AgentReviewSeverityHigh {
+				ck.reviewChecked[f.ID] = true
+			}
+		}
+	}
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func upsertTaskLocked(ck *agentCockpitState, item protocol.AgentTaskSummary) {
+	if ck == nil || strings.TrimSpace(item.TaskID) == "" {
+		return
+	}
+	for i := range ck.tasks {
+		if ck.tasks[i].TaskID == item.TaskID {
+			ck.tasks[i] = item
+			return
+		}
+	}
+	ck.tasks = append([]protocol.AgentTaskSummary{item}, ck.tasks...)
+}
+
+func (cs *controllerSession) handleAgentCockpitErrorLocked(msg protocol.AgentMessage) bool {
+	as := cs.agent
+	if as == nil {
+		return false
+	}
+	ck := as.ensureCockpitLocked()
+	errText := localizeCockpitError(msg.ErrorCode, msg.Error)
+	if msg.RequestID != "" {
+		switch msg.RequestID {
+		case ck.diffReqID:
+			ck.diffLoading = false
+			ck.diffErr = errText
+			return true
+		case ck.filePreviewReqID:
+			ck.filePreviewLoading = false
+			ck.filePreviewErr = errText
+			return true
+		case ck.atReqID:
+			ck.atLoading = false
+			return true
+		case ck.snapshotReqID:
+			ck.snapshotLoading = false
+			return false
+		case ck.reviewReqID:
+			ck.reviewLoading = false
+			ck.reviewErr = errText
+			return true
+		}
+	}
+	return false
+}
+
+func localizeCockpitError(code, fallback string) string {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "not_git_repo":
+		return tr("The selected workspace is not a Git repository.")
+	case "file_not_found":
+		return tr("File not found in workspace.")
+	case "file_too_large":
+		return tr("File exceeds the preview size limit.")
+	case "binary_file":
+		return tr("Binary files cannot be previewed as text.")
+	case "snapshot_unavailable":
+		return tr("Host screen snapshot is unavailable right now.")
+	case "no_reviewer_available":
+		return tr("No other enabled Agent CLI is available for cross-review.")
+	case "task_limit":
+		return tr("Maximum concurrent background tasks reached.")
+	default:
+		return strings.TrimSpace(fallback)
+	}
+}

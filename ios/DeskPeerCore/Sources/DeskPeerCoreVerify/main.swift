@@ -1741,6 +1741,12 @@ struct DeskPeerCoreVerify {
         expect(p720.width == 1280 && p720.height == 720, "ResolutionPreset.p720 scales 1440p cleanly")
         let p1080 = ResolutionPreset.p1080.targetDimensions(monitorWidth: 3840, monitorHeight: 2160)
         expect(p1080.width == 1920 && p1080.height == 1080, "ResolutionPreset.p1080 scales 4K cleanly")
+        let p1440 = ResolutionPreset.p1440.targetDimensions(monitorWidth: 3840, monitorHeight: 2160)
+        expect(p1440.width == 2560 && p1440.height == 1440, "ResolutionPreset.p1440 scales 4K to 2K cleanly")
+        let p2160 = ResolutionPreset.p2160.targetDimensions(monitorWidth: 3840, monitorHeight: 2160)
+        expect(p2160.width == 3840 && p2160.height == 2160, "ResolutionPreset.p2160 preserves 4K cleanly")
+        let p2160Clamped = ResolutionPreset.p2160.targetDimensions(monitorWidth: 1920, monitorHeight: 1080)
+        expect(p2160Clamped.width == 1920 && p2160Clamped.height == 1080, "ResolutionPreset.p2160 clamps safely to 1080p monitor")
         expect(!SessionMediaPolicy.shouldApplyPolicyFps(videoFrameSeen: true, currentFps: 19), "SessionMediaPolicy preserves measured FPS after first frame")
         expect(SessionMediaPolicy.shouldApplyPolicyFps(videoFrameSeen: false, currentFps: nil), "SessionMediaPolicy accepts initial policy FPS before first frame")
 
@@ -4041,6 +4047,177 @@ struct DeskPeerCoreVerify {
                 remoteWidth: 1920, remoteHeight: 1080, zoomScale: 2.0, panX: 0, panY: 0
             )
             expect(edgePan != nil && edgePan!.0 < 0.0, "2x zoomed cursor near right edge pans viewport negatively")
+
+            // v0.0.72: HEVC/H264 negotiation & video_caps omitempty tolerance
+            let allCodecs: [VideoCodec] = [.vp8, .vp9, .h264, .av1, .hevc]
+            expect(VideoCodecNegotiation.negotiationOrder(local: allCodecs, remote: allCodecs) == [.hevc, .av1, .h264, .vp9, .vp8], "negotiationOrder prioritizes hevc->av1->h264->vp9->vp8")
+            expect(VideoCodec.fromWire("h265") == .hevc && VideoCodec.fromWire("avc") == .h264, "fromWire aliases h265/avc")
+            expect(VideoCodec.fromRtpName("video/H265") == .hevc && VideoCodec.fromRtpName("video/H264") == .h264, "fromRtpName maps H265/H264")
+            let legacyReqCaps = try Wire.decoder.decode(SessionRequestPayload.self, from: Data(#"{"mode":"trusted","video_codecs":["vp9"]}"#.utf8))
+            expect(legacyReqCaps.videoCaps == nil, "SessionRequestPayload tolerates omitted video_caps")
+            let richAcceptCaps = try Wire.decoder.decode(SessionAcceptPayload.self, from: Data(#"{"accepted":true,"video_codecs":["hevc","av1"],"video_caps":{"hevc_444":true}}"#.utf8))
+            expect(richAcceptCaps.videoCaps?.hevc444 == true && richAcceptCaps.videoCaps?.h264High == false, "SessionAcceptPayload decodes partial video_caps with omitempty bool defaults")
+        }
+
+        // 20. Agent CLI attachment upload wire protocol, reducer, and Pocket Local AI Cockpit
+        try verifyAgentAttachments()
+    }
+
+    private static func verifyAgentAttachments() throws {
+        let ackMsg = AgentMessage(
+            type: AgentMessage.typeUploadAck,
+            uploadId: "up-1",
+            attachment: AgentAttachment(
+                id: "up-1",
+                name: "bug.png",
+                mimeType: "image/png",
+                size: 2048,
+                isImage: true,
+                relPath: ".deskpeer-attachments/up-1_bug.png"
+            )
+        )
+        let encoded = try Wire.encoder.encode(ackMsg)
+        let decoded = try Wire.decoder.decode(AgentMessage.self, from: encoded)
+        expect(decoded == ackMsg, "AgentMessage upload_ack round-trips cleanly")
+
+        var st = AgentSessionState(
+            catalogLoaded: true,
+            agents: [AgentDescriptor(id: "codex", name: "Codex", available: true, supportsStream: true, supportsPty: true, modes: ["approve-for-me"], defaultMode: "approve-for-me")],
+            allowedRoots: ["/work/repo"],
+            selectedAgentId: "codex",
+            selectedCwd: "/work/repo",
+            selectedMode: "approve-for-me"
+        )
+        st = AgentStreamReducer.beginAttachmentUpload(
+            state: st,
+            item: AgentAttachmentItem(id: "up-1", name: "bug.png", mimeType: "image/png", size: 2048, isImage: true, uploading: true, progress: 0)
+        )
+        expect(st.hasUploadingAttachments && !st.canSendPrompt, "Uploading attachment blocks send")
+        st = AgentStreamReducer.reduce(state: st, message: ackMsg)
+        expect(!st.hasUploadingAttachments && st.hasReadyAttachments && st.canSendPrompt, "upload_ack marks attachment ready")
+        st = AgentStreamReducer.appendUserPrompt(state: st, runId: "run-1", prompt: "", attachments: st.pendingAttachments)
+        expect(st.pendingAttachments.isEmpty && st.messages.first?.attachments.count == 1, "Attachment-only prompt transfers pending attachments to user message")
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindError, text: "agent exited with code 2")
+            )
+        )
+        expect(st.errorBanner == nil && st.messages.last?.error == "agent exited with code 2", "Run-scoped CLI error does not duplicate into top errorBanner")
+        expect(AgentModeLabel.localized(for: "full-auto") == "自动审批", "AgentModeLabel translates full-auto")
+        expect(AgentModeLabel.localized(for: "dontAsk") == "免确认", "AgentModeLabel translates dontAsk")
+        expect(AgentModeLabel.localized(for: "auto_edit") == "自动编辑", "AgentModeLabel translates auto_edit")
+        st = AgentStreamReducer.beginAttachmentUpload(
+            state: st,
+            item: AgentAttachmentItem(id: "up-keep", name: "keep.txt", ready: true)
+        )
+        st = AgentStreamReducer.appendUserPrompt(
+            state: st,
+            runId: "run-retry",
+            prompt: "retry",
+            attachments: [],
+            clearPendingAttachments: false
+        )
+        expect(st.pendingAttachments.contains(where: { $0.id == "up-keep" }), "Retry with clearPendingAttachments=false preserves composer attachments")
+        expect(AgentAttachmentHelper.sanitizeFileName("../a:b?.png") == "a_b_.png", "AgentAttachmentHelper sanitizes filename")
+        for code in ["attachment_too_large", "attachment_limit", "attachment_not_found", "upload_failed", "upload_not_found", "upload_exists"] {
+            expect(AgentErrorText.localized(code: code, fallback: "RAW") != "RAW", "Attachment error code \(code) localized")
+        }
+
+        // Pocket Local AI Cockpit tests
+        let minDiff = try Wire.decoder.decode(AgentGitDiff.self, from: Data("{}".utf8))
+        expect(!minDiff.isGitRepo && minDiff.files.isEmpty, "AgentGitDiff omitempty safe defaults")
+        let reqEsc = SessionRequestPayload(mode: Wire.modeTrusted, sessionKind: Wire.sessionKindShell, capabilities: [Wire.capabilityShell], initialCwd: "/work/repo")
+        let reqEscDecoded = try Wire.decoder.decode(SessionRequestPayload.self, from: try Wire.encoder.encode(reqEsc))
+        expect(reqEscDecoded.initialCwd == "/work/repo", "SessionRequestPayload initial_cwd roundtrip")
+        let termOpenEsc = TerminalMessage(type: TerminalMessage.typeOpen, cols: 80, rows: 24, cwd: "/work/repo")
+        let termEscDecoded = try Wire.decoder.decode(TerminalMessage.self, from: try Wire.encoder.encode(termOpenEsc))
+        expect(termEscDecoded.cwd == "/work/repo", "TerminalMessage cwd roundtrip")
+
+        var cockpitSt = AgentSessionState(
+            catalogLoaded: true,
+            agents: [
+                AgentDescriptor(id: "codex", name: "Codex", available: true, supportsStream: true),
+                AgentDescriptor(id: "claude", name: "Claude", available: true, supportsStream: true),
+            ],
+            allowedRoots: ["/work/repo"],
+            selectedAgentId: "codex",
+            selectedCwd: "/work/repo",
+            supportsSnapshot: true,
+            supportsTasks: true
+        )
+        cockpitSt = AgentStreamReducer.appendUserPrompt(state: cockpitSt, runId: "r1", prompt: "Fix")
+        cockpitSt.activeTaskId = "t1"
+        let apReq = AgentApprovalRequest(id: "ap-1", action: "bash", title: "Run rm", risk: AgentCockpitPolicy.riskHigh)
+        cockpitSt = AgentStreamReducer.reduce(
+            state: cockpitSt,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "r1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindApprovalRequest, seq: 1, approval: apReq),
+                taskId: "t1"
+            )
+        )
+        expect(cockpitSt.pendingApproval?.id == "ap-1" && cockpitSt.lastSeq == 1, "Cockpit approval_request sets pendingApproval and seq")
+        cockpitSt = AgentStreamReducer.reduce(
+            state: cockpitSt,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "r1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, seq: 2, checkpointId: "cp-1", changedFiles: 1, artifacts: [AgentArtifact(id: "a1", name: "out.png", isImage: true)], escalateHint: AgentEscalateHint(target: "files", cwd: "/work/repo")),
+                taskId: "t1"
+            )
+        )
+        expect(cockpitSt.messages.last?.checkpointId == "cp-1" && cockpitSt.messages.last?.escalateHint?.target == "files", "Cockpit turn_done captures checkpoint and escalate_hint")
+        cockpitSt = AgentStreamReducer.reduce(
+            state: cockpitSt,
+            message: AgentMessage(
+                type: AgentMessage.typeHandoffResult,
+                runId: "r2",
+                agentId: "claude",
+                cwd: "/work/repo",
+                prompt: "Next",
+                taskId: "t2",
+                task: AgentTaskSummary(taskId: "t2", runId: "r2", agentId: "claude", cwd: "/work/repo", status: AgentCockpitPolicy.taskStatusRunning)
+            )
+        )
+        expect(cockpitSt.selectedAgentId == "claude" && cockpitSt.activeTaskId == "t2" && cockpitSt.activeRunId == "r2", "Cockpit handoff_result switches active agent and task")
+        expect(AgentSlashCommand.matching("/sc").map(\.rawValue) == ["/screenshot"], "AgentSlashCommand matches /screenshot")
+        expect(AgentSlashCommand.activeAtQuery(in: "edit @Main") == "Main", "AgentSlashCommand extracts @ query")
+        let parsedRefs = AgentFileLinkParser.extractReferences(from: "Check Sources/App.swift:18")
+        expect(parsedRefs.first?.path == "Sources/App.swift" && parsedRefs.first?.line == 18, "AgentFileLinkParser extracts file:line")
+        let explicitRef = AgentFileReference(path: "Sources/App.swift", line: 42)
+        expect(explicitRef.displayLabel == "Sources/App.swift:42", "AgentFileReference public init")
+
+        // Subsequent catalog refresh must preserve user-selected approvalPolicy
+        cockpitSt.approvalPolicy = AgentCockpitPolicy.approvalPolicyStrict
+        cockpitSt = AgentStreamReducer.reduce(
+            state: cockpitSt,
+            message: AgentMessage(
+                type: AgentMessage.typeCatalog,
+                catalog: AgentCatalog(
+                    agents: cockpitSt.agents,
+                    allowedRoots: ["/work/repo"],
+                    defaultAgentId: "codex",
+                    defaultCwd: "/work/repo",
+                    defaultApprovalPolicy: AgentCockpitPolicy.approvalPolicySafeAuto
+                )
+            )
+        )
+        expect(cockpitSt.approvalPolicy == AgentCockpitPolicy.approvalPolicyStrict, "Catalog refresh preserves user approvalPolicy")
+        let asm = AgentArtifactAssembler()
+        let rawSnap = Data("png-bytes".utf8)
+        asm.begin(artifactId: "s1", artifact: AgentArtifact(id: "s1", name: "s.png", isImage: true, kind: "snapshot", attachmentId: "att-s1"), attachment: AgentAttachment(id: "att-s1", name: "s.png", size: Int64(rawSnap.count), isImage: true))
+        expect(asm.appendChunk(artifactId: "s1", encodedData: rawSnap.base64EncodedString()), "AgentArtifactAssembler appends chunk")
+        if case .success(let dl) = asm.finish(artifactId: "s1", expectedSha256: nil) {
+            expect(dl.data == rawSnap && dl.toAttachmentItem().ready, "AgentArtifactAssembler finishes snapshot and converts to attachment")
+        } else {
+            expect(false, "AgentArtifactAssembler finish failed")
+        }
+        for code in ["not_git_repo", "file_not_found", "checkpoint_not_found", "task_limit", "no_reviewer_available"] {
+            expect(AgentErrorText.localized(code: code, fallback: "RAW") != "RAW", "Cockpit error code \(code) localized")
         }
     }
 }

@@ -16,9 +16,11 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 	"github.com/pion/webrtc/v4"
 
 	"syngnat.top/deskpeer/internal/audio"
+	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/filetransfer"
@@ -36,49 +38,49 @@ type heldKey struct {
 }
 
 type controllerSession struct {
-	app             *app
-	id              string
-	localID         string
-	targetID        string
-	targetName      string
-	targetPlatform  string
-	targetPublicKey string
-	guestMode       bool
-	guestClient     *client.Client
-	useSharedSignal bool
-	forceRelay          bool
-	p2pOnly             bool
-	turnHost            string
-	relayBitrateCapMbps int
-	p2pRetryAttempt     int
-	requestMode     string
-	unattendedPIN   string
-	reconnectPIN    string
-	userID          string
-	initialShellID  string
-	connectCancel   context.CancelFunc
-	connecting      atomic.Bool
-	ended           atomic.Bool
-	endTitle        string
-	endReason       string
-	endCanRetryTURN bool
-	activeTab       atomic.Bool
-	tabAudioOverride atomic.Int32
-	bgVideoPaused   atomic.Bool
-	bgPauseMu       sync.Mutex
-	bgPauseTimer    *time.Timer
-	peerMultiSession atomic.Bool
-	peerVideoPause   atomic.Bool
+	app                    *app
+	id                     string
+	localID                string
+	targetID               string
+	targetName             string
+	targetPlatform         string
+	targetPublicKey        string
+	guestMode              bool
+	guestClient            *client.Client
+	useSharedSignal        bool
+	forceRelay             bool
+	p2pOnly                bool
+	turnHost               string
+	relayBitrateCapMbps    int
+	p2pRetryAttempt        int
+	requestMode            string
+	unattendedPIN          string
+	reconnectPIN           string
+	userID                 string
+	initialShellID         string
+	connectCancel          context.CancelFunc
+	connecting             atomic.Bool
+	ended                  atomic.Bool
+	endTitle               string
+	endReason              string
+	endCanRetryTURN        bool
+	activeTab              atomic.Bool
+	tabAudioOverride       atomic.Int32
+	bgVideoPaused          atomic.Bool
+	bgPauseMu              sync.Mutex
+	bgPauseTimer           *time.Timer
+	peerMultiSession       atomic.Bool
+	peerVideoPause         atomic.Bool
 	bitrateSliderDirty     bool
 	bitrateSliderDraftMbps int
-	retrying        atomic.Bool
-	peer            *session.Peer
-	channels        session.Channels
-	ws              *client.SignalConn
-	wsCloseOnce     sync.Once
-	bitmap             *ui.Bitmap
-	screen             ui.Handle
-	status             string
+	retrying               atomic.Bool
+	peer                   *session.Peer
+	channels               session.Channels
+	ws                     *client.SignalConn
+	wsCloseOnce            sync.Once
+	bitmap                 *ui.Bitmap
+	screen                 ui.Handle
+	status                 string
 	remoteWarningCode      protocol.ErrorCode
 	remoteWarning          string
 	remoteWarningUntil     time.Time
@@ -88,42 +90,51 @@ type controllerSession struct {
 	pathLabelBound         atomic.Bool
 	pathKnownAtomic        atomic.Bool
 	pathIsRelayAtomic      atomic.Bool
-	startedAt          time.Time
-	mu        sync.Mutex
-	closed    atomic.Bool
+	startedAt              time.Time
+	mu                     sync.Mutex
+	closed                 atomic.Bool
 
-	monitors               []protocol.MonitorInfo
-	selectedMonitor        int
-	resolutionPresets      []protocol.ResolutionPreset
-	videoFPSIndex          int
-	videoResolutionIndex   int
-	videoCodecIndex        int
-	fitMode                int
-	fitModeAtomic          atomic.Int32
-	actualPanX             float32
-	actualPanY             float32
-	viewportPhysW          atomic.Int32
-	viewportPhysH          atomic.Int32
-	painterScaleBits       atomic.Uint32
-	videoDrawActive        atomic.Bool
-	videoDrawLastCount     int64
-	videoDrawLastActiveAt  time.Time
-	videoDrawLastPanX      float32
-	videoDrawLastPanY      float32
-	cachedDisplayScale     float64
-	cachedDisplayScaleAt   time.Time
-	displayScaleFn         func() float64
-	prescaleMu             sync.Mutex
-	prescaleTimer          *time.Timer
-	lastSnappedAspectW     int
-	lastSnappedAspectH     int
-	videoCodecChoices      []protocol.VideoCodec
-	agentVideoCodecs       []protocol.VideoCodec
-	preferredVideoCodec    protocol.VideoCodec
-	activeVideoCodec       protocol.VideoCodec
-	videoTracks            map[protocol.VideoCodec]*webrtc.TrackRemote
-	videoReceivers         map[protocol.VideoCodec]*webrtc.RTPReceiver
-	rtcpReceivers          map[*webrtc.RTPReceiver]bool
+	monitors                   []protocol.MonitorInfo
+	selectedMonitor            int
+	resolutionPresets          []protocol.ResolutionPreset
+	videoFPSIndex              int
+	videoResolutionIndex       int
+	videoCodecIndex            int
+	fitMode                    int
+	fitModeAtomic              atomic.Int32
+	actualPanX                 float32
+	actualPanY                 float32
+	viewportPhysW              atomic.Int32
+	viewportPhysH              atomic.Int32
+	painterScaleBits           atomic.Uint32
+	videoDrawActive            atomic.Bool
+	videoDrawLastCount         int64
+	videoDrawLastActiveAt      time.Time
+	videoDrawLastPanX          float32
+	videoDrawLastPanY          float32
+	cachedDisplayScale         float64
+	cachedDisplayScaleAt       time.Time
+	displayScaleFn             func() float64
+	cachedPanelInfo            capture.DisplayPanelInfo
+	cachedPanelInfoAt          time.Time
+	displayPanelFn             func() capture.DisplayPanelInfo
+	bitmapIsYUV                atomic.Bool
+	bitmapFrameGen             atomic.Uint64
+	shaderYUVCanvas            *ui.Canvas
+	shaderYUVCanvasGen         uint64
+	shaderValues               *shader.Values
+	forceSharpShader           bool
+	prescaleMu                 sync.Mutex
+	prescaleTimer              *time.Timer
+	lastSnappedAspectW         int
+	lastSnappedAspectH         int
+	videoCodecChoices          []protocol.VideoCodec
+	agentVideoCodecs           []protocol.VideoCodec
+	preferredVideoCodec        protocol.VideoCodec
+	activeVideoCodec           protocol.VideoCodec
+	videoTracks                map[protocol.VideoCodec]*webrtc.TrackRemote
+	videoReceivers             map[protocol.VideoCodec]*webrtc.RTPReceiver
+	rtcpReceivers              map[*webrtc.RTPReceiver]bool
 	inputReady                 bool
 	pointerReady               bool
 	inputReadyAtomic           atomic.Bool
@@ -140,100 +151,100 @@ type controllerSession struct {
 	n4Cache                    n4SessionViewCache
 	toolbarCache               sessionToolbarCache
 	uiStateVersion             atomic.Uint64
-	remoteSystemActions    map[string]bool
-	remoteVideoTrack       *webrtc.TrackRemote
-	videoReceiver          *webrtc.RTPReceiver
-	lastPLI                atomic.Int64
-	videoTransport         string
-	videoRelay             bool
-	videoRelayActive       atomic.Bool
-	videoChroma444Active   atomic.Bool
-	measuredRTTMicros      atomic.Int64
-	videoSettings          protocol.VideoSettings
-	videoDecoderStarted    bool
-	videoDecoderCodec      protocol.VideoCodec
-	videoDecoderMode       string
-	videoDecoderHardware   string
-	videoDecoderTransport  string
-	videoDecoderWidth      int
-	videoDecoderHeight     int
-	videoDecoderOutWidth   int
-	videoDecoderOutHeight  int
-	videoDecoderChroma444  bool
-	videoDecoderCancel     context.CancelFunc
-	videoDecoderGeneration uint64
-	videoDecoderFailures   atomic.Int32
-	videoLastFailureAt     atomic.Int64
-	videoFallbackPending   atomic.Bool
-	hardwareDecodeBlocked  map[protocol.VideoCodec]bool
-	videoDecoderDone       chan struct{}
-	videoFrames            chan *decodedVideoFrame
-	videoFree              chan []byte
-	videoRestartMu         sync.Mutex
-	previewOwner           string
-	previewMu              sync.Mutex
-	lastPreviewAt          time.Time
-	previewBusy            atomic.Bool
-	offerSent              bool
-	remoteDescriptionReady bool
-	pendingRemoteICE       []webrtc.ICECandidateInit
-	pendingLocalICE        []webrtc.ICECandidateInit
-	localICEReady          bool
-	localNATType           string
-	localNATStep           int
-	localNATMultiIP        bool
-	peerNATType            string
-	peerNATStep            int
-	localHostCands         int
-	localSrflxCands        int
-	localIPv6Cands         int
-	remoteHostCands        int
-	remoteSrflxCands       int
-	remoteIPv6Cands        int
-	lastICEState           string
-	mediaConnected         atomic.Bool
-	firstFrameReady        atomic.Bool
-	firstFrameOnce         sync.Once
-	renderedFrameCount     atomic.Int64
-	lastRenderedFrameAt    atomic.Int64
-	renderedFPS            atomic.Int32
-	decodedFPS             atomic.Int32
-	hasMeasuredFPS         atomic.Bool
-	telemetryVersion       atomic.Uint64
-	showLocalCursor    bool
-	sharpText444       bool
-	encoderSpeed       string
-	decoderMode        string
-	remoteCursorHidden       bool
-	remoteCursorShape        string
-	remoteCursorBound        atomic.Bool
-	remoteCursorHiddenAtomic atomic.Bool
-	remoteCursorUIAtomic     atomic.Int32
-	swapCmdCtrl        bool
-	sessionWinFocused  atomic.Bool
-	winKeyHook         *winKeyHook
-	term               *sessionTerminalState
-	agent              *sessionAgentState
-	requestTimer     *time.Timer
-	negotiationTimer *time.Timer
-	inputMu                sync.Mutex
-	textKeys               map[uint32]bool
-	heldKeys               map[heldKey]bool
-	suppressedShortcutKeys map[uint32]bool
-	heldButtons            map[string]bool
-	heldMouseButtonsCount  atomic.Int32
-	imeComposing      bool
-	lastComposeEnded  time.Time
-	lastPhysicalKey   time.Time
-	lastPhysicalUIKey ui.Key
-	pendingTextKey    *pendingTextKey
-	deferTextKeys     *bool
-	nowFn             func() time.Time
-	inputSender       func(input.Event)
-	lastPointerX     float64
-	lastPointerY     float64
-	scrollRemX       float64
-	scrollRemY       float64
+	remoteSystemActions        map[string]bool
+	remoteVideoTrack           *webrtc.TrackRemote
+	videoReceiver              *webrtc.RTPReceiver
+	lastPLI                    atomic.Int64
+	videoTransport             string
+	videoRelay                 bool
+	videoRelayActive           atomic.Bool
+	videoChroma444Active       atomic.Bool
+	measuredRTTMicros          atomic.Int64
+	videoSettings              protocol.VideoSettings
+	videoDecoderStarted        bool
+	videoDecoderCodec          protocol.VideoCodec
+	videoDecoderMode           string
+	videoDecoderHardware       string
+	videoDecoderTransport      string
+	videoDecoderWidth          int
+	videoDecoderHeight         int
+	videoDecoderOutWidth       int
+	videoDecoderOutHeight      int
+	videoDecoderChroma444      bool
+	videoDecoderCancel         context.CancelFunc
+	videoDecoderGeneration     uint64
+	videoDecoderFailures       atomic.Int32
+	videoLastFailureAt         atomic.Int64
+	videoFallbackPending       atomic.Bool
+	hardwareDecodeBlocked      map[protocol.VideoCodec]bool
+	videoDecoderDone           chan struct{}
+	videoFrames                chan *decodedVideoFrame
+	videoFree                  chan []byte
+	videoRestartMu             sync.Mutex
+	previewOwner               string
+	previewMu                  sync.Mutex
+	lastPreviewAt              time.Time
+	previewBusy                atomic.Bool
+	offerSent                  bool
+	remoteDescriptionReady     bool
+	pendingRemoteICE           []webrtc.ICECandidateInit
+	pendingLocalICE            []webrtc.ICECandidateInit
+	localICEReady              bool
+	localNATType               string
+	localNATStep               int
+	localNATMultiIP            bool
+	peerNATType                string
+	peerNATStep                int
+	localHostCands             int
+	localSrflxCands            int
+	localIPv6Cands             int
+	remoteHostCands            int
+	remoteSrflxCands           int
+	remoteIPv6Cands            int
+	lastICEState               string
+	mediaConnected             atomic.Bool
+	firstFrameReady            atomic.Bool
+	firstFrameOnce             sync.Once
+	renderedFrameCount         atomic.Int64
+	lastRenderedFrameAt        atomic.Int64
+	renderedFPS                atomic.Int32
+	decodedFPS                 atomic.Int32
+	hasMeasuredFPS             atomic.Bool
+	telemetryVersion           atomic.Uint64
+	showLocalCursor            bool
+	sharpText444               bool
+	encoderSpeed               string
+	decoderMode                string
+	remoteCursorHidden         bool
+	remoteCursorShape          string
+	remoteCursorBound          atomic.Bool
+	remoteCursorHiddenAtomic   atomic.Bool
+	remoteCursorUIAtomic       atomic.Int32
+	swapCmdCtrl                bool
+	sessionWinFocused          atomic.Bool
+	winKeyHook                 *winKeyHook
+	term                       *sessionTerminalState
+	agent                      *sessionAgentState
+	requestTimer               *time.Timer
+	negotiationTimer           *time.Timer
+	inputMu                    sync.Mutex
+	textKeys                   map[uint32]bool
+	heldKeys                   map[heldKey]bool
+	suppressedShortcutKeys     map[uint32]bool
+	heldButtons                map[string]bool
+	heldMouseButtonsCount      atomic.Int32
+	imeComposing               bool
+	lastComposeEnded           time.Time
+	lastPhysicalKey            time.Time
+	lastPhysicalUIKey          ui.Key
+	pendingTextKey             *pendingTextKey
+	deferTextKeys              *bool
+	nowFn                      func() time.Time
+	inputSender                func(input.Event)
+	lastPointerX               float64
+	lastPointerY               float64
+	scrollRemX                 float64
+	scrollRemY                 float64
 
 	clipboardOnce        sync.Once
 	clipboardMu          sync.Mutex
@@ -246,18 +257,18 @@ type controllerSession struct {
 	clipboardFileMu      sync.Mutex
 	clipboardFileCancel  context.CancelFunc
 	clipboardFileSeq     uint64
-	filesReady          bool
-	filesReadyBound     atomic.Bool
-	filesReadyAtomic    atomic.Bool
-	fileMu              sync.Mutex
-	fileClosed          bool
-	fileRx              *filetransfer.Receiver
-	fileRxErr           error
-	fileMgr             *sessionFileManager
-	clipboardBatch      filetransfer.ClipboardBatch
-	sendFilesMu         sync.Mutex
-	done                chan struct{}
-	doneOnce            sync.Once
+	filesReady           bool
+	filesReadyBound      atomic.Bool
+	filesReadyAtomic     atomic.Bool
+	fileMu               sync.Mutex
+	fileClosed           bool
+	fileRx               *filetransfer.Receiver
+	fileRxErr            error
+	fileMgr              *sessionFileManager
+	clipboardBatch       filetransfer.ClipboardBatch
+	sendFilesMu          sync.Mutex
+	done                 chan struct{}
+	doneOnce             sync.Once
 
 	pointerMu         sync.Mutex
 	pointerLoopOnce   sync.Once
@@ -275,26 +286,26 @@ type controllerSession struct {
 	pendingScroll     bool
 	pendingScrollPosX float64
 	pendingScrollPosY float64
-	pendingScrollDX  int32
-	pendingScrollDY  int32
-	scrollTimer      *time.Timer
-	lastScrollSentAt time.Time
-	lastInputSendErr atomic.Int64
+	pendingScrollDX   int32
+	pendingScrollDY   int32
+	scrollTimer       *time.Timer
+	lastScrollSentAt  time.Time
+	lastInputSendErr  atomic.Int64
 
 	audioSystemOn  atomic.Bool
 	audioMicOn     atomic.Bool
 	lastAudioErrAt atomic.Int64
 	systemPlayer   audio.Player
-	micPlayer     audio.Player
-	permissionsMu sync.RWMutex
-	permissions   protocol.Permissions
+	micPlayer      audio.Player
+	permissionsMu  sync.RWMutex
+	permissions    protocol.Permissions
 
-	telemetryMu      sync.Mutex
-	telemetry        session.TelemetrySnapshot
-	rttHistory       []float64
-	bitrateMbps      float64
-	prevBytes        uint64
-	prevSampleAt     time.Time
+	telemetryMu        sync.Mutex
+	telemetry          session.TelemetrySnapshot
+	rttHistory         []float64
+	bitrateMbps        float64
+	prevBytes          uint64
+	prevSampleAt       time.Time
 	diagnosticsOpen    atomic.Bool
 	lastRenderScalePct atomic.Int32
 	displayPopoverOpen bool
@@ -304,6 +315,10 @@ type controllerSession struct {
 	sessionToastTone   badgeTone
 	sessionToastSeq    uint64
 	fileTransfer       sessionFileTransferState
+	nativeMedia        nativeMediaState
+	presenterBridge    presenterBridgeState
+	relMouse           relativeMouseState
+	gamepad            gamepadSessionState
 }
 
 func (a *app) beginStartSession(timeout time.Duration) (uint64, context.Context, context.CancelFunc) {
@@ -760,6 +775,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 		}
 		cs.remoteCursorHiddenAtomic.Store(nextRemoteCursorHidden)
 		cs.remoteCursorBound.Store(true)
+		cs.syncVideoStatusCapabilities(message.VideoCaps)
 		codecsChanged := false
 		if len(message.Codecs) > 0 {
 			negotiated := protocol.VideoCodecNegotiationOrder(desktopVideoCodecs(), message.Codecs)
@@ -863,6 +879,10 @@ func (cs *controllerSession) handleControl(data []byte) {
 					cs.status = fmt.Sprintf(tr("File %s: %d/%d"), message.FileName, message.Sent, message.Total)
 				}
 			})
+		}
+	case protocol.ControlMouseLock:
+		if message.Locked != nil && !*message.Locked {
+			cs.unlockRelativeMouse()
 		}
 	}
 }
@@ -991,8 +1011,8 @@ func (a *app) sessionView(c *ui.Context) {
 		return
 	}
 	cs := a.session
-	if cs != nil {
-		cs.commitPendingVideoFrame()
+	if cs != nil && isVideoStageOccluded(cs) {
+		cs.hideNativePresenter()
 	}
 	stageStatus := buildSessionStageStatus(cs, a.status, a.err)
 	// Follow the active light/dark appearance for tabs, toolbar, popovers, diagnostics,
@@ -1113,7 +1133,7 @@ func (cs *controllerSession) effectiveSharpText444() bool {
 		return false
 	}
 	pref := cs.currentVideoCodecPreference()
-	return pref == protocol.VideoCodecAuto || pref == protocol.VideoCodecVP9
+	return pref == protocol.VideoCodecAuto || pref == protocol.VideoCodecVP9 || (pref == protocol.VideoCodecHEVC && desktopSupportsHEVC444())
 }
 
 func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, bool) {
@@ -1212,7 +1232,7 @@ func (cs *controllerSession) queueScroll(x, y float64, deltaX, deltaY int32) {
 		cs.lastScrollSentAt = now
 		seq := cs.pointerSeq.Add(1)
 		cs.pointerMu.Unlock()
-		cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: deltaY, DeltaX: deltaX, Seq: seq})
+		cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Relative: cs.isRelativeMouseLocked(), Delta: deltaY, DeltaX: deltaX, Seq: seq})
 		return
 	}
 	cs.pendingScroll = true
@@ -1262,7 +1282,7 @@ func (cs *controllerSession) flushScroll() {
 	if dx == 0 && dy == 0 {
 		return
 	}
-	cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: dy, DeltaX: dx, Seq: seq})
+	cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Relative: cs.isRelativeMouseLocked(), Delta: dy, DeltaX: dx, Seq: seq})
 }
 
 func (cs *controllerSession) cancelPendingScroll() {
@@ -1431,9 +1451,9 @@ func (cs *controllerSession) toggleSharpText444() {
 		_ = saveLocalPrefs(cs.app.localPrefs)
 	}
 	if cs.sharpText444 {
-		// Sharp Text (4:4:4) uses VP9; if the user previously pinned a non-VP9
-		// codec (e.g. AV1), return to Auto so 4:4:4 takes effect transparently.
-		if pref := cs.currentVideoCodecPreference(); pref != protocol.VideoCodecAuto && pref != protocol.VideoCodecVP9 {
+		// Sharp Text (4:4:4) uses VP9 or native HEVC 4:4:4; if the user previously
+		// pinned an unsupported codec (e.g. AV1), return to Auto so 4:4:4 takes effect.
+		if pref := cs.currentVideoCodecPreference(); pref != protocol.VideoCodecAuto && pref != protocol.VideoCodecVP9 && !(pref == protocol.VideoCodecHEVC && desktopSupportsHEVC444()) {
 			cs.preferredVideoCodec = protocol.VideoCodecAuto
 			cs.setVideoCodecIndex(0)
 		}
@@ -1473,91 +1493,8 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		return false
 	}
 	switch ev.Kind {
-	case ui.InputPointerMove:
-		if cs.fitMode == sessionFitActual {
-			cs.updateActualPanOnPointer(c, ev.X, ev.Y)
-		}
-		x, y, inside, ok := cs.normalizedBounds(c, ev.X, ev.Y)
-		held := cs.hasHeldButton()
-		if !ok || (!inside && !held) {
-			return false
-		}
-		cs.inputMu.Lock()
-		cs.lastPointerX, cs.lastPointerY = x, y
-		cs.inputMu.Unlock()
-		if held {
-			cs.queueDragMove(x, y)
-		} else {
-			cs.queuePointerMove(x, y)
-		}
-		// Returning false avoids asking MyGo to rebuild and repaint the whole
-		// session view on every 120-240 Hz pointer move; InputPointerDown
-		// still returns true so drags remain captured until release.
-		return false
-	case ui.InputPointerDown:
-		x, y, inside, ok := cs.normalizedBounds(c, ev.X, ev.Y)
-		if !ok || !inside {
-			return false
-		}
-		cs.flushScroll()
-		seq := cs.cancelPendingPointerMoveWithSeq()
-		button := mouseButton(ev.Button)
-		cs.inputMu.Lock()
-		if cs.heldButtons == nil {
-			cs.heldButtons = make(map[string]bool)
-		}
-		cs.heldButtons[button] = true
-		cs.heldMouseButtonsCount.Store(int32(len(cs.heldButtons)))
-		cs.lastPointerX, cs.lastPointerY = x, y
-		cs.inputMu.Unlock()
-		cs.sendInput(input.Event{Type: "mouse", Action: "down", X: x, Y: y, Button: button, Seq: seq})
-		return true
-	case ui.InputPointerUp:
-		button := mouseButton(ev.Button)
-		cs.flushScroll()
-		x, y, _, ok := cs.normalizedBounds(c, ev.X, ev.Y)
-		cs.inputMu.Lock()
-		if ok {
-			cs.lastPointerX, cs.lastPointerY = x, y
-		} else {
-			if cs.lastPointerX == 0 && cs.lastPointerY == 0 {
-				x, y = 0.5, 0.5
-			} else {
-				x, y = cs.lastPointerX, cs.lastPointerY
-			}
-		}
-		delete(cs.heldButtons, button)
-		cs.heldMouseButtonsCount.Store(int32(len(cs.heldButtons)))
-		cs.inputMu.Unlock()
-		seq := cs.flushPendingDragMoveWithSeq(true)
-		cs.sendInput(input.Event{Type: "mouse", Action: "up", X: x, Y: y, Button: button, Seq: seq})
-		return true
-	case ui.InputScroll:
-		x, y, inside, ok := cs.normalizedBounds(c, ev.X, ev.Y)
-		if !ok || !inside {
-			return false
-		}
-		cs.inputMu.Lock()
-		deltaX, deltaY, nextRemX, nextRemY := scaleInputScrollDelta(
-			runtime.GOOS, ev.Precise, float64(ev.DX), float64(ev.DY), cs.scrollRemX, cs.scrollRemY,
-		)
-		cs.scrollRemX = nextRemX
-		cs.scrollRemY = nextRemY
-		cs.inputMu.Unlock()
-		if deltaY == 0 && deltaX == 0 {
-			return false
-		}
-		if ev.Precise {
-			cs.flushPendingDragMove()
-			cs.queueScroll(x, y, deltaX, deltaY)
-		} else {
-			cs.flushScroll()
-			seq := cs.flushPendingDragMoveWithSeq(true)
-			cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: deltaY, DeltaX: deltaX, Seq: seq})
-		}
-		// Returning false avoids triggering 60-120 Hz full-window UI rebuilds on
-		// trackpad/wheel scrolling, matching InputPointerMove above.
-		return false
+	case ui.InputPointerMove, ui.InputPointerDown, ui.InputPointerUp, ui.InputScroll:
+		return cs.handlePointerInput(c, ev)
 	case ui.InputKeyDown, ui.InputKeyUp:
 		cs.flushScroll()
 		return cs.handleKey(ev)
@@ -1677,6 +1614,9 @@ func (cs *controllerSession) tryHandleShortcutKeyEvent(ev ui.InputEvent) bool {
 		return false
 	}
 	if cs.tryHandleTabNavigationKeyEvent(ev) {
+		return true
+	}
+	if cs.tryHandleRelativeMouseShortcut(ev) {
 		return true
 	}
 	if actionID, matched := matchShortcutAction(cs.app.shortcutPrefs(), ev); matched {
@@ -1835,14 +1775,18 @@ func (cs *controllerSession) executeSessionShortcut(actionID string) bool {
 }
 
 func (cs *controllerSession) sendInput(event input.Event) {
-	if !cs.inputAllowed(event.Type) {
+	effType := event.Type
+	if effType == "" && event.Kind == input.KindMouseMove {
+		effType = "mouse"
+	}
+	if !cs.inputAllowed(effType) {
 		return
 	}
 	if cs.inputSender != nil {
 		cs.inputSender(event)
 		return
 	}
-	if event.Type == "mouse" && event.Action == "move" {
+	if (event.Type == "mouse" && event.Action == "move") || event.Kind == input.KindMouseMove || event.Kind == input.KindGamepad {
 		cs.sendInputDirect(event)
 		return
 	}
@@ -2415,6 +2359,7 @@ func (cs *controllerSession) handleSignalEnvelope(env protocol.Envelope) bool {
 		}
 		cs.stopRequestTimeout()
 		cs.startNegotiationTimeout(sessionNegotiationTimeout)
+		cs.setRemoteVideoCaps(payload.VideoCaps)
 		cs.beginOffer(payload.VideoCodecs)
 		cs.updateSessionUI(func() {
 			if cs.app.hasSession(cs) && !cs.mediaConnected.Load() {
@@ -2580,6 +2525,8 @@ func (cs *controllerSession) close() {
 	cs.cleanupAgentTimers()
 	cs.cleanupTerminalTimers()
 	cs.stopWinKeyHook()
+	cs.stopGamepadPassthrough()
+	cs.closeNativeR3()
 	cs.releaseAll()
 	cs.closeDone()
 	go func() {
@@ -2619,6 +2566,7 @@ func (cs *controllerSession) releaseAll() {
 		x, y = 0.5, 0.5
 	}
 	cs.inputMu.Unlock()
+	cs.unlockRelativeMouse()
 	cs.cancelPendingPointerMove()
 	for _, k := range keys {
 		cs.sendInput(input.Event{Type: "key", Action: "up", Code: k.Code, Key: k.Key})

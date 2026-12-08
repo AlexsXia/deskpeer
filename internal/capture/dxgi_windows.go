@@ -149,8 +149,9 @@ type DXGIDisplayStream struct {
 	device      *comObject
 	devCtx      *comObject
 	dupl        *comObject
-	stagingTex  *comObject
-	hideCursor    bool
+	stagingTex  [2]*comObject
+	stagingIdx  int
+	hideCursor  bool
 	hasFrame      bool
 	lastBGRA      []byte
 	lastBGRAValid bool
@@ -532,12 +533,13 @@ func (s *DXGIDisplayStream) ReadFrame(out []byte, timeoutMs uint32) (bool, error
 	case <-s.closeCh:
 		return false, errors.New("DXGI stream closed")
 	}
-	select {
-	case <-req.done:
-		return req.got, req.err
-	case <-s.closeCh:
+	// Once handed to the worker, always wait for req.done so the worker cannot
+	// still be writing into caller-owned out after ReadFrame returns.
+	<-req.done
+	if s.closed.Load() {
 		return false, errors.New("DXGI stream closed")
 	}
+	return req.got, req.err
 }
 
 func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (bool, error) {
@@ -561,13 +563,22 @@ func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (boo
 	if !hresultOK(hr) {
 		return false, classifyDXGIHRESULT("AcquireNextFrame", uint32(hr))
 	}
-	defer func() {
-		comRelease(desktopRes)
+	frameReleased := false
+	releaseAcquiredFrame := func() {
+		if frameReleased {
+			return
+		}
+		frameReleased = true
+		if desktopRes != nil {
+			comRelease(desktopRes)
+			desktopRes = nil
+		}
 		// IDXGIOutputDuplication::ReleaseFrame is slot 14.
 		if s.dupl != nil && s.dupl.vtbl != nil {
 			_, _, _ = syscall.SyscallN(s.dupl.vtbl[14], uintptr(unsafe.Pointer(s.dupl)))
 		}
-	}()
+	}
+	defer releaseAcquiredFrame()
 
 	pointerChanged := false
 	if !s.hideCursor && frameInfo.LastMouseUpdateTime != 0 {
@@ -601,7 +612,7 @@ func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (boo
 			if desktopRes == nil {
 				return false, nil
 			}
-			if err := s.copyDesktopResourceIntoLocked(desktopRes, out); err != nil {
+			if err := s.copyDesktopResourceIntoLocked(desktopRes, out, releaseAcquiredFrame); err != nil {
 				return false, err
 			}
 			s.hasFrame = true
@@ -623,11 +634,13 @@ func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (boo
 		if len(s.lastBGRA) < s.FrameSize() {
 			s.lastBGRA = make([]byte, s.FrameSize())
 		}
-		if err := s.copyDesktopResourceIntoLocked(desktopRes, s.lastBGRA); err != nil {
+		if err := s.copyDesktopResourceIntoLocked(desktopRes, s.lastBGRA, releaseAcquiredFrame); err != nil {
 			return false, err
 		}
 		s.hasFrame = true
 		s.lastBGRAValid = true
+	} else {
+		releaseAcquiredFrame()
 	}
 
 	if !s.hasFrame {
@@ -693,48 +706,62 @@ func (s *DXGIDisplayStream) updatePointerShape(needed uint32) {
 	}
 }
 
-func (s *DXGIDisplayStream) copyDesktopResourceIntoLocked(desktopRes *comObject, dst []byte) error {
+func (s *DXGIDisplayStream) copyDesktopResourceIntoLocked(desktopRes *comObject, dst []byte, releaseFrame func()) error {
 	srcTex, hr := comQueryInterface(desktopRes, &iidID3D11Texture2)
 	if !hresultOK(hr) || srcTex == nil || srcTex.vtbl == nil {
 		return fmt.Errorf("QueryInterface(ID3D11Texture2D) failed: 0x%08x", uint32(hr))
 	}
-	defer comRelease(srcTex)
 
 	var srcDesc d3d11Texture2DDesc
 	// ID3D11Texture2D::GetDesc is slot 10.
 	_, _, _ = syscall.SyscallN(srcTex.vtbl[10], uintptr(unsafe.Pointer(srcTex)), uintptr(unsafe.Pointer(&srcDesc)))
 	if srcDesc.Width == 0 || srcDesc.Height == 0 {
+		comRelease(srcTex)
 		return errors.New("DXGI frame texture has zero size")
 	}
 	if srcDesc.Format != dxgiFormatBGRA8UNorm && srcDesc.Format != dxgiFormatBGRA8UNormSRGB {
+		comRelease(srcTex)
 		return fmt.Errorf("unsupported DXGI desktop pixel format: %d", srcDesc.Format)
 	}
 	if int(srcDesc.Width) != s.Width || int(srcDesc.Height) != s.Height {
+		comRelease(srcTex)
 		return fmt.Errorf("%w: DXGI output dimensions changed (%dx%d -> %dx%d)", ErrDXGIAccessLost, s.Width, s.Height, srcDesc.Width, srcDesc.Height)
 	}
 
-	if s.stagingTex == nil {
-		if err := s.ensureStagingTextureLocked(); err != nil {
+	slot := s.stagingIdx & 1
+	if s.stagingTex[slot] == nil {
+		if err := s.ensureStagingTextureLocked(slot); err != nil {
+			comRelease(srcTex)
 			return err
 		}
 	}
-	if s.devCtx == nil || s.devCtx.vtbl == nil || s.stagingTex == nil {
+	staging := s.stagingTex[slot]
+	if s.devCtx == nil || s.devCtx.vtbl == nil || staging == nil {
+		comRelease(srcTex)
 		return errors.New("DXGI device context not initialized")
 	}
 
 	// ID3D11DeviceContext::CopyResource is slot 47.
-	_, _, _ = syscall.SyscallN(s.devCtx.vtbl[47], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(s.stagingTex)), uintptr(unsafe.Pointer(srcTex)))
+	_, _, _ = syscall.SyscallN(s.devCtx.vtbl[47], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(staging)), uintptr(unsafe.Pointer(srcTex)))
+	comRelease(srcTex)
+	s.stagingIdx = (slot + 1) & 1
+
+	// Release desktopRes and dupl.ReleaseFrame() immediately after CopyResource
+	// (and pointer shape grab) BEFORE Map and CPU copy so DWM is never blocked.
+	if releaseFrame != nil {
+		releaseFrame()
+	}
 
 	var mapped d3d11MappedSubresource
 	// ID3D11DeviceContext::Map is slot 14.
-	hr, _, _ = syscall.SyscallN(s.devCtx.vtbl[14], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(s.stagingTex)), 0, d3d11MapRead, 0, uintptr(unsafe.Pointer(&mapped)))
+	hr, _, _ = syscall.SyscallN(s.devCtx.vtbl[14], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(staging)), 0, d3d11MapRead, 0, uintptr(unsafe.Pointer(&mapped)))
 	if !hresultOK(hr) || mapped.PData == nil {
 		return fmt.Errorf("ID3D11DeviceContext.Map failed: 0x%08x", uint32(hr))
 	}
 	defer func() {
 		// ID3D11DeviceContext::Unmap is slot 15.
-		if s.devCtx != nil && s.devCtx.vtbl != nil && s.stagingTex != nil {
-			_, _, _ = syscall.SyscallN(s.devCtx.vtbl[15], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(s.stagingTex)), 0)
+		if s.devCtx != nil && s.devCtx.vtbl != nil && staging != nil {
+			_, _, _ = syscall.SyscallN(s.devCtx.vtbl[15], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(staging)), 0)
 		}
 	}()
 
@@ -743,8 +770,13 @@ func (s *DXGIDisplayStream) copyDesktopResourceIntoLocked(desktopRes *comObject,
 	if pitch < rowBytes {
 		return fmt.Errorf("unexpected DXGI row pitch %d < %d", pitch, rowBytes)
 	}
-	if len(dst) < s.Height*rowBytes {
+	totalBytes := s.Height * rowBytes
+	if len(dst) < totalBytes {
 		return errors.New("DXGI frame buffer smaller than frame")
+	}
+	if mapped.RowPitch == uint32(rowBytes) {
+		copy(dst[:totalBytes], unsafe.Slice((*byte)(mapped.PData), totalBytes))
+		return nil
 	}
 	srcBase := unsafe.Slice((*byte)(mapped.PData), pitch*s.Height)
 	for row := 0; row < s.Height; row++ {
@@ -753,9 +785,12 @@ func (s *DXGIDisplayStream) copyDesktopResourceIntoLocked(desktopRes *comObject,
 	return nil
 }
 
-func (s *DXGIDisplayStream) ensureStagingTextureLocked() error {
+func (s *DXGIDisplayStream) ensureStagingTextureLocked(slot int) error {
 	if s.device == nil || s.device.vtbl == nil {
 		return errors.New("DXGI D3D11 device not initialized")
+	}
+	if slot < 0 || slot >= len(s.stagingTex) {
+		return errors.New("invalid DXGI staging slot")
 	}
 	desc := d3d11Texture2DDesc{
 		Width:          uint32(s.Width),
@@ -775,7 +810,7 @@ func (s *DXGIDisplayStream) ensureStagingTextureLocked() error {
 	if !hresultOK(hr) || tex == nil {
 		return fmt.Errorf("ID3D11Device.CreateTexture2D failed: 0x%08x", uint32(hr))
 	}
-	s.stagingTex = tex
+	s.stagingTex[slot] = tex
 	return nil
 }
 
@@ -791,8 +826,10 @@ func (s *DXGIDisplayStream) Close() error {
 }
 
 func (s *DXGIDisplayStream) releaseCOMOnWorker() {
-	comRelease(s.stagingTex)
-	s.stagingTex = nil
+	for i := range s.stagingTex {
+		comRelease(s.stagingTex[i])
+		s.stagingTex[i] = nil
+	}
 	comRelease(s.dupl)
 	s.dupl = nil
 	comRelease(s.devCtx)

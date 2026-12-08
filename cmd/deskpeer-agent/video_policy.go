@@ -20,14 +20,29 @@ func effectiveVideoFPS(codec protocol.VideoCodec, requested, width, height int, 
 	return effectiveVideoFPSWithRelayCap(codec, requested, width, height, relay, refreshHz, 0)
 }
 
+func snapMonitorRefreshRate(refreshHz int) int {
+	switch refreshHz {
+	case 59:
+		return 60
+	case 119:
+		return 120
+	case 143:
+		return 144
+	case 164:
+		return 165
+	case 239:
+		return 240
+	default:
+		return refreshHz
+	}
+}
+
 func effectiveVideoFPSWithRelayCap(codec protocol.VideoCodec, requested, width, height int, relay bool, refreshHz, relayNodeMaxKbps int) int {
 	if requested <= 0 {
 		requested = 60
 	}
+	refreshHz = snapMonitorRefreshRate(refreshHz)
 	maxFPS := 120
-	if width*height > 2560*1440 {
-		maxFPS = 30
-	}
 	if relay {
 		capBps := effectiveRelayCapBps(relayNodeMaxKbps)
 		if capBps < 16_000_000 {
@@ -167,6 +182,30 @@ func isSoftwareVideoEncoder(encoder string) bool {
 	}
 }
 
+func isVAAPIEncoder(encoder string) bool {
+	return encoder == "av1_vaapi"
+}
+
+func vaapiRenderDevice() string {
+	if dev := strings.TrimSpace(os.Getenv("DESKPEER_VAAPI_DEVICE")); dev != "" {
+		return dev
+	}
+	return "/dev/dri/renderD128"
+}
+
+func encoderSupportsHEVC444(encoder string) bool {
+	switch encoder {
+	case "nvenc-d3d11", "videotoolbox", "vaapi":
+		return true
+	default:
+		return false
+	}
+}
+
+func isMotionGamingMode(sharpText444 bool, fps int) bool {
+	return !sharpText444 && fps >= 60
+}
+
 // videoQualityCeilingBps is the highest useful target for a stream: roughly
 // 0.3 bit per pixel per frame on hardware encoders, which is already visually
 // lossless for desktop content with AV1/VP9. A user "bitrate cap" above this
@@ -189,8 +228,12 @@ func videoQualityCeilingBpsForEncoder(width, height, fps int, encoder string, ch
 		ceiling20 := int(int64(width) * int64(height) * int64(fps) * 20 / 100)
 		ceiling := min(maxP2PVideoBitrateBps, max(ceiling20, videoBitrateForFPS(width, height, fps, false, false)))
 		if chroma444 && encoder == "libvpx-vp9" {
+			pixels := int64(width) * int64(height)
 			baseAt60 := int64(24_000_000)
-			if int64(width)*int64(height) > 1920*1080 {
+			switch {
+			case pixels > 2560*1440:
+				baseAt60 = 48_000_000
+			case pixels > 1920*1080:
 				baseAt60 = 32_000_000
 			}
 			cap444 := max(minVideoBitrateBps, int(baseAt60*int64(fps)/60))
@@ -282,7 +325,7 @@ func videoCapturePixelFormatWithChroma(encoder string, chroma444 bool) string {
 		return "yuv444p"
 	}
 	switch encoder {
-	case "av1_qsv", "av1_mf", "av1_amf":
+	case "av1_qsv", "av1_mf", "av1_amf", "av1_vaapi":
 		return "nv12"
 	}
 	return "yuv420p"
@@ -296,9 +339,17 @@ func effectiveChroma444WithRelayCap(settings protocol.VideoSettings, codec proto
 	if relay && effectiveRelayCapBps(relayNodeMaxKbps) < 12_000_000 {
 		return false
 	}
-	return settings.ChromaSubsampling == protocol.ChromaSubsampling444 &&
-		codec == protocol.VideoCodecVP9 &&
-		encoder == "libvpx-vp9"
+	if settings.ChromaSubsampling != protocol.ChromaSubsampling444 {
+		return false
+	}
+	switch codec {
+	case protocol.VideoCodecVP9:
+		return encoder == "libvpx-vp9"
+	case protocol.VideoCodecHEVC:
+		return encoderSupportsHEVC444(encoder)
+	default:
+		return false
+	}
 }
 
 func vpxQualityParams(encoder string, bitrate int) (qmin, qmax int) {
@@ -356,7 +407,7 @@ func vpxBufsize(bitrate int) int {
 
 func vpxBufsizeForEncoder(encoder string, bitrate int) int {
 	switch encoder {
-	case "av1_nvenc", "av1_qsv", "av1_mf", "av1_amf":
+	case "av1_nvenc", "av1_qsv", "av1_mf", "av1_amf", "av1_vaapi":
 		if bitrate <= narrowTurnEncoderBitrateCeiling {
 			return max(bitrate/8, 250_000)
 		}
@@ -377,6 +428,10 @@ func vpxBufsizeForEncoder(encoder string, bitrate int) int {
 }
 
 func svtAV1Params(bitrate, fps int) string {
+	return svtAV1ParamsForMode(bitrate, fps, false)
+}
+
+func svtAV1ParamsForMode(bitrate, fps int, motionGaming bool) string {
 	bufSz, bufInit, bufOpt := 1000, 500, 650
 	overshoot := 15
 	maxQP := 46
@@ -391,9 +446,17 @@ func svtAV1Params(bitrate, fps int) string {
 		maxQP = 52
 		maxIntraPct = 800
 	}
+	scm := 2
+	tileCols := 1
+	tileRows := 1
+	if motionGaming {
+		scm = 0
+		tileCols = 2
+		tileRows = 1
+	}
 	return fmt.Sprintf(
-		"rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=%d:buf-initial-sz=%d:buf-optimal-sz=%d:undershoot-pct=95:overshoot-pct=%d:max-qp=%d:max-intra-bitrate-pct=%d:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=%d:fps-denom=1",
-		bufSz, bufInit, bufOpt, overshoot, maxQP, maxIntraPct, max(fps, 1),
+		"rtc=1:rc=2:scm=%d:pred-struct=1:fast-decode=1:tile-columns=%d:tile-rows=%d:lookahead=0:sharpness=2:buf-sz=%d:buf-initial-sz=%d:buf-optimal-sz=%d:undershoot-pct=95:overshoot-pct=%d:max-qp=%d:max-intra-bitrate-pct=%d:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=%d:fps-denom=1",
+		scm, tileCols, tileRows, bufSz, bufInit, bufOpt, overshoot, maxQP, maxIntraPct, max(fps, 1),
 	)
 }
 
@@ -427,19 +490,24 @@ func videoScaleFilterForEncoder(srcWidth, srcHeight, width, height int, inputPix
 		sameSizeFlags = "bilinear+full_chroma_inp+accurate_rnd"
 	}
 	scaleFlags := "lanczos+accurate_rnd"
+	var vf string
 	if srcWidth == width && srcHeight == height {
 		if inputPixelFormat == targetPixFmt && (inMatrix == "" || inMatrix == outMatrix) {
-			return "format=" + targetPixFmt
+			vf = "format=" + targetPixFmt
+		} else if inMatrix != "" {
+			vf = fmt.Sprintf("scale=flags=%s:in_color_matrix=%s:out_color_matrix=%s,format=%s", sameSizeFlags, inMatrix, outMatrix, targetPixFmt)
+		} else {
+			vf = fmt.Sprintf("scale=flags=%s:out_color_matrix=%s,format=%s", sameSizeFlags, outMatrix, targetPixFmt)
 		}
-		if inMatrix != "" {
-			return fmt.Sprintf("scale=flags=%s:in_color_matrix=%s:out_color_matrix=%s,format=%s", sameSizeFlags, inMatrix, outMatrix, targetPixFmt)
-		}
-		return fmt.Sprintf("scale=flags=%s:out_color_matrix=%s,format=%s", sameSizeFlags, outMatrix, targetPixFmt)
+	} else if inMatrix != "" {
+		vf = fmt.Sprintf("scale=%d:%d:flags=%s:in_color_matrix=%s:out_color_matrix=%s,format=%s", width, height, scaleFlags, inMatrix, outMatrix, targetPixFmt)
+	} else {
+		vf = fmt.Sprintf("scale=%d:%d:flags=%s:out_color_matrix=%s,format=%s", width, height, scaleFlags, outMatrix, targetPixFmt)
 	}
-	if inMatrix != "" {
-		return fmt.Sprintf("scale=%d:%d:flags=%s:in_color_matrix=%s:out_color_matrix=%s,format=%s", width, height, scaleFlags, inMatrix, outMatrix, targetPixFmt)
+	if isVAAPIEncoder(encoder) {
+		vf += ",hwupload"
 	}
-	return fmt.Sprintf("scale=%d:%d:flags=%s:out_color_matrix=%s,format=%s", width, height, scaleFlags, outMatrix, targetPixFmt)
+	return vf
 }
 
 func videoBitrate(width, height int, relay, fileActive bool) int {
@@ -453,6 +521,8 @@ func videoBitrateForFPS(width, height, fps int, relay, fileActive bool) int {
 	} else {
 		pixels := width * height
 		switch {
+		case pixels >= 3840*2160:
+			bitrate = 28_000_000
 		case pixels >= 2560*1440:
 			bitrate = 16_000_000
 		case pixels >= 1920*1080:
@@ -514,7 +584,13 @@ func videoEncoderArgsWithChroma(codec protocol.VideoCodec, encoder string, bitra
 	return videoEncoderArgsWithDimensions(codec, encoder, 0, bitrate, fps, chroma444)
 }
 
-func videoEncoderArgsWithDimensions(_ protocol.VideoCodec, encoder string, width, bitrate, fps int, chroma444 bool) []string {
+// videoEncoderArgsWithDimensions builds FFmpeg encoder arguments strictly for
+// royalty-free codecs (AV1 / VP9 / VP8 -> IVF). Under Route B, H.264 and HEVC
+// execute exclusively via internal/media native OS/GPU APIs and are refused here.
+func videoEncoderArgsWithDimensions(codec protocol.VideoCodec, encoder string, width, bitrate, fps int, chroma444 bool) []string {
+	if codec == protocol.VideoCodecHEVC || codec == protocol.VideoCodecH264 || isProhibitedFFmpegEncoder(encoder) {
+		return nil
+	}
 	// 20-second periodic GOP (600 frames at 30fps, 1200 at 60fps, 2400 at 120fps)
 	// eliminates 5-second periodic keyframe blur breathing on narrow TURN relays
 	// and cuts large P2P VP9 4:4:4 keyframe spikes by 4x; 8192-packet NACK +
@@ -539,6 +615,10 @@ func videoEncoderArgsWithDimensions(_ protocol.VideoCodec, encoder string, width
 		if width >= 2048 {
 			tileCols = "3"
 		}
+		tuneContent := "default"
+		if chroma444 && fps > 0 && fps < 60 {
+			tuneContent = "screen"
+		}
 		args = append(args,
 			"-profile:v", profile,
 			"-pix_fmt", pixFmt,
@@ -554,13 +634,15 @@ func videoEncoderArgsWithDimensions(_ protocol.VideoCodec, encoder string, width
 			"-threads", threads,
 			"-row-mt", "1",
 			"-lag-in-frames", "0",
-			"-tune-content", "screen",
+			"-tune-content", tuneContent,
+			"-sharpness", "2",
 		)
 		if !chroma444 {
-			// -aq-mode 3 + -sharpness 2 speeds up 4:2:0 (+22-40%) while keeping
-			// CBR tight, but on profile=1 (4:4:4) it inflates CBR overshoot by
-			// +17-33% and cuts throughput by 11-37%.
-			args = append(args, "-aq-mode", "3", "-sharpness", "2")
+			// -aq-mode 3 speeds up 4:2:0 (+22-40%) while keeping CBR tight,
+			// but on profile=1 (4:4:4) it inflates CBR overshoot and cuts
+			// scroll throughput; -sharpness 2 alone improves 4:4:4 edge
+			// clarity (+0.6..+0.7 dB) without slowing down encoding.
+			args = append(args, "-aq-mode", "3")
 		}
 	case "libvpx":
 		strictCBR = true
@@ -588,10 +670,15 @@ func videoEncoderArgsWithDimensions(_ protocol.VideoCodec, encoder string, width
 			args = append(args, "-drop-threshold", "20")
 		}
 	case "libsvtav1":
+		motionGaming := isMotionGamingMode(chroma444, fps)
+		defaultPreset := "9"
+		if motionGaming {
+			defaultPreset = "11"
+		}
 		args = append(args,
 			"-pix_fmt", "yuv420p",
-			"-preset", "9",
-			"-svtav1-params", svtAV1Params(bitrate, fps),
+			"-preset", defaultPreset,
+			"-svtav1-params", svtAV1ParamsForMode(bitrate, fps, motionGaming),
 		)
 	case "libaom-av1":
 		// In FFmpeg libaomenc.c, setting -minrate == -maxrate == -b:v selects
@@ -641,6 +728,11 @@ func videoEncoderArgsWithDimensions(_ protocol.VideoCodec, encoder string, width
 			"-usage", "ultralowlatency",
 			"-rc", "cbr",
 			"-quality", "speed",
+		)
+	case "av1_vaapi":
+		strictCBR = true
+		args = append(args,
+			"-rc_mode", "CBR",
 		)
 	default:
 		args = append(args, "-pix_fmt", "yuv420p")

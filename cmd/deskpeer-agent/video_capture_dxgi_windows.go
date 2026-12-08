@@ -250,23 +250,21 @@ func pumpDXGIFramesWithSeed(ctx context.Context, stream dxgiWarmStream, width, h
 	seededPending := len(seedFrame) == stream.FrameSize()
 	for ctx.Err() == nil {
 		if pendingSlot >= 0 {
-			// Already hold a fresh frame waiting for minReady: sleep cleanly
-			// instead of tight-looping AcquireNextFrame (125-1000 Hz mouse moves
-			// previously triggered 2-10x discarded 8-66 MB copies per frame).
 			if wait := pacer.waitUntilReady(time.Now()); wait > 0 {
 				if !sleepContext(ctx, wait) {
 					return nil, nil, nil
 				}
 			}
-			// At most one non-blocking 0ms peek right at minReady so the emitted
-			// frame carries the freshest pixels if another present arrived.
-			if _, rerr := stream.ReadFrame(writer.slots[pendingSlot], 0); rerr != nil {
-				if ctx.Err() != nil {
-					return nil, nil, nil
-				}
-				return nil, rerr, rerr
-			}
 		} else {
+			// Sleep until minReady BEFORE calling ReadFrame so refreshHz > targetFPS
+			// performs at most 1 GPU->CPU readback per emitted frame.
+			if !seededPending {
+				if wait := pacer.waitUntilReady(time.Now()); wait > 0 {
+					if !sleepContext(ctx, wait) {
+						return nil, nil, nil
+					}
+				}
+			}
 			slot, buf, werr := writer.captureBuffer()
 			if werr != nil {
 				if ctx.Err() != nil {

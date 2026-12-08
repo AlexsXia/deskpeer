@@ -41,7 +41,7 @@ final class DeskPeerVideoDecoderFactory: NSObject, RTCVideoDecoderFactory {
     static func hardwareSupportedCodecs() -> Set<VideoCodec> {
         let base = RTCDefaultVideoDecoderFactory()
         let codecs: [VideoCodec] = base.supportedCodecs().compactMap { info -> VideoCodec? in
-            guard hardwareKind(info) != nil else { return nil }
+            guard isHardwareSupported(info) else { return nil }
             return VideoCodec.fromRtpName(info.name)
         }
         return Set(codecs)
@@ -50,7 +50,7 @@ final class DeskPeerVideoDecoderFactory: NSObject, RTCVideoDecoderFactory {
     func supportedCodecs() -> [RTCVideoCodecInfo] {
         let supported = baseFactory.supportedCodecs()
         guard mode == .hardware else { return supported }
-        return supported.filter { Self.hardwareKind($0) != nil }
+        return supported.filter { Self.isHardwareSupported($0) }
     }
 
     func createDecoder(_ info: RTCVideoCodecInfo) -> RTCVideoDecoder? {
@@ -58,7 +58,10 @@ final class DeskPeerVideoDecoderFactory: NSObject, RTCVideoDecoderFactory {
         case .software:
             return baseFactory.createDecoder(info)
         case .hardware:
-            return makeHardwareDecoder(info)
+            if let custom = makeHardwareDecoder(info) {
+                return custom
+            }
+            return Self.isNativeBaseHardwareCodec(info) ? baseFactory.createDecoder(info) : nil
         case .auto:
             let fallback = baseFactory.createDecoder(info)
             guard let primary = makeHardwareDecoder(info) else { return fallback }
@@ -74,6 +77,21 @@ final class DeskPeerVideoDecoderFactory: NSObject, RTCVideoDecoderFactory {
         activeDecoders.add(decoder)
         stateLock.unlock()
         return decoder
+    }
+
+    private static func isHardwareSupported(_ info: RTCVideoCodecInfo) -> Bool {
+        hardwareKind(info) != nil || isNativeBaseHardwareCodec(info)
+    }
+
+    private static func isNativeBaseHardwareCodec(_ info: RTCVideoCodecInfo) -> Bool {
+        switch info.name.uppercased() {
+        case "H265", "HEVC":
+            return VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
+        case "H264":
+            return VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)
+        default:
+            return false
+        }
     }
 
     private static func hardwareKind(_ info: RTCVideoCodecInfo) -> VideoToolboxCodecKind? {

@@ -1,0 +1,250 @@
+package agentcli
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+
+	"syngnat.top/deskpeer/internal/protocol"
+)
+
+const DefaultApprovalTimeout = 5 * time.Minute
+
+var (
+	ErrApprovalDenied   = errors.New("action denied by user approval policy")
+	ErrApprovalTimeout  = errors.New("approval request timed out")
+	ErrApprovalNotFound = errors.New("pending approval request not found")
+)
+
+type highRiskRule struct {
+	reason  string
+	title   string
+	risk    string
+	markers []string
+}
+
+var highRiskRules = []highRiskRule{
+	{
+		reason:  "force_push",
+		title:   "Force push or history rewrite",
+		risk:    protocol.AgentRiskHigh,
+		markers: []string{"git push --force", "git push -f", "push --force-with-lease"},
+	},
+	{
+		reason:  "hard_reset",
+		title:   "Destructive Git reset or clean",
+		risk:    protocol.AgentRiskHigh,
+		markers: []string{"git reset --hard", "git clean -fd", "git clean -fdx", "git checkout -- ."},
+	},
+	{
+		reason:  "destructive_delete",
+		title:   "Recursive or root-level deletion",
+		risk:    protocol.AgentRiskHigh,
+		markers: []string{"rm -rf", "rm -fr", "rmdir /s", "del /f /s", "remove-item -recurse -force"},
+	},
+	{
+		reason:  "privileged_exec",
+		title:   "Privileged or system-level command",
+		risk:    protocol.AgentRiskHigh,
+		markers: []string{"sudo ", "mkfs", "dd if=", "shutdown", "reboot", "launchctl ", "systemctl ", "reg add ", "reg delete "},
+	},
+	{
+		reason:  "network_pipe_exec",
+		title:   "Remote script pipe execution",
+		risk:    protocol.AgentRiskHigh,
+		markers: []string{"curl | sh", "curl | bash", "wget | sh", "| bash", "| sh"},
+	},
+}
+
+// EvaluateRunApproval checks whether an Agent CLI run requires interactive
+// user approval under the given Graded Shield policy before spawning.
+func EvaluateRunApproval(approvalPolicy, mode, prompt string) (*protocol.AgentApprovalRequest, bool) {
+	policy := protocol.NormalizeAgentApprovalPolicy(approvalPolicy)
+	normMode := strings.ToLower(strings.TrimSpace(mode))
+	isReadOnly := normMode == "plan" || normMode == "read-only"
+	lowerPrompt := strings.ToLower(strings.TrimSpace(prompt))
+
+	for _, rule := range highRiskRules {
+		for _, m := range rule.markers {
+			if strings.Contains(lowerPrompt, m) {
+				return &protocol.AgentApprovalRequest{
+					ID:     protocol.NewID(),
+					Action: "agent_run",
+					Title:  rule.title,
+					Detail: truncateUTF8(strings.TrimSpace(prompt), 360),
+					Risk:   rule.risk,
+					Reason: rule.reason,
+				}, true
+			}
+		}
+	}
+
+	if policy == protocol.AgentApprovalPolicyStrict && !isReadOnly {
+		return &protocol.AgentApprovalRequest{
+			ID:     protocol.NewID(),
+			Action: "agent_run",
+			Title:  "Strict policy: confirm mutating Agent run",
+			Detail: truncateUTF8(strings.TrimSpace(prompt), 360),
+			Risk:   protocol.AgentRiskMedium,
+			Reason: "strict_policy_mutating_run",
+		}, true
+	}
+
+	if policy == protocol.AgentApprovalPolicyBalanced && (normMode == "auto" || normMode == "full-auto" || normMode == "bypasspermissions") {
+		return &protocol.AgentApprovalRequest{
+			ID:     protocol.NewID(),
+			Action: "agent_run",
+			Title:  "Confirm autonomous Agent execution mode",
+			Detail: truncateUTF8(strings.TrimSpace(prompt), 360),
+			Risk:   protocol.AgentRiskMedium,
+			Reason: "autonomous_mode",
+		}, true
+	}
+
+	return nil, false
+}
+
+type pendingApproval struct {
+	req        protocol.AgentApprovalRequest
+	decisionCh chan string
+}
+
+// ApprovalBroker coordinates interactive Graded Shield approval requests
+// across a live session or background task, supporting allow_once, allow_session,
+// deny, cancellation, and bounded timeouts.
+type ApprovalBroker struct {
+	mu             sync.Mutex
+	pending        map[string]*pendingApproval
+	sessionAllowMu *sync.Mutex
+	sessionAllow   map[string]bool
+	timeout        time.Duration
+}
+
+// NewApprovalBroker creates an ApprovalBroker with DefaultApprovalTimeout.
+func NewApprovalBroker() *ApprovalBroker {
+	return NewApprovalBrokerWithSessionAllow(nil, nil)
+}
+
+// NewApprovalBrokerWithSessionAllow creates an ApprovalBroker sharing a
+// session-scoped allowlist map across multiple tasks in the same session.
+func NewApprovalBrokerWithSessionAllow(mu *sync.Mutex, allow map[string]bool) *ApprovalBroker {
+	if mu == nil {
+		mu = &sync.Mutex{}
+	}
+	if allow == nil {
+		allow = make(map[string]bool)
+	}
+	return &ApprovalBroker{
+		pending:        make(map[string]*pendingApproval),
+		sessionAllowMu: mu,
+		sessionAllow:   allow,
+		timeout:        DefaultApprovalTimeout,
+	}
+}
+
+func approvalSessionKey(req protocol.AgentApprovalRequest) string {
+	return strings.ToLower(strings.TrimSpace(req.Action)) + ":" + strings.ToLower(strings.TrimSpace(req.Reason))
+}
+
+// IsSessionAllowed reports whether an approval reason was already granted via
+// allow_session in this session.
+func (b *ApprovalBroker) IsSessionAllowed(req protocol.AgentApprovalRequest) bool {
+	if b == nil {
+		return false
+	}
+	key := approvalSessionKey(req)
+	b.sessionAllowMu.Lock()
+	defer b.sessionAllowMu.Unlock()
+	return b.sessionAllow[key]
+}
+
+// Request blocks until the user resolves req via Resolve, ctx is cancelled,
+// or the approval timeout expires. onEmit is called immediately after
+// registering the pending approval so the client receives approval_request.
+func (b *ApprovalBroker) Request(
+	ctx context.Context,
+	req protocol.AgentApprovalRequest,
+	onEmit func(protocol.AgentApprovalRequest),
+) (string, error) {
+	if b == nil {
+		return protocol.AgentApprovalAllowOnce, nil
+	}
+	if b.IsSessionAllowed(req) {
+		return protocol.AgentApprovalAllowSession, nil
+	}
+	if req.ID == "" {
+		req.ID = protocol.NewID()
+	}
+	timeout := b.timeout
+	if timeout <= 0 {
+		timeout = DefaultApprovalTimeout
+	}
+	if req.ExpiresAt == 0 {
+		req.ExpiresAt = time.Now().UTC().Add(timeout).Unix()
+	}
+
+	ch := make(chan string, 1)
+	b.mu.Lock()
+	b.pending[req.ID] = &pendingApproval{req: req, decisionCh: ch}
+	b.mu.Unlock()
+
+	defer func() {
+		b.mu.Lock()
+		delete(b.pending, req.ID)
+		b.mu.Unlock()
+	}()
+
+	if onEmit != nil {
+		onEmit(req)
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return protocol.AgentApprovalDeny, ctx.Err()
+	case <-timer.C:
+		return protocol.AgentApprovalDeny, ErrApprovalTimeout
+	case decision := <-ch:
+		if decision == protocol.AgentApprovalAllowSession {
+			b.sessionAllowMu.Lock()
+			b.sessionAllow[approvalSessionKey(req)] = true
+			b.sessionAllowMu.Unlock()
+		}
+		if decision == protocol.AgentApprovalDeny {
+			return decision, ErrApprovalDenied
+		}
+		return decision, nil
+	}
+}
+
+// Resolve delivers a user decision to a pending approval request.
+func (b *ApprovalBroker) Resolve(approvalID, decision string) (protocol.AgentApprovalRequest, error) {
+	if b == nil {
+		return protocol.AgentApprovalRequest{}, ErrApprovalNotFound
+	}
+	id := strings.TrimSpace(approvalID)
+	dec := strings.ToLower(strings.TrimSpace(decision))
+	if !protocol.IsValidAgentApprovalDecision(dec) {
+		return protocol.AgentApprovalRequest{}, errors.New("invalid approval decision")
+	}
+	b.mu.Lock()
+	pa, ok := b.pending[id]
+	if ok {
+		delete(b.pending, id)
+	}
+	b.mu.Unlock()
+	if !ok {
+		return protocol.AgentApprovalRequest{}, ErrApprovalNotFound
+	}
+	req := pa.req
+	req.Decision = dec
+	select {
+	case pa.decisionCh <- dec:
+	default:
+	}
+	return req, nil
+}

@@ -41,7 +41,7 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedMonitor(t *testing.T) {
 		"-static-thresh 1",
 		"-tile-columns 2",
 		"-row-mt 1",
-		"-tune-content screen",
+		"-tune-content default",
 		"-offset_x 100",
 		"-offset_y 200",
 		"-video_size 1920x1080",
@@ -79,10 +79,14 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedMonitor(t *testing.T) {
 		t.Fatalf("cross-resolution gdigrab args missing lanczos scale: %s", scaled)
 	}
 	sharp444 := strings.Join(videoCaptureArgsWithChroma(protocol.VideoCodecVP9, "libvpx-vp9", monitor, 1920, 1080, 60, false, false, 100, 100_000, true, false), " ")
-	for _, want := range []string{"scale=flags=bilinear:out_color_matrix=bt709,format=yuv444p", "-minrate 24000000"} {
+	for _, want := range []string{"scale=flags=bilinear:out_color_matrix=bt709,format=yuv444p", "-minrate 24000000", "-tune-content default"} {
 		if !strings.Contains(sharp444, want) {
-			t.Fatalf("1:1 4:4:4 gdigrab args missing %q: %s", want, sharp444)
+			t.Fatalf("1:1 4:4:4 60fps gdigrab args missing %q: %s", want, sharp444)
 		}
+	}
+	sharp444At30 := strings.Join(videoCaptureArgsWithChroma(protocol.VideoCodecVP9, "libvpx-vp9", monitor, 1920, 1080, 30, false, false, 100, 100_000, true, false), " ")
+	if !strings.Contains(sharp444At30, "-tune-content screen") {
+		t.Fatalf("1:1 4:4:4 30fps gdigrab args missing -tune-content screen: %s", sharp444At30)
 	}
 }
 

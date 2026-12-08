@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"math"
+	"runtime"
 	"sync"
 	"time"
 
@@ -339,7 +340,7 @@ func (cs *controllerSession) sendInputDirect(event input.Event) {
 }
 
 func (cs *controllerSession) sendInputOnChannel(event input.Event, target *webrtc.DataChannel) {
-	if event.Type == "mouse" && event.Seq == 0 {
+	if (event.Type == "mouse" || event.Kind == input.KindMouseMove) && event.Seq == 0 {
 		event.Seq = cs.pointerSeq.Add(1)
 	}
 	data, err := json.Marshal(event)
@@ -686,7 +687,13 @@ func mapRemoteCursorShape(shape string) ui.Cursor {
 }
 
 func (cs *controllerSession) activePointerCursor() (ui.Cursor, bool) {
-	if cs == nil || cs.showLocalCursor {
+	if cs == nil {
+		return 0, false
+	}
+	if cs.isRelativeMouseLocked() {
+		return ui.CursorNone, true
+	}
+	if cs.showLocalCursor {
 		return 0, false
 	}
 	if cs.remoteInputBlockedWarning.Load() {
@@ -716,4 +723,108 @@ func (cs *controllerSession) activePointerCursor() (ui.Cursor, bool) {
 func (cs *controllerSession) shouldHideLocalCursor() bool {
 	cursor, ok := cs.activePointerCursor()
 	return ok && cursor == ui.CursorNone
+}
+
+func (cs *controllerSession) lockedFallbackNormCoords() (float64, float64) {
+	cs.inputMu.Lock()
+	x, y := cs.lastPointerX, cs.lastPointerY
+	cs.inputMu.Unlock()
+	if x == 0 && y == 0 {
+		return 0.5, 0.5
+	}
+	return x, y
+}
+
+func (cs *controllerSession) handlePointerInput(c *ui.Context, ev ui.InputEvent) bool {
+	relLocked := cs.isRelativeMouseLocked()
+	switch ev.Kind {
+	case ui.InputPointerMove:
+		if relLocked {
+			return false
+		}
+		if cs.fitMode == sessionFitActual {
+			cs.updateActualPanOnPointer(c, ev.X, ev.Y)
+		}
+		x, y, inside, ok := cs.normalizedBounds(c, ev.X, ev.Y)
+		held := cs.hasHeldButton()
+		if !ok || (!inside && !held) {
+			return false
+		}
+		cs.inputMu.Lock()
+		cs.lastPointerX, cs.lastPointerY = x, y
+		cs.inputMu.Unlock()
+		if held {
+			cs.queueDragMove(x, y)
+		} else {
+			cs.queuePointerMove(x, y)
+		}
+		return false
+	case ui.InputPointerDown:
+		x, y, inside, ok := cs.normalizedBounds(c, ev.X, ev.Y)
+		if !ok || !inside {
+			if !relLocked {
+				return false
+			}
+			x, y = cs.lockedFallbackNormCoords()
+		}
+		cs.flushScroll()
+		seq := cs.cancelPendingPointerMoveWithSeq()
+		button := mouseButton(ev.Button)
+		cs.inputMu.Lock()
+		if cs.heldButtons == nil {
+			cs.heldButtons = make(map[string]bool)
+		}
+		cs.heldButtons[button] = true
+		cs.heldMouseButtonsCount.Store(int32(len(cs.heldButtons)))
+		cs.lastPointerX, cs.lastPointerY = x, y
+		cs.inputMu.Unlock()
+		cs.sendInput(input.Event{Type: "mouse", Action: "down", X: x, Y: y, Relative: relLocked, Button: button, Seq: seq})
+		return true
+	case ui.InputPointerUp:
+		button := mouseButton(ev.Button)
+		cs.flushScroll()
+		x, y, _, ok := cs.normalizedBounds(c, ev.X, ev.Y)
+		cs.inputMu.Lock()
+		if ok {
+			cs.lastPointerX, cs.lastPointerY = x, y
+		} else if cs.lastPointerX == 0 && cs.lastPointerY == 0 {
+			x, y = 0.5, 0.5
+		} else {
+			x, y = cs.lastPointerX, cs.lastPointerY
+		}
+		delete(cs.heldButtons, button)
+		cs.heldMouseButtonsCount.Store(int32(len(cs.heldButtons)))
+		cs.inputMu.Unlock()
+		seq := cs.flushPendingDragMoveWithSeq(true)
+		cs.sendInput(input.Event{Type: "mouse", Action: "up", X: x, Y: y, Relative: relLocked, Button: button, Seq: seq})
+		return true
+	case ui.InputScroll:
+		x, y, inside, ok := cs.normalizedBounds(c, ev.X, ev.Y)
+		if !ok || !inside {
+			if !relLocked {
+				return false
+			}
+			x, y = cs.lockedFallbackNormCoords()
+		}
+		cs.inputMu.Lock()
+		deltaX, deltaY, nextRemX, nextRemY := scaleInputScrollDelta(
+			runtime.GOOS, ev.Precise, float64(ev.DX), float64(ev.DY), cs.scrollRemX, cs.scrollRemY,
+		)
+		cs.scrollRemX = nextRemX
+		cs.scrollRemY = nextRemY
+		cs.inputMu.Unlock()
+		if deltaY == 0 && deltaX == 0 {
+			return false
+		}
+		if ev.Precise {
+			cs.flushPendingDragMove()
+			cs.queueScroll(x, y, deltaX, deltaY)
+		} else {
+			cs.flushScroll()
+			seq := cs.flushPendingDragMoveWithSeq(true)
+			cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Relative: relLocked, Delta: deltaY, DeltaX: deltaX, Seq: seq})
+		}
+		return false
+	}
+	return false
 }

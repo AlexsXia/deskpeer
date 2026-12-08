@@ -43,7 +43,7 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 		"-static-thresh 1",
 		"-tile-columns 2",
 		"-row-mt 1",
-		"-tune-content screen",
+		"-tune-content default",
 		"-capture_cursor 1",
 		"-framerate 60",
 		"-b:v 12000000",
@@ -70,6 +70,12 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 	// FFmpeg 9.0+ rejects muxer option -thread_queue_size when passed before an input.
 	if strings.Contains(joined, "-thread_queue_size") {
 		t.Fatalf("capture arguments must not pass -thread_queue_size as input option: %s", joined)
+	}
+
+	// SharpText 4:4:4 at < 60 fps keeps -tune-content screen.
+	sharp30 := strings.Join(videoCaptureArgsWithChroma(protocol.VideoCodecVP9, "libvpx-vp9", monitor, 1920, 1080, 30, false, false, 100, 0, true, false), " ")
+	if !strings.Contains(sharp30, "-tune-content screen") {
+		t.Fatalf("VP9 4:4:4 30fps missing -tune-content screen: %s", sharp30)
 	}
 }
 
@@ -341,23 +347,34 @@ func (w *slowPipeWriter) Write(p []byte) (int, error) {
 func (w *slowPipeWriter) Close() error { return nil }
 
 func TestPumpDarwinFramesDecouplesSlowPipeWrites(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 220*time.Millisecond)
-	defer cancel()
-
-	// Capture emits every ~8ms while the encoder pipe stalls 30ms per write.
-	// Triple-buffered asyncRawPipeWriter must absorb backpressure without
-	// blocking capture or racing on the shared frame buffers.
-	stream := &fakeDarwinFrameStream{frameSize: 64, delay: 8 * time.Millisecond}
-	sink := &slowPipeWriter{writeDelay: 30 * time.Millisecond}
-
-	if err := pumpDarwinFrames(ctx, stream, time.Second/30, sink, capture.ScreenLocked()); err != nil {
-		t.Fatalf("pumpDarwinFrames returned error: %v", err)
+	// 1. At 30 fps (33.3ms interval) over 220ms, Fix 2 single-readback sleeps
+	// until minReady before calling ReadFrame, so an 8ms-capable stream performs
+	// ~7 readbacks (1 per emitted frame), NOT 2x-4x speculative readbacks.
+	ctx30, cancel30 := context.WithTimeout(context.Background(), 220*time.Millisecond)
+	defer cancel30()
+	stream30 := &fakeDarwinFrameStream{frameSize: 64, delay: 8 * time.Millisecond}
+	sink30 := &slowPipeWriter{writeDelay: 30 * time.Millisecond}
+	if err := pumpDarwinFrames(ctx30, stream30, time.Second/30, sink30, capture.ScreenLocked()); err != nil {
+		t.Fatalf("pumpDarwinFrames(30fps) returned error: %v", err)
 	}
-	if stream.frames < 10 {
-		t.Fatalf("capture stalled behind slow pipe writer: read only %d frames in 220ms", stream.frames)
+	if stream30.frames < 5 || stream30.frames > 10 {
+		t.Fatalf("30fps single-readback frames = %d in 220ms, want [5..10]", stream30.frames)
 	}
-	if sink.writes < 3 {
-		t.Fatalf("encoder pipe received too few frames: %d", sink.writes)
+
+	// 2. At 120 fps (8.33ms interval) over 220ms with 30ms slow pipe writes,
+	// triple-buffered asyncRawPipeWriter decouples capture so stream reads >= 12 frames.
+	ctx120, cancel120 := context.WithTimeout(context.Background(), 220*time.Millisecond)
+	defer cancel120()
+	stream120 := &fakeDarwinFrameStream{frameSize: 64, delay: 4 * time.Millisecond}
+	sink120 := &slowPipeWriter{writeDelay: 30 * time.Millisecond}
+	if err := pumpDarwinFrames(ctx120, stream120, time.Second/120, sink120, capture.ScreenLocked()); err != nil {
+		t.Fatalf("pumpDarwinFrames(120fps) returned error: %v", err)
+	}
+	if stream120.frames < 12 {
+		t.Fatalf("120fps capture stalled behind slow pipe writer: read only %d frames in 220ms", stream120.frames)
+	}
+	if sink120.writes < 3 {
+		t.Fatalf("encoder pipe received too few frames: %d", sink120.writes)
 	}
 }
 

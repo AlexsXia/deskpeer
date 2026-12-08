@@ -8,8 +8,13 @@ import (
 )
 
 const (
-	MaxTextBytes = 4096
-	MaxTextRunes = 1024
+	MaxTextBytes     = 4096
+	MaxTextRunes     = 1024
+	MaxRelativeDelta = 32768.0
+	MaxGamepads      = 4
+
+	KindMouseMove = "mouse_move"
+	KindGamepad   = "gamepad"
 )
 
 type Resetter interface {
@@ -38,21 +43,41 @@ func chunkUTF16(units []uint16, maxUnits int) [][]uint16 {
 }
 
 type Event struct {
-	Type   string  `json:"type"`
-	Action string  `json:"action,omitempty"`
-	X      float64 `json:"x,omitempty"`
-	Y      float64 `json:"y,omitempty"`
-	Button string  `json:"button,omitempty"`
-	Key    string  `json:"key,omitempty"`
-	Code   uint32  `json:"code,omitempty"`
-	Text   string  `json:"text,omitempty"`
-	Delta  int32   `json:"delta,omitempty"`
-	DeltaX int32   `json:"delta_x,omitempty"`
-	Seq    uint64  `json:"seq,omitempty"`
+	Type     string         `json:"type,omitempty"`
+	Kind     string         `json:"kind,omitempty"`
+	Action   string         `json:"action,omitempty"`
+	X        float64        `json:"x,omitempty"`
+	Y        float64        `json:"y,omitempty"`
+	Relative bool           `json:"relative,omitempty"`
+	DX       float64        `json:"dx,omitempty"`
+	DY       float64        `json:"dy,omitempty"`
+	Button   string         `json:"button,omitempty"`
+	Key      string         `json:"key,omitempty"`
+	Code     uint32         `json:"code,omitempty"`
+	Text     string         `json:"text,omitempty"`
+	Delta    int32          `json:"delta,omitempty"`
+	DeltaX   int32          `json:"delta_x,omitempty"`
+	Seq      uint64         `json:"seq,omitempty"`
+	Gamepad  *GamepadReport `json:"gamepad,omitempty"`
+}
+
+func (e Event) effectiveKind() string {
+	if e.Kind != "" {
+		return e.Kind
+	}
+	return e.Type
+}
+
+func (e Event) Validate() error {
+	return Validate(e)
 }
 
 type Injector interface {
 	Inject(event Event) error
+}
+
+type RelativeMouseInjector interface {
+	InjectRelativeMouse(dx, dy float64) error
 }
 
 var (
@@ -91,8 +116,58 @@ func New() Injector {
 	return newPlatformInjector()
 }
 
+func validateRelativeDelta(dx, dy float64) error {
+	if math.IsNaN(dx) || math.IsInf(dx, 0) || math.IsNaN(dy) || math.IsInf(dy, 0) {
+		return errors.New("relative mouse delta must be finite")
+	}
+	if dx < -MaxRelativeDelta || dx > MaxRelativeDelta || dy < -MaxRelativeDelta || dy > MaxRelativeDelta {
+		return errors.New("relative mouse delta is outside allowed range")
+	}
+	return nil
+}
+
+type relativeMouseAccumulator struct {
+	fracX float64
+	fracY float64
+}
+
+func (a *relativeMouseAccumulator) Accumulate(dx, dy float64) (int32, int32) {
+	if math.IsNaN(dx) || math.IsInf(dx, 0) {
+		dx = 0
+	}
+	if math.IsNaN(dy) || math.IsInf(dy, 0) {
+		dy = 0
+	}
+	totalX := a.fracX + dx
+	totalY := a.fracY + dy
+	if totalX > MaxRelativeDelta {
+		totalX = MaxRelativeDelta
+	} else if totalX < -MaxRelativeDelta {
+		totalX = -MaxRelativeDelta
+	}
+	if totalY > MaxRelativeDelta {
+		totalY = MaxRelativeDelta
+	} else if totalY < -MaxRelativeDelta {
+		totalY = -MaxRelativeDelta
+	}
+	ix := int32(math.Trunc(totalX))
+	iy := int32(math.Trunc(totalY))
+	a.fracX = totalX - float64(ix)
+	a.fracY = totalY - float64(iy)
+	return ix, iy
+}
+
+func (a *relativeMouseAccumulator) Remainder() (float64, float64) {
+	return a.fracX, a.fracY
+}
+
+func (a *relativeMouseAccumulator) Reset() {
+	a.fracX = 0
+	a.fracY = 0
+}
+
 func Validate(event Event) error {
-	switch event.Type {
+	switch event.effectiveKind() {
 	case "mouse":
 		if event.Action == "wheel" {
 			if event.Delta == 0 && event.DeltaX == 0 {
@@ -103,12 +178,30 @@ func Validate(event Event) error {
 			}
 			return nil
 		}
-		if event.X < 0 || event.X > 1 || event.Y < 0 || event.Y > 1 {
-			return errors.New("mouse coordinates must be normalized to 0..1")
-		}
 		if event.Action != "move" && event.Action != "down" && event.Action != "up" {
 			return errors.New("mouse action must be move, down, up, or wheel")
 		}
+		if event.Relative {
+			if event.Action == "move" {
+				return validateRelativeDelta(event.DX, event.DY)
+			}
+			return nil
+		}
+		if math.IsNaN(event.X) || math.IsNaN(event.Y) || event.X < 0 || event.X > 1 || event.Y < 0 || event.Y > 1 {
+			return errors.New("mouse coordinates must be normalized to 0..1")
+		}
+	case KindMouseMove:
+		if event.Relative {
+			return validateRelativeDelta(event.DX, event.DY)
+		}
+		if math.IsNaN(event.X) || math.IsNaN(event.Y) || event.X < 0 || event.X > 1 || event.Y < 0 || event.Y > 1 {
+			return errors.New("mouse coordinates must be normalized to 0..1")
+		}
+	case KindGamepad:
+		if event.Gamepad == nil {
+			return errors.New("gamepad report is required")
+		}
+		return event.Gamepad.Validate()
 	case "key":
 		if event.Key == "" && event.Code == 0 {
 			return errors.New("key or code is required")

@@ -2,7 +2,9 @@ import Foundation
 
 public enum VideoCodec: String, CaseIterable, Sendable {
     case auto = "auto"
+    case hevc = "hevc"
     case av1 = "av1"
+    case h264 = "h264"
     case vp9 = "vp9"
     case vp8 = "vp8"
 
@@ -13,7 +15,9 @@ public enum VideoCodec: String, CaseIterable, Sendable {
     public var transport: String {
         switch self {
         case .auto: return ""
+        case .hevc: return "hevc-rtp"
         case .av1: return "av1-rtp"
+        case .h264: return "h264-rtp"
         case .vp9: return "vp9-rtp"
         case .vp8: return "vp8-rtp"
         }
@@ -31,7 +35,14 @@ public enum VideoCodec: String, CaseIterable, Sendable {
         guard let v = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !v.isEmpty else {
             return nil
         }
-        return VideoCodec(rawValue: v)
+        if let direct = VideoCodec(rawValue: v) {
+            return direct
+        }
+        switch v {
+        case "h265", "h.265": return .hevc
+        case "h.264", "avc": return .h264
+        default: return nil
+        }
     }
 
     public static func fromTransport(_ value: String?) -> VideoCodec? {
@@ -50,7 +61,9 @@ public enum VideoCodec: String, CaseIterable, Sendable {
             normalized = String(normalized.dropFirst("VIDEO/".count))
         }
         switch normalized {
+        case "HEVC", "H265", "H.265": return .hevc
         case "AV1", "AV1X": return .av1
+        case "H264", "H.264", "AVC": return .h264
         case "VP9": return .vp9
         case "VP8": return .vp8
         default: return nil
@@ -65,11 +78,13 @@ public enum VideoCodecNegotiation {
     public static func negotiationOrder(local: [VideoCodec], remote: [VideoCodec]) -> [VideoCodec] {
         let localSet = Set(local)
         let remoteSet = Set(remote)
-        return [VideoCodec.av1, .vp9, .vp8].filter { localSet.contains($0) && remoteSet.contains($0) }
+        return [VideoCodec.hevc, .av1, .h264, .vp9, .vp8].filter { localSet.contains($0) && remoteSet.contains($0) }
     }
 
     public static func automaticCodec(negotiated: [VideoCodec]) -> VideoCodec? {
+        if negotiated.contains(.hevc) { return .hevc }
         if negotiated.contains(.av1) { return .av1 }
+        if negotiated.contains(.h264) { return .h264 }
         if negotiated.contains(.vp9) { return .vp9 }
         if negotiated.contains(.vp8) { return .vp8 }
         return nil
@@ -117,7 +132,18 @@ public enum VideoCodecNegotiation {
 
     public static func nextFallback(active: VideoCodec, negotiated: [VideoCodec]) -> VideoCodec? {
         switch active {
+        case .hevc:
+            if negotiated.contains(.av1) { return .av1 }
+            if negotiated.contains(.h264) { return .h264 }
+            if negotiated.contains(.vp9) { return .vp9 }
+            if negotiated.contains(.vp8) { return .vp8 }
+            return nil
         case .av1:
+            if negotiated.contains(.h264) { return .h264 }
+            if negotiated.contains(.vp9) { return .vp9 }
+            if negotiated.contains(.vp8) { return .vp8 }
+            return nil
+        case .h264:
             if negotiated.contains(.vp9) { return .vp9 }
             if negotiated.contains(.vp8) { return .vp8 }
             return nil

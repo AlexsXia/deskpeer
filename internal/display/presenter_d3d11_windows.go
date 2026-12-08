@@ -1,0 +1,376 @@
+//go:build windows
+
+package display
+
+import (
+	"fmt"
+	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+func (p *windowsPresenter) presentBGRALocked(pixels []byte, stride, w, h int) error {
+	if err := p.ensureUploadTexLocked(dxgiFormatBGRA8UNorm, w, h); err != nil {
+		return err
+	}
+	// ID3D11DeviceContext::UpdateSubresource is slot 48.
+	_, _, _ = syscall.SyscallN(
+		p.devCtx.vtbl[48],
+		uintptr(unsafe.Pointer(p.devCtx)),
+		uintptr(unsafe.Pointer(p.uploadTex)),
+		0, 0,
+		uintptr(unsafe.Pointer(&pixels[0])),
+		uintptr(uint32(stride)),
+		uintptr(uint32(stride*h)),
+	)
+	return p.presentTextureLocked(uintptr(unsafe.Pointer(p.uploadTex)), w, h)
+}
+
+func (p *windowsPresenter) presentRGBALocked(pixels []byte, stride, w, h int) error {
+	if err := validateBGRAFrame(pixels, stride, w, h); err != nil {
+		return fmt.Errorf("invalid RGBA frame: %w", err)
+	}
+	need := w * h * 4
+	if cap(p.rgbaScratch) < need {
+		p.rgbaScratch = make([]byte, need)
+	}
+	buf := p.rgbaScratch[:need]
+	for y := 0; y < h; y++ {
+		srcRow := pixels[y*stride : y*stride+w*4]
+		dstRow := buf[y*w*4 : (y+1)*w*4]
+		for x := 0; x < w*4; x += 4 {
+			dstRow[x+0] = srcRow[x+2]
+			dstRow[x+1] = srcRow[x+1]
+			dstRow[x+2] = srcRow[x+0]
+			dstRow[x+3] = srcRow[x+3]
+		}
+	}
+	return p.presentBGRALocked(buf, w*4, w, h)
+}
+
+func (p *windowsPresenter) presentAYUVCPULocked(pixels []byte, stride, w, h int) error {
+	if err := validateBGRAFrame(pixels, stride, w, h); err != nil {
+		return fmt.Errorf("invalid AYUV frame: %w", err)
+	}
+	if err := p.ensureUploadTexLocked(dxgiFormatAYUV, w, h); err != nil {
+		return err
+	}
+	_, _, _ = syscall.SyscallN(
+		p.devCtx.vtbl[48],
+		uintptr(unsafe.Pointer(p.devCtx)),
+		uintptr(unsafe.Pointer(p.uploadTex)),
+		0, 0,
+		uintptr(unsafe.Pointer(&pixels[0])),
+		uintptr(uint32(stride)),
+		uintptr(uint32(stride*h)),
+	)
+	return p.presentTextureLocked(uintptr(unsafe.Pointer(p.uploadTex)), w, h)
+}
+
+func (p *windowsPresenter) presentY444CPULocked(yPlane []byte, yStride int, uPlane []byte, uStride int, vPlane []byte, vStride int, w, h int) error {
+	if w <= 0 || h <= 0 || yStride < w || uStride < w || vStride < w {
+		return fmt.Errorf("invalid Y444 dimensions/strides")
+	}
+	if len(yPlane) < (h-1)*yStride+w || len(uPlane) < (h-1)*uStride+w || len(vPlane) < (h-1)*vStride+w {
+		return fmt.Errorf("Y444 plane buffer too small")
+	}
+	need := w * h * 4
+	if cap(p.rgbaScratch) < need {
+		p.rgbaScratch = make([]byte, need)
+	}
+	buf := p.rgbaScratch[:need]
+	for y := 0; y < h; y++ {
+		yr := yPlane[y*yStride : y*yStride+w]
+		ur := uPlane[y*uStride : y*uStride+w]
+		vr := vPlane[y*vStride : y*vStride+w]
+		dstRow := buf[y*w*4 : (y+1)*w*4]
+		for x := 0; x < w; x++ {
+			off := x * 4
+			dstRow[off+0] = vr[x]
+			dstRow[off+1] = ur[x]
+			dstRow[off+2] = yr[x]
+			dstRow[off+3] = 255
+		}
+	}
+	return p.presentAYUVCPULocked(buf, w*4, w, h)
+}
+
+func (p *windowsPresenter) presentNV12CPULocked(yPlane []byte, yStride int, uvPlane []byte, uvStride int, w, h int) error {
+	if w <= 0 || h <= 0 || yStride < w || uvStride < w {
+		return fmt.Errorf("invalid NV12 dimensions/strides")
+	}
+	uvH := (h + 1) / 2
+	if len(yPlane) < (h-1)*yStride+w || (uvH > 0 && len(uvPlane) < (uvH-1)*uvStride+w) {
+		return fmt.Errorf("NV12 plane buffer too small")
+	}
+	if err := p.ensureNV12TexturesLocked(w, h); err != nil {
+		return err
+	}
+	if err := p.writeNV12StagingLocked(yPlane, yStride, uvPlane, uvStride, w, h, uvH); err != nil {
+		return err
+	}
+	// ID3D11DeviceContext::CopyResource is slot 47.
+	_, _, _ = syscall.SyscallN(p.devCtx.vtbl[47], uintptr(unsafe.Pointer(p.devCtx)), uintptr(unsafe.Pointer(p.uploadTex)), uintptr(unsafe.Pointer(p.nv12StgTex)))
+	return p.presentTextureLocked(uintptr(unsafe.Pointer(p.uploadTex)), w, h)
+}
+
+func (p *windowsPresenter) writeNV12StagingLocked(yPlane []byte, yStride int, uvPlane []byte, uvStride int, w, h, uvH int) error {
+	var mapped d3d11MappedSubresource
+	// ID3D11DeviceContext::Map is slot 14; Unmap is slot 15.
+	hr, _, _ := syscall.SyscallN(p.devCtx.vtbl[14], uintptr(unsafe.Pointer(p.devCtx)), uintptr(unsafe.Pointer(p.nv12StgTex)), 0, d3d11MapWrite, 0, uintptr(unsafe.Pointer(&mapped)))
+	if !hresultOK(hr) {
+		return fmt.Errorf("NV12 staging Map failed: 0x%08x", uint32(hr))
+	}
+	defer syscall.SyscallN(p.devCtx.vtbl[15], uintptr(unsafe.Pointer(p.devCtx)), uintptr(unsafe.Pointer(p.nv12StgTex)), 0)
+	if mapped.PData == nil {
+		return fmt.Errorf("NV12 staging Map returned nil data")
+	}
+	pitch := int(mapped.RowPitch)
+	if pitch < w {
+		return fmt.Errorf("NV12 staging RowPitch %d < width %d", pitch, w)
+	}
+	dst := unsafe.Slice((*byte)(mapped.PData), pitch*(h+uvH))
+	for y := 0; y < h; y++ {
+		copy(dst[y*pitch:y*pitch+w], yPlane[y*yStride:y*yStride+w])
+	}
+	for y := 0; y < uvH; y++ {
+		off := (h + y) * pitch
+		copy(dst[off:off+w], uvPlane[y*uvStride:y*uvStride+w])
+	}
+	return nil
+}
+
+func (p *windowsPresenter) presentTextureLocked(srcTexPtr uintptr, srcW, srcH int) error {
+	if p.swapChain == nil || p.device == nil || p.devCtx == nil {
+		return ErrPresenterNotInitialized
+	}
+	var backBuf *comObject
+	// IDXGISwapChain::GetBuffer is slot 9.
+	hr, _, _ := syscall.SyscallN(p.swapChain.vtbl[9], uintptr(unsafe.Pointer(p.swapChain)), 0, uintptr(unsafe.Pointer(&iidID3D11Texture2D)), uintptr(unsafe.Pointer(&backBuf)))
+	if !hresultOK(hr) || backBuf == nil {
+		return fmt.Errorf("IDXGISwapChain::GetBuffer failed: 0x%08x", uint32(hr))
+	}
+	defer comRelease(backBuf)
+
+	var srcDesc d3d11Texture2DDesc
+	if fnGetDesc, ok := readCOMSlot(srcTexPtr, 10); ok {
+		_, _, _ = syscall.SyscallN(fnGetDesc, srcTexPtr, uintptr(unsafe.Pointer(&srcDesc)))
+	}
+
+	srcRect, dstRect := computeBlitRects(srcW, srcH, p.bufW, p.bufH, p.vp.Mode, p.vp.PanX, p.vp.PanY)
+	if srcDesc.Format == dxgiFormatBGRA8UNorm && srcRect.W == dstRect.W && srcRect.H == dstRect.H {
+		if dstRect.W < p.bufW || dstRect.H < p.bufH {
+			p.clearBackBufferBlackLocked(backBuf)
+		}
+		box := d3d11Box{
+			Left: uint32(srcRect.X), Top: uint32(srcRect.Y), Front: 0,
+			Right: uint32(srcRect.X + srcRect.W), Bottom: uint32(srcRect.Y + srcRect.H), Back: 1,
+		}
+		// ID3D11DeviceContext::CopySubresourceRegion is slot 46.
+		_, _, _ = syscall.SyscallN(
+			p.devCtx.vtbl[46],
+			uintptr(unsafe.Pointer(p.devCtx)),
+			uintptr(unsafe.Pointer(backBuf)), 0,
+			uintptr(uint32(dstRect.X)), uintptr(uint32(dstRect.Y)), 0,
+			srcTexPtr, 0,
+			uintptr(unsafe.Pointer(&box)),
+		)
+	} else {
+		if err := p.videoProcessorBlitLocked(srcTexPtr, backBuf, srcW, srcH, srcRect, dstRect); err != nil {
+			return err
+		}
+	}
+	return p.presentSwapChainLocked()
+}
+
+func (p *windowsPresenter) clearBackBufferBlackLocked(backBuf *comObject) {
+	var rtv *comObject
+	hr, _, _ := syscall.SyscallN(p.device.vtbl[9], uintptr(unsafe.Pointer(p.device)), uintptr(unsafe.Pointer(backBuf)), 0, uintptr(unsafe.Pointer(&rtv)))
+	if !hresultOK(hr) || rtv == nil {
+		return
+	}
+	defer comRelease(rtv)
+	black := [4]float32{0, 0, 0, 1}
+	_, _, _ = syscall.SyscallN(p.devCtx.vtbl[50], uintptr(unsafe.Pointer(p.devCtx)), uintptr(unsafe.Pointer(rtv)), uintptr(unsafe.Pointer(&black[0])))
+}
+
+func (p *windowsPresenter) videoProcessorBlitLocked(srcTexPtr uintptr, backBuf *comObject, srcW, srcH int, srcRect, dstRect rectI) error {
+	if err := p.ensureVideoProcessorLocked(srcW, srcH, p.bufW, p.bufH); err != nil {
+		return err
+	}
+	inDesc := d3d11VideoProcessorInputViewDesc{ViewDimension: 1}
+	var inView *comObject
+	hr, _, _ := syscall.SyscallN(p.videoDev.vtbl[8], uintptr(unsafe.Pointer(p.videoDev)), srcTexPtr, uintptr(unsafe.Pointer(p.vpEnum)), uintptr(unsafe.Pointer(&inDesc)), uintptr(unsafe.Pointer(&inView)))
+	if !hresultOK(hr) || inView == nil {
+		return fmt.Errorf("CreateVideoProcessorInputView failed: 0x%08x", uint32(hr))
+	}
+	defer comRelease(inView)
+
+	outDesc := d3d11VideoProcessorOutputViewDesc{ViewDimension: 1}
+	var outView *comObject
+	hr, _, _ = syscall.SyscallN(p.videoDev.vtbl[9], uintptr(unsafe.Pointer(p.videoDev)), uintptr(unsafe.Pointer(backBuf)), uintptr(unsafe.Pointer(p.vpEnum)), uintptr(unsafe.Pointer(&outDesc)), uintptr(unsafe.Pointer(&outView)))
+	if !hresultOK(hr) || outView == nil {
+		return fmt.Errorf("CreateVideoProcessorOutputView failed: 0x%08x", uint32(hr))
+	}
+	defer comRelease(outView)
+
+	targetRect := d3d11Rect{Left: 0, Top: 0, Right: int32(p.bufW), Bottom: int32(p.bufH)}
+	sRect := d3d11Rect{Left: int32(srcRect.X), Top: int32(srcRect.Y), Right: int32(srcRect.X + srcRect.W), Bottom: int32(srcRect.Y + srcRect.H)}
+	dRect := d3d11Rect{Left: int32(dstRect.X), Top: int32(dstRect.Y), Right: int32(dstRect.X + dstRect.W), Bottom: int32(dstRect.Y + dstRect.H)}
+	bgBlack := [4]float32{0, 0, 0, 1}
+
+	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[13], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 1, uintptr(unsafe.Pointer(&targetRect)))
+	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[14], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, uintptr(unsafe.Pointer(&bgBlack[0])))
+	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[30], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, 1, uintptr(unsafe.Pointer(&sRect)))
+	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[31], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, 1, uintptr(unsafe.Pointer(&dRect)))
+
+	stream := d3d11VideoProcessorStream{Enable: 1, PInputSurface: uintptr(unsafe.Pointer(inView))}
+	hr, _, _ = syscall.SyscallN(p.videoCtx.vtbl[53], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), uintptr(unsafe.Pointer(outView)), 0, 1, uintptr(unsafe.Pointer(&stream)))
+	if !hresultOK(hr) {
+		return fmt.Errorf("VideoProcessorBlt failed: 0x%08x", uint32(hr))
+	}
+	return nil
+}
+
+func (p *windowsPresenter) presentSwapChainLocked() error {
+	var hr uintptr
+	if p.vrr && p.tearingSupported {
+		hr, _, _ = syscall.SyscallN(p.swapChain.vtbl[8], uintptr(unsafe.Pointer(p.swapChain)), 0, uintptr(dxgiPresentAllowTearing))
+	} else {
+		if p.waitableObj != 0 {
+			_, _ = windows.WaitForSingleObject(windows.Handle(p.waitableObj), 100)
+		}
+		hr, _, _ = syscall.SyscallN(p.swapChain.vtbl[8], uintptr(unsafe.Pointer(p.swapChain)), 1, 0)
+	}
+	if !hresultOK(hr) {
+		return fmt.Errorf("IDXGISwapChain::Present failed: 0x%08x", uint32(hr))
+	}
+	return nil
+}
+
+func (p *windowsPresenter) ensureUploadTexLocked(fmtCode uint32, w, h int) error {
+	if p.device == nil || p.devCtx == nil {
+		return ErrPresenterNotInitialized
+	}
+	if p.uploadTex != nil && p.uploadFmt == fmtCode && p.uploadW == w && p.uploadH == h {
+		return nil
+	}
+	comRelease(p.uploadTex)
+	p.uploadTex = nil
+	desc := d3d11Texture2DDesc{
+		Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1,
+		Format: fmtCode, SampleDesc: dxgiSampleDesc{Count: 1},
+		Usage: d3d11UsageDefault, BindFlags: d3d11BindShaderRes | d3d11BindRenderTarget,
+	}
+	var tex *comObject
+	hr, _, _ := syscall.SyscallN(p.device.vtbl[5], uintptr(unsafe.Pointer(p.device)), uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&tex)))
+	if !hresultOK(hr) || tex == nil {
+		return fmt.Errorf("CreateTexture2D upload failed: 0x%08x", uint32(hr))
+	}
+	p.uploadTex = tex
+	p.uploadFmt = fmtCode
+	p.uploadW = w
+	p.uploadH = h
+	return nil
+}
+
+func (p *windowsPresenter) ensureNV12TexturesLocked(w, h int) error {
+	if err := p.ensureUploadTexLocked(dxgiFormatNV12, w, h); err != nil {
+		return err
+	}
+	if p.nv12StgTex != nil && p.nv12StgW == w && p.nv12StgH == h {
+		return nil
+	}
+	comRelease(p.nv12StgTex)
+	p.nv12StgTex = nil
+	desc := d3d11Texture2DDesc{
+		Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1,
+		Format: dxgiFormatNV12, SampleDesc: dxgiSampleDesc{Count: 1},
+		Usage: d3d11UsageStaging, CPUAccessFlags: d3d11CPUAccessWrite,
+	}
+	var tex *comObject
+	hr, _, _ := syscall.SyscallN(p.device.vtbl[5], uintptr(unsafe.Pointer(p.device)), uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&tex)))
+	if !hresultOK(hr) || tex == nil {
+		return fmt.Errorf("CreateTexture2D staging failed: 0x%08x", uint32(hr))
+	}
+	p.nv12StgTex = tex
+	p.nv12StgW = w
+	p.nv12StgH = h
+	return nil
+}
+
+func (p *windowsPresenter) ensureVideoProcessorLocked(inW, inH, outW, outH int) error {
+	if p.device == nil || p.devCtx == nil {
+		return ErrPresenterNotInitialized
+	}
+	if p.videoDev == nil {
+		vd, hr := comQueryInterface(p.device, &iidID3D11VideoDevice)
+		if !hresultOK(hr) || vd == nil {
+			return fmt.Errorf("QueryInterface(ID3D11VideoDevice) failed: 0x%08x", uint32(hr))
+		}
+		vc, hr2 := comQueryInterface(p.devCtx, &iidID3D11VideoCtx)
+		if !hresultOK(hr2) || vc == nil {
+			comRelease(vd)
+			return fmt.Errorf("QueryInterface(ID3D11VideoContext) failed: 0x%08x", uint32(hr2))
+		}
+		p.videoDev = vd
+		p.videoCtx = vc
+	}
+	if p.vproc != nil && p.vpEnum != nil && p.vpInW == inW && p.vpInH == inH && p.vpOutW == outW && p.vpOutH == outH {
+		return nil
+	}
+	comRelease(p.vproc)
+	p.vproc = nil
+	comRelease(p.vpEnum)
+	p.vpEnum = nil
+	content := d3d11VideoProcessorContentDesc{
+		InputFrameRate:  d3d11Rational{Numerator: 60, Denominator: 1},
+		InputWidth:      uint32(inW),
+		InputHeight:     uint32(inH),
+		OutputFrameRate: d3d11Rational{Numerator: 60, Denominator: 1},
+		OutputWidth:     uint32(outW),
+		OutputHeight:    uint32(outH),
+		Usage:           1,
+	}
+	hr, _, _ := syscall.SyscallN(p.videoDev.vtbl[10], uintptr(unsafe.Pointer(p.videoDev)), uintptr(unsafe.Pointer(&content)), uintptr(unsafe.Pointer(&p.vpEnum)))
+	if !hresultOK(hr) || p.vpEnum == nil {
+		return fmt.Errorf("CreateVideoProcessorEnumerator failed: 0x%08x", uint32(hr))
+	}
+	hr, _, _ = syscall.SyscallN(p.videoDev.vtbl[4], uintptr(unsafe.Pointer(p.videoDev)), uintptr(unsafe.Pointer(p.vpEnum)), 0, uintptr(unsafe.Pointer(&p.vproc)))
+	if !hresultOK(hr) || p.vproc == nil {
+		comRelease(p.vpEnum)
+		p.vpEnum = nil
+		return fmt.Errorf("CreateVideoProcessor failed: 0x%08x", uint32(hr))
+	}
+	p.vpInW = inW
+	p.vpInH = inH
+	p.vpOutW = outW
+	p.vpOutH = outH
+	return nil
+}
+
+func (p *windowsPresenter) releaseDeviceResourcesLocked() {
+	p.initialized = false
+	comRelease(p.nv12StgTex)
+	p.nv12StgTex = nil
+	comRelease(p.uploadTex)
+	p.uploadTex = nil
+	comRelease(p.vproc)
+	p.vproc = nil
+	comRelease(p.vpEnum)
+	p.vpEnum = nil
+	comRelease(p.videoCtx)
+	p.videoCtx = nil
+	comRelease(p.videoDev)
+	p.videoDev = nil
+	comRelease(p.swapChain)
+	p.swapChain = nil
+	comRelease(p.factory2)
+	p.factory2 = nil
+	comRelease(p.devCtx)
+	p.devCtx = nil
+	comRelease(p.device)
+	p.device = nil
+}
+

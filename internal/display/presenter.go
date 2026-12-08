@@ -1,0 +1,218 @@
+package display
+
+import (
+	"context"
+	"errors"
+	"math"
+	"os"
+	"strings"
+
+	"syngnat.top/deskpeer/internal/media"
+)
+
+// ScaleMode controls how decoded video frames are mapped into the display viewport.
+type ScaleMode int
+
+const (
+	ScaleModeFit ScaleMode = iota
+	ScaleModeFill
+	ScaleModeActual
+)
+
+func (m ScaleMode) String() string {
+	switch m {
+	case ScaleModeFit:
+		return "fit"
+	case ScaleModeFill:
+		return "fill"
+	case ScaleModeActual:
+		return "actual"
+	default:
+		return "unknown"
+	}
+}
+
+// PresenterStats reports runtime counters and capabilities of a VideoPresenter.
+type PresenterStats struct {
+	Backend         string
+	PresentedFrames uint64
+	ZeroCopyFrames  uint64
+	FallbackFrames  uint64
+	DroppedFrames   uint64
+	VRREnabled      bool
+}
+
+var (
+	// ErrPresenterUnavailable indicates native direct-to-display presentation is
+	// not supported on the current host/window and callers must fall back to
+	// MyGo shader rendering.
+	ErrPresenterUnavailable = errors.New("native display presenter unavailable")
+
+	// ErrPresenterClosed indicates the presenter has been closed.
+	ErrPresenterClosed = errors.New("display presenter closed")
+
+	// ErrPresenterNotInitialized indicates Init has not succeeded yet.
+	ErrPresenterNotInitialized = errors.New("display presenter not initialized")
+)
+
+// ViewportState captures the viewport geometry and scaling parameters passed to SetViewport.
+type ViewportState struct {
+	X, Y   int
+	W, H   int
+	Mode   ScaleMode
+	PanX   float64
+	PanY   float64
+}
+
+// VideoPresenter renders decoded video surfaces directly onto a native OS
+// child surface / layer with optional zero-copy GPU texture import and VRR.
+type VideoPresenter interface {
+	Init(nativeHandle uintptr, w, h int, vrr bool) error
+	SetViewport(x, y, w, h int, mode ScaleMode, panX, panY float64) error
+	SetVisible(visible bool)
+	PresentSurface(ctx context.Context, surface media.DecodedSurface) error
+	PresentBGRA(ctx context.Context, pixels []byte, stride, w, h int) error
+	SupportsZeroCopy() bool
+	Stats() PresenterStats
+	Close() error
+}
+
+// IsNativeDisabled reports whether direct-to-display native presentation is
+// disabled via DESKPEER_DISPLAY_NATIVE=0.
+func IsNativeDisabled() bool {
+	v := strings.TrimSpace(os.Getenv("DESKPEER_DISPLAY_NATIVE"))
+	return v == "0" || strings.EqualFold(v, "false")
+}
+
+// NewVideoPresenter creates a platform-specific VideoPresenter. Call Init to
+// bind it to a native window handle; unsupported platforms or disabled hosts
+// return ErrPresenterUnavailable from Init.
+func NewVideoPresenter() VideoPresenter {
+	if IsNativeDisabled() {
+		return NewFallbackPresenter()
+	}
+	return newPlatformPresenter()
+}
+
+// NewFallbackPresenter returns a deterministic presenter whose Init returns
+// ErrPresenterUnavailable so callers fall back to MyGo shader rendering.
+func NewFallbackPresenter() VideoPresenter {
+	return &fallbackPresenter{}
+}
+
+type fallbackPresenter struct{}
+
+func (f *fallbackPresenter) Init(uintptr, int, int, bool) error {
+	return ErrPresenterUnavailable
+}
+
+func (f *fallbackPresenter) SetViewport(int, int, int, int, ScaleMode, float64, float64) error {
+	return ErrPresenterUnavailable
+}
+
+func (f *fallbackPresenter) SetVisible(bool) {}
+
+func (f *fallbackPresenter) PresentSurface(context.Context, media.DecodedSurface) error {
+	return ErrPresenterUnavailable
+}
+
+func (f *fallbackPresenter) PresentBGRA(context.Context, []byte, int, int, int) error {
+	return ErrPresenterUnavailable
+}
+
+func (f *fallbackPresenter) SupportsZeroCopy() bool { return false }
+
+func (f *fallbackPresenter) Stats() PresenterStats {
+	return PresenterStats{Backend: "fallback"}
+}
+
+func (f *fallbackPresenter) Close() error { return nil }
+
+type rectI struct {
+	X, Y, W, H int
+}
+
+// computeBlitRects computes source crop rectangle (in source frame pixels) and
+// destination rectangle (relative to viewport origin (0,0) in viewport pixels)
+// matching Fit, Fill, and 1:1 Actual modes with normalized panX/panY in [0,1].
+func computeBlitRects(srcW, srcH, vpW, vpH int, mode ScaleMode, panX, panY float64) (src rectI, dst rectI) {
+	if srcW <= 0 || srcH <= 0 || vpW <= 0 || vpH <= 0 {
+		return rectI{}, rectI{}
+	}
+	switch mode {
+	case ScaleModeFill:
+		return rectI{0, 0, srcW, srcH}, rectI{0, 0, vpW, vpH}
+	case ScaleModeActual:
+		var sx, sy, sw, sh, dx, dy, dw, dh int
+		if srcW <= vpW {
+			sx, sw = 0, srcW
+			dx, dw = (vpW-srcW)/2, srcW
+		} else {
+			px := clamp01(panX)
+			sx = int(math.Round(px * float64(srcW-vpW)))
+			if sx < 0 {
+				sx = 0
+			} else if sx > srcW-vpW {
+				sx = srcW - vpW
+			}
+			sw = vpW
+			dx, dw = 0, vpW
+		}
+		if srcH <= vpH {
+			sy, sh = 0, srcH
+			dy, dh = (vpH-srcH)/2, srcH
+		} else {
+			py := clamp01(panY)
+			sy = int(math.Round(py * float64(srcH-vpH)))
+			if sy < 0 {
+				sy = 0
+			} else if sy > srcH-vpH {
+				sy = srcH - vpH
+			}
+			sh = vpH
+			dy, dh = 0, vpH
+		}
+		return rectI{sx, sy, sw, sh}, rectI{dx, dy, dw, dh}
+	default: // ScaleModeFit
+		scale := math.Min(float64(vpW)/float64(srcW), float64(vpH)/float64(srcH))
+		dw := int(math.Round(float64(srcW) * scale))
+		dh := int(math.Round(float64(srcH) * scale))
+		if dw < 1 {
+			dw = 1
+		} else if dw > vpW {
+			dw = vpW
+		}
+		if dh < 1 {
+			dh = 1
+		} else if dh > vpH {
+			dh = vpH
+		}
+		dx := (vpW - dw) / 2
+		dy := (vpH - dh) / 2
+		return rectI{0, 0, srcW, srcH}, rectI{dx, dy, dw, dh}
+	}
+}
+
+func clamp01(v float64) float64 {
+	if math.IsNaN(v) || v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func validateBGRAFrame(pixels []byte, stride, w, h int) error {
+	if w <= 0 || h <= 0 {
+		return errors.New("invalid BGRA frame dimensions")
+	}
+	if stride < w*4 {
+		return errors.New("BGRA stride smaller than width*4")
+	}
+	need := stride*(h-1) + w*4
+	if len(pixels) < need {
+		return errors.New("BGRA pixel buffer too small")
+	}
+	return nil
+}

@@ -84,6 +84,11 @@ private struct RootContentView: View {
                             chromeStore: vm.sessionChromeStore,
                             agentStore: vm.sessionAgentStore,
                             telemetry: vm.sessionTelemetry,
+                            onEscalate: { kind, cwd in
+                                Task { @MainActor in
+                                    await vm.escalateActiveSession(to: kind, cwd: cwd)
+                                }
+                            },
                             onRetryWithTurn: { Task { await vm.retrySessionWithTurn() } },
                             onDisconnect: { vm.disconnectSession() }
                         )
@@ -125,6 +130,11 @@ private struct RootContentView: View {
                             onCodecChange: { codec in Task { await vm.setPreferredCodec(codec.wireValue) } },
                             onEncoderSpeedChange: { speed in vm.setEncoderSpeed(speed) },
                             onBitrateChange: { mbps in Task { await vm.applySessionBitrateCapMbps(mbps) } },
+                            onEscalate: { kind, cwd in
+                                Task { @MainActor in
+                                    await vm.escalateActiveSession(to: kind, cwd: cwd)
+                                }
+                            },
                             onRetryWithTurn: { Task { await vm.retrySessionWithTurn() } },
                             onDisconnect: { vm.disconnectSession() }
                         )
@@ -136,6 +146,11 @@ private struct RootContentView: View {
                         chromeStore: vm.sessionChromeStore,
                         agentStore: vm.sessionAgentStore,
                         telemetry: vm.sessionTelemetry,
+                        onEscalate: { kind, cwd in
+                            Task { @MainActor in
+                                await vm.escalateActiveSession(to: kind, cwd: cwd)
+                            }
+                        },
                         onRetryWithTurn: { Task { await vm.retrySessionWithTurn() } },
                         onDisconnect: { vm.disconnectSession() }
                     )

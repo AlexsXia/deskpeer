@@ -16,6 +16,7 @@ import (
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/session"
 	"syngnat.top/deskpeer/internal/terminal"
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
@@ -42,6 +43,7 @@ type sessionTerminalState struct {
 	shell           string
 	shellID         string
 	desiredShellID  string
+	desiredCwd      string
 	defaultShell    string
 	shells          []protocol.ShellProfile
 	canManageShells bool
@@ -151,6 +153,106 @@ func (cs *controllerSession) enableShellMode(shellHint string) {
 	cs.openRemoteTerminal()
 }
 
+func desktopRequestVideoCaps() protocol.VideoCodecCapabilities {
+	caps := desktopVideoCodecCapabilities()
+	caps.FEC = true
+	caps.RelativeMouse = true
+	caps.Gamepad = true
+	return caps
+}
+
+func (cs *controllerSession) setNativeMediaBackend(backend string) {
+	if cs == nil {
+		return
+	}
+	cs.nativeMedia.mu.Lock()
+	changed := cs.nativeMedia.backend != backend
+	cs.nativeMedia.backend = backend
+	cs.nativeMedia.mu.Unlock()
+	if changed {
+		cs.markUIStateDirty()
+	}
+}
+
+func (cs *controllerSession) nativeMediaBackendSnapshot() string {
+	if cs == nil {
+		return ""
+	}
+	cs.nativeMedia.mu.Lock()
+	defer cs.nativeMedia.mu.Unlock()
+	return cs.nativeMedia.backend
+}
+
+func (cs *controllerSession) markNativeDecodeBlocked(codec protocol.VideoCodec) {
+	if cs == nil {
+		return
+	}
+	cs.nativeMedia.mu.Lock()
+	if cs.nativeMedia.blocked == nil {
+		cs.nativeMedia.blocked = make(map[protocol.VideoCodec]bool)
+	}
+	cs.nativeMedia.blocked[codec] = true
+	cs.nativeMedia.mu.Unlock()
+}
+
+func (cs *controllerSession) isNativeDecodeBlocked(codec protocol.VideoCodec) bool {
+	if cs == nil {
+		return false
+	}
+	cs.nativeMedia.mu.Lock()
+	defer cs.nativeMedia.mu.Unlock()
+	return cs.nativeMedia.blocked[codec]
+}
+
+func (cs *controllerSession) clearFECReaders() {
+	if cs == nil {
+		return
+	}
+	cs.nativeMedia.mu.Lock()
+	clear(cs.nativeMedia.fecReaders)
+	rx := cs.nativeMedia.fecRx
+	cs.nativeMedia.mu.Unlock()
+	if rx != nil {
+		rx.reset()
+	}
+}
+
+func (cs *controllerSession) setRemoteVideoCaps(caps *protocol.VideoCodecCapabilities) {
+	if cs == nil {
+		return
+	}
+	cs.nativeMedia.mu.Lock()
+	if caps == nil {
+		cs.nativeMedia.remoteCaps = nil
+	} else {
+		cp := *caps
+		cs.nativeMedia.remoteCaps = &cp
+	}
+	cs.nativeMedia.mu.Unlock()
+}
+
+func (cs *controllerSession) remoteVideoCapsSnapshot() *protocol.VideoCodecCapabilities {
+	if cs == nil {
+		return nil
+	}
+	cs.nativeMedia.mu.Lock()
+	defer cs.nativeMedia.mu.Unlock()
+	if cs.nativeMedia.remoteCaps == nil {
+		return nil
+	}
+	cp := *cs.nativeMedia.remoteCaps
+	return &cp
+}
+
+func (cs *controllerSession) syncVideoStatusCapabilities(caps *protocol.VideoCodecCapabilities) {
+	if cs == nil || caps == nil {
+		return
+	}
+	cs.setRemoteVideoCaps(caps)
+	localCaps := desktopRequestVideoCaps()
+	cs.nativeMedia.fecEnabled.Store(session.ShouldEnableVideoFEC(&localCaps, caps))
+}
+
 func (cs *controllerSession) setupOfferVideoCodecs(agentCodecs []protocol.VideoCodec) bool {
 	if cs.isHeadlessMode() || cs.isAgentMode() || cs.isShellMode() || cs.isFilesMode() {
 		return true
@@ -171,6 +273,12 @@ func (cs *controllerSession) setupOfferVideoCodecs(agentCodecs []protocol.VideoC
 	if len(negotiated) == 0 {
 		cs.failActiveSession(tr("No common RTP video codec. Update DeskPeer on both devices."), "Session failed")
 		return false
+	}
+	localCaps := desktopRequestVideoCaps()
+	if session.ShouldEnableVideoFEC(&localCaps, cs.remoteVideoCapsSnapshot()) {
+		if err := cs.peer.AddVideoFECReceiver(); err != nil {
+			log.Printf("session %s add video FEC receiver: %v", cs.id, err)
+		}
 	}
 	cs.mu.Lock()
 	cs.videoCodecChoices = append([]protocol.VideoCodec{protocol.VideoCodecAuto}, negotiated...)
@@ -253,6 +361,7 @@ func (cs *controllerSession) closeRemoteTerminal() {
 
 func (cs *controllerSession) handleTerminalModeControl(message protocol.ControlMessage) {
 	if message.Enabled != nil && *message.Enabled {
+		cs.hideNativePresenter()
 		if cs.isShellMode() {
 			cs.enableShellMode(message.Message)
 			cs.updateSessionUI(func() {
@@ -319,6 +428,7 @@ func (cs *controllerSession) openRemoteTerminalWithShell(shellID string) {
 	sendFn := ts.sendFn
 	cols := ts.desiredCols
 	rows := ts.desiredRows
+	cwd := strings.TrimSpace(ts.desiredCwd)
 	ts.mu.Unlock()
 	if !cs.terminalChannelReady(sendFn) {
 		return
@@ -349,6 +459,7 @@ func (cs *controllerSession) openRemoteTerminalWithShell(shellID string) {
 		Type:      protocol.TerminalMsgOpen,
 		RequestID: reqID,
 		ShellID:   strings.TrimSpace(shellID),
+		Cwd:       cwd,
 		Cols:      cols,
 		Rows:      rows,
 	}); err != nil {
@@ -750,7 +861,7 @@ var terminalSpecialKeySeq = map[string]string{
 	"esc": "\x1b", "tab": "\t", "shift+tab": "\x1b[Z",
 	"ctrl+c": "\x03", "ctrl+d": "\x04", "ctrl+l": "\x0c",
 	"backspace": "\x7f",
-	"up": "\x1b[A", "down": "\x1b[B", "left": "\x1b[D", "right": "\x1b[C", "enter": "\r",
+	"up":        "\x1b[A", "down": "\x1b[B", "left": "\x1b[D", "right": "\x1b[C", "enter": "\r",
 }
 
 func lookupTerminalSpecialKeySeq(key string, appCursor bool) (string, bool) {

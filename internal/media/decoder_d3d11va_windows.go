@@ -1,0 +1,578 @@
+//go:build windows
+
+package media
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+type d3d11DecodedSurface struct {
+	mu     sync.Mutex
+	tex    *comObject // Dedicated ArraySize=1 ID3D11Texture2D copied from decoder DPB subresource
+	device *comObject
+	devCtx *comObject
+	width  int
+	height int
+	format PixelFormat
+	pts    time.Duration
+}
+
+func (s *d3d11DecodedSurface) Size() (int, int)         { return s.width, s.height }
+func (s *d3d11DecodedSurface) Format() PixelFormat      { return s.format }
+func (s *d3d11DecodedSurface) Timestamp() time.Duration { return s.pts }
+func (s *d3d11DecodedSurface) DirtyRects() []DirtyRect  { return nil }
+
+func (s *d3d11DecodedSurface) NativeHandle() uintptr {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tex == nil {
+		return 0
+	}
+	return uintptr(unsafe.Pointer(s.tex))
+}
+
+func (s *d3d11DecodedSurface) TextureHandle() uintptr { return s.NativeHandle() }
+
+func (s *d3d11DecodedSurface) CPUPlanes() ([][]byte, []int, bool) {
+	if s == nil {
+		return nil, nil, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tex == nil || s.device == nil || s.devCtx == nil {
+		return nil, nil, false
+	}
+	var desc d3d11Texture2DDesc
+	_, _, _ = syscall.SyscallN(s.tex.vtbl[10], uintptr(unsafe.Pointer(s.tex)), uintptr(unsafe.Pointer(&desc)))
+	if desc.Width == 0 || desc.Height == 0 {
+		return nil, nil, false
+	}
+	stgDesc := d3d11Texture2DDesc{
+		Width:          desc.Width,
+		Height:         desc.Height,
+		MipLevels:      1,
+		ArraySize:      1,
+		Format:         desc.Format,
+		SampleDesc:     dxgiSampleDesc{Count: 1},
+		Usage:          d3d11UsageStaging,
+		BindFlags:      0,
+		CPUAccessFlags: d3d11CPUAccessRead,
+		MiscFlags:      0,
+	}
+	stg, err := createD3D11Texture2D(s.device, &stgDesc)
+	if err != nil {
+		return nil, nil, false
+	}
+	defer comRelease(stg)
+
+	// ID3D11DeviceContext::CopySubresourceRegion is slot 46.
+	_, _, _ = syscall.SyscallN(
+		s.devCtx.vtbl[46],
+		uintptr(unsafe.Pointer(s.devCtx)),
+		uintptr(unsafe.Pointer(stg)), 0, 0, 0, 0,
+		uintptr(unsafe.Pointer(s.tex)), 0, 0,
+	)
+	var mapped d3d11MappedSubresource
+	hr, _, _ := syscall.SyscallN(s.devCtx.vtbl[14], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(stg)), 0, d3d11MapRead, 0, uintptr(unsafe.Pointer(&mapped)))
+	if !hresultOK(hr) || mapped.PData == nil {
+		return nil, nil, false
+	}
+	defer syscall.SyscallN(s.devCtx.vtbl[15], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(stg)), 0)
+
+	w := int(desc.Width)
+	h := int(desc.Height)
+	pitch := int(mapped.RowPitch)
+	if desc.Format == dxgiFormatNV12 {
+		if pitch < w {
+			return nil, nil, false
+		}
+		uvH := (h + 1) / 2
+		yBuf := make([]byte, w*h)
+		uvBuf := make([]byte, w*uvH)
+		src := unsafe.Slice((*byte)(mapped.PData), pitch*(h+uvH))
+		for y := 0; y < h; y++ {
+			copy(yBuf[y*w:(y+1)*w], src[y*pitch:y*pitch+w])
+		}
+		for y := 0; y < uvH; y++ {
+			off := (h + y) * pitch
+			copy(uvBuf[y*w:(y+1)*w], src[off:off+w])
+		}
+		return [][]byte{yBuf, uvBuf}, []int{w, w}, true
+	}
+	rowBytes := w * 4
+	if pitch < rowBytes {
+		return nil, nil, false
+	}
+	buf := make([]byte, rowBytes*h)
+	src := unsafe.Slice((*byte)(mapped.PData), pitch*h)
+	for y := 0; y < h; y++ {
+		copy(buf[y*rowBytes:(y+1)*rowBytes], src[y*pitch:y*pitch+rowBytes])
+	}
+	return [][]byte{buf}, []int{rowBytes}, true
+}
+
+func (s *d3d11DecodedSurface) Release() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	comRelease(s.tex)
+	s.tex = nil
+	comRelease(s.devCtx)
+	s.devCtx = nil
+	comRelease(s.device)
+	s.device = nil
+}
+
+type d3d11VADecoder struct {
+	mu           sync.Mutex
+	cfg          DecoderConfig
+	device       *comObject
+	devCtx       *comObject
+	devMgr       *comObject
+	resetToken   uint32
+	mft          *comObject
+	asyncDrv     mfAsyncDriver
+	outFmt       PixelFormat
+	outAllocated bool
+	outBufSize   uint32
+	closed       bool
+}
+
+func newD3D11VADecoder(cfg DecoderConfig) (VideoDecoder, error) {
+	subtype, ok := mfCodecSubtype(cfg.Codec)
+	if !ok {
+		return nil, ErrNativeUnavailable
+	}
+	outSub := mfVideoFormatNV12
+	outFmt := PixelFormatNV12
+	if cfg.Chroma444 {
+		outSub = mfVideoFormatAYUV
+		outFmt = PixelFormatAYUV
+	}
+	inInfo := mftRegisterTypeInfo{MajorType: mfMediaTypeVideo, Subtype: subtype}
+	outInfo := mftRegisterTypeInfo{MajorType: mfMediaTypeVideo, Subtype: outSub}
+
+	// Windows built-in DXVA/D3D11VA decoders are SYNCMFTs with MF_SA_D3D11_AWARE=1,
+	// while vendor HW decoders may be HARDWARE (often async).
+	flags := mftEnumFlagSyncMFT | mftEnumFlagHardware | mftEnumFlagSort
+	mft, err := activateFirstMatchingMFT(mftCatVideoDecoder, flags, &inInfo, &outInfo, mftIsD3D11Aware)
+	if err != nil {
+		return nil, err
+	}
+
+	asyncDrv, err := initAsyncMFT(mft)
+	if err != nil {
+		comRelease(mft)
+		return nil, err
+	}
+
+	device, devCtx, err := createD3D11Device(nil)
+	if err != nil {
+		asyncDrv.Close()
+		comRelease(mft)
+		return nil, err
+	}
+	var resetToken uint32
+	var devMgr *comObject
+	hr, _, _ := procMFCreateDXGIDevMgr.Call(uintptr(unsafe.Pointer(&resetToken)), uintptr(unsafe.Pointer(&devMgr)))
+	if !hresultOK(hr) || devMgr == nil {
+		asyncDrv.Close()
+		comRelease(mft)
+		comRelease(devCtx)
+		comRelease(device)
+		return nil, fmt.Errorf("%w: MFCreateDXGIDeviceManager failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
+	}
+	hr, _, _ = syscall.SyscallN(devMgr.vtbl[7], uintptr(unsafe.Pointer(devMgr)), uintptr(unsafe.Pointer(device)), uintptr(resetToken))
+	if !hresultOK(hr) {
+		comRelease(devMgr)
+		asyncDrv.Close()
+		comRelease(mft)
+		comRelease(devCtx)
+		comRelease(device)
+		return nil, fmt.Errorf("%w: ResetDevice failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
+	}
+	hr, _, _ = syscall.SyscallN(mft.vtbl[23], uintptr(unsafe.Pointer(mft)), mftMsgSetD3DManager, uintptr(unsafe.Pointer(devMgr)))
+	if !hresultOK(hr) {
+		comRelease(devMgr)
+		asyncDrv.Close()
+		comRelease(mft)
+		comRelease(devCtx)
+		comRelease(device)
+		return nil, fmt.Errorf("%w: D3D11VA SET_D3D_MANAGER failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
+	}
+
+	dec := &d3d11VADecoder{
+		cfg:        cfg,
+		device:     device,
+		devCtx:     devCtx,
+		devMgr:     devMgr,
+		resetToken: resetToken,
+		mft:        mft,
+		asyncDrv:   asyncDrv,
+		outFmt:     outFmt,
+	}
+	if err := dec.configureTypes(subtype, outSub); err != nil {
+		dec.Close()
+		return nil, err
+	}
+	return dec, nil
+}
+
+func (d *d3d11VADecoder) configureTypes(inSub, outSub windows.GUID) error {
+	if d.cfg.LowLatency {
+		if api, qhr := comQueryInterface(d.mft, &iidICodecAPI); hresultOK(qhr) && api != nil {
+			_ = codecAPISetBool(api, &codecAPILowLatencyMode, true)
+			comRelease(api)
+		}
+		var mftAttrs *comObject
+		hr, _, _ := syscall.SyscallN(d.mft.vtbl[8], uintptr(unsafe.Pointer(d.mft)), uintptr(unsafe.Pointer(&mftAttrs)))
+		if hresultOK(hr) && mftAttrs != nil {
+			_ = mfSetAttributeUINT32(mftAttrs, &mfLowLatencyAttr, 1)
+			comRelease(mftAttrs)
+		}
+	}
+
+	var inType *comObject
+	hr, _, _ := procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&inType)))
+	if !hresultOK(hr) || inType == nil {
+		return fmt.Errorf("%w: MFCreateMediaType failed", ErrNativeUnavailable)
+	}
+	defer comRelease(inType)
+	_ = mfSetAttributeGUID(inType, &mfMTMajorType, &mfMediaTypeVideo)
+	_ = mfSetAttributeGUID(inType, &mfMTSubtype, &inSub)
+	if d.cfg.Width > 0 && d.cfg.Height > 0 {
+		_ = mfSetAttributeUINT64(inType, &mfMTFrameSize, uint32(d.cfg.Width), uint32(d.cfg.Height))
+	}
+	_ = mfSetAttributeUINT32(inType, &mfMTInterlaceMode, 2)
+	hr, _, _ = syscall.SyscallN(d.mft.vtbl[15], uintptr(unsafe.Pointer(d.mft)), 0, uintptr(unsafe.Pointer(inType)), 0)
+	if !hresultOK(hr) {
+		return fmt.Errorf("%w: D3D11VA SetInputType failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
+	}
+
+	if err := d.selectOutputType(outSub); err != nil {
+		return err
+	}
+	_, _, _ = syscall.SyscallN(d.mft.vtbl[23], uintptr(unsafe.Pointer(d.mft)), mftMsgNotifyBeginStream, 0)
+	_, _, _ = syscall.SyscallN(d.mft.vtbl[23], uintptr(unsafe.Pointer(d.mft)), mftMsgNotifyStartOfStrm, 0)
+	return nil
+}
+
+func (d *d3d11VADecoder) selectOutputType(preferred windows.GUID) error {
+	for idx := uint32(0); idx < 16; idx++ {
+		var mt *comObject
+		hr, _, _ := syscall.SyscallN(d.mft.vtbl[14], uintptr(unsafe.Pointer(d.mft)), 0, uintptr(idx), uintptr(unsafe.Pointer(&mt)))
+		if !hresultOK(hr) || mt == nil {
+			break
+		}
+		var sub windows.GUID
+		_, _, _ = syscall.SyscallN(mt.vtbl[10], uintptr(unsafe.Pointer(mt)), uintptr(unsafe.Pointer(&mfMTSubtype)), uintptr(unsafe.Pointer(&sub)))
+		if sub == preferred {
+			hr, _, _ = syscall.SyscallN(d.mft.vtbl[16], uintptr(unsafe.Pointer(d.mft)), 0, uintptr(unsafe.Pointer(mt)), 0)
+			comRelease(mt)
+			if hresultOK(hr) {
+				var outInfo mftOutputStreamInfo
+				hr2, _, _ := syscall.SyscallN(d.mft.vtbl[7], uintptr(unsafe.Pointer(d.mft)), 0, uintptr(unsafe.Pointer(&outInfo)))
+				if hresultOK(hr2) {
+					d.outAllocated = (outInfo.Flags & 0x100) != 0
+					d.outBufSize = outInfo.Size
+				}
+				return nil
+			}
+			continue
+		}
+		comRelease(mt)
+	}
+	return fmt.Errorf("%w: D3D11VA decoder output subtype unavailable", ErrNativeUnavailable)
+}
+
+func (d *d3d11VADecoder) Backend() string { return "d3d11va" }
+
+func (d *d3d11VADecoder) preferredOutSub() windows.GUID {
+	if d.cfg.Chroma444 {
+		return mfVideoFormatAYUV
+	}
+	return mfVideoFormatNV12
+}
+
+func (d *d3d11VADecoder) Decode(ctx context.Context, accessUnit []byte, pts time.Duration, isKeyframe bool) ([]DecodedSurface, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if len(accessUnit) == 0 {
+		return nil, nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed || d.mft == nil {
+		return nil, errDecoderClosed
+	}
+
+	var buf *comObject
+	hr, _, _ := procMFCreateMemoryBuffer.Call(uintptr(len(accessUnit)), uintptr(unsafe.Pointer(&buf)))
+	if !hresultOK(hr) || buf == nil {
+		return nil, fmt.Errorf("MFCreateMemoryBuffer failed: 0x%08x", uint32(hr))
+	}
+	defer comRelease(buf)
+
+	var ptr unsafe.Pointer
+	var maxLen, curLen uint32
+	hr, _, _ = syscall.SyscallN(buf.vtbl[3], uintptr(unsafe.Pointer(buf)), uintptr(unsafe.Pointer(&ptr)), uintptr(unsafe.Pointer(&maxLen)), uintptr(unsafe.Pointer(&curLen)))
+	if !hresultOK(hr) {
+		return nil, fmt.Errorf("IMFMediaBuffer.Lock failed: 0x%08x", uint32(hr))
+	}
+	if ptr == nil || int(maxLen) < len(accessUnit) {
+		_, _, _ = syscall.SyscallN(buf.vtbl[4], uintptr(unsafe.Pointer(buf)))
+		return nil, fmt.Errorf("IMFMediaBuffer.Lock returned short buffer (%d < %d)", maxLen, len(accessUnit))
+	}
+	copy(unsafe.Slice((*byte)(ptr), len(accessUnit)), accessUnit)
+	_, _, _ = syscall.SyscallN(buf.vtbl[4], uintptr(unsafe.Pointer(buf)))
+	_, _, _ = syscall.SyscallN(buf.vtbl[6], uintptr(unsafe.Pointer(buf)), uintptr(len(accessUnit)))
+
+	var sample *comObject
+	hr, _, _ = procMFCreateSample.Call(uintptr(unsafe.Pointer(&sample)))
+	if !hresultOK(hr) || sample == nil {
+		return nil, fmt.Errorf("MFCreateSample failed: 0x%08x", uint32(hr))
+	}
+	defer comRelease(sample)
+	_, _, _ = syscall.SyscallN(sample.vtbl[42], uintptr(unsafe.Pointer(sample)), uintptr(unsafe.Pointer(buf)))
+	_, _, _ = syscall.SyscallN(sample.vtbl[36], uintptr(unsafe.Pointer(sample)), uintptr(pts.Nanoseconds()/100))
+
+	outSub := d.preferredOutSub()
+	var out []DecodedSurface
+	onStreamChange := func() error { return d.selectOutputType(outSub) }
+	if err := d.asyncDrv.waitNeedInput(ctx, 100*time.Millisecond, func() error {
+		surf, _, perr := d.processOneOutputLocked(pts, outSub)
+		if perr != nil {
+			return perr
+		}
+		if surf != nil {
+			out = append(out, surf)
+		}
+		return nil
+	}, onStreamChange); err != nil {
+		releaseDecodedSurfaces(out)
+		return nil, err
+	}
+
+	hr, _, _ = syscall.SyscallN(d.mft.vtbl[24], uintptr(unsafe.Pointer(d.mft)), 0, uintptr(unsafe.Pointer(sample)), 0)
+	if !hresultOK(hr) {
+		releaseDecodedSurfaces(out)
+		return nil, fmt.Errorf("D3D11VA ProcessInput failed: 0x%08x", uint32(hr))
+	}
+
+	more, err := d.drainDecodedOutputsLocked(ctx, pts)
+	if err != nil {
+		releaseDecodedSurfaces(out)
+		return nil, err
+	}
+	return append(out, more...), nil
+}
+
+func (d *d3d11VADecoder) drainDecodedOutputsLocked(ctx context.Context, pts time.Duration) ([]DecodedSurface, error) {
+	var out []DecodedSurface
+	outSub := d.preferredOutSub()
+	onStreamChange := func() error { return d.selectOutputType(outSub) }
+
+	if d.asyncDrv.async {
+		ready, err := d.asyncDrv.waitHaveOutput(ctx, 20*time.Millisecond, onStreamChange)
+		if err != nil {
+			return nil, err
+		}
+		for ready {
+			surf, _, err := d.processOneOutputLocked(pts, outSub)
+			if err != nil {
+				releaseDecodedSurfaces(out)
+				return nil, err
+			}
+			if surf != nil {
+				out = append(out, surf)
+			}
+			ready, err = d.asyncDrv.tryConsumeHaveOutput(onStreamChange)
+			if err != nil {
+				releaseDecodedSurfaces(out)
+				return nil, err
+			}
+		}
+		return out, nil
+	}
+
+	for {
+		surf, more, err := d.processOneOutputLocked(pts, outSub)
+		if err != nil {
+			releaseDecodedSurfaces(out)
+			return nil, err
+		}
+		if surf != nil {
+			out = append(out, surf)
+		}
+		if !more {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (d *d3d11VADecoder) processOneOutputLocked(pts time.Duration, outSub windows.GUID) (DecodedSurface, bool, error) {
+	var outSample *comObject
+	if !d.outAllocated {
+		hr, _, _ := procMFCreateSample.Call(uintptr(unsafe.Pointer(&outSample)))
+		if !hresultOK(hr) || outSample == nil {
+			return nil, false, fmt.Errorf("MFCreateSample(out) failed: 0x%08x", uint32(hr))
+		}
+		var outBuf *comObject
+		bufSize := max(d.outBufSize, 1<<20)
+		hr, _, _ = procMFCreateMemoryBuffer.Call(uintptr(bufSize), uintptr(unsafe.Pointer(&outBuf)))
+		if !hresultOK(hr) || outBuf == nil {
+			comRelease(outSample)
+			return nil, false, fmt.Errorf("MFCreateMemoryBuffer(out) failed: 0x%08x", uint32(hr))
+		}
+		_, _, _ = syscall.SyscallN(outSample.vtbl[42], uintptr(unsafe.Pointer(outSample)), uintptr(unsafe.Pointer(outBuf)))
+		comRelease(outBuf)
+	}
+	outData := mftOutputDataBuffer{Sample: outSample}
+	var status uint32
+	hr, _, _ := syscall.SyscallN(d.mft.vtbl[25], uintptr(unsafe.Pointer(d.mft)), 0, 1, uintptr(unsafe.Pointer(&outData)), uintptr(unsafe.Pointer(&status)))
+	comRelease(outData.Events)
+	if uint32(hr) == mfErrTransformStreamChg {
+		comRelease(outSample)
+		if err := d.selectOutputType(outSub); err != nil {
+			return nil, false, err
+		}
+		return nil, true, nil
+	}
+	if uint32(hr) == mfErrTransformNeedMore {
+		comRelease(outSample)
+		return nil, false, nil
+	}
+	if !hresultOK(hr) {
+		comRelease(outSample)
+		return nil, false, fmt.Errorf("D3D11VA ProcessOutput failed: 0x%08x", uint32(hr))
+	}
+	used := outData.Sample
+	if used == nil {
+		return nil, false, nil
+	}
+	surf := d.extractTextureSurface(used, pts)
+	comRelease(used)
+	return surf, true, nil
+}
+
+func (d *d3d11VADecoder) extractTextureSurface(sample *comObject, pts time.Duration) DecodedSurface {
+	var buf *comObject
+	hr, _, _ := syscall.SyscallN(sample.vtbl[40], uintptr(unsafe.Pointer(sample)), 0, uintptr(unsafe.Pointer(&buf)))
+	if !hresultOK(hr) || buf == nil {
+		return nil
+	}
+	defer comRelease(buf)
+
+	dxgiBuf, qhr := comQueryInterface(buf, &iidIMFDXGIBuffer)
+	if !hresultOK(qhr) || dxgiBuf == nil {
+		return nil
+	}
+	defer comRelease(dxgiBuf)
+
+	var tex *comObject
+	// IMFDXGIBuffer::GetResource is slot 3; GetSubresourceIndex is slot 4.
+	hr, _, _ = syscall.SyscallN(dxgiBuf.vtbl[3], uintptr(unsafe.Pointer(dxgiBuf)), uintptr(unsafe.Pointer(&iidID3D11Texture2D)), uintptr(unsafe.Pointer(&tex)))
+	if !hresultOK(hr) || tex == nil {
+		return nil
+	}
+	defer comRelease(tex)
+
+	var subIdx uint32
+	_, _, _ = syscall.SyscallN(dxgiBuf.vtbl[4], uintptr(unsafe.Pointer(dxgiBuf)), uintptr(unsafe.Pointer(&subIdx)))
+
+	var desc d3d11Texture2DDesc
+	_, _, _ = syscall.SyscallN(tex.vtbl[10], uintptr(unsafe.Pointer(tex)), uintptr(unsafe.Pointer(&desc)))
+	if desc.Width == 0 || desc.Height == 0 {
+		return nil
+	}
+
+	// Copy the single decoded slice into a dedicated ArraySize=1 texture so the
+	// DPB texture-array slot returns to the decoder pool immediately and callers
+	// (presenter + CPUPlanes) always see subresource 0.
+	copyDesc := d3d11Texture2DDesc{
+		Width:      desc.Width,
+		Height:     desc.Height,
+		MipLevels:  1,
+		ArraySize:  1,
+		Format:     desc.Format,
+		SampleDesc: dxgiSampleDesc{Count: 1},
+		Usage:      d3d11UsageDefault,
+		BindFlags:  d3d11BindShaderRes,
+	}
+	ownedTex, err := createD3D11Texture2D(d.device, &copyDesc)
+	if err != nil {
+		return nil
+	}
+	_, _, _ = syscall.SyscallN(
+		d.devCtx.vtbl[46],
+		uintptr(unsafe.Pointer(d.devCtx)),
+		uintptr(unsafe.Pointer(ownedTex)), 0, 0, 0, 0,
+		uintptr(unsafe.Pointer(tex)), uintptr(subIdx), 0,
+	)
+
+	comAddRef(d.device)
+	comAddRef(d.devCtx)
+	return &d3d11DecodedSurface{
+		tex:    ownedTex,
+		device: d.device,
+		devCtx: d.devCtx,
+		width:  int(desc.Width),
+		height: int(desc.Height),
+		format: d.outFmt,
+		pts:    pts,
+	}
+}
+
+func releaseDecodedSurfaces(surfaces []DecodedSurface) {
+	for _, s := range surfaces {
+		if s != nil {
+			s.Release()
+		}
+	}
+}
+
+func (d *d3d11VADecoder) Reset() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed || d.mft == nil {
+		return errDecoderClosed
+	}
+	_, _, _ = syscall.SyscallN(d.mft.vtbl[23], uintptr(unsafe.Pointer(d.mft)), mftMsgCommandFlush, 0)
+	d.asyncDrv.Reset()
+	return nil
+}
+
+func (d *d3d11VADecoder) Close() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return nil
+	}
+	d.closed = true
+	d.asyncDrv.Close()
+	comRelease(d.mft)
+	d.mft = nil
+	comRelease(d.devMgr)
+	d.devMgr = nil
+	comRelease(d.devCtx)
+	d.devCtx = nil
+	comRelease(d.device)
+	d.device = nil
+	return nil
+}

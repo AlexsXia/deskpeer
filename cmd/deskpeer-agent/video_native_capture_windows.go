@@ -1,0 +1,286 @@
+//go:build windows
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"syngnat.top/deskpeer/internal/capture"
+	"syngnat.top/deskpeer/internal/media"
+)
+
+type d3d11NativeCaptureSource struct {
+	mu        sync.Mutex
+	monitor   capture.Monitor
+	dstW      int
+	dstH      int
+	hideCur   bool
+	chroma444 bool
+	stream    *media.D3D11CaptureStream
+	cpuSrc    *dxgiScaledNativeSource
+	switched  atomic.Bool
+}
+
+func (s *d3d11NativeCaptureSource) ReadSurface(ctx context.Context, timeoutMs uint32) (media.FrameSurface, error) {
+	s.mu.Lock()
+	cpu := s.cpuSrc
+	stream := s.stream
+	s.mu.Unlock()
+	if cpu != nil {
+		return cpu.ReadSurface(ctx, timeoutMs)
+	}
+	if stream == nil {
+		return nil, errors.New("D3D11 capture stream closed")
+	}
+	surf, err := stream.ReadSurface(ctx, timeoutMs)
+	if err != nil {
+		if errors.Is(err, media.ErrScreenLocked) {
+			return nil, fmt.Errorf("%w: %w", errVideoCaptureTransient, err)
+		}
+		return nil, err
+	}
+	return surf, nil
+}
+
+func (s *d3d11NativeCaptureSource) SwitchToCPU() bool {
+	if !s.switched.CompareAndSwap(false, true) {
+		return false
+	}
+	dxgi, err := capture.StartDXGIDisplayStream(s.monitor, s.hideCur)
+	if err != nil {
+		return false
+	}
+	slotBytes := s.dstW * s.dstH * 3 / 2
+	if s.chroma444 {
+		slotBytes = s.dstW * s.dstH * 4
+	}
+	cpu := &dxgiScaledNativeSource{
+		stream:    dxgi,
+		dstW:      s.dstW,
+		dstH:      s.dstH,
+		chroma444: s.chroma444,
+		srcBuf:    make([]byte, dxgi.FrameSize()),
+		nv12Slots: [2][]byte{make([]byte, slotBytes), make([]byte, slotBytes)},
+	}
+	s.mu.Lock()
+	old := s.stream
+	s.stream = nil
+	s.cpuSrc = cpu
+	s.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+	return true
+}
+
+func (s *d3d11NativeCaptureSource) DeviceHandle() uintptr {
+	s.mu.Lock()
+	stream := s.stream
+	s.mu.Unlock()
+	if stream != nil {
+		return stream.DeviceHandle()
+	}
+	return 0
+}
+
+func (s *d3d11NativeCaptureSource) Backend() string { return "dxgi" }
+func (s *d3d11NativeCaptureSource) Desktop() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cpuSrc != nil {
+		return s.cpuSrc.Desktop()
+	}
+	if s.stream != nil {
+		return s.stream.Desktop
+	}
+	return ""
+}
+func (s *d3d11NativeCaptureSource) Close() error {
+	s.mu.Lock()
+	stream := s.stream
+	cpu := s.cpuSrc
+	s.stream = nil
+	s.cpuSrc = nil
+	s.mu.Unlock()
+	if cpu != nil {
+		return cpu.Close()
+	}
+	if stream != nil {
+		return stream.Close()
+	}
+	return nil
+}
+
+type dxgiScaledNativeSource struct {
+	stream    *capture.DXGIDisplayStream
+	dstW      int
+	dstH      int
+	chroma444 bool
+	srcBuf    []byte
+	nv12Slots [2][]byte
+	slotIdx   int
+	mu        sync.Mutex
+}
+
+func (s *dxgiScaledNativeSource) ReadSurface(ctx context.Context, timeoutMs uint32) (media.FrameSurface, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	got, err := s.stream.ReadFrame(s.srcBuf, timeoutMs)
+	if err != nil {
+		if errors.Is(err, capture.ErrDXGIAccessLost) {
+			return nil, fmt.Errorf("%w: %w", errVideoCaptureTransient, err)
+		}
+		return nil, err
+	}
+	if !got {
+		return nil, nil
+	}
+	s.mu.Lock()
+	idx := s.slotIdx
+	s.slotIdx ^= 1
+	s.mu.Unlock()
+
+	outBuf := s.nv12Slots[idx]
+	pts := time.Duration(time.Now().UnixNano())
+	if s.chroma444 {
+		bgraToAYUVScaled(s.srcBuf, s.stream.Width, s.stream.Height, outBuf, s.dstW, s.dstH)
+		return &media.CPUFrameSurface{
+			Width:    s.dstW,
+			Height:   s.dstH,
+			PixelFmt: media.PixelFormatAYUV,
+			PTS:      pts,
+			Planes:   [][]byte{outBuf},
+			Strides:  []int{s.dstW * 4},
+		}, nil
+	}
+	bgraToNV12Scaled(s.srcBuf, s.stream.Width, s.stream.Height, outBuf, s.dstW, s.dstH)
+	yBytes := s.dstW * s.dstH
+	return &media.CPUFrameSurface{
+		Width:    s.dstW,
+		Height:   s.dstH,
+		PixelFmt: media.PixelFormatNV12,
+		PTS:      pts,
+		Planes:   [][]byte{outBuf[:yBytes], outBuf[yBytes:]},
+		Strides:  []int{s.dstW, s.dstW},
+	}, nil
+}
+
+func (s *dxgiScaledNativeSource) DeviceHandle() uintptr { return 0 }
+func (s *dxgiScaledNativeSource) Backend() string       { return "dxgi" }
+func (s *dxgiScaledNativeSource) Desktop() string       { return s.stream.Desktop }
+func (s *dxgiScaledNativeSource) Close() error          { return s.stream.Close() }
+
+func openNativeVideoCaptureSource(_ context.Context, monitor capture.Monitor, width, height, _ int, chroma444, hideCursor bool) (nativeVideoCaptureSource, error) {
+	if !shouldUseDXGICapture() {
+		return nil, media.ErrNativeUnavailable
+	}
+	if width == monitor.CaptureWidth() && height == monitor.CaptureHeight() {
+		stream, err := media.StartD3D11CaptureStream(monitor.ID, hideCursor, chroma444)
+		if err == nil {
+			return &d3d11NativeCaptureSource{
+				monitor:   monitor,
+				dstW:      width,
+				dstH:      height,
+				hideCur:   hideCursor,
+				chroma444: chroma444,
+				stream:    stream,
+			}, nil
+		}
+		if errors.Is(err, media.ErrScreenLocked) || !shouldFallbackFromDXGIStartError(err) {
+			return nil, fmt.Errorf("%w: %w", errVideoCaptureTransient, err)
+		}
+	}
+	dxgi, err := capture.StartDXGIDisplayStream(monitor, hideCursor)
+	if err != nil {
+		if !shouldFallbackFromDXGIStartError(err) {
+			return nil, fmt.Errorf("%w: %w", errVideoCaptureTransient, err)
+		}
+		return nil, fmt.Errorf("%w: %v", media.ErrNativeUnavailable, err)
+	}
+	slotBytes := width * height * 3 / 2
+	if chroma444 {
+		slotBytes = width * height * 4
+	}
+	return &dxgiScaledNativeSource{
+		stream:    dxgi,
+		dstW:      width,
+		dstH:      height,
+		chroma444: chroma444,
+		srcBuf:    make([]byte, dxgi.FrameSize()),
+		nv12Slots: [2][]byte{make([]byte, slotBytes), make([]byte, slotBytes)},
+	}, nil
+}
+
+func bgraToNV12Scaled(src []byte, srcW, srcH int, dst []byte, dstW, dstH int) {
+	srcStride := srcW * 4
+	ySize := dstW * dstH
+	yPlane := dst[:ySize]
+	uvPlane := dst[ySize:]
+	for y := 0; y < dstH; y++ {
+		sy := y * srcH / dstH
+		sRow := sy * srcStride
+		dRow := y * dstW
+		for x := 0; x < dstW; x++ {
+			sx := x * srcW / dstW
+			off := sRow + sx*4
+			b := int(src[off])
+			g := int(src[off+1])
+			r := int(src[off+2])
+			yVal := ((47*r + 157*g + 16*b + 128) >> 8) + 16
+			if yVal < 16 {
+				yVal = 16
+			} else if yVal > 235 {
+				yVal = 235
+			}
+			yPlane[dRow+x] = byte(yVal)
+			if (y&1) == 0 && (x&1) == 0 {
+				uVal := ((-26*r - 86*g + 112*b + 128) >> 8) + 128
+				vVal := ((112*r - 102*g - 10*b + 128) >> 8) + 128
+				if uVal < 16 {
+					uVal = 16
+				} else if uVal > 240 {
+					uVal = 240
+				}
+				if vVal < 16 {
+					vVal = 16
+				} else if vVal > 240 {
+					vVal = 240
+				}
+				uvOff := (y>>1)*dstW + x
+				uvPlane[uvOff] = byte(uVal)
+				uvPlane[uvOff+1] = byte(vVal)
+			}
+		}
+	}
+}
+
+func bgraToAYUVScaled(src []byte, srcW, srcH int, dst []byte, dstW, dstH int) {
+	srcStride := srcW * 4
+	dstStride := dstW * 4
+	for y := 0; y < dstH; y++ {
+		sy := y * srcH / dstH
+		sRow := sy * srcStride
+		dRow := y * dstStride
+		for x := 0; x < dstW; x++ {
+			sx := x * srcW / dstW
+			sOff := sRow + sx*4
+			b := int(src[sOff])
+			g := int(src[sOff+1])
+			r := int(src[sOff+2])
+			yVal := ((47*r + 157*g + 16*b + 128) >> 8) + 16
+			uVal := ((-26*r - 86*g + 112*b + 128) >> 8) + 128
+			vVal := ((112*r - 102*g - 10*b + 128) >> 8) + 128
+			dOff := dRow + x*4
+			dst[dOff] = byte(vVal)
+			dst[dOff+1] = byte(uVal)
+			dst[dOff+2] = byte(yVal)
+			dst[dOff+3] = 255
+		}
+	}
+}

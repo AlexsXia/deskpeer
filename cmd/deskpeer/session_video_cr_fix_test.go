@@ -17,6 +17,7 @@ import (
 	"github.com/pion/rtp"
 
 	"syngnat.top/deskpeer/internal/input"
+	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
@@ -215,6 +216,7 @@ func TestRenderScaleSnapshotAccountsForRetinaDPR(t *testing.T) {
 	cs := &controllerSession{
 		bitmap:         ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1920, 1080))),
 		displayScaleFn: func() float64 { return dpr },
+		displayPanelFn: func() capture.DisplayPanelInfo { return capture.DisplayPanelInfo{} },
 	}
 	var ctx *ui.Context
 	ui.NewTester(func(c *ui.Context) {
@@ -436,10 +438,10 @@ func TestVideoPlayoutPacerIdleZeroDelayJitterSmoothAndBoundedDrop(t *testing.T) 
 		t.Fatalf("single newest frame with pending==nil = (ready=%v, wait=%s), want immediate (true, 0)", ready, wait)
 	}
 
-	// 2b. Single frame while prior frame is STILL pending in videoPresent.pending -> paced, NOT dropped!
+	// 2b. Single frame while prior frame is STILL pending in videoPresent.pending -> waits for frameConsumed (ready=false, wait=0) instead of beat-frequency clobbering!
 	ready, wait := pacer.nextAction(tBurst, 60, true)
-	if ready || wait <= 0 {
-		t.Fatalf("2ms burst frame with pending!=nil = (ready=%v, wait=%s), want paced wait > 0", ready, wait)
+	if ready || wait != 0 {
+		t.Fatalf("2ms burst frame with pending!=nil (depth=1) = (ready=%v, wait=%s), want (false, 0) for VSync handshake", ready, wait)
 	}
 
 	// 3. Third frame queues up to cap 2 -> paced even if pending==nil; fourth frame drops oldest (tag 2) keeping [3, 4].

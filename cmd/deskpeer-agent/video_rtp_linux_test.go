@@ -25,13 +25,22 @@ func TestLinuxX11GrabArgsSupportAV1VP9VP8AndDisplayEnv(t *testing.T) {
 		"-i :1+100,200",
 		"-fps_mode passthrough",
 		"-c:v libsvtav1",
-		"-preset 9",
-		"-svtav1-params rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=1000:buf-initial-sz=500:buf-optimal-sz=650:undershoot-pct=95:overshoot-pct=15:max-qp=46:max-intra-bitrate-pct=800:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=60:fps-denom=1",
+		"-preset 11",
+		"-svtav1-params rtc=1:rc=2:scm=0:pred-struct=1:fast-decode=1:tile-columns=2:tile-rows=1:lookahead=0:sharpness=2:buf-sz=1000:buf-initial-sz=500:buf-optimal-sz=650:undershoot-pct=95:overshoot-pct=15:max-qp=46:max-intra-bitrate-pct=800:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=60:fps-denom=1",
 		"-f ivf",
 		"pipe:1",
 	} {
 		if !strings.Contains(av1Args, want) {
 			t.Errorf("Linux AV1 args missing %q: %s", want, av1Args)
+		}
+	}
+	av1SharpArgs := strings.Join(videoCaptureArgs(protocol.VideoCodecAV1, "libsvtav1", monitor, 1920, 1080, 30, false, false, 100), " ")
+	for _, want := range []string{
+		"-preset 9",
+		"-svtav1-params rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:",
+	} {
+		if !strings.Contains(av1SharpArgs, want) {
+			t.Errorf("Linux 30fps SharpText AV1 args missing %q: %s", want, av1SharpArgs)
 		}
 	}
 	for _, unwanted := range []string{"-fps_mode cfr", "-r 60"} {

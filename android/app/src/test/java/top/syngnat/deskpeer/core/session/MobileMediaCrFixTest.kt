@@ -76,6 +76,9 @@ class MobileMediaCrFixTest {
         // 1366 * 720 / 768 = 1280.625 -> round = 1281 -> even = 1280
         assertEquals(1280, computeScaledVideoWidth(1366, 768, 720))
         assertEquals(1920, computeScaledVideoWidth(1920, 1080, 1080))
+        assertEquals(2560, computeScaledVideoWidth(3840, 2160, 1440))
+        assertEquals(3840, computeScaledVideoWidth(3840, 2160, 2160))
+        assertTrue(ResolutionPreset.entries.containsAll(listOf(ResolutionPreset.P720, ResolutionPreset.P1080, ResolutionPreset.P1440, ResolutionPreset.P2160, ResolutionPreset.NATIVE)))
         assertEquals(2, computeScaledVideoWidth(1, 1000, 10))
         assertEquals(2, computeScaledVideoWidth(0, 1080, 720))
     }

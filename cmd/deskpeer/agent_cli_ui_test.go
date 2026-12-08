@@ -494,7 +494,7 @@ func TestAgentSessionStreamingChatToolCardAndModeSwitchLayoutStability(t *testin
 		drain()
 		a.sessionView(c)
 	}, 1280, 800)
-	for _, want := range []string{"Remote Agent CLI", "Antigravity CLI", "read_file", "Chat Stream", "Raw CLI Terminal"} {
+	for _, want := range []string{"Agent CLI", "Antigravity CLI", "read_file", "Chat Stream", "Raw CLI Terminal"} {
 		if !ttClassic.HasText(want) {
 			t.Fatalf("Classic agent session missing %q", want)
 		}

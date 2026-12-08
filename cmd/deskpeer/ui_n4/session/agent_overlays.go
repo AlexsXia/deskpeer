@@ -22,6 +22,24 @@ func renderAgentOverlays(c *ui.Context, tok styles.Tokens, st uibridge.SessionSt
 	if st.Agent.HistoryOpen {
 		renderAgentHistoryDrawer(c, tok, st.Agent, act, reduceMotion)
 	}
+	if st.Agent.Cockpit.Diff.Open {
+		renderAgentDiffDrawer(c, tok, st.Agent, act, reduceMotion)
+	}
+	if st.Agent.Cockpit.TasksOpen {
+		renderAgentTasksDrawer(c, tok, st.Agent, act, reduceMotion)
+	}
+	if st.Agent.Cockpit.FilePreview.Open {
+		renderAgentFilePreviewModal(c, tok, st.Agent.Cockpit.FilePreview, act, reduceMotion)
+	}
+	if st.Agent.Cockpit.PreviewArtifact != nil {
+		renderAgentArtifactPreviewModal(c, tok, st.Agent.Cockpit.PreviewArtifact, act, reduceMotion)
+	}
+	if st.Agent.Cockpit.HandoffOpen {
+		renderAgentHandoffModal(c, tok, st.Agent, act, reduceMotion)
+	}
+	if st.Agent.Cockpit.Review.Open {
+		renderAgentCrossReviewModal(c, tok, st.Agent, act, reduceMotion)
+	}
 }
 
 func renderAgentDirPickerModal(c *ui.Context, tok styles.Tokens, ag uibridge.AgentSessionState, act uibridge.SessionActions, reduceMotion bool) {

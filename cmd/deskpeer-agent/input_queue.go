@@ -1,10 +1,28 @@
 package main
 
 import (
+	"math"
 	"sync"
 
 	"syngnat.top/deskpeer/internal/input"
 )
+
+func isMouseMoveEvent(ev input.Event) bool {
+	return (ev.Type == "mouse" && ev.Action == "move") || ev.Kind == input.KindMouseMove
+}
+
+func clampRelativeDelta(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	if v > 32767 {
+		return 32767
+	}
+	if v < -32767 {
+		return -32767
+	}
+	return v
+}
 
 const maxQueuedInputEvents = 256
 
@@ -33,11 +51,19 @@ func (q *inputQueue) push(event input.Event) {
 	}
 
 	q.mu.Lock()
-	isMove := event.Type == "mouse" && event.Action == "move"
+	isMove := isMouseMoveEvent(event)
 	if isMove && len(q.events) > 0 {
 		last := &q.events[len(q.events)-1]
-		if last.Type == "mouse" && last.Action == "move" {
-			*last = event
+		if isMouseMoveEvent(*last) && last.Relative == event.Relative {
+			if event.Relative {
+				last.DX = clampRelativeDelta(last.DX + event.DX)
+				last.DY = clampRelativeDelta(last.DY + event.DY)
+				if event.Seq > last.Seq {
+					last.Seq = event.Seq
+				}
+			} else {
+				*last = event
+			}
 			q.mu.Unlock()
 			q.signal()
 			return
@@ -45,7 +71,7 @@ func (q *inputQueue) push(event input.Event) {
 	}
 	if len(q.events) >= maxQueuedInputEvents {
 		if !q.dropOldestMoveLocked() {
-			if isMove {
+			if isMove && !event.Relative {
 				q.mu.Unlock()
 				return
 			}
@@ -63,8 +89,26 @@ func (q *inputQueue) push(event input.Event) {
 
 func (q *inputQueue) dropOldestMoveLocked() bool {
 	for i := range q.events {
-		if q.events[i].Type == "mouse" && q.events[i].Action == "move" {
+		if isMouseMoveEvent(q.events[i]) && !q.events[i].Relative {
 			copy(q.events[i:], q.events[i+1:])
+			q.events[len(q.events)-1] = input.Event{}
+			q.events = q.events[:len(q.events)-1]
+			return true
+		}
+	}
+	firstRel := -1
+	for i := range q.events {
+		if isMouseMoveEvent(q.events[i]) && q.events[i].Relative {
+			if firstRel < 0 {
+				firstRel = i
+				continue
+			}
+			q.events[i].DX = clampRelativeDelta(q.events[i].DX + q.events[firstRel].DX)
+			q.events[i].DY = clampRelativeDelta(q.events[i].DY + q.events[firstRel].DY)
+			if q.events[firstRel].Seq > q.events[i].Seq {
+				q.events[i].Seq = q.events[firstRel].Seq
+			}
+			copy(q.events[firstRel:], q.events[firstRel+1:])
 			q.events[len(q.events)-1] = input.Event{}
 			q.events = q.events[:len(q.events)-1]
 			return true
@@ -144,7 +188,7 @@ func (q *inputQueue) run(handle func(input.Event), onDone ...func()) {
 				delete(heldKeys, hk)
 			}
 		case "mouse":
-			if ev.Action != "wheel" && ev.X >= 0 && ev.X <= 1 && ev.Y >= 0 && ev.Y <= 1 {
+			if !ev.Relative && ev.Action != "wheel" && ev.X >= 0 && ev.X <= 1 && ev.Y >= 0 && ev.Y <= 1 {
 				lastX, lastY = ev.X, ev.Y
 			}
 			btn := ev.Button

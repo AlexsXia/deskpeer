@@ -1,0 +1,470 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"sync"
+	"sync/atomic"
+
+	"github.com/pion/rtp"
+	"github.com/pion/webrtc/v4"
+
+	"syngnat.top/deskpeer/internal/media"
+	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/session"
+	"syngnat.top/deskpeer/internal/videostream"
+)
+
+var errNativeStartupFallback = errors.New("native decoder startup fallback to ffmpeg")
+
+func init() { SetNativeVideoDecoderRunner(runNativeVideoDecoder) }
+
+type nativeMediaState struct {
+	mu         sync.Mutex
+	backend    string
+	blocked    map[protocol.VideoCodec]bool
+	remoteCaps *protocol.VideoCodecCapabilities
+	fecEnabled atomic.Bool
+	fecOnce    sync.Once
+	fecRx      *videoFECReceiver
+	fecReaders map[*webrtc.TrackRemote]func() (*rtp.Packet, error)
+}
+
+func isRouteBNativeOnlyCodec(codec protocol.VideoCodec) bool {
+	c := protocol.NormalizeVideoCodec(codec)
+	return c == protocol.VideoCodecH264 || c == protocol.VideoCodecHEVC
+}
+
+func (cs *controllerSession) ensureFECReceiver() *videoFECReceiver {
+	if cs == nil {
+		return nil
+	}
+	cs.nativeMedia.fecOnce.Do(func() { cs.nativeMedia.fecRx = &videoFECReceiver{decoder: videostream.NewFECDecoder()} })
+	return cs.nativeMedia.fecRx
+}
+
+func (cs *controllerSession) attachVideoFECTrack(track *webrtc.TrackRemote) {
+	rx := cs.ensureFECReceiver()
+	if rx == nil || track == nil || !session.IsFECTrack(track) {
+		return
+	}
+	cs.nativeMedia.fecEnabled.Store(true)
+	cs.markUIStateDirty()
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		select {
+		case <-cs.done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	go func() {
+		defer cancel()
+		_ = session.ReadVideoFECTrack(ctx, track, rx.onFECPacket)
+	}()
+}
+
+func toMediaCodec(codec protocol.VideoCodec) (media.Codec, bool) {
+	c, ok := map[protocol.VideoCodec]media.Codec{
+		protocol.VideoCodecH264: media.CodecH264,
+		protocol.VideoCodecHEVC: media.CodecHEVC,
+		protocol.VideoCodecAV1:  media.CodecAV1,
+	}[protocol.NormalizeVideoCodec(codec)]
+	return c, ok
+}
+
+func runNativeVideoDecoder(ctx context.Context, cs *controllerSession, track *webrtc.TrackRemote, codec protocol.VideoCodec, width, height, _, _ int, chroma444 bool, mode, _ string, generation uint64) (bool, error) {
+	if cs == nil || track == nil {
+		return false, nil
+	}
+	nativeOnly := isRouteBNativeOnlyCodec(codec)
+	if !nativeOnly && (normalizeDesktopDecoderMode(mode) == desktopDecoderModeSoftware || cs.isNativeDecodeBlocked(codec)) {
+		return false, nil
+	}
+	mCodec, ok := toMediaCodec(codec)
+	if !ok {
+		return false, nil
+	}
+	dec, err := media.NewVideoDecoder(media.DecoderConfig{Codec: mCodec, Width: width, Height: height, Chroma444: chroma444, LowLatency: true})
+	if err != nil {
+		if nativeOnly {
+			log.Printf("session %s native %s unavailable (%v); switching to royalty-free codec", cs.id, codec, err)
+			cs.markNativeDecodeBlocked(codec)
+			cs.triggerNativeOnlyCodecFallback(generation, codec, err.Error())
+			return true, nil
+		}
+		if !errors.Is(err, media.ErrNativeUnavailable) {
+			cs.markNativeDecodeBlocked(codec)
+		}
+		return false, nil
+	}
+	defer dec.Close()
+	cs.setNativeMediaBackend(dec.Backend())
+	defer cs.setNativeMediaBackend("")
+
+	decodeCtx, decodeCancel := context.WithCancel(ctx)
+	defer decodeCancel()
+
+	var decodedFrames atomic.Int64
+	var decodeErrors int
+	ingestErr := cs.runVideoRTPIngestStream(
+		decodeCtx, decodeCancel, cs.wrapRTPReaderWithFEC(track), track.SetReadDeadline,
+		func() { cs.requestVideoKeyframe(track) }, codec, true, &decodedFrames,
+		func(au VideoAccessUnit) error {
+			surfaces, decErr := dec.Decode(decodeCtx, au.Data, au.PTS, au.IsKeyframe)
+			if au.Release != nil {
+				au.Release()
+			}
+			if decErr != nil {
+				if decodedFrames.Load() == 0 {
+					cs.markNativeDecodeBlocked(codec)
+					if nativeOnly {
+						return decErr
+					}
+					return errNativeStartupFallback
+				}
+				decodeErrors++
+				_ = dec.Reset()
+				cs.requestVideoKeyframe(track)
+				if decodeErrors >= 4 {
+					return decErr
+				}
+				return nil
+			}
+			decodeErrors = 0
+			for _, surf := range surfaces {
+				if surf == nil {
+					continue
+				}
+				decodedFrames.Add(1)
+				sw, sh := surf.Size()
+				if sw <= 0 || sh <= 0 {
+					sw, sh = width, height
+				}
+				df := &decodedVideoFrame{nativeSurface: surf, onRecycle: surf.Release, sourceWidth: sw, sourceHeight: sh}
+				if cs.nativePresenterUnavailable() {
+					okPop := populateFrameFromDecodedSurface(df, surf)
+					df.nativeSurface, df.onRecycle = nil, nil
+					surf.Release()
+					if !okPop {
+						continue
+					}
+				}
+				cs.queueVideoFrame(df)
+			}
+			return nil
+		},
+	)
+	if errors.Is(ingestErr, errNativeStartupFallback) && !nativeOnly {
+		return false, nil
+	}
+	if ctx.Err() != nil {
+		return true, nil
+	}
+	if nativeOnly && ingestErr != nil {
+		cs.markNativeDecodeBlocked(codec)
+		cs.triggerNativeOnlyCodecFallback(generation, codec, ingestErr.Error())
+		return true, nil
+	}
+	return true, ingestErr
+}
+
+const (
+	fecPrimaryRingSize = 512
+	fecBlockRingSize   = 64
+	fecDstBufMinCap    = 1600
+	fecFlagLastBlock   = 0x01
+)
+
+type fecPrimarySlot struct {
+	valid   bool
+	seq     uint16
+	ts      uint32
+	payload []byte
+}
+
+type fecBlockEntry struct {
+	valid                  bool
+	frameID                uint16
+	baseSeq                uint16
+	dataCount, parityCount uint8
+	reserved               uint8
+	seenMask               uint16
+	parity                 [videostream.MaxFECParityShards][]byte
+}
+
+type videoFECReceiver struct {
+	mu              sync.Mutex
+	decoder         *videostream.FECDecoder
+	primary         [fecPrimaryRingSize]fecPrimarySlot
+	blocks          [fecBlockRingSize]fecBlockEntry
+	blockAt         int
+	dataBuf, dstBuf [videostream.MaxFECDataShards][]byte
+	rawPars         [videostream.MaxFECParityShards][]byte
+}
+
+func (r *videoFECReceiver) reset() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	for i := range r.primary {
+		r.primary[i].valid = false
+	}
+	for i := range r.blocks {
+		r.blocks[i].valid = false
+		r.blocks[i].seenMask = 0
+		r.blocks[i].reserved = 0
+	}
+	r.blockAt = 0
+	r.mu.Unlock()
+}
+
+func allocResizedBytes(dst *[]byte, n int) []byte {
+	if cap(*dst) < n {
+		*dst = make([]byte, n)
+	} else {
+		*dst = (*dst)[:n]
+	}
+	return *dst
+}
+
+func (r *videoFECReceiver) recordPrimary(pkt *rtp.Packet) {
+	if r == nil || pkt == nil {
+		return
+	}
+	r.mu.Lock()
+	slot := &r.primary[pkt.SequenceNumber%fecPrimaryRingSize]
+	slot.valid, slot.seq, slot.ts = true, pkt.SequenceNumber, pkt.Timestamp
+	copy(allocResizedBytes(&slot.payload, len(pkt.Payload)), pkt.Payload)
+	r.mu.Unlock()
+}
+
+func (r *videoFECReceiver) onFECPacket(hdr videostream.FECPacketHeader, payload []byte) {
+	if r == nil || len(payload) == 0 || hdr.ShardIdx >= videostream.MaxFECParityShards {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var entry *fecBlockEntry
+	for i := range r.blocks {
+		b := &r.blocks[i]
+		if !b.valid || b.baseSeq != hdr.BaseSeq {
+			continue
+		}
+		if b.frameID == hdr.FrameID && b.dataCount == hdr.DataCount && b.parityCount == hdr.ParityCount {
+			entry = b
+			break
+		}
+		// Invalidate stale block for the same BaseSeq from an earlier FrameID/wrap.
+		b.valid = false
+		b.seenMask = 0
+	}
+	if entry == nil {
+		entry = &r.blocks[r.blockAt]
+		r.blockAt = (r.blockAt + 1) % fecBlockRingSize
+		entry.valid = true
+		entry.frameID = hdr.FrameID
+		entry.baseSeq = hdr.BaseSeq
+		entry.dataCount = hdr.DataCount
+		entry.parityCount = hdr.ParityCount
+		entry.reserved = hdr.Reserved
+		entry.seenMask = 0
+	}
+	entry.reserved |= hdr.Reserved
+	if entry.seenMask&(1<<hdr.ShardIdx) != 0 {
+		return
+	}
+	buf := allocResizedBytes(&entry.parity[hdr.ShardIdx], videostream.FECHeaderSize+len(payload))
+	_ = hdr.MarshalTo(buf[:videostream.FECHeaderSize])
+	copy(buf[videostream.FECHeaderSize:], payload)
+	entry.seenMask |= 1 << hdr.ShardIdx
+}
+
+func (r *videoFECReceiver) tryRecoverSeq(seq uint16) (*rtp.Packet, bool) {
+	if r == nil {
+		return nil, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if slot := &r.primary[seq%fecPrimaryRingSize]; slot.valid && slot.seq == seq {
+		return nil, false
+	}
+	var entry *fecBlockEntry
+	var targetIdx int
+	for i := range r.blocks {
+		b := &r.blocks[i]
+		if !b.valid || b.seenMask == 0 || b.dataCount == 0 {
+			continue
+		}
+		if offset := int(uint16(seq - b.baseSeq)); offset < int(b.dataCount) {
+			entry, targetIdx = b, offset
+			break
+		}
+	}
+	if entry == nil {
+		return nil, false
+	}
+	k, parCount, blockTS := int(entry.dataCount), 0, uint32(0)
+	maxParPayload := fecDstBufMinCap
+	for p := 0; p < int(entry.parityCount) && p < videostream.MaxFECParityShards; p++ {
+		if entry.seenMask&(1<<p) != 0 {
+			raw := entry.parity[p]
+			r.rawPars[parCount] = raw
+			if len(raw) > maxParPayload {
+				maxParPayload = len(raw)
+			}
+			parCount++
+		}
+	}
+	if parCount == 0 {
+		return nil, false
+	}
+	for c := 0; c < k; c++ {
+		if slot := &r.primary[(entry.baseSeq+uint16(c))%fecPrimaryRingSize]; slot.valid && slot.seq == entry.baseSeq+uint16(c) {
+			r.dataBuf[c] = slot.payload
+			if blockTS == 0 {
+				blockTS = slot.ts
+			}
+		} else {
+			r.dataBuf[c] = nil
+		}
+		if cap(r.dstBuf[c]) < maxParPayload {
+			r.dstBuf[c] = make([]byte, 0, maxParPayload)
+		} else {
+			r.dstBuf[c] = r.dstBuf[c][:0]
+		}
+	}
+	if nRec, err := r.decoder.RecoverRawInto(entry.baseSeq, r.dataBuf[:k], r.rawPars[:parCount], r.dstBuf[:k]); err != nil || nRec == 0 || r.dataBuf[targetIdx] == nil {
+		return nil, false
+	}
+	recPayload := append([]byte(nil), r.dataBuf[targetIdx]...)
+	slot := &r.primary[seq%fecPrimaryRingSize]
+	slot.valid, slot.seq, slot.ts = true, seq, blockTS
+	copy(allocResizedBytes(&slot.payload, len(recPayload)), recPayload)
+	isLastBlock := (entry.reserved&fecFlagLastBlock) != 0 || (entry.reserved == 0 && k < videostream.MaxFECDataShards)
+	return &rtp.Packet{
+		Header:  rtp.Header{Version: 2, SequenceNumber: seq, Timestamp: blockTS, Marker: targetIdx == k-1 && isLastBlock},
+		Payload: recPayload,
+	}, true
+}
+
+func wrapPacketReaderWithFEC(rx *videoFECReceiver, fecEnabled func() bool, readRTP func() (*rtp.Packet, error)) func() (*rtp.Packet, error) {
+	var (
+		mu          sync.Mutex
+		hasExpected bool
+		expectedSeq uint16
+		pending     []*rtp.Packet
+		missing     []uint16
+	)
+	return func() (*rtp.Packet, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(pending) > 0 {
+			p := pending[0]
+			pending = pending[1:]
+			return p, nil
+		}
+		pkt, err := readRTP()
+		if err != nil || rx == nil || (fecEnabled != nil && !fecEnabled()) {
+			return pkt, err
+		}
+		if !hasExpected {
+			rx.recordPrimary(pkt)
+			hasExpected, expectedSeq = true, pkt.SequenceNumber+1
+			return pkt, nil
+		}
+		diff := int16(pkt.SequenceNumber - expectedSeq)
+		switch {
+		case diff > 32 || diff < -64:
+			// Large forward or backward sequence jump (e.g. prolonged burst loss
+			// or SSRC/track restart): flush stale FEC rings and resync cleanly.
+			rx.reset()
+			rx.recordPrimary(pkt)
+			missing = missing[:0]
+			pending = pending[:0]
+			expectedSeq = pkt.SequenceNumber + 1
+			return pkt, nil
+		case diff > 0:
+			rx.recordPrimary(pkt)
+			for s := expectedSeq; s != pkt.SequenceNumber; s++ {
+				if rec, ok := rx.tryRecoverSeq(s); ok {
+					pending = append(pending, rec)
+				} else if len(missing) < 32 {
+					missing = append(missing, s)
+				}
+			}
+			expectedSeq = pkt.SequenceNumber + 1
+		case diff == 0:
+			rx.recordPrimary(pkt)
+			expectedSeq = pkt.SequenceNumber + 1
+		default: // -64 <= diff < 0: out-of-order late arrival
+			rx.recordPrimary(pkt)
+			kept := missing[:0]
+			for _, mseq := range missing {
+				if mseq != pkt.SequenceNumber {
+					kept = append(kept, mseq)
+				}
+			}
+			missing = kept
+		}
+		kept := missing[:0]
+		for _, mseq := range missing {
+			if rec, ok := rx.tryRecoverSeq(mseq); ok {
+				pending = append(pending, rec)
+			} else if age := int16(expectedSeq - mseq); age >= 0 && age <= 64 {
+				kept = append(kept, mseq)
+			}
+		}
+		missing = kept
+		if len(pending) > 0 {
+			pending = append(pending, pkt)
+			p := pending[0]
+			pending = pending[1:]
+			return p, nil
+		}
+		return pkt, nil
+	}
+}
+
+func (cs *controllerSession) wrapRTPReaderWithFEC(track *webrtc.TrackRemote) func() (*rtp.Packet, error) {
+	if track == nil {
+		return nil
+	}
+	if cs != nil {
+		cs.nativeMedia.mu.Lock()
+		if existing := cs.nativeMedia.fecReaders[track]; existing != nil {
+			cs.nativeMedia.mu.Unlock()
+			return existing
+		}
+		cs.nativeMedia.mu.Unlock()
+	}
+	rx := cs.ensureFECReceiver()
+	if rx != nil {
+		rx.reset()
+	}
+	var fecEnabled func() bool
+	if cs != nil {
+		fecEnabled = cs.nativeMedia.fecEnabled.Load
+	}
+	fn := wrapPacketReaderWithFEC(rx, fecEnabled, func() (*rtp.Packet, error) {
+		pkt, _, err := track.ReadRTP()
+		return pkt, err
+	})
+	if cs != nil {
+		cs.nativeMedia.mu.Lock()
+		if cs.nativeMedia.fecReaders == nil {
+			cs.nativeMedia.fecReaders = make(map[*webrtc.TrackRemote]func() (*rtp.Packet, error))
+		} else if len(cs.nativeMedia.fecReaders) >= 8 {
+			clear(cs.nativeMedia.fecReaders)
+		}
+		if existing := cs.nativeMedia.fecReaders[track]; existing != nil {
+			cs.nativeMedia.mu.Unlock()
+			return existing
+		}
+		cs.nativeMedia.fecReaders[track] = fn
+		cs.nativeMedia.mu.Unlock()
+	}
+	return fn
+}

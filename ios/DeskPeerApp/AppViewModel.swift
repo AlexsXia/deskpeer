@@ -214,6 +214,15 @@ final class SessionAgentStore: ObservableObject {
     func requestHistory() { engine?.requestAgentHistory() }
     @discardableResult
     func sendPrompt(_ prompt: String) -> Bool { engine?.sendAgentPrompt(prompt) ?? false }
+    func uploadAttachment(name: String, mimeType: String, data: Data) {
+        engine?.uploadAgentAttachment(name: name, mimeType: mimeType, data: data)
+    }
+    func reportAttachmentError(_ message: String) {
+        engine?.reportAgentAttachmentError(message)
+    }
+    func removeAttachment(_ uploadId: String) { engine?.removeAgentAttachment(uploadId) }
+    @discardableResult
+    func retryMessage(_ messageId: String) -> Bool { engine?.retryAgentMessage(messageId) ?? false }
     func cancelRun() { engine?.cancelAgentRun() }
     func switchMode(_ mode: AgentInteractionMode) { engine?.switchAgentInteractionMode(mode) }
     func openHistory(_ item: AgentHistoryItem) { engine?.openAgentHistory(item) }
@@ -224,6 +233,47 @@ final class SessionAgentStore: ObservableObject {
     func clearPty() { engine?.clearAgentPty() }
     func restartPty() { engine?.restartAgentPty() }
     func clearError() { engine?.clearAgentError() }
+    func setApprovalPolicy(_ policy: String) { engine?.setAgentApprovalPolicy(policy) }
+    func sendApprovalDecision(approvalId: String, decision: String, taskId: String? = nil, runId: String? = nil) {
+        engine?.sendAgentApprovalDecision(approvalId: approvalId, decision: decision, taskId: taskId, runId: runId)
+    }
+    func requestGitDiff(path: String? = nil, checkpointId: String? = nil) {
+        engine?.requestAgentGitDiff(path: path, checkpointId: checkpointId)
+    }
+    func revertGitFile(path: String, checkpointId: String? = nil) {
+        engine?.revertAgentGitFile(path: path, checkpointId: checkpointId)
+    }
+    func rollbackCheckpoint(_ checkpointId: String) {
+        engine?.rollbackAgentCheckpoint(checkpointId)
+    }
+    func readWorkspaceFile(path: String, startLine: Int = 1, maxLines: Int = 200) {
+        engine?.readAgentWorkspaceFile(path: path, startLine: startLine, maxLines: maxLines)
+    }
+    func searchWorkspaceFiles(query: String, limit: Int = 30) {
+        engine?.searchAgentWorkspaceFiles(query: query, limit: limit)
+    }
+    func requestHostSnapshot(monitorId: Int = 0, maxWidth: Int = 1280) {
+        engine?.requestAgentHostSnapshot(monitorId: monitorId, maxWidth: maxWidth)
+    }
+    func downloadArtifact(artifactId: String? = nil, path: String? = nil) {
+        engine?.downloadAgentArtifact(artifactId: artifactId, path: path)
+    }
+    func attachDownloadedSnapshot(_ snapshot: AgentDownloadedArtifact) {
+        engine?.attachDownloadedSnapshotToPrompt(snapshot)
+    }
+    func requestTaskList() { engine?.requestAgentTaskList() }
+    func subscribeToTask(_ taskId: String, sinceSeq: Int64 = 0) {
+        engine?.subscribeToAgentTask(taskId, sinceSeq: sinceSeq)
+    }
+    func cancelTask(_ taskId: String) { engine?.cancelAgentTask(taskId) }
+    func deleteTask(_ taskId: String) { engine?.deleteAgentTask(taskId) }
+    func handoffAgent(targetAgentId: String, prompt: String, mode: String? = nil) {
+        engine?.handoffAgent(targetAgentId: targetAgentId, prompt: prompt, mode: mode)
+    }
+    func runCrossReview(reviewerAgentId: String? = nil, prompt: String? = nil) {
+        engine?.runAgentCrossReview(reviewerAgentId: reviewerAgentId, prompt: prompt)
+    }
+    func clearCockpitNotice() { engine?.clearAgentCockpitNotice() }
 }
 
 @MainActor
@@ -1222,7 +1272,7 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func connectToDevice(_ target: Device, pin: String?, forceTurn: Bool? = nil, permissions: Permissions? = nil, sessionKind: SessionKind = .desktop, initialAgentState: AgentSessionState? = nil, initialShellId: String? = nil, isAutoRetry: Bool = false, initialStatusDetail: String? = nil) async {
+    func connectToDevice(_ target: Device, pin: String?, forceTurn: Bool? = nil, permissions: Permissions? = nil, sessionKind: SessionKind = .desktop, initialAgentState: AgentSessionState? = nil, initialShellId: String? = nil, initialCwd: String? = nil, isAutoRetry: Bool = false, initialStatusDetail: String? = nil) async {
         if target.isWoLRelay {
             showToast(L10n.t("唤醒中继节点 · 仅用于跨公网唤醒局域网设备"))
             return
@@ -1265,6 +1315,7 @@ final class AppViewModel: ObservableObject {
                 sessionKind: sessionKind,
                 initialAgentState: initialAgentState,
                 initialShellId: initialShellId,
+                initialCwd: initialCwd,
                 forceNatRefresh: isAutoRetry,
                 initialStatusDetail: initialStatusDetail ?? (isAutoRetry ? L10n.t("P2P 直连受阻，正在自动重试一次…") : nil),
                 preferredTurnNode: preferredTurnNode,
@@ -1288,7 +1339,7 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func connectGuestCode(_ rawCode: String, pin: String? = nil, requireUnattended: Bool = false, forceTurn: Bool, permissions: Permissions, sessionKind: SessionKind = .desktop, initialAgentState: AgentSessionState? = nil, initialShellId: String? = nil, reuseExistingGuestSession: Bool = false, initialStatusDetail: String? = nil) async {
+    func connectGuestCode(_ rawCode: String, pin: String? = nil, requireUnattended: Bool = false, forceTurn: Bool, permissions: Permissions, sessionKind: SessionKind = .desktop, initialAgentState: AgentSessionState? = nil, initialShellId: String? = nil, initialCwd: String? = nil, reuseExistingGuestSession: Bool = false, initialStatusDetail: String? = nil) async {
         let normalized = RemoteCodeFormatter.normalize(rawCode)
         guard normalized.count == 9 else {
             errorMessage = requireUnattended ? L10n.t("请输入完整的 9 位固定设备码") : L10n.t("请输入完整的 9 位远控码或固定设备码")
@@ -1354,6 +1405,7 @@ final class AppViewModel: ObservableObject {
                 sessionKind: sessionKind,
                 initialAgentState: initialAgentState,
                 initialShellId: initialShellId,
+                initialCwd: initialCwd,
                 initialStatusDetail: initialStatusDetail,
                 preferredTurnNode: preferredTurnNode,
                 cachedTurnProbes: probeState.probes,
@@ -1373,6 +1425,38 @@ final class AppViewModel: ObservableObject {
                 activeSessionState = current
                 sessionChromeStore.publish(current)
             }
+        }
+    }
+
+    func escalateActiveSession(to kind: SessionKind, cwd: String?) async {
+        guard let target = lastSessionTarget else { return }
+        p2pAutoRetryCount = 0
+        let cleanCwd = cwd?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveCwd = (cleanCwd?.isEmpty == false) ? cleanCwd : nil
+        let statusMsg = L10n.t("正在切换会话模式…")
+        switch target {
+        case .device(let device, let pin, let permissions, _):
+            await connectToDevice(
+                device,
+                pin: pin,
+                forceTurn: lastSessionForceTurn,
+                permissions: kind == .desktop ? nil : permissions,
+                sessionKind: kind,
+                initialCwd: effectiveCwd,
+                initialStatusDetail: statusMsg
+            )
+        case .guest(let code, let pin, let permissions, _):
+            await connectGuestCode(
+                code,
+                pin: pin,
+                requireUnattended: !(pin ?? "").isEmpty,
+                forceTurn: lastSessionForceTurn,
+                permissions: permissions,
+                sessionKind: kind,
+                initialCwd: effectiveCwd,
+                reuseExistingGuestSession: true,
+                initialStatusDetail: statusMsg
+            )
         }
     }
 
