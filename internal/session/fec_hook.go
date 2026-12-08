@@ -106,13 +106,21 @@ func (s *VideoFECSender) EmitFrameParity(frameID, baseSeq uint16, dataPackets []
 // dataPackets onto the auxiliary FEC track, invoking pace(wireBytes) before
 // each packet when non-nil so parity bursts share the video stream's pacer.
 func (s *VideoFECSender) EmitFrameParityPaced(frameID, baseSeq uint16, dataPackets []*videostream.PooledPacket, lossRate float64, pool *videostream.PacketPool, pace func(wireBytes int) error) (int, error) {
-	if s == nil || s.track == nil || len(dataPackets) == 0 {
+	return s.EmitBlockParityPaced(frameID, baseSeq, dataPackets, true, lossRate, 0, pool, pace)
+}
+
+// EmitBlockParityPaced generates and writes adaptive XOR/RS parity packets for
+// one FEC block (up to MaxFECDataShards primary packets), enforcing at least
+// minParity shards per block so keyframes and post-PLI-storm streams receive
+// multi-packet Reed-Solomon protection and interleaved emission per block.
+func (s *VideoFECSender) EmitBlockParityPaced(frameID, blockBaseSeq uint16, blockPackets []*videostream.PooledPacket, isLastBlock bool, lossRate float64, minParity int, pool *videostream.PacketPool, pace func(wireBytes int) error) (int, error) {
+	if s == nil || s.track == nil || len(blockPackets) == 0 {
 		return 0, nil
 	}
 	if s.peer != nil && !s.peer.ShouldEmitVideoFEC() {
 		return 0, nil
 	}
-	parityPkts, err := s.encoder.EncodeInto(frameID, baseSeq, dataPackets, lossRate, pool, s.scratch[:0])
+	parityPkts, err := s.encoder.EncodeBlockInto(frameID, blockBaseSeq, blockPackets, isLastBlock, lossRate, minParity, pool, s.scratch[:0])
 	s.scratch = parityPkts[:0]
 	if err != nil {
 		videostream.ReleaseAll(parityPkts)

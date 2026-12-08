@@ -3,6 +3,7 @@
 package privacycurtain
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -10,7 +11,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -68,7 +68,6 @@ const (
 
 	timerIDTopMost       = 1
 	topMostSyncInterval  = 1500
-	disableWaitTimeout   = 2 * time.Second
 	curtainClassIconNull = 0
 )
 
@@ -170,7 +169,7 @@ var (
 	curtainClassOnce sync.Once
 	curtainClassErr  error
 	curtainProcPtr   = syscall.NewCallback(curtainWndProc)
-	curtainInstances sync.Map // hwnd uintptr -> *windowsCurtain
+	curtainInstances sync.Map // hwnd uintptr -> *windowsCurtainLoop
 
 	enumCurtainMu     sync.Mutex
 	enumCurtainRects  []curtainRect
@@ -296,25 +295,28 @@ func (m *windowsMagCursor) restore() {
 }
 
 type windowsCurtain struct {
-	mu          sync.Mutex
-	gen         uint64
-	active      atomic.Bool
-	usingVDD    atomic.Bool
-	vddCtrl     *vddCurtain
-	stopping    bool
-	hwnd        uintptr // primary curtain window owning hotkeys & timer
-	done        chan struct{}
-	onEscape    func()
-	escapeMu    sync.Mutex
-	escaped     bool
-	cursor      windowsMagCursor
+	winCurtainCore
+	usingVDD atomic.Bool
+	vddCtrl  *vddCurtain
+	onEscape func()
+	escapeMu sync.Mutex
+	escaped  bool
+}
 
-	// Window-loop thread-only fields:
-	hInstance  uintptr
-	classUTF16 *uint16
-	titleUTF16 *uint16
-	hwnds      []uintptr
-	tearingDn  bool
+// windowsCurtainLoop owns every field touched on a Win32 window-loop OS thread.
+// Storing per-loop state in curtainInstances guarantees two OS threads can
+// never race on hwnds, primaryHWND, tearingDn, cursor, or class/title pointers.
+type windowsCurtainLoop struct {
+	ctrl        *windowsCurtain
+	gen         uint64
+	done        chan struct{}
+	hInstance   uintptr
+	classUTF16  *uint16
+	titleUTF16  *uint16
+	primaryHWND uintptr
+	hwnds       []uintptr
+	tearingDn   bool
+	cursor      windowsMagCursor
 }
 
 func (c *windowsCurtain) Active() bool {
@@ -325,8 +327,9 @@ func (c *windowsCurtain) ChangesDisplayTopology() bool {
 	return c.usingVDD.Load()
 }
 
-func (c *windowsCurtain) enableVDD(onLocalEscape func()) error {
+func (c *windowsCurtain) enableVDDLocked(onLocalEscape func()) error {
 	c.mu.Lock()
+	c.gen++
 	myGen := c.gen
 	vc := c.vddCtrl
 	if vc == nil {
@@ -358,10 +361,19 @@ func (c *windowsCurtain) enableVDD(onLocalEscape func()) error {
 	return nil
 }
 
+func postCurtainClose(hwnd uintptr) {
+	if hwnd != 0 {
+		_, _, _ = procPostMessageW.Call(hwnd, wmClose, 0, 0)
+	}
+}
+
 func (c *windowsCurtain) Enable(onLocalEscape func()) error {
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+
 	mode := activeWindowsCurtainMode()
 	if mode == WindowsModeVirtualDisplay {
-		return c.enableVDD(onLocalEscape)
+		return c.enableVDDLocked(onLocalEscape)
 	}
 	if mode == WindowsModeUnsupported {
 		if NeedsVirtualDisplayDriver() {
@@ -370,41 +382,29 @@ func (c *windowsCurtain) Enable(onLocalEscape func()) error {
 		return fmt.Errorf("%w: Windows 10 version 2004 (build 19041) or newer is required for privacy blackout", ErrUnsupported)
 	}
 
-	c.mu.Lock()
-	if c.active.Load() && c.hwnd != 0 {
-		c.stopping = false
-		c.escapeMu.Lock()
-		c.onEscape = onLocalEscape
-		c.escaped = false
-		c.escapeMu.Unlock()
-		c.mu.Unlock()
-		return nil
-	}
-	c.stopping = false
 	c.escapeMu.Lock()
 	c.onEscape = onLocalEscape
 	c.escaped = false
 	c.escapeMu.Unlock()
 
+	alreadyActive, myGen, done := c.beginEnableLocked(postCurtainClose)
+	if alreadyActive {
+		return nil
+	}
+
 	ready := make(chan error, 1)
-	done := make(chan struct{})
-	c.done = done
-	go c.runWindowLoop(ready, done)
-	c.mu.Unlock()
+	go c.runWindowLoop(myGen, ready, done)
 
 	err := <-ready
 	if err != nil {
-		c.mu.Lock()
-		if c.done == done {
-			c.done = nil
+		c.failEnable(done)
+		if errors.Is(err, ErrCanceled) || c.isStaleGen(myGen) {
+			return ErrCanceled
 		}
-		c.hwnd = 0
-		c.active.Store(false)
-		c.mu.Unlock()
 		// If DWM capture exclusion failed on Win10 2004+/Win11 but the DeskPeer
 		// Virtual Display Driver is installed, seamlessly fall back to VDD mode.
 		if vdd.IsDriverInstalled() && vdd.SupportsHostOS() {
-			if vddErr := c.enableVDD(onLocalEscape); vddErr == nil {
+			if vddErr := c.enableVDDLocked(onLocalEscape); vddErr == nil {
 				return nil
 			}
 		}
@@ -415,41 +415,25 @@ func (c *windowsCurtain) Enable(onLocalEscape func()) error {
 }
 
 func (c *windowsCurtain) Disable() {
+	// Immediately invalidate any in-flight Enable() generation so a starting
+	// window loop aborts before ShowWindow rather than flashing black while
+	// waiting for c.opMu.
 	c.mu.Lock()
 	c.gen++
+	c.stopping = true
+	c.mu.Unlock()
+
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+
+	c.mu.Lock()
 	vc := c.vddCtrl
 	wasVDD := c.usingVDD.Swap(false)
-	c.stopping = true
-	hwnd := c.hwnd
-	done := c.done
 	c.mu.Unlock()
 	if vc != nil && (wasVDD || vc.Active()) {
 		vc.Disable()
 	}
-	if hwnd == 0 && done == nil {
-		c.active.Store(false)
-		c.mu.Lock()
-		c.stopping = false
-		c.mu.Unlock()
-		return
-	}
-	if hwnd != 0 {
-		_, _, _ = procPostMessageW.Call(hwnd, wmClose, 0, 0)
-	}
-	if done != nil {
-		select {
-		case <-done:
-		case <-time.After(disableWaitTimeout):
-		}
-	}
-	c.mu.Lock()
-	c.stopping = false
-	if c.done == done {
-		c.done = nil
-		c.hwnd = 0
-	}
-	c.active.Store(false)
-	c.mu.Unlock()
+	c.disableLocked(postCurtainClose)
 }
 
 func (c *windowsCurtain) Close() {
@@ -507,12 +491,12 @@ func reassertClickThroughExStyle(hwnd uintptr) bool {
 	return true
 }
 
-func (c *windowsCurtain) createMonitorWindowOnLoop(r curtainRect) (uintptr, error) {
+func (l *windowsCurtainLoop) createMonitorWindow(r curtainRect) (uintptr, error) {
 	exStyle := uintptr(curtainWindowExStyle())
 	hwnd, _, createErr := procCreateWindowExW.Call(
 		exStyle,
-		uintptr(unsafe.Pointer(c.classUTF16)),
-		uintptr(unsafe.Pointer(c.titleUTF16)),
+		uintptr(unsafe.Pointer(l.classUTF16)),
+		uintptr(unsafe.Pointer(l.titleUTF16)),
 		uintptr(curtainWindowStyle()),
 		uintptr(r.Left),
 		uintptr(r.Top),
@@ -520,7 +504,7 @@ func (c *windowsCurtain) createMonitorWindowOnLoop(r curtainRect) (uintptr, erro
 		uintptr(r.Height()),
 		0,
 		0,
-		c.hInstance,
+		l.hInstance,
 		0,
 	)
 	if hwnd == 0 {
@@ -540,7 +524,14 @@ func (c *windowsCurtain) createMonitorWindowOnLoop(r curtainRect) (uintptr, erro
 		return 0, err
 	}
 
-	curtainInstances.Store(hwnd, c)
+	// Abort before mapping/showing the window if Disable() or a newer Enable()
+	// already invalidated this loop generation.
+	if l.ctrl.isStaleGen(l.gen) {
+		_, _, _ = procDestroyWindow.Call(hwnd)
+		return 0, nil
+	}
+
+	curtainInstances.Store(hwnd, l)
 	_, _, _ = procShowWindow.Call(hwnd, swShowNoActivate)
 	reassertClickThroughExStyle(hwnd)
 	_, _, _ = procSetWindowPos.Call(
@@ -564,23 +555,28 @@ func (c *windowsCurtain) createMonitorWindowOnLoop(r curtainRect) (uintptr, erro
 	return hwnd, nil
 }
 
-func (c *windowsCurtain) destroyAllWindowsOnLoop() {
-	if c.tearingDn {
+func (l *windowsCurtainLoop) destroyAllWindows() {
+	if l.tearingDn {
 		return
 	}
-	c.tearingDn = true
+	l.tearingDn = true
 	// Destroy secondary monitor windows first, then primary (which posts WM_QUIT).
-	for i := len(c.hwnds) - 1; i >= 0; i-- {
-		h := c.hwnds[i]
+	for i := len(l.hwnds) - 1; i >= 0; i-- {
+		h := l.hwnds[i]
 		if h != 0 {
 			_, _, _ = procDestroyWindow.Call(h)
 		}
 	}
-	c.hwnds = nil
+	l.hwnds = nil
 }
 
-func (c *windowsCurtain) syncMonitorsOnLoop() {
-	if c.tearingDn || len(c.hwnds) == 0 {
+func (l *windowsCurtainLoop) syncMonitors() {
+	if l.tearingDn || len(l.hwnds) == 0 {
+		return
+	}
+	if l.ctrl.isStaleGen(l.gen) {
+		l.cursor.restore()
+		l.destroyAllWindows()
 		return
 	}
 	rects := enumerateCurtainMonitorRects()
@@ -588,8 +584,8 @@ func (c *windowsCurtain) syncMonitorsOnLoop() {
 		return
 	}
 	for i, r := range rects {
-		if i < len(c.hwnds) {
-			hwnd := c.hwnds[i]
+		if i < len(l.hwnds) {
+			hwnd := l.hwnds[i]
 			posFlags := uintptr(swpNoActivate | swpNoOwnerZOrder)
 			if reassertClickThroughExStyle(hwnd) {
 				posFlags |= swpFrameChanged
@@ -604,33 +600,40 @@ func (c *windowsCurtain) syncMonitorsOnLoop() {
 				posFlags,
 			)
 			if err := verifyOrReapplyExcludeAffinity(hwnd); err != nil {
-				c.cursor.restore()
-				c.triggerLocalEscape()
-				c.destroyAllWindowsOnLoop()
+				l.cursor.restore()
+				l.ctrl.triggerLocalEscape()
+				l.destroyAllWindows()
 				return
 			}
 		} else {
-			hwnd, err := c.createMonitorWindowOnLoop(r)
+			hwnd, err := l.createMonitorWindow(r)
 			if err != nil {
-				c.cursor.restore()
-				c.triggerLocalEscape()
-				c.destroyAllWindowsOnLoop()
+				l.cursor.restore()
+				l.ctrl.triggerLocalEscape()
+				l.destroyAllWindows()
 				return
 			}
-			c.hwnds = append(c.hwnds, hwnd)
+			if hwnd == 0 {
+				l.cursor.restore()
+				l.destroyAllWindows()
+				return
+			}
+			l.hwnds = append(l.hwnds, hwnd)
 		}
 	}
-	for i := len(c.hwnds) - 1; i >= len(rects); i-- {
-		h := c.hwnds[i]
+	for i := len(l.hwnds) - 1; i >= len(rects); i-- {
+		h := l.hwnds[i]
 		if h != 0 {
-			curtainInstances.Delete(h)
+			// Keep h in curtainInstances until wmDestroy runs so wmDestroy
+			// recognizes it as a secondary monitor window and does NOT post WM_QUIT.
 			_, _, _ = procDestroyWindow.Call(h)
+			curtainInstances.Delete(h)
 		}
 	}
-	c.hwnds = c.hwnds[:len(rects)]
+	l.hwnds = l.hwnds[:len(rects)]
 }
 
-func (c *windowsCurtain) runWindowLoop(ready chan<- error, done chan struct{}) {
+func (c *windowsCurtain) runWindowLoop(myGen uint64, ready chan<- error, done chan struct{}) {
 	defer close(done)
 	runtime.LockOSThread()
 	taintedGUIThread := false
@@ -645,7 +648,14 @@ func (c *windowsCurtain) runWindowLoop(ready chan<- error, done chan struct{}) {
 		}
 	}()
 
+	if c.isStaleGen(myGen) {
+		c.onLoopExit(0, done)
+		ready <- ErrCanceled
+		return
+	}
+
 	if !windowsSupportsExcludeFromCapture() {
+		c.onLoopExit(0, done)
 		ready <- fmt.Errorf("%w: Windows 10 version 2004 (build 19041) or newer is required for privacy blackout", ErrUnsupported)
 		return
 	}
@@ -653,55 +663,69 @@ func (c *windowsCurtain) runWindowLoop(ready chan<- error, done chan struct{}) {
 	taintedGUIThread = true
 	hInstance, err := registerCurtainClass()
 	if err != nil {
+		c.onLoopExit(0, done)
 		ready <- err
 		return
 	}
 	classUTF16, err := windows.UTF16PtrFromString(curtainClassName)
 	if err != nil {
+		c.onLoopExit(0, done)
 		ready <- err
 		return
 	}
 	titleUTF16, err := windows.UTF16PtrFromString("DeskPeer Privacy Curtain")
 	if err != nil {
+		c.onLoopExit(0, done)
 		ready <- err
 		return
 	}
 
-	c.hInstance = hInstance
-	c.classUTF16 = classUTF16
-	c.titleUTF16 = titleUTF16
-	c.hwnds = nil
-	c.tearingDn = false
+	loop := &windowsCurtainLoop{
+		ctrl:       c,
+		gen:        myGen,
+		done:       done,
+		hInstance:  hInstance,
+		classUTF16: classUTF16,
+		titleUTF16: titleUTF16,
+	}
 
 	rects := enumerateCurtainMonitorRects()
 	created := make([]uintptr, 0, len(rects))
+	destroyCreated := func() {
+		for i := len(created) - 1; i >= 0; i-- {
+			curtainInstances.Delete(created[i])
+			_, _, _ = procDestroyWindow.Call(created[i])
+		}
+	}
 	for _, r := range rects {
-		hwnd, createErr := c.createMonitorWindowOnLoop(r)
+		hwnd, createErr := loop.createMonitorWindow(r)
 		if createErr != nil {
-			for i := len(created) - 1; i >= 0; i-- {
-				curtainInstances.Delete(created[i])
-				_, _, _ = procDestroyWindow.Call(created[i])
-			}
+			destroyCreated()
+			c.onLoopExit(0, done)
 			ready <- createErr
+			return
+		}
+		if hwnd == 0 {
+			// Generation became stale before ShowWindow; tear down cleanly.
+			destroyCreated()
+			c.onLoopExit(0, done)
+			ready <- ErrCanceled
 			return
 		}
 		created = append(created, hwnd)
 	}
-	c.hwnds = created
-	primaryHWND := created[0]
+	loop.hwnds = created
+	loop.primaryHWND = created[0]
+	primaryHWND := loop.primaryHWND
 
 	defer func() {
-		for _, h := range c.hwnds {
+		loop.destroyAllWindows()
+		for _, h := range loop.hwnds {
 			curtainInstances.Delete(h)
 		}
 		curtainInstances.Delete(primaryHWND)
-		c.hwnds = nil
-		c.mu.Lock()
-		if c.hwnd == primaryHWND {
-			c.hwnd = 0
-		}
-		c.active.Store(false)
-		c.mu.Unlock()
+		loop.hwnds = nil
+		c.onLoopExit(primaryHWND, done)
 	}()
 
 	// Register Ctrl+Alt+P (with Ctrl+Alt+Shift+P fallback) on the primary window
@@ -712,22 +736,17 @@ func (c *windowsCurtain) runWindowLoop(ready chan<- error, done chan struct{}) {
 	}
 	_, _, _ = procSetTimer.Call(primaryHWND, timerIDTopMost, topMostSyncInterval, 0)
 
-	c.mu.Lock()
-	if c.stopping {
-		c.mu.Unlock()
-		c.destroyAllWindowsOnLoop()
-		ready <- nil
+	if !c.commitLoop(myGen, primaryHWND, done) {
+		loop.destroyAllWindows()
+		ready <- ErrCanceled
 		return
 	}
-	c.hwnd = primaryHWND
-	c.active.Store(true)
-	c.mu.Unlock()
 
 	// Hide the DWM physical cursor on the host display without altering HCURSOR bitmaps
 	// so capture continues capturing the cursor normally for the remote controller.
-	c.cursor = defaultWindowsMagCursor()
-	c.cursor.hide()
-	defer c.cursor.restore()
+	loop.cursor = defaultWindowsMagCursor()
+	loop.cursor.hide()
+	defer loop.cursor.restore()
 
 	ready <- nil
 
@@ -832,11 +851,25 @@ func curtainWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 	case wmMouseActivate:
 		return maNoActivate
 	case wmEraseBkgnd:
+		if raw, ok := curtainInstances.Load(hwnd); ok {
+			if loop, ok := raw.(*windowsCurtainLoop); ok && loop.ctrl.isStaleGen(loop.gen) {
+				loop.cursor.restore()
+				loop.destroyAllWindows()
+				return 0
+			}
+		}
 		var rc rect
 		_, _, _ = procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
 		fillBlack(wParam, &rc)
 		return 1
 	case wmPaint:
+		if raw, ok := curtainInstances.Load(hwnd); ok {
+			if loop, ok := raw.(*windowsCurtainLoop); ok && loop.ctrl.isStaleGen(loop.gen) {
+				loop.cursor.restore()
+				loop.destroyAllWindows()
+				return 0
+			}
+		}
 		var ps paintStruct
 		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		if hdc != 0 {
@@ -846,15 +879,16 @@ func curtainWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmDisplayChange, wmTimer:
 		if raw, ok := curtainInstances.Load(hwnd); ok {
-			if ctrl, ok := raw.(*windowsCurtain); ok {
-				ctrl.mu.Lock()
-				primary := ctrl.hwnd
-				stopping := ctrl.stopping
-				ctrl.mu.Unlock()
-				if hwnd == primary {
-					ctrl.syncMonitorsOnLoop()
-					if !stopping {
-						ctrl.cursor.reassert()
+			if loop, ok := raw.(*windowsCurtainLoop); ok {
+				if loop.ctrl.isStaleGen(loop.gen) {
+					loop.cursor.restore()
+					loop.destroyAllWindows()
+					return 0
+				}
+				if hwnd == loop.primaryHWND {
+					loop.syncMonitors()
+					if !loop.tearingDn {
+						loop.cursor.reassert()
 					}
 				}
 			}
@@ -862,10 +896,10 @@ func curtainWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmHotkey:
 		if raw, ok := curtainInstances.Load(hwnd); ok {
-			if ctrl, ok := raw.(*windowsCurtain); ok {
-				ctrl.cursor.restore()
-				ctrl.triggerLocalEscape()
-				ctrl.destroyAllWindowsOnLoop()
+			if loop, ok := raw.(*windowsCurtainLoop); ok {
+				loop.cursor.restore()
+				loop.ctrl.triggerLocalEscape()
+				loop.destroyAllWindows()
 				return 0
 			}
 		}
@@ -873,8 +907,8 @@ func curtainWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmClose:
 		if raw, ok := curtainInstances.Load(hwnd); ok {
-			if ctrl, ok := raw.(*windowsCurtain); ok {
-				ctrl.destroyAllWindowsOnLoop()
+			if loop, ok := raw.(*windowsCurtainLoop); ok {
+				loop.destroyAllWindows()
 				return 0
 			}
 		}
@@ -884,13 +918,10 @@ func curtainWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 		isPrimary := true
 		if raw, ok := curtainInstances.Load(hwnd); ok {
 			curtainInstances.Delete(hwnd)
-			if ctrl, ok := raw.(*windowsCurtain); ok {
-				ctrl.mu.Lock()
-				primary := ctrl.hwnd
-				ctrl.mu.Unlock()
-				isPrimary = primary == 0 || hwnd == primary
+			if loop, ok := raw.(*windowsCurtainLoop); ok {
+				isPrimary = loop.primaryHWND == 0 || hwnd == loop.primaryHWND
 				if isPrimary {
-					ctrl.cursor.restore()
+					loop.cursor.restore()
 				}
 			}
 		}

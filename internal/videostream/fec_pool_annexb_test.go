@@ -644,6 +644,81 @@ func TestFECRecoverRawIntoNoAliasingLastBlockFlagAndFrameIDMismatch(t *testing.T
 	}
 }
 
+func TestAdaptiveFECParamsWithMinParityAndMultiBlockKeyframeRSRecovery(t *testing.T) {
+	// Even at 0% reported loss, minParity=4 promotes to RS M=4 for keyframes.
+	mode, m := AdaptiveFECParamsWithMinParity(240, 0.0, 4)
+	if mode != FECModeRS || m != 4 {
+		t.Fatalf("AdaptiveFECParamsWithMinParity(240, 0, 4) = (%d, %d), want (RS, 4)", mode, m)
+	}
+	mode2, m2 := AdaptiveFECParamsWithMinParity(3, 0.0, 2)
+	if mode2 != FECModeRS || m2 != 2 {
+		t.Fatalf("AdaptiveFECParamsWithMinParity(3, 0, 2) = (%d, %d), want (RS, 2)", mode2, m2)
+	}
+
+	pool := NewPacketPool(1024)
+	enc := NewFECEncoder()
+	dec := NewFECDecoder()
+	const totalK = 300 // 2 blocks: [0..239] (non-last) and [240..299] (last)
+	const baseSeq uint16 = 2000
+	pkts := make([]*PooledPacket, totalK)
+	originals := make([][]byte, totalK)
+	for i := 0; i < totalK; i++ {
+		p := pool.Acquire()
+		p.Header.SequenceNumber = baseSeq + uint16(i)
+		p.Header.Timestamp = 540000
+		p.Header.Marker = (i == totalK-1)
+		p.PayloadLen = 24 + (i % 19)
+		for b := 0; b < p.PayloadLen; b++ {
+			p.Buf[b] = byte((i*13 + b*7 + 5) & 0xff)
+		}
+		pkts[i] = p
+		originals[i] = append([]byte(nil), p.Payload()...)
+	}
+
+	par0, err := enc.EncodeBlockInto(55, baseSeq, pkts[:MaxFECDataShards], false, 0.0, 4, pool, nil)
+	if err != nil || len(par0) != 4 {
+		t.Fatalf("EncodeBlockInto(block0) = (%d, %v), want 4", len(par0), err)
+	}
+	hdr0, err := ParseFECPacketHeader(par0[0].Payload())
+	if err != nil || (hdr0.Reserved&FECFlagLastBlock) != 0 {
+		t.Fatalf("block0 header Reserved = 0x%x (err=%v), want LastBlock unset", hdr0.Reserved, err)
+	}
+
+	par1, err := enc.EncodeBlockInto(55, baseSeq+MaxFECDataShards, pkts[MaxFECDataShards:], true, 0.0, 4, pool, nil)
+	if err != nil || len(par1) != 4 {
+		t.Fatalf("EncodeBlockInto(block1) = (%d, %v), want 4", len(par1), err)
+	}
+	hdr1, err := ParseFECPacketHeader(par1[0].Payload())
+	if err != nil || (hdr1.Reserved&FECFlagLastBlock) == 0 {
+		t.Fatalf("block1 header Reserved = 0x%x (err=%v), want LastBlock set", hdr1.Reserved, err)
+	}
+
+	// Drop 4 consecutive packets in block 0 AND 4 consecutive packets (including last) in block 1.
+	drops := []int{10, 11, 12, 13, 296, 297, 298, 299}
+	for _, idx := range drops {
+		pkts[idx].Release()
+		pkts[idx] = nil
+	}
+	allPar := append(append([]*PooledPacket(nil), par0...), par1...)
+	nRec, err := dec.RecoverInto(baseSeq, pkts, totalK, allPar, pool)
+	if err != nil || nRec != len(drops) {
+		t.Fatalf("RecoverInto = (%d, %v), want (%d, nil)", nRec, err, len(drops))
+	}
+	for _, idx := range drops {
+		if pkts[idx] == nil || string(pkts[idx].Payload()) != string(originals[idx]) {
+			t.Fatalf("recovered shard %d payload mismatch", idx)
+		}
+	}
+	if !pkts[totalK-1].Header.Marker {
+		t.Fatal("expected last recovered shard to preserve Marker=true")
+	}
+	ReleaseAll(pkts)
+	ReleaseAll(allPar)
+	if pool.Available() != 1024 {
+		t.Fatalf("pool leak: avail = %d, want 1024", pool.Available())
+	}
+}
+
 func BenchmarkPacketizeSteadyState(b *testing.B) {
 	pool := NewPacketPool(2048)
 	vpxFrame := make([]byte, 32*1024)

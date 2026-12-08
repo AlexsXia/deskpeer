@@ -219,7 +219,7 @@
 "当前已是最新版本" = "You're up to date";
 "当前目录无子文件夹" = "No subfolders in this directory";
 "当前设备或模拟器无法打开后置摄像头，可直接粘贴桌面端授权链接或 ID。" = "This device or simulator cannot open the rear camera. You can paste the desktop authorization link or ID directly.";
-"当前设备没有枚举到 AV1/VP9 硬件解码器，请切换自动或软件解码。" = "No AV1/VP9 hardware decoder was enumerated on this device. Switch to Auto or Software decoding.";
+"当前设备没有枚举到可用的硬件视频解码器，请切换自动或软件解码。" = "No supported hardware video decoder was enumerated on this device. Switch to Auto or Software decoding.";
 "恢复默认" = "Restore defaults";
 "我的与设置" = "Account & Settings";
 "我的设备" = "My devices";

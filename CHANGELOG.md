@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.1
+
+### 中文
+
+- **修复**：彻底解决 Windows 控制 macOS 在公网抖动下退回软件解码、帧率跌至 1 FPS 且反复重启编码器的问题，恢复硬件解码探测、抖动感知重组与拥塞降码率自愈。
+- **修复**：修复手机控制已锁屏 Mac 时无法出画面、一直卡在连接中的问题，锁屏状态下现可正常采集并显示解锁界面。
+- **修复**：修复 Windows 结束远控并锁屏后，再次解锁时隐私幕布未销毁导致本地桌面黑屏遮挡的问题，并彻底加固幕布生命周期自愈机制。
+- **修复**：修复手机控制 Windows 出现 60 FPS 纯黑画面的问题，消除硬件采集首帧空黑屏与编码上传异常，并在首帧视频到达前不再误显远端帧率。
+- **优化**：升级高帧率抗丢包前向纠错缓冲与快速关键帧恢复机制，减少大画面下的花屏、定格与突发卡顿，提升跨端远控稳定性。
+
+### English
+
+- **Fixed**: Resolved severe 1 FPS lag and repeated encoder restarts when controlling macOS from Windows over jittery networks by restoring hardware decode probing, jitter-aware packet reassembly, and congestion bitrate recovery.
+- **Fixed**: Fixed Android sessions getting stuck while connecting to a locked Mac so the macOS lock screen streams reliably until unlocked.
+- **Fixed**: Fixed a Windows black-screen overlay left behind after ending a remote session and unlocking the PC by hardening privacy curtain lifecycle cleanup and stale-window self-destruction.
+- **Fixed**: Fixed 60 FPS solid black video when controlling Windows hosts from mobile by eliminating blank pre-present hardware frames, fixing native surface uploads, and hiding FPS readouts until the first video frame arrives.
+- **Improved**: Upgraded high-framerate forward error correction buffering and rapid keyframe recovery to reduce macroblocking, stalls, and burst stutter across all platforms.
+
 ## 0.1.0
 
 ### 中文

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"image"
 	"runtime"
 	"testing"
 	"time"
@@ -357,4 +358,348 @@ func TestDarwinEncoderRejectsInvalidStridesAndConcurrentSurfaceRelease(t *testin
 	surf.Release()
 	<-done
 	surf.Release()
+}
+
+func TestWindowsD3D11VAMFTPolicyFlagsPrefilterAndCandidateFallback(t *testing.T) {
+	flags := d3d11VADecoderEnumFlags()
+	wantBits := []struct {
+		name string
+		bit  uint32
+	}{
+		{"SYNCMFT", mftEnumFlagSyncMFT},
+		{"ASYNCMFT", mftEnumFlagAsyncMFT},
+		{"HARDWARE", mftEnumFlagHardware},
+		{"LOCALMFT", mftEnumFlagLocalMFT},
+		{"SORTANDFILTER", mftEnumFlagSort},
+	}
+	for _, tc := range wantBits {
+		if flags&tc.bit == 0 {
+			t.Fatalf("d3d11VADecoderEnumFlags() = 0x%x, missing %s (0x%x)", flags, tc.name, tc.bit)
+		}
+	}
+
+	if !d3d11VADecoderUseOutputPrefilter(false) {
+		t.Fatal("expected NV12 4:2:0 to keep output prefilter enabled")
+	}
+	if d3d11VADecoderUseOutputPrefilter(true) {
+		t.Fatal("expected 4:4:4 AYUV to relax MFTEnumEx output prefilter")
+	}
+
+	devFlags := d3d11DeviceCreateFlagsOrder()
+	if len(devFlags) != 2 || devFlags[0] != (d3d11CreateBgraSupport|d3d11CreateVideoSupport) || devFlags[1] != d3d11CreateBgraSupport {
+		t.Fatalf("d3d11DeviceCreateFlagsOrder() = %#v, want [BGRA|VIDEO, BGRA]", devFlags)
+	}
+
+	// Candidate fallback must continue past earlier failing MFTs and succeed on a later one.
+	tried := 0
+	got, err := tryMFTCandidates(3, func(idx int) (string, error) {
+		tried++
+		switch idx {
+		case 0:
+			return "", errors.New("SET_D3D_MANAGER 0x80004005")
+		case 1:
+			return "", errors.New("SetInputType 0xc00d36b4")
+		default:
+			return "CMSH264DecoderMFT", nil
+		}
+	})
+	if err != nil || got != "CMSH264DecoderMFT" || tried != 3 {
+		t.Fatalf("tryMFTCandidates = (%q, %v, tried=%d), want (CMSH264DecoderMFT, nil, 3)", got, err, tried)
+	}
+
+	// Exhausting all candidates returns ErrNativeUnavailable with every failure detail.
+	_, err = tryMFTCandidates(2, func(idx int) (string, error) {
+		return "", errors.New("hr=0x800401f0")
+	})
+	if !errors.Is(err, ErrNativeUnavailable) {
+		t.Fatalf("all-failed err = %v, want ErrNativeUnavailable", err)
+	}
+}
+
+func TestNV12StagingCopyRespectsRowPitchAndValidatesBounds(t *testing.T) {
+	const (
+		w, h    = 4, 4
+		yStride = 6 // padded source Y stride
+		uStride = 8 // padded source UV stride
+		pitch   = 16
+	)
+	ySrc := make([]byte, h*yStride)
+	for row := 0; row < h; row++ {
+		for col := 0; col < w; col++ {
+			ySrc[row*yStride+col] = byte(16 + row*10 + col)
+		}
+	}
+	uvH := (h + 1) / 2
+	uvSrc := make([]byte, uvH*uStride)
+	for row := 0; row < uvH; row++ {
+		for col := 0; col < w; col++ {
+			uvSrc[row*uStride+col] = byte(128 + row*10 + col)
+		}
+	}
+	dst := make([]byte, pitch*(h+uvH))
+	if err := copyNV12ToStaging(dst, pitch, w, h, ySrc, yStride, uvSrc, uStride); err != nil {
+		t.Fatalf("copyNV12ToStaging failed: %v", err)
+	}
+	// Verify Y rows placed at row*pitch and UV rows placed at (h+row)*pitch.
+	for row := 0; row < h; row++ {
+		for col := 0; col < w; col++ {
+			want := byte(16 + row*10 + col)
+			if got := dst[row*pitch+col]; got != want {
+				t.Fatalf("Y[%d,%d] = %d, want %d", row, col, got, want)
+			}
+		}
+	}
+	for row := 0; row < uvH; row++ {
+		for col := 0; col < w; col++ {
+			want := byte(128 + row*10 + col)
+			if got := dst[(h+row)*pitch+col]; got != want {
+				t.Fatalf("UV[%d,%d] = %d, want %d", row, col, got, want)
+			}
+		}
+	}
+	// Invalid pitch/bounds must return errors instead of panicking.
+	if err := copyNV12ToStaging(dst, w-1, w, h, ySrc, yStride, uvSrc, uStride); err == nil {
+		t.Fatal("expected error for pitch < width")
+	}
+	if err := copyNV12ToStaging(dst[:pitch*h], pitch, w, h, ySrc, yStride, uvSrc, uStride); err == nil {
+		t.Fatal("expected error for too-small staging dst")
+	}
+	if err := copyNV12ToStaging(dst, pitch, w, h, ySrc[:w], yStride, uvSrc, uStride); err == nil {
+		t.Fatal("expected error for truncated Y plane")
+	}
+	if err := copyNV12ToStaging(dst, pitch, w, h, ySrc, yStride, uvSrc[:w], uStride); err == nil {
+		t.Fatal("expected error for truncated UV plane")
+	}
+}
+
+func TestMFTOutputQueueFIFONeverDropsIDRAndSurfaceLengthFallback(t *testing.T) {
+	var q mftOutputQueue
+	// Simulate waitNeedInput draining frame-0 IDR (with VPS+SPS+PPS) and frame-1,
+	// followed by waitHaveOutput draining frame-2 during the same Encode call.
+	q.Push([]byte{0x00, 0x00, 0x00, 0x01, 0x40}, 10*time.Millisecond, true)
+	q.Push([]byte{0x00, 0x00, 0x00, 0x01, 0x02}, 26*time.Millisecond, false)
+	q.Push([]byte{0x00, 0x00, 0x00, 0x01, 0x03}, 43*time.Millisecond, false)
+	if q.Len() != 3 {
+		t.Fatalf("queue len = %d, want 3", q.Len())
+	}
+
+	p0, ok := q.Pop()
+	if !ok || !p0.isKeyframe || p0.pts != 10*time.Millisecond || p0.data[4] != 0x40 {
+		t.Fatalf("pop[0] = (%+v, %v), want frame-0 IDR", p0, ok)
+	}
+	p1, ok := q.Pop()
+	if !ok || p1.isKeyframe || p1.pts != 26*time.Millisecond || p1.data[4] != 0x02 {
+		t.Fatalf("pop[1] = (%+v, %v), want frame-1 P-frame", p1, ok)
+	}
+	p2, ok := q.Pop()
+	if !ok || p2.isKeyframe || p2.pts != 43*time.Millisecond || p2.data[4] != 0x03 {
+		t.Fatalf("pop[2] = (%+v, %v), want frame-2 P-frame", p2, ok)
+	}
+	if _, ok := q.Pop(); ok {
+		t.Fatal("expected empty queue after draining all packets")
+	}
+
+	// Fallback DXGI surface buffer length for SetCurrentLength.
+	if got := mfDXGISurfaceBufferLength(1920, 1080, PixelFormatNV12, false); got != 1920*1080*3/2 {
+		t.Fatalf("NV12 length = %d, want %d", got, 1920*1080*3/2)
+	}
+	if got := mfDXGISurfaceBufferLength(1920, 1080, PixelFormatAYUV, true); got != 1920*1080*4 {
+		t.Fatalf("AYUV length = %d, want %d", got, 1920*1080*4)
+	}
+	if got := mfDXGISurfaceBufferLength(1920, 1080, PixelFormatUnknown, false); got != 1920*1080*3/2 {
+		t.Fatalf("unknown 4:2:0 fallback length = %d, want %d", got, 1920*1080*3/2)
+	}
+}
+
+func TestTryMFTCandidatesPreferredTriesD3D11AwareFirstAndFallsThrough(t *testing.T) {
+	// Candidate 0 is non-D3D11-aware, candidate 1 is D3D11-aware (fails SET_D3D_MANAGER
+	// on wrong Optimus adapter), candidate 2 is D3D11-aware (succeeds).
+	var order []int
+	got, err := tryMFTCandidatesPreferred(
+		3,
+		func(idx int) bool { return idx != 0 },
+		func(idx int) (string, error) {
+			order = append(order, idx)
+			if idx == 1 {
+				return "", errors.New("SET_D3D_MANAGER 0x887a0001")
+			}
+			return "IntelQSV_HEVC_MFT", nil
+		},
+	)
+	if err != nil || got != "IntelQSV_HEVC_MFT" {
+		t.Fatalf("got (%q, %v), want (IntelQSV_HEVC_MFT, nil)", got, err)
+	}
+	if len(order) != 2 || order[0] != 1 || order[1] != 2 {
+		t.Fatalf("attempt order = %v, want [1 2]", order)
+	}
+
+	// If all D3D11-aware candidates fail, fall through to candidate 0.
+	order = nil
+	got, err = tryMFTCandidatesPreferred(
+		3,
+		func(idx int) bool { return idx != 0 },
+		func(idx int) (string, error) {
+			order = append(order, idx)
+			if idx != 0 {
+				return "", errors.New("SetOutputType 0xc00d36b4")
+			}
+			return "FallbackHW_MFT", nil
+		},
+	)
+	if err != nil || got != "FallbackHW_MFT" {
+		t.Fatalf("fallback got (%q, %v), want (FallbackHW_MFT, nil)", got, err)
+	}
+	if len(order) != 3 || order[0] != 1 || order[1] != 2 || order[2] != 0 {
+		t.Fatalf("fallback order = %v, want [1 2 0]", order)
+	}
+}
+
+func TestTryMFTCandidatesLazyPreferredActivatesOneAtATimeAndShortCircuits(t *testing.T) {
+	// Candidate 0 is non-D3D11-aware, candidate 1 is preferred and succeeds,
+	// candidate 2 is preferred and MUST NOT even be activated once candidate 1 wins.
+	active := 0
+	maxActive := 0
+	var activated []int
+	var released []int
+	got, err := tryMFTCandidatesLazyPreferred(
+		3,
+		func(idx int) (int, bool, error) {
+			active++
+			if active > maxActive {
+				maxActive = active
+			}
+			activated = append(activated, idx)
+			return idx, idx != 0, nil
+		},
+		func(idx int, cand int) (string, error) {
+			if idx == 1 {
+				return "WinnerHW_MFT", nil
+			}
+			return "", errors.New("unexpected attempt")
+		},
+		func(idx int, cand int) {
+			active--
+			released = append(released, idx)
+		},
+	)
+	if err != nil || got != "WinnerHW_MFT" {
+		t.Fatalf("got (%q, %v), want (WinnerHW_MFT, nil)", got, err)
+	}
+	if maxActive != 1 {
+		t.Fatalf("max concurrent active MFTs = %d, want 1", maxActive)
+	}
+	if active != 1 {
+		t.Fatalf("final active MFTs (owned winner) = %d, want 1", active)
+	}
+	if len(activated) != 2 || activated[0] != 0 || activated[1] != 1 {
+		t.Fatalf("activated = %v, want [0 1] (candidate 2 must not be activated)", activated)
+	}
+	if len(released) != 1 || released[0] != 0 {
+		t.Fatalf("released = %v, want [0] (deferred candidate 0 must be released before activating 1)", released)
+	}
+
+	// When all preferred candidates fail, deferred candidate 0 is re-activated
+	// and released cleanly if it also fails (zero leaked activations).
+	active, maxActive = 0, 0
+	activated, released = nil, nil
+	_, err = tryMFTCandidatesLazyPreferred(
+		2,
+		func(idx int) (int, bool, error) {
+			active++
+			if active > maxActive {
+				maxActive = active
+			}
+			activated = append(activated, idx)
+			return idx, idx == 1, nil
+		},
+		func(idx int, _ int) (string, error) {
+			return "", errors.New("SET_D3D_MANAGER failed")
+		},
+		func(idx int, _ int) {
+			active--
+			released = append(released, idx)
+		},
+	)
+	if !errors.Is(err, ErrNativeUnavailable) {
+		t.Fatalf("all-fail err = %v, want ErrNativeUnavailable", err)
+	}
+	if maxActive != 1 || active != 0 {
+		t.Fatalf("all-fail active=%d maxActive=%d, want (0, 1)", active, maxActive)
+	}
+	if len(activated) != 3 || activated[0] != 0 || activated[1] != 1 || activated[2] != 0 {
+		t.Fatalf("all-fail activated = %v, want [0 1 0]", activated)
+	}
+	if len(released) != 3 {
+		t.Fatalf("all-fail released count = %d, want 3", len(released))
+	}
+}
+
+func TestD3D11AcquireFrameClassificationOutputBoundsAndBlackSampling(t *testing.T) {
+	// 1. Pre-present / mouse-only acquire before first real present MUST be ignored
+	// so bgraTex is never primed with zeroed BGRA(0,0,0,0) -> NV12(16,128,128) pure black.
+	copyDesk, emit := classifyD3D11AcquireFrame(false, 0, 0, false, true)
+	if copyDesk || emit {
+		t.Fatalf("pre-present mouse-only = (copy=%v, emit=%v), want (false, false)", copyDesk, emit)
+	}
+	// 2. First real desktop present copies and emits.
+	copyDesk, emit = classifyD3D11AcquireFrame(false, 12345, 1, false, false)
+	if !copyDesk || !emit {
+		t.Fatalf("first real present = (copy=%v, emit=%v), want (true, true)", copyDesk, emit)
+	}
+	// 3. After first frame, cursor-only update (LastPresentTime==0) MUST NOT overwrite bgraTex.
+	copyDesk, emit = classifyD3D11AcquireFrame(true, 0, 0, false, true)
+	if copyDesk || !emit {
+		t.Fatalf("cursor-only update = (copy=%v, emit=%v), want (false, true)", copyDesk, emit)
+	}
+	// 4. Cursor-only update when hideCursor=true does neither copy nor emit.
+	copyDesk, emit = classifyD3D11AcquireFrame(true, 0, 0, true, true)
+	if copyDesk || emit {
+		t.Fatalf("hidden-cursor update = (copy=%v, emit=%v), want (false, false)", copyDesk, emit)
+	}
+	// 5. Subsequent real desktop present copies and emits.
+	copyDesk, emit = classifyD3D11AcquireFrame(true, 99999, 1, true, false)
+	if !copyDesk || !emit {
+		t.Fatalf("desktop update = (copy=%v, emit=%v), want (true, true)", copyDesk, emit)
+	}
+
+	// Output matching by DesktopCoordinates rather than flat displayIndex.
+	outputs := []image.Rectangle{
+		image.Rect(0, 0, 1920, 1080),
+		image.Rect(1920, 0, 4480, 1440),
+	}
+	if idx := matchD3D11OutputIndex(outputs, image.Rect(1920, 0, 4480, 1440), 0); idx != 1 {
+		t.Fatalf("matchD3D11OutputIndex exact = %d, want 1", idx)
+	}
+	if idx := matchD3D11OutputIndex(outputs, image.Rect(1920, 0, 3840, 1080), 0); idx != 1 {
+		t.Fatalf("matchD3D11OutputIndex origin = %d, want 1", idx)
+	}
+	if idx := matchD3D11OutputIndex(outputs, image.Rectangle{}, 1); idx != 1 {
+		t.Fatalf("matchD3D11OutputIndex displayIndex = %d, want 1", idx)
+	}
+
+	// GPU scaling cursor & dirty rects (2560x1440 -> 1920x1080).
+	l, top, r, b := scaleD3D11CursorDestRect(1280, 720, 32, 32, 2560, 1440, 1920, 1080)
+	if l != 960 || top != 540 || r-l != 24 || b-top != 24 {
+		t.Fatalf("scaled cursor rect = (%d,%d,%d,%d), want (960,540,984,564)", l, top, r, b)
+	}
+	scaledRects := scaleD3D11DirtyRects([]DirtyRect{{X: 1280, Y: 720, Width: 1280, Height: 720}}, 2560, 1440, 1920, 1080)
+	if len(scaledRects) != 1 || scaledRects[0] != (DirtyRect{X: 960, Y: 540, Width: 960, Height: 540}) {
+		t.Fatalf("scaled dirty rects = %+v", scaledRects)
+	}
+
+	// NV12 and BGRA black-frame sampling.
+	blackNV12 := &CPUFrameSurface{
+		Width:    64,
+		Height:   64,
+		PixelFmt: PixelFormatNV12,
+		Planes:   [][]byte{bytes.Repeat([]byte{16}, 64*64), bytes.Repeat([]byte{128}, 64*32)},
+		Strides:  []int{64, 64},
+	}
+	if isBlack, ok := IsSurfaceMostlyBlack(blackNV12); !ok || !isBlack {
+		t.Fatalf("IsSurfaceMostlyBlack(blackNV12) = (%v, %v), want (true, true)", isBlack, ok)
+	}
+	brightNV12 := makeTestNV12Frame(64, 64, 2) // luma = 90
+	if isBlack, ok := IsSurfaceMostlyBlack(brightNV12); !ok || isBlack {
+		t.Fatalf("IsSurfaceMostlyBlack(brightNV12) = (%v, %v), want (false, true)", isBlack, ok)
+	}
 }

@@ -77,6 +77,8 @@ type agent struct {
 	snapshotCaptureFn func() capture.Backend
 	shellDiscoverFn  func(defaultShellID string) []protocol.ShellProfile
 	terminalStartFn  func(cols, rows int, shellPath string, shellArgs []string) (*terminal.Session, error)
+	curtainOpMu      sync.Mutex
+	curtainInFlight  sync.WaitGroup
 	curtainMu        sync.Mutex
 	curtain         privacycurtain.Controller
 	lockScreen      func() error
@@ -364,9 +366,11 @@ type liveSession struct {
 	lastLossAt           time.Time
 	lastKeyframeRequest atomic.Int64
 	pliMu               sync.Mutex
-	pliWindowStart      time.Time
-	pliBurstCount       int
-	lastPLIRecovery     time.Time
+	pliWindowStart time.Time
+	pliBurstCount  int
+	lastPLIRecovery time.Time
+	pliStormCount  int
+	lastPLIStormAt time.Time
 	videoRTP            atomic.Bool
 	videoFrameSent      atomic.Bool
 	videoFramesSent     atomic.Uint64

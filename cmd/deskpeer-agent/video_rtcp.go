@@ -127,6 +127,32 @@ func (s *liveSession) resetAdaptiveBitrateCeiling() {
 	s.lastLossPct = 0
 	s.lastLossAt = time.Time{}
 	s.bitrateMu.Unlock()
+	s.pliMu.Lock()
+	s.pliStormCount = 0
+	s.lastPLIStormAt = time.Time{}
+	s.pliMu.Unlock()
+}
+
+func (s *liveSession) resetPLIBurstState() {
+	if s == nil {
+		return
+	}
+	s.pliMu.Lock()
+	s.pliBurstCount = 0
+	s.pliWindowStart = time.Time{}
+	s.pliMu.Unlock()
+}
+
+func (s *liveSession) recentPLIStormCount(now time.Time) int {
+	if s == nil {
+		return 0
+	}
+	s.pliMu.Lock()
+	defer s.pliMu.Unlock()
+	if s.pliStormCount <= 0 || s.lastPLIStormAt.IsZero() || now.Sub(s.lastPLIStormAt) > rtcpPLIStormStepDownWindow {
+		return 0
+	}
+	return s.pliStormCount
 }
 
 func (s *liveSession) ceilingRelaxWindowLocked() time.Duration {
@@ -230,7 +256,8 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 	s.lastLossPct = loss
 	s.lastLossAt = nowTime
 
-	current := int(s.videoBitrateScale.Load())
+	rawCurrent := s.videoBitrateScale.Load()
+	current := int(rawCurrent)
 	if current <= 0 {
 		current = 100
 	}
@@ -326,7 +353,7 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 		s.lastCongestionAt = nowTime
 		s.ceilingProbePending = true
 	}
-	if s.videoBitrateScale.CompareAndSwap(uint32(current), uint32(next)) {
+	if s.videoBitrateScale.CompareAndSwap(rawCurrent, uint32(next)) {
 		if s.agent != nil {
 			s.agent.log.Info("adaptive video bitrate", "fraction_lost", fractionLost, "loss_percent", loss, "scale", next, "ceiling", s.bitrateCeilingScale)
 		}
@@ -363,13 +390,37 @@ const (
 	// loss puts a receiver into waitingForKeyframe, 3 sustained PLIs (~4s on
 	// desktop's 2s periodic PLI ticker, ~2-3s on mobile libwebrtc) trigger a
 	// clean keyframe recovery without waiting 20s, while recentLoss gating
-	// prevents spurious bitrate halving on isolated packet drops.
+	// prevents spurious bitrate halving on isolated single packet drops.
 	rtcpPLIStormWindow          = 8 * time.Second
 	rtcpPLIStormThreshold       = 3
 	rtcpPLIStormRecoveryBackoff = 8 * time.Second
+	// Consecutive PLI-storm restarts within a rolling 40s window prove the
+	// stream is in a self-reinforcing freeze loop even when NACK masks late
+	// packet losses from Pion's ReceiverReport FractionLost (lastLossPct == 0).
+	rtcpPLIStormStepDownWindow    = 40 * time.Second
+	rtcpPLIStormStepDownThreshold = 2
+	rtcpPLIStormHighStepNum       = 70
+	rtcpPLIStormStepNum           = 75
+	rtcpPLIStormStepDen           = 100
+	rtcpNativeForceIDRCooldown    = 500 * time.Millisecond
 )
 
 func (s *liveSession) requestKeyframe() {
+	nowTime := time.Now()
+	if active, triggered, err := s.nativeCtrl.tryForceIDRRateLimited(nowTime, rtcpNativeForceIDRCooldown); active {
+		if triggered && s.agent != nil {
+			s.agent.log.Debug(
+				"native video encoder ForceIDR triggered by PLI",
+				"codec", s.currentVideoCodec(),
+			)
+		} else if err != nil && s.agent != nil {
+			s.agent.log.Debug(
+				"native video encoder ForceIDR failed",
+				"codec", s.currentVideoCodec(),
+				"err", err,
+			)
+		}
+	}
 	if !s.videoFrameSent.Load() {
 		if s.agent != nil {
 			s.agent.log.Debug(
@@ -386,7 +437,6 @@ func (s *liveSession) requestKeyframe() {
 		// settle completes is not suppressed.
 		return
 	}
-	nowTime := time.Now()
 	now := nowTime.UnixNano()
 	last := s.lastKeyframeRequest.Load()
 	if now-last < int64(time.Second) || !s.lastKeyframeRequest.CompareAndSwap(last, now) {
@@ -402,52 +452,79 @@ func (s *liveSession) requestKeyframe() {
 	burstCount := s.pliBurstCount
 	shouldRecover := burstCount >= rtcpPLIStormThreshold &&
 		(s.lastPLIRecovery.IsZero() || nowTime.Sub(s.lastPLIRecovery) >= rtcpPLIStormRecoveryBackoff)
+	stormCount := 0
 	if shouldRecover {
 		s.pliBurstCount = 0
 		s.pliWindowStart = time.Time{}
 		s.lastPLIRecovery = nowTime
+		if s.lastPLIStormAt.IsZero() || nowTime.Sub(s.lastPLIStormAt) > rtcpPLIStormStepDownWindow {
+			s.pliStormCount = 1
+		} else {
+			s.pliStormCount++
+		}
+		s.lastPLIStormAt = nowTime
+		stormCount = s.pliStormCount
 	}
 	s.pliMu.Unlock()
 
 	if shouldRecover {
 		baseBps := s.currentBaseBitrateBps()
-		if baseBps > 0 && scaledVideoBitrate(baseBps, int(s.videoBitrateScale.Load())) > rtcpPLIHighBitrateThresholdBps {
-			minScale := minVideoBitrateScaleForBase(baseBps)
-			s.bitrateMu.Lock()
-			recentLoss := !s.lastLossAt.IsZero() &&
-				nowTime.Sub(s.lastLossAt) <= rtcpPLILossConfirmWindow &&
-				s.lastLossPct >= rtcpPLILossConfirmMinPct
-			if recentLoss {
-				current := int(s.videoBitrateScale.Load())
-				if current <= 0 {
-					current = 100
-				}
-				next := max(minScale, current/2)
-				if next < current && scaledVideoBitrate(baseBps, next) != scaledVideoBitrate(baseBps, current) &&
-					s.videoBitrateScale.CompareAndSwap(uint32(current), uint32(next)) {
-					s.lastBitrateChange.Store(now)
-					s.highLossStreak = 0
-					s.lowLossStreak = 0
-					s.recordCongestionCeilingLocked(current, minScale, nowTime)
-					if s.agent != nil {
-						s.agent.log.Warn(
-							"halving high video bitrate scale during sustained PLI storm",
-							"codec", s.currentVideoCodec(),
-							"prev_scale", current,
-							"next_scale", next,
-							"loss_percent", s.lastLossPct,
-							"ceiling", s.bitrateCeilingScale,
-						)
-					}
-				}
-			}
-			s.bitrateMu.Unlock()
+		rawCurrent := s.videoBitrateScale.Load()
+		current := int(rawCurrent)
+		if current <= 0 {
+			current = 100
 		}
+		effectiveBps := 0
+		if baseBps > 0 {
+			effectiveBps = scaledVideoBitrate(baseBps, current)
+		}
+		highBitrate := baseBps > 0 && effectiveBps >= rtcpPLIHighBitrateThresholdBps
+		minScale := minVideoBitrateScaleForBase(baseBps)
+
+		s.bitrateMu.Lock()
+		recentLoss := !s.lastLossAt.IsZero() &&
+			nowTime.Sub(s.lastLossAt) <= rtcpPLILossConfirmWindow &&
+			s.lastLossPct >= rtcpPLILossConfirmMinPct
+		next := current
+		reason := ""
+		switch {
+		case highBitrate && recentLoss:
+			next = max(minScale, current/2)
+			reason = "halving high video bitrate scale during sustained PLI storm"
+		case stormCount >= rtcpPLIStormStepDownThreshold:
+			stepNum := rtcpPLIStormStepNum
+			if highBitrate {
+				stepNum = rtcpPLIStormHighStepNum
+			}
+			next = max(minScale, min(current-1, current*stepNum/rtcpPLIStormStepDen))
+			reason = "stepping down video bitrate scale after repeated PLI storms"
+		}
+		if next < current && (baseBps <= 0 || scaledVideoBitrate(baseBps, next) != scaledVideoBitrate(baseBps, current)) &&
+			s.videoBitrateScale.CompareAndSwap(rawCurrent, uint32(next)) {
+			s.lastBitrateChange.Store(now)
+			s.highLossStreak = 0
+			s.lowLossStreak = 0
+			s.recordCongestionCeilingLocked(current, minScale, nowTime)
+			if s.agent != nil {
+				s.agent.log.Warn(
+					reason,
+					"codec", s.currentVideoCodec(),
+					"prev_scale", current,
+					"next_scale", next,
+					"storm_count", stormCount,
+					"loss_percent", s.lastLossPct,
+					"ceiling", s.bitrateCeilingScale,
+				)
+			}
+		}
+		s.bitrateMu.Unlock()
+
 		if s.agent != nil {
 			s.agent.log.Warn(
 				"sustained PLI storm received; restarting video encoder for immediate keyframe",
 				"codec", s.currentVideoCodec(),
 				"burst_count", burstCount,
+				"storm_count", stormCount,
 			)
 		}
 		s.requestUrgentVideoReconfigure()

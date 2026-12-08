@@ -48,6 +48,9 @@ func (cs *controllerSession) telemetryLoop() {
 					cs.rttHistory = cs.rttHistory[len(cs.rttHistory)-maxRTTHistoryPoints:]
 				}
 			}
+			if snap.JitterMs >= 0 && !math.IsInf(snap.JitterMs, 0) {
+				cs.measuredJitterMicros.Store(int64(snap.JitterMs * 1000))
+			}
 			open := cs.diagnosticsOpen.Load()
 			cs.telemetryMu.Unlock()
 			cs.telemetryVersion.Add(1)

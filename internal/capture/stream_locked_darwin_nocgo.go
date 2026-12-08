@@ -18,6 +18,11 @@ func StartLockedDisplayStream(ctx context.Context, displayIndex, width, height, 
 	return nil, errors.New("locked-screen capture requires CGO")
 }
 
+// StartLockedDisplayStreamBGRA reports that lock-screen capture requires CGO.
+func StartLockedDisplayStreamBGRA(ctx context.Context, displayIndex, width, height, fps int) (*LockedDisplayStream, error) {
+	return nil, errors.New("locked-screen capture requires CGO")
+}
+
 // ReadFrame always returns an error when CGO is disabled.
 func (s *LockedDisplayStream) ReadFrame(buf []byte, timeoutMs int) (bool, error) {
 	return false, errors.New("locked-screen capture requires CGO")

@@ -23,7 +23,7 @@ class VideoStatsPolicyTest {
         assertEquals(1440, merged.frameHeight)
     }
 
-    @Test fun allowsZeroFpsStallOrInitialPolicyBeforeFirstFrame() {
+    @Test fun keepsFpsNullBeforeFirstFrameAndPreservesZeroFpsStallAfterFirstFrame() {
         val warming = SessionUiState(
             videoFrameSeen = false,
             fps = null,
@@ -36,9 +36,34 @@ class VideoStatsPolicyTest {
             reportedWidth = 2560,
             reportedHeight = 1440,
         )
-        assertEquals(60, merged.fps)
+        assertNull(merged.fps)
         assertEquals(2560, merged.frameWidth)
         assertEquals(1440, merged.frameHeight)
+
+        // Even if a stale non-null fps somehow existed prior to videoFrameSeen, keep fps null.
+        val preFirstFrameWithStaleFps = warming.copy(fps = 60)
+        val cleared = VideoStatsPolicy.mergeVideoStatusMetrics(
+            current = preFirstFrameWithStaleFps,
+            reportedFps = 60,
+            reportedWidth = 2560,
+            reportedHeight = 1440,
+        )
+        assertNull(cleared.fps)
+
+        // Once a real decoded frame renders, allow reportedFps only until RTP stats measure fps.
+        val firstFrameRendered = SessionUiState(
+            videoFrameSeen = true,
+            fps = null,
+            frameWidth = 2560,
+            frameHeight = 1440,
+        )
+        val seededAfterRender = VideoStatsPolicy.mergeVideoStatusMetrics(
+            current = firstFrameRendered,
+            reportedFps = 60,
+            reportedWidth = 2560,
+            reportedHeight = 1440,
+        )
+        assertEquals(60, seededAfterRender.fps)
 
         val stalled = SessionUiState(
             videoFrameSeen = true,

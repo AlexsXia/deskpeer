@@ -535,6 +535,181 @@ func TestVideoFECReceiverLargeJumpLateArrivalMarkerAndFrameID(t *testing.T) {
 			t.Fatalf("recovered payload = %v (ok=%v), want [8 8] from FrameID=2", rec, ok)
 		}
 	})
+
+	// 4. Large keyframe (> 64 packets) retains missing seqs past age 64, recovers
+	//    2-packet burst drops with RS parity, and wakes immediately on parity
+	//    arrival for lost tail (Marker=true) packets without waiting for next frame.
+	t.Run("large_keyframe_window_and_parity_wake_tail_recovery", func(t *testing.T) {
+		rx := &videoFECReceiver{decoder: videostream.NewFECDecoder()}
+		notify := rx.parityNotify()
+		enc := videostream.NewFECEncoder()
+		pool := videostream.NewPacketPool(512)
+
+		const k = 200
+		const baseSeq uint16 = 500
+		orig := make([]*videostream.PooledPacket, k)
+		origPayloads := make([][]byte, k)
+		for i := 0; i < k; i++ {
+			p := pool.Acquire()
+			p.Header.SequenceNumber = baseSeq + uint16(i)
+			p.Header.Timestamp = 900000
+			p.Header.Marker = (i == k-1)
+			p.PayloadLen = 16
+			for b := 0; b < 16; b++ {
+				p.Buf[b] = byte((i*17 + b*31) & 0xff)
+			}
+			orig[i] = p
+			origPayloads[i] = append([]byte(nil), p.Payload()...)
+		}
+		parityPkts, err := enc.EncodeBlockInto(77, baseSeq, orig, true, 0.0, 4, pool, nil)
+		if err != nil || len(parityPkts) != 4 {
+			t.Fatalf("EncodeBlockInto(minParity=4) = (%d, %v), want 4 RS shards", len(parityPkts), err)
+		}
+		defer videostream.ReleaseAll(orig)
+		defer videostream.ReleaseAll(parityPkts)
+
+		// Drop a 2-packet burst near the start (idx 2, 3) AND the very last tail packet (idx 199, Marker=true).
+		var primaryStream []*rtp.Packet
+		for i := 0; i < k-1; i++ {
+			if i == 2 || i == 3 {
+				continue
+			}
+			primaryStream = append(primaryStream, &rtp.Packet{
+				Header:  rtp.Header{SequenceNumber: baseSeq + uint16(i), Timestamp: 900000},
+				Payload: origPayloads[i],
+			})
+		}
+		idx := 0
+		readWrapped := wrapPacketReaderWithFEC(rx, func() bool { return true }, func() (*rtp.Packet, error) {
+			if idx >= len(primaryStream) {
+				return nil, io.EOF
+			}
+			p := primaryStream[idx]
+			idx++
+			return p, nil
+		})
+		for {
+			_, rerr := readWrapped()
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			if rerr != nil {
+				t.Fatal(rerr)
+			}
+		}
+
+		// Now parity arrives AFTER all 197 primary packets (missing age = 197 > old 64)
+		// and with NO next primary packet arriving for tail idx 199!
+		for i := 0; i < 3; i++ {
+			hdr, perr := videostream.ParseFECPacketHeader(parityPkts[i].Payload())
+			if perr != nil {
+				t.Fatal(perr)
+			}
+			rx.onFECPacket(hdr, parityPkts[i].Payload()[videostream.FECHeaderSize:])
+		}
+		select {
+		case <-notify:
+		default:
+			t.Fatal("expected onFECPacket to wake parityNotify channel")
+		}
+		recovered := rx.drainRecoverable()
+		if len(recovered) != 3 {
+			t.Fatalf("drainRecoverable recovered %d packets, want 3 (idx 2, 3, 199)", len(recovered))
+		}
+		wantSeqs := []uint16{baseSeq + 2, baseSeq + 3, baseSeq + 199}
+		for i, wantSeq := range wantSeqs {
+			if recovered[i].SequenceNumber != wantSeq {
+				t.Fatalf("recovered[%d].Seq = %d, want %d", i, recovered[i].SequenceNumber, wantSeq)
+			}
+			wantPayload := origPayloads[int(wantSeq-baseSeq)]
+			if string(recovered[i].Payload) != string(wantPayload) {
+				t.Fatalf("recovered payload mismatch for seq %d", wantSeq)
+			}
+		}
+		if !recovered[2].Marker {
+			t.Fatal("recovered tail packet (idx 199) lost Marker=true")
+		}
+		// Calling drainRecoverable again must not re-emit already-recovered packets.
+		if again := rx.drainRecoverable(); len(again) != 0 {
+			t.Fatalf("second drainRecoverable emitted %d duplicate packets", len(again))
+		}
+	})
+
+	// 5. Parity arriving BEFORE the final arriving primary packet (jitter/reordering
+	//    across video/FEC tracks): initial drainRecoverable sees too many missing
+	//    packets, then the arriving primary packet MUST wake parityNotify so the
+	//    lost tail packet (Marker=true) recovers immediately without waiting for
+	//    the next frame.
+	t.Run("early_parity_arrival_before_final_primary_wakes_tail_recovery", func(t *testing.T) {
+		rx := &videoFECReceiver{decoder: videostream.NewFECDecoder()}
+		notify := rx.parityNotify()
+		enc := videostream.NewFECEncoder()
+		pool := videostream.NewPacketPool(64)
+
+		const k = 10
+		const baseSeq uint16 = 900
+		orig := make([]*videostream.PooledPacket, k)
+		origPayloads := make([][]byte, k)
+		for i := 0; i < k; i++ {
+			p := pool.Acquire()
+			p.Header.SequenceNumber = baseSeq + uint16(i)
+			p.Header.Timestamp = 123456
+			p.Header.Marker = (i == k-1)
+			p.PayloadLen = 16
+			for b := 0; b < 16; b++ {
+				p.Buf[b] = byte((i*23 + b*7) & 0xff)
+			}
+			orig[i] = p
+			origPayloads[i] = append([]byte(nil), p.Payload()...)
+		}
+		parityPkts, err := enc.EncodeBlockInto(88, baseSeq, orig, true, 0.0, 1, pool, nil)
+		if err != nil || len(parityPkts) != 1 {
+			t.Fatalf("EncodeBlockInto(minParity=1) = (%d, %v), want 1", len(parityPkts), err)
+		}
+		defer videostream.ReleaseAll(orig)
+		defer videostream.ReleaseAll(parityPkts)
+
+		// Deliver packets 0..7 first; 8 is delayed in flight, 9 (Marker=true) is lost.
+		for i := 0; i < k-2; i++ {
+			rx.recordPrimary(&rtp.Packet{
+				Header:  rtp.Header{SequenceNumber: baseSeq + uint16(i), Timestamp: 123456},
+				Payload: origPayloads[i],
+			})
+		}
+		// Parity arrives BEFORE delayed packet 8.
+		hdr, perr := videostream.ParseFECPacketHeader(parityPkts[0].Payload())
+		if perr != nil {
+			t.Fatal(perr)
+		}
+		rx.onFECPacket(hdr, parityPkts[0].Payload()[videostream.FECHeaderSize:])
+		select {
+		case <-notify:
+		default:
+			t.Fatal("expected onFECPacket to signal parityNotify")
+		}
+		if got := rx.drainRecoverable(); len(got) != 0 {
+			t.Fatalf("drainRecoverable with 2 missing and 1 parity = %d, want 0", len(got))
+		}
+
+		// Now delayed packet 8 arrives: recordPrimary MUST wake parityNotify so
+		// lost tail packet 9 recovers immediately!
+		rx.recordPrimary(&rtp.Packet{
+			Header:  rtp.Header{SequenceNumber: baseSeq + uint16(k-2), Timestamp: 123456},
+			Payload: origPayloads[k-2],
+		})
+		select {
+		case <-notify:
+		default:
+			t.Fatal("expected recordPrimary completing FEC quorum to wake parityNotify")
+		}
+		recovered := rx.drainRecoverable()
+		if len(recovered) != 1 || recovered[0].SequenceNumber != baseSeq+uint16(k-1) || !recovered[0].Marker {
+			t.Fatalf("drainRecoverable after delayed primary = %+v, want seq=%d Marker=true", recovered, baseSeq+uint16(k-1))
+		}
+		if string(recovered[0].Payload) != string(origPayloads[k-1]) {
+			t.Fatal("recovered tail payload mismatch")
+		}
+	})
 }
 
 func TestRelativeMouseLockUXFailClosedAndInPlaceClicks(t *testing.T) {

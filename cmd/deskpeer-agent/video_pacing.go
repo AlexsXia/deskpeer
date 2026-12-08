@@ -26,12 +26,16 @@ import (
 // even on keyframes).
 const (
 	// rtpPacingFactor: wide TURN and legacy stateless pacing drain at 2x target;
-	// P2P stream pacing uses rtpP2PPacingFactorNum (3x) so active mouse-move /
-	// scroll motion bursts clear in <1 frame instead of queuing 140-496ms.
-	rtpPacingFactorNum    = 2
-	rtpPacingFactorDen    = 1
-	rtpP2PPacingFactorNum = 3
-	rtpP2PPacingFactorDen = 1
+	// P2P stream pacing uses rtpP2PPacingFactorNum (2x) for normal P-frames and
+	// rtpP2PLargeFramePacingFactorNum (1.5x) for large keyframes (> 120 KB) so
+	// high-bitrate streams (e.g. 24-100 Mbps caps) do not blast 72+ Mbps
+	// microbursts into congested cross-ISP WAN links.
+	rtpPacingFactorNum              = 2
+	rtpPacingFactorDen              = 1
+	rtpP2PPacingFactorNum           = 2
+	rtpP2PPacingFactorDen           = 1
+	rtpP2PLargeFramePacingFactorNum = 3
+	rtpP2PLargeFramePacingFactorDen = 2
 	// rtpRelayPacingFactor: TURN relay drains at 1.1x target so even the
 	// 3.2 Mbps relay ceiling stays under 4.0 Mbps on the wire (including
 	// ~8–10% RTP/SRTP/TURN/UDP/IP overhead) during keyframe bursts.
@@ -119,7 +123,7 @@ func newRTPStreamPacer(targetBps, relayNodeMaxKbps, fps int, relay bool) *rtpStr
 	rateBps := rtpStreamPacingRateBps(targetBps, relayNodeMaxKbps, relay)
 	largeRateBps := rateBps
 	if !relay {
-		largeRateBps = min(rateBps, max(rtpMinPacingBps, targetBps*rtpPacingFactorNum/rtpPacingFactorDen))
+		largeRateBps = min(rateBps, max(rtpMinPacingBps, targetBps*rtpP2PLargeFramePacingFactorNum/rtpP2PLargeFramePacingFactorDen))
 	}
 	burstPkts := rtpPacingBurstPackets
 	if tightRelay {
@@ -382,7 +386,7 @@ func rtpFrameSendWindowForPackets(frameBytes, packetCount, targetBps, fps int, r
 	tightRelay := isTightRelayPacing(targetBps, relay)
 	rate := rtpPacingRateBps(targetBps, relay)
 	if !relay && (packetCount > rtpLargeFramePackets || frameBytes+packetCount*rtpWireOverheadBytes > rtpLargeFrameWireBytes) {
-		rate = min(rate, max(rtpMinPacingBps, targetBps*rtpPacingFactorNum/rtpPacingFactorDen))
+		rate = min(rate, max(rtpMinPacingBps, targetBps*rtpP2PLargeFramePacingFactorNum/rtpP2PLargeFramePacingFactorDen))
 	}
 	window := time.Duration(int64(frameBytes) * 8 * int64(time.Second) / int64(rate))
 	capWindow := rtpFrameSendWindowCap(fps, tightRelay)

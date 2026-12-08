@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,6 +42,12 @@ func (s *d3d11NativeCaptureSource) ReadSurface(ctx context.Context, timeoutMs ui
 	if err != nil {
 		if errors.Is(err, media.ErrScreenLocked) {
 			return nil, fmt.Errorf("%w: %w", errVideoCaptureTransient, err)
+		}
+		if errors.Is(err, media.ErrNativeUnavailable) {
+			if !strings.Contains(err.Error(), "unsupported DXGI desktop pixel format") && s.SwitchToCPU() {
+				return s.ReadSurface(ctx, timeoutMs)
+			}
+			return nil, err
 		}
 		return nil, err
 	}
@@ -88,6 +95,34 @@ func (s *d3d11NativeCaptureSource) DeviceHandle() uintptr {
 	return 0
 }
 
+func (s *d3d11NativeCaptureSource) ProtectedContentMaskedOut() bool {
+	s.mu.Lock()
+	cpu := s.cpuSrc
+	stream := s.stream
+	s.mu.Unlock()
+	if cpu != nil {
+		return cpu.ProtectedContentMaskedOut()
+	}
+	if stream != nil {
+		return stream.ProtectedContentMaskedOut()
+	}
+	return false
+}
+
+func (s *d3d11NativeCaptureSource) SampleFrameMostlyBlack(ctx context.Context) (bool, bool) {
+	s.mu.Lock()
+	cpu := s.cpuSrc
+	stream := s.stream
+	s.mu.Unlock()
+	if cpu != nil {
+		return cpu.SampleFrameMostlyBlack(ctx)
+	}
+	if stream != nil {
+		return stream.SampleLastFrameMostlyBlack(ctx)
+	}
+	return false, false
+}
+
 func (s *d3d11NativeCaptureSource) Backend() string { return "dxgi" }
 func (s *d3d11NativeCaptureSource) Desktop() string {
 	s.mu.Lock()
@@ -117,39 +152,45 @@ func (s *d3d11NativeCaptureSource) Close() error {
 }
 
 type dxgiScaledNativeSource struct {
-	stream    *capture.DXGIDisplayStream
-	dstW      int
-	dstH      int
-	chroma444 bool
-	srcBuf    []byte
-	nv12Slots [2][]byte
-	slotIdx   int
-	mu        sync.Mutex
+	stream      *capture.DXGIDisplayStream
+	dstW        int
+	dstH        int
+	chroma444   bool
+	srcBuf      []byte
+	nv12Slots   [2][]byte
+	slotIdx     int
+	hasSrcFrame bool
+	mu          sync.Mutex
 }
 
 func (s *dxgiScaledNativeSource) ReadSurface(ctx context.Context, timeoutMs uint32) (media.FrameSurface, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	s.mu.Lock()
 	got, err := s.stream.ReadFrame(s.srcBuf, timeoutMs)
 	if err != nil {
+		s.mu.Unlock()
 		if errors.Is(err, capture.ErrDXGIAccessLost) {
 			return nil, fmt.Errorf("%w: %w", errVideoCaptureTransient, err)
+		}
+		if strings.Contains(err.Error(), "unsupported DXGI desktop pixel format") {
+			return nil, fmt.Errorf("%w: %v", media.ErrNativeUnavailable, err)
 		}
 		return nil, err
 	}
 	if !got {
+		s.mu.Unlock()
 		return nil, nil
 	}
-	s.mu.Lock()
+	s.hasSrcFrame = true
 	idx := s.slotIdx
 	s.slotIdx ^= 1
-	s.mu.Unlock()
-
 	outBuf := s.nv12Slots[idx]
 	pts := time.Duration(time.Now().UnixNano())
 	if s.chroma444 {
 		bgraToAYUVScaled(s.srcBuf, s.stream.Width, s.stream.Height, outBuf, s.dstW, s.dstH)
+		s.mu.Unlock()
 		return &media.CPUFrameSurface{
 			Width:    s.dstW,
 			Height:   s.dstH,
@@ -160,6 +201,7 @@ func (s *dxgiScaledNativeSource) ReadSurface(ctx context.Context, timeoutMs uint
 		}, nil
 	}
 	bgraToNV12Scaled(s.srcBuf, s.stream.Width, s.stream.Height, outBuf, s.dstW, s.dstH)
+	s.mu.Unlock()
 	yBytes := s.dstW * s.dstH
 	return &media.CPUFrameSurface{
 		Width:    s.dstW,
@@ -171,6 +213,25 @@ func (s *dxgiScaledNativeSource) ReadSurface(ctx context.Context, timeoutMs uint
 	}, nil
 }
 
+func (s *dxgiScaledNativeSource) ProtectedContentMaskedOut() bool {
+	if s == nil || s.stream == nil {
+		return false
+	}
+	return s.stream.ProtectedContentMaskedOut()
+}
+
+func (s *dxgiScaledNativeSource) SampleFrameMostlyBlack(_ context.Context) (bool, bool) {
+	if s == nil || s.stream == nil {
+		return false, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.hasSrcFrame {
+		return false, false
+	}
+	return capture.IsBGRAFrameMostlyBlack(s.srcBuf, s.stream.Width, s.stream.Height), true
+}
+
 func (s *dxgiScaledNativeSource) DeviceHandle() uintptr { return 0 }
 func (s *dxgiScaledNativeSource) Backend() string       { return "dxgi" }
 func (s *dxgiScaledNativeSource) Desktop() string       { return s.stream.Desktop }
@@ -180,9 +241,16 @@ func openNativeVideoCaptureSource(_ context.Context, monitor capture.Monitor, wi
 	if !shouldUseDXGICapture() {
 		return nil, media.ErrNativeUnavailable
 	}
-	if width == monitor.CaptureWidth() && height == monitor.CaptureHeight() {
-		stream, err := media.StartD3D11CaptureStream(monitor.ID, hideCursor, chroma444)
-		if err == nil {
+	stream, err := media.StartD3D11CaptureStreamWithOptions(media.D3D11CaptureOptions{
+		DisplayIndex: monitor.ID,
+		Bounds:       monitor.Bounds,
+		OutputWidth:  width,
+		OutputHeight: height,
+		HideCursor:   hideCursor,
+		Chroma444:    chroma444,
+	})
+	if err == nil {
+		if stream.Width == width && stream.Height == height {
 			return &d3d11NativeCaptureSource{
 				monitor:   monitor,
 				dstW:      width,
@@ -192,9 +260,9 @@ func openNativeVideoCaptureSource(_ context.Context, monitor capture.Monitor, wi
 				stream:    stream,
 			}, nil
 		}
-		if errors.Is(err, media.ErrScreenLocked) || !shouldFallbackFromDXGIStartError(err) {
-			return nil, fmt.Errorf("%w: %w", errVideoCaptureTransient, err)
-		}
+		_ = stream.Close()
+	} else if errors.Is(err, media.ErrScreenLocked) || !shouldFallbackFromDXGIStartError(err) {
+		return nil, fmt.Errorf("%w: %w", errVideoCaptureTransient, err)
 	}
 	dxgi, err := capture.StartDXGIDisplayStream(monitor, hideCursor)
 	if err != nil {

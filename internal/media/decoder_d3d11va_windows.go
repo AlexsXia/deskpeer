@@ -162,34 +162,26 @@ func newD3D11VADecoder(cfg DecoderConfig) (VideoDecoder, error) {
 		outFmt = PixelFormatAYUV
 	}
 	inInfo := mftRegisterTypeInfo{MajorType: mfMediaTypeVideo, Subtype: subtype}
-	outInfo := mftRegisterTypeInfo{MajorType: mfMediaTypeVideo, Subtype: outSub}
-
-	// Windows built-in DXVA/D3D11VA decoders are SYNCMFTs with MF_SA_D3D11_AWARE=1,
-	// while vendor HW decoders may be HARDWARE (often async).
-	flags := mftEnumFlagSyncMFT | mftEnumFlagHardware | mftEnumFlagSort
-	mft, err := activateFirstMatchingMFT(mftCatVideoDecoder, flags, &inInfo, &outInfo, mftIsD3D11Aware)
-	if err != nil {
-		return nil, err
+	var outInfoPtr *mftRegisterTypeInfo
+	if d3d11VADecoderUseOutputPrefilter(cfg.Chroma444) {
+		outInfo := mftRegisterTypeInfo{MajorType: mfMediaTypeVideo, Subtype: outSub}
+		outInfoPtr = &outInfo
 	}
 
-	asyncDrv, err := initAsyncMFT(mft)
-	if err != nil {
-		comRelease(mft)
+	// Create the shared D3D11 video device and DXGI device manager once, then
+	// try every enumerated matching MFT (sync built-in DXVA, async vendor HW,
+	// and Store-packaged local extensions) until one initializes end-to-end.
+	if err := ensureMFStarted(); err != nil {
 		return nil, err
 	}
-
 	device, devCtx, err := createD3D11Device(nil)
 	if err != nil {
-		asyncDrv.Close()
-		comRelease(mft)
 		return nil, err
 	}
 	var resetToken uint32
 	var devMgr *comObject
 	hr, _, _ := procMFCreateDXGIDevMgr.Call(uintptr(unsafe.Pointer(&resetToken)), uintptr(unsafe.Pointer(&devMgr)))
 	if !hresultOK(hr) || devMgr == nil {
-		asyncDrv.Close()
-		comRelease(mft)
 		comRelease(devCtx)
 		comRelease(device)
 		return nil, fmt.Errorf("%w: MFCreateDXGIDeviceManager failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
@@ -197,34 +189,53 @@ func newD3D11VADecoder(cfg DecoderConfig) (VideoDecoder, error) {
 	hr, _, _ = syscall.SyscallN(devMgr.vtbl[7], uintptr(unsafe.Pointer(devMgr)), uintptr(unsafe.Pointer(device)), uintptr(resetToken))
 	if !hresultOK(hr) {
 		comRelease(devMgr)
-		asyncDrv.Close()
-		comRelease(mft)
 		comRelease(devCtx)
 		comRelease(device)
 		return nil, fmt.Errorf("%w: ResetDevice failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
 	}
-	hr, _, _ = syscall.SyscallN(mft.vtbl[23], uintptr(unsafe.Pointer(mft)), mftMsgSetD3DManager, uintptr(unsafe.Pointer(devMgr)))
-	if !hresultOK(hr) {
+
+	flags := d3d11VADecoderEnumFlags()
+	attemptCandidate := func(mft *comObject) (VideoDecoder, error) {
+		if !mftIsD3D11Aware(mft) {
+			return nil, fmt.Errorf("MF_SA_D3D11_AWARE=0")
+		}
+		asyncDrv, aerr := initAsyncMFT(mft)
+		if aerr != nil {
+			return nil, aerr
+		}
+		d3dHR, _, _ := syscall.SyscallN(mft.vtbl[23], uintptr(unsafe.Pointer(mft)), mftMsgSetD3DManager, uintptr(unsafe.Pointer(devMgr)))
+		if !hresultOK(d3dHR) {
+			asyncDrv.Close()
+			return nil, fmt.Errorf("D3D11VA SET_D3D_MANAGER failed: 0x%08x", uint32(d3dHR))
+		}
+		cand := &d3d11VADecoder{
+			cfg:        cfg,
+			device:     device,
+			devCtx:     devCtx,
+			devMgr:     devMgr,
+			resetToken: resetToken,
+			mft:        mft,
+			asyncDrv:   asyncDrv,
+			outFmt:     outFmt,
+		}
+		if cerr := cand.configureTypes(subtype, outSub); cerr != nil {
+			asyncDrv.Close()
+			return nil, cerr
+		}
+		return cand, nil
+	}
+	dec, err := tryEnumeratedMFTs(mftCatVideoDecoder, flags, &inInfo, outInfoPtr, attemptCandidate)
+	if err != nil && outInfoPtr != nil {
+		// Some Store-packaged or vendor MFTs omit output subtypes in MFTEnumEx
+		// registry metadata and only expose NV12 dynamically after SetInputType.
+		if dec2, err2 := tryEnumeratedMFTs(mftCatVideoDecoder, flags, &inInfo, nil, attemptCandidate); err2 == nil {
+			dec, err = dec2, nil
+		}
+	}
+	if err != nil {
 		comRelease(devMgr)
-		asyncDrv.Close()
-		comRelease(mft)
 		comRelease(devCtx)
 		comRelease(device)
-		return nil, fmt.Errorf("%w: D3D11VA SET_D3D_MANAGER failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
-	}
-
-	dec := &d3d11VADecoder{
-		cfg:        cfg,
-		device:     device,
-		devCtx:     devCtx,
-		devMgr:     devMgr,
-		resetToken: resetToken,
-		mft:        mft,
-		asyncDrv:   asyncDrv,
-		outFmt:     outFmt,
-	}
-	if err := dec.configureTypes(subtype, outSub); err != nil {
-		dec.Close()
 		return nil, err
 	}
 	return dec, nil
@@ -270,12 +281,15 @@ func (d *d3d11VADecoder) configureTypes(inSub, outSub windows.GUID) error {
 }
 
 func (d *d3d11VADecoder) selectOutputType(preferred windows.GUID) error {
-	for idx := uint32(0); idx < 16; idx++ {
+	var checked uint32
+	var lastSetHR uintptr
+	for idx := uint32(0); idx < 64; idx++ {
 		var mt *comObject
 		hr, _, _ := syscall.SyscallN(d.mft.vtbl[14], uintptr(unsafe.Pointer(d.mft)), 0, uintptr(idx), uintptr(unsafe.Pointer(&mt)))
 		if !hresultOK(hr) || mt == nil {
 			break
 		}
+		checked++
 		var sub windows.GUID
 		_, _, _ = syscall.SyscallN(mt.vtbl[10], uintptr(unsafe.Pointer(mt)), uintptr(unsafe.Pointer(&mfMTSubtype)), uintptr(unsafe.Pointer(&sub)))
 		if sub == preferred {
@@ -290,11 +304,15 @@ func (d *d3d11VADecoder) selectOutputType(preferred windows.GUID) error {
 				}
 				return nil
 			}
+			lastSetHR = hr
 			continue
 		}
 		comRelease(mt)
 	}
-	return fmt.Errorf("%w: D3D11VA decoder output subtype unavailable", ErrNativeUnavailable)
+	if lastSetHR != 0 {
+		return fmt.Errorf("%w: D3D11VA SetOutputType failed (checked=%d hr=0x%08x)", ErrNativeUnavailable, checked, uint32(lastSetHR))
+	}
+	return fmt.Errorf("%w: D3D11VA decoder output subtype unavailable (checked=%d)", ErrNativeUnavailable, checked)
 }
 
 func (d *d3d11VADecoder) Backend() string { return "d3d11va" }
@@ -525,6 +543,7 @@ func (d *d3d11VADecoder) extractTextureSurface(sample *comObject, pts time.Durat
 		uintptr(unsafe.Pointer(ownedTex)), 0, 0, 0, 0,
 		uintptr(unsafe.Pointer(tex)), uintptr(subIdx), 0,
 	)
+	flushD3D11Context(d.devCtx)
 
 	comAddRef(d.device)
 	comAddRef(d.devCtx)

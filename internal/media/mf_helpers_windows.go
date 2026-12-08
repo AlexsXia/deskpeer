@@ -4,6 +4,7 @@ package media
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -12,12 +13,10 @@ import (
 )
 
 const (
-	mfVersion           uintptr = 0x00020070
-	mfStartupLite       uintptr = 1
-	mftEnumFlagSyncMFT  uint32  = 0x00000001
-	mftEnumFlagAsyncMFT uint32  = 0x00000002
-	mftEnumFlagHardware uint32  = 0x00000004
-	mftEnumFlagSort     uint32  = 0x00000040
+	mfVersion     uintptr = 0x00020070
+	mfStartupLite uintptr = 1
+
+	coinitMultithreaded uintptr = 0x0
 
 	mftMsgCommandFlush      uintptr = 0x00000000
 	mftMsgSetD3DManager     uintptr = 0x00000002
@@ -58,6 +57,7 @@ var (
 	iidIMFMediaEventGenerator = windows.GUID{Data1: 0x2cd0bd52, Data2: 0xbcd5, Data3: 0x4b89, Data4: [8]byte{0xb6, 0x2c, 0xea, 0xdc, 0x0c, 0x03, 0x1e, 0x7d}}
 	iidICodecAPI              = windows.GUID{Data1: 0x901db4c7, Data2: 0x31ce, Data3: 0x41a2, Data4: [8]byte{0x85, 0xdc, 0x8f, 0xa0, 0xbf, 0x41, 0xb8, 0xda}}
 	iidIMFDXGIBuffer          = windows.GUID{Data1: 0xe7174cfa, Data2: 0x1c9e, Data3: 0x48b1, Data4: [8]byte{0x88, 0x66, 0x62, 0x62, 0x26, 0xbf, 0xc2, 0x58}}
+	iidIMF2DBuffer            = windows.GUID{Data1: 0x7dc9d5f9, Data2: 0x9ed9, Data3: 0x44ec, Data4: [8]byte{0x9b, 0xbf, 0x06, 0x00, 0xbb, 0x58, 0x9f, 0xbb}}
 	mftCatVideoEncoder        = windows.GUID{Data1: 0xf79eac7d, Data2: 0xe545, Data3: 0x4387, Data4: [8]byte{0xbd, 0xee, 0xd6, 0x47, 0xd7, 0xbd, 0xe4, 0x2a}}
 	mftCatVideoDecoder        = windows.GUID{Data1: 0xd6c02d4b, Data2: 0x6833, Data3: 0x45b4, Data4: [8]byte{0x97, 0x1a, 0x05, 0xa4, 0xb0, 0x4b, 0xab, 0x6a}}
 	mfMediaTypeVideo          = windows.GUID{Data1: 0x73646976, Data2: 0x0000, Data3: 0x0010, Data4: [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
@@ -116,14 +116,25 @@ type propVariant struct {
 	extra      uint64
 }
 
+// ensureCOMOnCurrentThread initializes COM in MTA mode on the calling OS thread.
+// Go goroutines migrate freely across OS threads, so a process-wide sync.Once is
+// insufficient for Store-packaged MFT activation (which returns CO_E_NOTINITIALIZED
+// when CoInitializeEx was never called on the current thread).
+// S_OK (0), S_FALSE (1), and RPC_E_CHANGED_MODE (0x80010106) all indicate COM is
+// already usable on this thread.
+func ensureCOMOnCurrentThread() {
+	if procCoInitializeEx.Find() != nil {
+		return
+	}
+	_, _, _ = procCoInitializeEx.Call(0, coinitMultithreaded)
+}
+
 func ensureMFStarted() error {
+	ensureCOMOnCurrentThread()
 	mfStartupOnce.Do(func() {
 		if err := procMFStartup.Find(); err != nil {
 			mfStartupErr = fmt.Errorf("%w: mfplat.dll unavailable: %v", ErrNativeUnavailable, err)
 			return
-		}
-		if err := procCoInitializeEx.Find(); err == nil {
-			_, _, _ = procCoInitializeEx.Call(0, 0)
 		}
 		hr, _, _ := procMFStartup.Call(mfVersion, mfStartupLite)
 		if !hresultOK(hr) {
@@ -215,17 +226,46 @@ func codecAPISetBool(api *comObject, key *windows.GUID, b bool) error {
 	return nil
 }
 
-// activateFirstMatchingMFT enumerates MFTs using arch-safe GUID ABI and returns
-// the first activated MFT accepted by accept (or the first valid MFT if accept is nil).
-func activateFirstMatchingMFT(category windows.GUID, flags uint32, inType, outType *mftRegisterTypeInfo, accept func(*comObject) bool) (*comObject, error) {
+func shutdownMFActivate(act *comObject) {
+	if act != nil && act.vtbl != nil {
+		// IMFActivate::ShutdownObject is slot 34 (inherits IMFAttributes 0..32, ActivateObject=33).
+		_, _, _ = syscall.SyscallN(act.vtbl[34], uintptr(unsafe.Pointer(act)))
+	}
+}
+
+// tryEnumeratedMFTs enumerates MFTs using arch-safe GUID ABI on a COM-initialized
+// OS thread and tries every enumerated candidate via attempt. When attempt returns
+// nil error, the caller owns the passed *comObject; otherwise tryEnumeratedMFTs
+// releases and shuts down the activation and continues to the next candidate.
+func tryEnumeratedMFTs[T any](category windows.GUID, flags uint32, inType, outType *mftRegisterTypeInfo, attempt func(mft *comObject) (T, error)) (T, error) {
+	return tryEnumeratedMFTsPreferred(category, flags, inType, outType, nil, attempt)
+}
+
+// tryEnumeratedMFTsPreferred enumerates MFTs using arch-safe GUID ABI on a
+// COM-initialized OS thread and lazily activates at most one MFT at a time:
+// candidates accepted by prefer are attempted immediately (short-circuiting on
+// the first winner without waking other GPU MFTs), while non-preferred
+// candidates are shut down and only re-activated if every preferred candidate
+// fails.
+func tryEnumeratedMFTsPreferred[T any](
+	category windows.GUID,
+	flags uint32,
+	inType, outType *mftRegisterTypeInfo,
+	prefer func(mft *comObject) bool,
+	attempt func(mft *comObject) (T, error),
+) (T, error) {
+	var zero T
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	if err := ensureMFStarted(); err != nil {
-		return nil, err
+		return zero, err
 	}
 	var activatesPtr unsafe.Pointer
 	var count uint32
 	hr := callMFTEnumEx(category, flags, inType, outType, &activatesPtr, &count)
 	if !hresultOK(hr) || count == 0 || activatesPtr == nil {
-		return nil, fmt.Errorf("%w: no matching MFT (0x%08x)", ErrNativeUnavailable, uint32(hr))
+		return zero, fmt.Errorf("%w: MFTEnumEx returned 0 candidates (flags=0x%x hr=0x%08x)", ErrNativeUnavailable, flags, uint32(hr))
 	}
 	activates := unsafe.Slice((**comObject)(activatesPtr), count)
 	defer func() {
@@ -235,22 +275,64 @@ func activateFirstMatchingMFT(category windows.GUID, flags uint32, inType, outTy
 		_, _, _ = procCoTaskMemFree.Call(uintptr(activatesPtr))
 	}()
 
-	for _, act := range activates {
-		if act == nil || act.vtbl == nil {
-			continue
-		}
-		var mft *comObject
-		hr, _, _ = syscall.SyscallN(act.vtbl[33], uintptr(unsafe.Pointer(act)), uintptr(unsafe.Pointer(&iidIMFTransform)), uintptr(unsafe.Pointer(&mft)))
-		if !hresultOK(hr) || mft == nil {
-			continue
-		}
-		if accept != nil && !accept(mft) {
+	return tryMFTCandidatesLazyPreferred(
+		len(activates),
+		func(i int) (*comObject, bool, error) {
+			act := activates[i]
+			if act == nil || act.vtbl == nil {
+				return nil, false, fmt.Errorf("nil IMFActivate")
+			}
+			var mft *comObject
+			actHR, _, _ := syscall.SyscallN(act.vtbl[33], uintptr(unsafe.Pointer(act)), uintptr(unsafe.Pointer(&iidIMFTransform)), uintptr(unsafe.Pointer(&mft)))
+			if !hresultOK(actHR) || mft == nil {
+				return nil, false, fmt.Errorf("ActivateObject failed: 0x%08x", uint32(actHR))
+			}
+			return mft, prefer == nil || prefer(mft), nil
+		},
+		func(_ int, mft *comObject) (T, error) {
+			return attempt(mft)
+		},
+		func(i int, mft *comObject) {
 			comRelease(mft)
-			continue
+			shutdownMFActivate(activates[i])
+		},
+	)
+}
+
+// setDXGISurfaceBufferLength queries IMF2DBuffer::GetContiguousLength (with
+// format-based fallback) and sets IMFMediaBuffer::SetCurrentLength so hardware
+// MFT encoders never see CurrentLength == 0 and emit empty/black frames.
+func setDXGISurfaceBufferLength(buf *comObject, w, h int, format PixelFormat, chroma444 bool) {
+	if buf == nil || buf.vtbl == nil {
+		return
+	}
+	var curLen uint32
+	if buf2D, qhr := comQueryInterface(buf, &iidIMF2DBuffer); hresultOK(qhr) && buf2D != nil {
+		// IMF2DBuffer::GetContiguousLength is slot 7.
+		var contigLen uint32
+		if hr, _, _ := syscall.SyscallN(buf2D.vtbl[7], uintptr(unsafe.Pointer(buf2D)), uintptr(unsafe.Pointer(&contigLen))); hresultOK(hr) && contigLen > 0 {
+			curLen = contigLen
+		}
+		comRelease(buf2D)
+	}
+	if curLen == 0 {
+		curLen = mfDXGISurfaceBufferLength(w, h, format, chroma444)
+	}
+	if curLen > 0 {
+		// IMFMediaBuffer::SetCurrentLength is slot 6.
+		_, _, _ = syscall.SyscallN(buf.vtbl[6], uintptr(unsafe.Pointer(buf)), uintptr(curLen))
+	}
+}
+
+// activateFirstMatchingMFT enumerates MFTs using arch-safe GUID ABI and returns
+// the first activated MFT accepted by accept (or the first valid MFT if accept is nil).
+func activateFirstMatchingMFT(category windows.GUID, flags uint32, inType, outType *mftRegisterTypeInfo, accept func(*comObject) bool) (*comObject, error) {
+	return tryEnumeratedMFTs(category, flags, inType, outType, func(mft *comObject) (*comObject, error) {
+		if accept != nil && !accept(mft) {
+			return nil, fmt.Errorf("rejected by filter")
 		}
 		return mft, nil
-	}
-	return nil, fmt.Errorf("%w: failed to activate matching MFT", ErrNativeUnavailable)
+	})
 }
 
 func activateFirstHardwareMFT(category windows.GUID, inType, outType *mftRegisterTypeInfo) (*comObject, error) {

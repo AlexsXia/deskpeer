@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"runtime"
 	"strings"
 	"sync"
@@ -17,6 +18,24 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+const d3d11CapturePoolSize = 6
+
+type d3d11CapturePoolSlot struct {
+	tex     *comObject
+	outView *comObject
+	inUse   atomic.Bool
+}
+
+// D3D11CaptureOptions configures a zero-copy D3D11CaptureStream.
+type D3D11CaptureOptions struct {
+	DisplayIndex int
+	Bounds       image.Rectangle // Optional DesktopCoordinates to match specific monitor
+	OutputWidth  int             // Optional scaled output width (0 = native monitor width)
+	OutputHeight int             // Optional scaled output height (0 = native monitor height)
+	HideCursor   bool
+	Chroma444    bool
+}
+
 // D3D11CaptureStream duplicates a Windows desktop output via DXGI and converts
 // BGRA frames into GPU-resident NV12 or AYUV ID3D11Texture2D surfaces via
 // ID3D11VideoContext::VideoProcessorBlt without CPU pixel readback.
@@ -26,18 +45,25 @@ type D3D11CaptureStream struct {
 	Format  PixelFormat
 	Desktop string
 
-	mu         sync.Mutex
-	device     *comObject
-	devCtx     *comObject
-	dupl       *comObject
-	videoDev   *comObject
-	videoCtx   *comObject
-	vpEnum     *comObject
-	vp         *comObject
-	bgraTex    *comObject
-	bgraInView *comObject
-	cursorTex  *comObject
-	cursorView *comObject
+	srcWidth  int
+	srcHeight int
+
+	mu           sync.Mutex
+	device       *comObject
+	devCtx       *comObject
+	dupl         *comObject
+	videoDev     *comObject
+	videoCtx     *comObject
+	vpEnum       *comObject
+	vp           *comObject
+	bgraTex      *comObject
+	bgraInView   *comObject
+	cursorTex          *comObject
+	cursorView         *comObject
+	probeStaging       *comObject
+	probeStagingUsedAt time.Time
+	outPool            []d3d11CapturePoolSlot
+	poolIdx      int
 
 	hideCursor bool
 	chroma444  bool
@@ -51,11 +77,13 @@ type D3D11CaptureStream struct {
 	ptrVisible bool
 	hasPointer bool
 
-	reqCh        chan *d3d11ReadReq
-	closeCh      chan struct{}
-	workerDone   chan struct{}
-	closed       atomic.Bool
-	deviceHandle atomic.Uintptr
+	reqCh              chan *d3d11ReadReq
+	probeCh            chan *d3d11BlackProbeReq
+	closeCh            chan struct{}
+	workerDone         chan struct{}
+	closed             atomic.Bool
+	deviceHandle       atomic.Uintptr
+	lastFrameMaskedOut atomic.Bool
 }
 
 type d3d11ReadReq struct {
@@ -65,14 +93,21 @@ type d3d11ReadReq struct {
 	done      chan struct{}
 }
 
+type d3d11BlackProbeReq struct {
+	isBlack bool
+	ok      bool
+	done    chan struct{}
+}
+
 type d3d11FrameSurface struct {
-	mu     sync.Mutex
-	tex    *comObject
-	width  int
-	height int
-	format PixelFormat
-	pts    time.Duration
-	rects  []DirtyRect
+	mu        sync.Mutex
+	tex       *comObject
+	onRelease func()
+	width     int
+	height    int
+	format    PixelFormat
+	pts       time.Duration
+	rects     []DirtyRect
 }
 
 func (s *d3d11FrameSurface) Size() (int, int)         { return s.width, s.height }
@@ -96,32 +131,50 @@ func (s *d3d11FrameSurface) Release() {
 		return
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	comRelease(s.tex)
+	tex := s.tex
+	onRelease := s.onRelease
 	s.tex = nil
+	s.onRelease = nil
+	s.mu.Unlock()
+	comRelease(tex)
+	if onRelease != nil {
+		onRelease()
+	}
 }
 
 // StartD3D11CaptureStream initializes zero-copy DXGI + VideoProcessorBlt
 // capture for displayIndex on a LockOSThread worker attached to the active
 // input desktop (supporting LocalSystem Default/Winlogon/UAC switching per L-037).
 func StartD3D11CaptureStream(displayIndex int, hideCursor, chroma444 bool) (*D3D11CaptureStream, error) {
+	return StartD3D11CaptureStreamWithOptions(D3D11CaptureOptions{
+		DisplayIndex: displayIndex,
+		HideCursor:   hideCursor,
+		Chroma444:    chroma444,
+	})
+}
+
+// StartD3D11CaptureStreamWithOptions initializes zero-copy DXGI +
+// VideoProcessorBlt capture with explicit monitor bounds matching and optional
+// GPU scaling to OutputWidth x OutputHeight.
+func StartD3D11CaptureStreamWithOptions(opts D3D11CaptureOptions) (*D3D11CaptureStream, error) {
 	if err := procD3D11CreateDevice.Find(); err != nil {
 		return nil, fmt.Errorf("%w: d3d11.dll unavailable: %v", ErrNativeUnavailable, err)
 	}
 	outFmt := PixelFormatNV12
-	if chroma444 {
+	if opts.Chroma444 {
 		outFmt = PixelFormatAYUV
 	}
 	s := &D3D11CaptureStream{
 		Format:     outFmt,
-		hideCursor: hideCursor,
-		chroma444:  chroma444,
+		hideCursor: opts.HideCursor,
+		chroma444:  opts.Chroma444,
 		reqCh:      make(chan *d3d11ReadReq),
+		probeCh:    make(chan *d3d11BlackProbeReq),
 		closeCh:    make(chan struct{}),
 		workerDone: make(chan struct{}),
 	}
 	initDone := make(chan error, 1)
-	go s.runWorker(displayIndex, initDone)
+	go s.runWorker(opts, initDone)
 	if err := <-initDone; err != nil {
 		<-s.workerDone
 		return nil, err
@@ -136,6 +189,41 @@ func (s *D3D11CaptureStream) DeviceHandle() uintptr {
 		return 0
 	}
 	return s.deviceHandle.Load()
+}
+
+// ProtectedContentMaskedOut reports whether the most recently acquired DXGI
+// frame flagged ProtectedContentMaskedOut != 0 (e.g. WDA_EXCLUDEFROMCAPTURE
+// blackout fallback or DRM-masked output).
+func (s *D3D11CaptureStream) ProtectedContentMaskedOut() bool {
+	if s == nil {
+		return false
+	}
+	return s.lastFrameMaskedOut.Load()
+}
+
+// SampleLastFrameMostlyBlack performs an on-demand 16x16 grid black-frame
+// sample of the latest captured desktop BGRA texture on the worker thread.
+// Only invoked while the privacy curtain guard requires sampling.
+func (s *D3D11CaptureStream) SampleLastFrameMostlyBlack(ctx context.Context) (bool, bool) {
+	if s == nil || s.closed.Load() {
+		return false, false
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed.Load() {
+		return false, false
+	}
+	req := &d3d11BlackProbeReq{done: make(chan struct{})}
+	select {
+	case s.probeCh <- req:
+	case <-s.closeCh:
+		return false, false
+	}
+	<-req.done
+	return req.isBlack, req.ok
 }
 
 func (s *D3D11CaptureStream) ReadSurface(ctx context.Context, timeoutMs uint32) (FrameSurface, error) {
@@ -206,7 +294,7 @@ func attachCaptureInputDesktop() (uintptr, string, error) {
 	return hDesk, name, nil
 }
 
-func (s *D3D11CaptureStream) runWorker(displayIndex int, initDone chan<- error) {
+func (s *D3D11CaptureStream) runWorker(opts D3D11CaptureOptions, initDone chan<- error) {
 	runtime.LockOSThread()
 	desktopAttached := false
 	defer func() {
@@ -233,7 +321,7 @@ func (s *D3D11CaptureStream) runWorker(displayIndex int, initDone chan<- error) 
 		s.Desktop = deskName
 	}
 
-	if err := s.initCOMOnWorker(displayIndex); err != nil {
+	if err := s.initCOMOnWorker(opts); err != nil {
 		s.releaseCOMOnWorker()
 		initDone <- err
 		return
@@ -256,11 +344,16 @@ func (s *D3D11CaptureStream) runWorker(displayIndex int, initDone chan<- error) 
 			}
 			req.surface, req.err = s.captureFrameOnWorker(req.timeoutMs)
 			close(req.done)
+		case preq := <-s.probeCh:
+			if !s.closed.Load() {
+				preq.isBlack, preq.ok = s.sampleBGRAMostlyBlackOnWorker()
+			}
+			close(preq.done)
 		}
 	}
 }
 
-func (s *D3D11CaptureStream) initCOMOnWorker(displayIndex int) error {
+func (s *D3D11CaptureStream) initCOMOnWorker(opts D3D11CaptureOptions) error {
 	if err := procCreateDXGIFactory1.Find(); err != nil {
 		return fmt.Errorf("%w: dxgi.dll unavailable: %v", ErrNativeUnavailable, err)
 	}
@@ -271,15 +364,30 @@ func (s *D3D11CaptureStream) initCOMOnWorker(displayIndex int) error {
 	}
 	defer comRelease(factory)
 
-	var selAdapter, selOutput *comObject
-	var selDesc dxgiOutputDesc
-	count := 0
-	for aIdx := uint32(0); aIdx < 8 && selOutput == nil; aIdx++ {
+	type outputEntry struct {
+		adapter *comObject
+		output  *comObject
+		bounds  image.Rectangle
+	}
+	var entries []outputEntry
+	var adapters []*comObject
+	var candidateBounds []image.Rectangle
+	defer func() {
+		for _, e := range entries {
+			comRelease(e.output)
+		}
+		for _, a := range adapters {
+			comRelease(a)
+		}
+	}()
+
+	for aIdx := uint32(0); aIdx < 8; aIdx++ {
 		var adapter *comObject
 		hr, _, _ = syscall.SyscallN(factory.vtbl[7], uintptr(unsafe.Pointer(factory)), uintptr(aIdx), uintptr(unsafe.Pointer(&adapter)))
 		if !hresultOK(hr) || adapter == nil {
 			break
 		}
+		adapters = append(adapters, adapter)
 		for oIdx := uint32(0); oIdx < 16; oIdx++ {
 			var out *comObject
 			hr, _, _ = syscall.SyscallN(adapter.vtbl[7], uintptr(unsafe.Pointer(adapter)), uintptr(oIdx), uintptr(unsafe.Pointer(&out)))
@@ -292,24 +400,27 @@ func (s *D3D11CaptureStream) initCOMOnWorker(displayIndex int) error {
 				comRelease(out)
 				continue
 			}
-			if count == displayIndex || (displayIndex <= 0 && count == 0) {
-				selAdapter = adapter
-				selOutput = out
-				selDesc = desc
-				break
-			}
-			comRelease(out)
-			count++
-		}
-		if selOutput == nil {
-			comRelease(adapter)
+			bounds := image.Rect(
+				int(desc.DesktopCoordinates.Left),
+				int(desc.DesktopCoordinates.Top),
+				int(desc.DesktopCoordinates.Right),
+				int(desc.DesktopCoordinates.Bottom),
+			)
+			entries = append(entries, outputEntry{adapter: adapter, output: out, bounds: bounds})
+			candidateBounds = append(candidateBounds, bounds)
 		}
 	}
-	if selOutput == nil || selAdapter == nil {
-		return fmt.Errorf("%w: no attached DXGI output %d", ErrNativeUnavailable, displayIndex)
+	if len(entries) == 0 {
+		return fmt.Errorf("%w: no attached DXGI output %d", ErrNativeUnavailable, opts.DisplayIndex)
 	}
-	defer comRelease(selAdapter)
-	defer comRelease(selOutput)
+
+	picked := matchD3D11OutputIndex(candidateBounds, opts.Bounds, opts.DisplayIndex)
+	if picked < 0 || picked >= len(entries) {
+		return fmt.Errorf("%w: no attached DXGI output %d", ErrNativeUnavailable, opts.DisplayIndex)
+	}
+	selAdapter := entries[picked].adapter
+	selOutput := entries[picked].output
+	selBounds := entries[picked].bounds
 
 	device, devCtx, err := createD3D11Device(selAdapter)
 	if err != nil {
@@ -334,8 +445,18 @@ func (s *D3D11CaptureStream) initCOMOnWorker(displayIndex int) error {
 		return fmt.Errorf("%w: DuplicateOutput failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
 	}
 	s.dupl = dupl
-	s.Width = int(selDesc.DesktopCoordinates.Right - selDesc.DesktopCoordinates.Left)
-	s.Height = int(selDesc.DesktopCoordinates.Bottom - selDesc.DesktopCoordinates.Top)
+	s.srcWidth = selBounds.Dx()
+	s.srcHeight = selBounds.Dy()
+	if s.srcWidth <= 0 || s.srcHeight <= 0 {
+		return fmt.Errorf("%w: invalid DXGI output bounds %v", ErrNativeUnavailable, selBounds)
+	}
+	if opts.OutputWidth > 0 && opts.OutputHeight > 0 {
+		s.Width = opts.OutputWidth
+		s.Height = opts.OutputHeight
+	} else {
+		s.Width = s.srcWidth
+		s.Height = s.srcHeight
+	}
 	return s.initVideoProcessorOnWorker()
 }
 
@@ -354,8 +475,8 @@ func (s *D3D11CaptureStream) initVideoProcessorOnWorker() error {
 
 	content := d3d11VideoProcessorContentDesc{
 		InputFrameRate:  d3d11Rational{Numerator: 60, Denominator: 1},
-		InputWidth:      uint32(s.Width),
-		InputHeight:     uint32(s.Height),
+		InputWidth:      uint32(s.srcWidth),
+		InputHeight:     uint32(s.srcHeight),
 		OutputFrameRate: d3d11Rational{Numerator: 60, Denominator: 1},
 		OutputWidth:     uint32(s.Width),
 		OutputHeight:    uint32(s.Height),
@@ -373,8 +494,8 @@ func (s *D3D11CaptureStream) initVideoProcessorOnWorker() error {
 	}
 
 	bgraDesc := d3d11Texture2DDesc{
-		Width:      uint32(s.Width),
-		Height:     uint32(s.Height),
+		Width:      uint32(s.srcWidth),
+		Height:     uint32(s.srcHeight),
 		MipLevels:  1,
 		ArraySize:  1,
 		Format:     dxgiFormatBGRA8UNorm,
@@ -394,10 +515,46 @@ func (s *D3D11CaptureStream) initVideoProcessorOnWorker() error {
 	if !hresultOK(hr) || s.bgraInView == nil {
 		return fmt.Errorf("%w: CreateVideoProcessorInputView failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
 	}
+
+	// Pre-allocate a fixed ring pool of output textures + output views so we
+	// never call CreateTexture2D 60x/s or thrash NVENC's regCache.
+	dxgiFmt, _ := dxgiFormatForPixelFormat(s.Format)
+	outDesc := d3d11Texture2DDesc{
+		Width:      uint32(s.Width),
+		Height:     uint32(s.Height),
+		MipLevels:  1,
+		ArraySize:  1,
+		Format:     dxgiFmt,
+		SampleDesc: dxgiSampleDesc{Count: 1},
+		Usage:      d3d11UsageDefault,
+		BindFlags:  d3d11BindRenderTarget | d3d11BindShaderRes,
+	}
+	ovDesc := d3d11VideoProcessorOutputViewDesc{ViewDimension: 1}
+	s.outPool = make([]d3d11CapturePoolSlot, d3d11CapturePoolSize)
+	for i := range s.outPool {
+		tex, terr := createD3D11Texture2D(s.device, &outDesc)
+		if terr != nil {
+			return fmt.Errorf("%w: CreateTexture2D(pool[%d]) failed: %v", ErrNativeUnavailable, i, terr)
+		}
+		var outView *comObject
+		// ID3D11VideoDevice::CreateVideoProcessorOutputView is slot 9.
+		hr, _, _ = syscall.SyscallN(vDev.vtbl[9], uintptr(unsafe.Pointer(vDev)), uintptr(unsafe.Pointer(tex)), uintptr(unsafe.Pointer(s.vpEnum)), uintptr(unsafe.Pointer(&ovDesc)), uintptr(unsafe.Pointer(&outView)))
+		if !hresultOK(hr) || outView == nil {
+			comRelease(tex)
+			return fmt.Errorf("%w: CreateVideoProcessorOutputView(pool[%d]) failed: 0x%08x", ErrNativeUnavailable, i, uint32(hr))
+		}
+		s.outPool[i].tex = tex
+		s.outPool[i].outView = outView
+	}
 	return nil
 }
 
 func (s *D3D11CaptureStream) captureFrameOnWorker(timeoutMs uint32) (FrameSurface, error) {
+	if s.probeStaging != nil && !s.probeStagingUsedAt.IsZero() && time.Since(s.probeStagingUsedAt) > 5*time.Second {
+		comRelease(s.probeStaging)
+		s.probeStaging = nil
+		s.probeStagingUsedAt = time.Time{}
+	}
 	var frameInfo dxgiOutDuplFrameInfo
 	var desktopRes *comObject
 	hr, _, _ := syscall.SyscallN(
@@ -420,20 +577,37 @@ func (s *D3D11CaptureStream) captureFrameOnWorker(timeoutMs uint32) (FrameSurfac
 
 	var rects []DirtyRect
 	if frameInfo.TotalMetadataBufferSize > 0 {
-		rects = extractDXGIDirtyAndMoveRects(s.dupl, &s.metaBuf, frameInfo.TotalMetadataBufferSize, s.Width, s.Height)
+		rects = extractDXGIDirtyAndMoveRects(s.dupl, &s.metaBuf, frameInfo.TotalMetadataBufferSize, s.srcWidth, s.srcHeight)
+		if s.Width != s.srcWidth || s.Height != s.srcHeight {
+			rects = scaleD3D11DirtyRects(rects, s.srcWidth, s.srcHeight, s.Width, s.Height)
+		}
 	}
+	pointerChanged := false
 	if !s.hideCursor && frameInfo.LastMouseUpdateTime != 0 {
-		s.ptrVisible = frameInfo.PointerPosition.Visible != 0
-		s.ptrX = int(frameInfo.PointerPosition.Position.X)
-		s.ptrY = int(frameInfo.PointerPosition.Position.Y)
+		newVis := frameInfo.PointerPosition.Visible != 0
+		newX := int(frameInfo.PointerPosition.Position.X)
+		newY := int(frameInfo.PointerPosition.Position.Y)
+		if frameInfo.PointerShapeBufferSize > 0 || newVis != s.ptrVisible || (newVis && (newX != s.ptrX || newY != s.ptrY)) {
+			pointerChanged = true
+		}
+		s.ptrVisible = newVis
+		s.ptrX = newX
+		s.ptrY = newY
 		if frameInfo.PointerShapeBufferSize > 0 {
 			s.updatePointerTextureOnWorker(frameInfo.PointerShapeBufferSize)
 		}
 	}
 
-	copied := false
+	shouldCopyDesktop, shouldEmit := classifyD3D11AcquireFrame(
+		s.hasFrame,
+		frameInfo.LastPresentTime,
+		frameInfo.AccumulatedFrames,
+		s.hideCursor,
+		pointerChanged,
+	)
+
 	var copyErr error
-	if desktopRes != nil {
+	if shouldCopyDesktop && desktopRes != nil {
 		if srcTex, qhr := comQueryInterface(desktopRes, &iidID3D11Texture2D); hresultOK(qhr) && srcTex != nil {
 			var srcDesc d3d11Texture2DDesc
 			// ID3D11Texture2D::GetDesc is slot 10.
@@ -443,16 +617,20 @@ func (s *D3D11CaptureStream) captureFrameOnWorker(timeoutMs uint32) (FrameSurfac
 				copyErr = errors.New("DXGI frame texture has zero size")
 			case srcDesc.Format != dxgiFormatBGRA8UNorm && srcDesc.Format != dxgiFormatBGRA8UNormSRGB:
 				copyErr = fmt.Errorf("%w: unsupported DXGI desktop pixel format %d", ErrNativeUnavailable, srcDesc.Format)
-			case int(srcDesc.Width) != s.Width || int(srcDesc.Height) != s.Height:
-				copyErr = fmt.Errorf("DXGI output dimensions changed (%dx%d -> %dx%d)", s.Width, s.Height, srcDesc.Width, srcDesc.Height)
+			case int(srcDesc.Width) != s.srcWidth || int(srcDesc.Height) != s.srcHeight:
+				copyErr = fmt.Errorf("DXGI output dimensions changed (%dx%d -> %dx%d)", s.srcWidth, s.srcHeight, srcDesc.Width, srcDesc.Height)
 			default:
 				// ID3D11DeviceContext::CopyResource is slot 47.
 				_, _, _ = syscall.SyscallN(s.devCtx.vtbl[47], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(s.bgraTex)), uintptr(unsafe.Pointer(srcTex)))
-				copied = true
 				s.hasFrame = true
+				s.lastFrameMaskedOut.Store(frameInfo.ProtectedContentMaskedOut != 0)
 			}
 			comRelease(srcTex)
 		}
+	} else if frameInfo.ProtectedContentMaskedOut != 0 {
+		s.lastFrameMaskedOut.Store(true)
+	}
+	if desktopRes != nil {
 		comRelease(desktopRes)
 	}
 	// ReleaseFrame IMMEDIATELY before GPU color-space VideoProcessorBlt!
@@ -461,7 +639,7 @@ func (s *D3D11CaptureStream) captureFrameOnWorker(timeoutMs uint32) (FrameSurfac
 	if copyErr != nil {
 		return nil, copyErr
 	}
-	if !s.hasFrame || (!copied && !s.ptrVisible) {
+	if !s.hasFrame || !shouldEmit {
 		return nil, nil
 	}
 	return s.convertBGRAtoOutputOnWorker(rects)
@@ -532,7 +710,18 @@ func (s *D3D11CaptureStream) updatePointerTextureOnWorker(needed uint32) {
 	s.hasPointer = true
 }
 
-func (s *D3D11CaptureStream) convertBGRAtoOutputOnWorker(rects []DirtyRect) (FrameSurface, error) {
+func (s *D3D11CaptureStream) acquireOutputSlotOnWorker() (tex *comObject, outView *comObject, releaseView bool, onRelease func(), err error) {
+	if len(s.outPool) > 0 {
+		for offset := 0; offset < len(s.outPool); offset++ {
+			idx := (s.poolIdx + offset) % len(s.outPool)
+			slot := &s.outPool[idx]
+			if slot.tex != nil && slot.outView != nil && slot.inUse.CompareAndSwap(false, true) {
+				s.poolIdx = (idx + 1) % len(s.outPool)
+				comAddRef(slot.tex)
+				return slot.tex, slot.outView, false, func() { slot.inUse.Store(false) }, nil
+			}
+		}
+	}
 	dxgiFmt, _ := dxgiFormatForPixelFormat(s.Format)
 	outDesc := d3d11Texture2DDesc{
 		Width:      uint32(s.Width),
@@ -544,19 +733,35 @@ func (s *D3D11CaptureStream) convertBGRAtoOutputOnWorker(rects []DirtyRect) (Fra
 		Usage:      d3d11UsageDefault,
 		BindFlags:  d3d11BindRenderTarget | d3d11BindShaderRes,
 	}
-	outTex, err := createD3D11Texture2D(s.device, &outDesc)
+	outTex, terr := createD3D11Texture2D(s.device, &outDesc)
+	if terr != nil {
+		return nil, nil, false, nil, terr
+	}
+	ovDesc := d3d11VideoProcessorOutputViewDesc{ViewDimension: 1}
+	var view *comObject
+	hr, _, _ := syscall.SyscallN(s.videoDev.vtbl[9], uintptr(unsafe.Pointer(s.videoDev)), uintptr(unsafe.Pointer(outTex)), uintptr(unsafe.Pointer(s.vpEnum)), uintptr(unsafe.Pointer(&ovDesc)), uintptr(unsafe.Pointer(&view)))
+	if !hresultOK(hr) || view == nil {
+		comRelease(outTex)
+		return nil, nil, false, nil, fmt.Errorf("CreateVideoProcessorOutputView failed: 0x%08x", uint32(hr))
+	}
+	return outTex, view, true, nil, nil
+}
+
+func (s *D3D11CaptureStream) convertBGRAtoOutputOnWorker(rects []DirtyRect) (FrameSurface, error) {
+	outTex, outView, releaseView, onRelease, err := s.acquireOutputSlotOnWorker()
 	if err != nil {
 		return nil, err
 	}
-	ovDesc := d3d11VideoProcessorOutputViewDesc{ViewDimension: 1}
-	var outView *comObject
-	// ID3D11VideoDevice::CreateVideoProcessorOutputView is slot 9.
-	hr, _, _ := syscall.SyscallN(s.videoDev.vtbl[9], uintptr(unsafe.Pointer(s.videoDev)), uintptr(unsafe.Pointer(outTex)), uintptr(unsafe.Pointer(s.vpEnum)), uintptr(unsafe.Pointer(&ovDesc)), uintptr(unsafe.Pointer(&outView)))
-	if !hresultOK(hr) || outView == nil {
-		comRelease(outTex)
-		return nil, fmt.Errorf("CreateVideoProcessorOutputView failed: 0x%08x", uint32(hr))
+	if releaseView {
+		defer comRelease(outView)
 	}
-	defer comRelease(outView)
+
+	targetRect := d3d11Rect{Left: 0, Top: 0, Right: int32(s.Width), Bottom: int32(s.Height)}
+	srcRect := d3d11Rect{Left: 0, Top: 0, Right: int32(s.srcWidth), Bottom: int32(s.srcHeight)}
+	// VideoProcessorSetOutputTargetRect (13), SetStreamSourceRect (30), SetStreamDestRect (31).
+	_, _, _ = syscall.SyscallN(s.videoCtx.vtbl[13], uintptr(unsafe.Pointer(s.videoCtx)), uintptr(unsafe.Pointer(s.vp)), 1, uintptr(unsafe.Pointer(&targetRect)))
+	_, _, _ = syscall.SyscallN(s.videoCtx.vtbl[30], uintptr(unsafe.Pointer(s.videoCtx)), uintptr(unsafe.Pointer(s.vp)), 0, 1, uintptr(unsafe.Pointer(&srcRect)))
+	_, _, _ = syscall.SyscallN(s.videoCtx.vtbl[31], uintptr(unsafe.Pointer(s.videoCtx)), uintptr(unsafe.Pointer(s.vp)), 0, 1, uintptr(unsafe.Pointer(&targetRect)))
 
 	var streams [2]d3d11VideoProcessorStream
 	streams[0] = d3d11VideoProcessorStream{
@@ -565,12 +770,8 @@ func (s *D3D11CaptureStream) convertBGRAtoOutputOnWorker(rects []DirtyRect) (Fra
 	}
 	streamCount := uintptr(1)
 	if !s.hideCursor && s.ptrVisible && s.hasPointer && s.cursorView != nil {
-		dstRect := d3d11Rect{
-			Left:   int32(s.ptrX),
-			Top:    int32(s.ptrY),
-			Right:  int32(s.ptrX + s.ptrW),
-			Bottom: int32(s.ptrY + s.ptrH),
-		}
+		l, t, r, b := scaleD3D11CursorDestRect(s.ptrX, s.ptrY, s.ptrW, s.ptrH, s.srcWidth, s.srcHeight, s.Width, s.Height)
+		dstRect := d3d11Rect{Left: l, Top: t, Right: r, Bottom: b}
 		// ID3D11VideoContext::VideoProcessorSetStreamDestRect is slot 31.
 		// Stream alpha defaults to 1.0 (avoid passing float32 via integer SyscallN which breaks ARM64 S0 ABI).
 		_, _, _ = syscall.SyscallN(s.videoCtx.vtbl[31], uintptr(unsafe.Pointer(s.videoCtx)), uintptr(unsafe.Pointer(s.vp)), 1, 1, uintptr(unsafe.Pointer(&dstRect)))
@@ -582,7 +783,7 @@ func (s *D3D11CaptureStream) convertBGRAtoOutputOnWorker(rects []DirtyRect) (Fra
 	}
 
 	// ID3D11VideoContext::VideoProcessorBlt is slot 53.
-	hr, _, _ = syscall.SyscallN(
+	hr, _, _ := syscall.SyscallN(
 		s.videoCtx.vtbl[53],
 		uintptr(unsafe.Pointer(s.videoCtx)),
 		uintptr(unsafe.Pointer(s.vp)),
@@ -593,20 +794,75 @@ func (s *D3D11CaptureStream) convertBGRAtoOutputOnWorker(rects []DirtyRect) (Fra
 	)
 	if !hresultOK(hr) {
 		comRelease(outTex)
+		if onRelease != nil {
+			onRelease()
+		}
 		return nil, fmt.Errorf("VideoProcessorBlt failed: 0x%08x", uint32(hr))
 	}
+	// Flush so downstream hardware encoders (NVENC / MFT) observe the completed
+	// NV12/AYUV surface immediately without reading stale/zeroed texture data.
+	flushD3D11Context(s.devCtx)
 	return &d3d11FrameSurface{
-		tex:    outTex,
-		width:  s.Width,
-		height: s.Height,
-		format: s.Format,
-		pts:    time.Duration(time.Now().UnixNano()),
-		rects:  rects,
+		tex:       outTex,
+		onRelease: onRelease,
+		width:     s.Width,
+		height:    s.Height,
+		format:    s.Format,
+		pts:       time.Duration(time.Now().UnixNano()),
+		rects:     rects,
 	}, nil
+}
+
+func (s *D3D11CaptureStream) sampleBGRAMostlyBlackOnWorker() (bool, bool) {
+	if !s.hasFrame || s.bgraTex == nil || s.device == nil || s.devCtx == nil || s.srcWidth <= 0 || s.srcHeight <= 0 {
+		return false, false
+	}
+	if s.probeStaging == nil {
+		desc := d3d11Texture2DDesc{
+			Width:          uint32(s.srcWidth),
+			Height:         uint32(s.srcHeight),
+			MipLevels:      1,
+			ArraySize:      1,
+			Format:         dxgiFormatBGRA8UNorm,
+			SampleDesc:     dxgiSampleDesc{Count: 1},
+			Usage:          d3d11UsageStaging,
+			BindFlags:      0,
+			CPUAccessFlags: d3d11CPUAccessRead,
+		}
+		stg, err := createD3D11Texture2D(s.device, &desc)
+		if err != nil {
+			return false, false
+		}
+		s.probeStaging = stg
+	}
+	s.probeStagingUsedAt = time.Now()
+	// ID3D11DeviceContext::CopyResource is slot 47.
+	_, _, _ = syscall.SyscallN(s.devCtx.vtbl[47], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(s.probeStaging)), uintptr(unsafe.Pointer(s.bgraTex)))
+	var mapped d3d11MappedSubresource
+	hr, _, _ := syscall.SyscallN(s.devCtx.vtbl[14], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(s.probeStaging)), 0, d3d11MapRead, 0, uintptr(unsafe.Pointer(&mapped)))
+	if !hresultOK(hr) || mapped.PData == nil {
+		return false, false
+	}
+	defer syscall.SyscallN(s.devCtx.vtbl[15], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(s.probeStaging)), 0)
+	pitch := int(mapped.RowPitch)
+	if pitch < s.srcWidth*4 {
+		return false, false
+	}
+	buf := unsafe.Slice((*byte)(mapped.PData), pitch*s.srcHeight)
+	return isBGRAPitchedFrameMostlyBlack(buf, pitch, s.srcWidth, s.srcHeight), true
 }
 
 func (s *D3D11CaptureStream) releaseCOMOnWorker() {
 	s.deviceHandle.Store(0)
+	for i := range s.outPool {
+		comRelease(s.outPool[i].outView)
+		s.outPool[i].outView = nil
+		comRelease(s.outPool[i].tex)
+		s.outPool[i].tex = nil
+	}
+	s.outPool = nil
+	comRelease(s.probeStaging)
+	s.probeStaging = nil
 	comRelease(s.cursorView)
 	s.cursorView = nil
 	comRelease(s.cursorTex)

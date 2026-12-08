@@ -18,7 +18,11 @@ import (
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
-var errNativePipelineFallback = errors.New("native media pipeline fallback required")
+var (
+	errNativePipelineFallback      = errors.New("native media pipeline fallback required")
+	probeNativeVideoEncoderFn      = media.ProbeNativeEncoder
+	openNativeVideoCaptureSourceFn = openNativeVideoCaptureSource
+)
 
 type nativeVideoCaptureSource interface {
 	ReadSurface(ctx context.Context, timeoutMs uint32) (media.FrameSurface, error)
@@ -27,6 +31,13 @@ type nativeVideoCaptureSource interface {
 	Desktop() string
 	Close() error
 }
+
+type nativeCurtainFrameObserver interface {
+	ProtectedContentMaskedOut() bool
+	SampleFrameMostlyBlack(ctx context.Context) (isBlack bool, ok bool)
+}
+
+const nativeCurtainSampleInterval = 150 * time.Millisecond
 
 func isNativeOnlyPatentCodec(codec protocol.VideoCodec) bool {
 	switch protocol.NormalizeVideoCodec(codec) {
@@ -80,8 +91,11 @@ func (s *liveSession) runNativeMediaVideoRun(
 	if s.disableNativeEncoder.Load() || media.IsNativeDisabled() {
 		return errNativePipelineFallback
 	}
+	if _, ok := probeNativeVideoEncoderFn(mediaCodec, chroma444); !ok {
+		return fmt.Errorf("%w: native %s encoder unavailable (chroma444=%v)", errNativePipelineFallback, codec, chroma444)
+	}
 	procCtx, cancel := context.WithCancel(ctx)
-	src, err := openNativeVideoCaptureSource(procCtx, monitor, width, height, fps, chroma444, hideCursor)
+	src, err := openNativeVideoCaptureSourceFn(procCtx, monitor, width, height, fps, chroma444, hideCursor)
 	if err != nil {
 		cancel()
 		if errors.Is(err, errVideoCaptureTransient) {
@@ -112,6 +126,7 @@ func (s *liveSession) runNativeMediaVideoRun(
 	captureBackend := src.Backend()
 	s.setActiveCaptureBackend(captureBackend)
 	s.videoFrameAt.Store(0)
+	s.resetPLIBurstState()
 
 	var pendingPacerBps atomic.Int64
 	s.nativeCtrl.setActive(enc, activeFP, intraRefresh, func(bps int64) {
@@ -182,6 +197,12 @@ func (s *liveSession) runNativeMediaVideoRun(
 		}
 		if errors.Is(runErr, errVideoCaptureTransient) || errors.Is(runErr, media.ErrScreenLocked) || errors.Is(runErr, capture.ErrDXGIAccessLost) {
 			return fmt.Errorf("%w: %v", errVideoCaptureTransient, runErr)
+		}
+		if errors.Is(runErr, media.ErrNativeUnavailable) {
+			if !firstFrameSeen.Load() {
+				s.disableNativeEncoder.Store(true)
+			}
+			return fmt.Errorf("%w: %v", errNativePipelineFallback, runErr)
 		}
 		if !firstFrameSeen.Load() {
 			if firstFrameTimedOut.Load() {
@@ -258,6 +279,7 @@ func (s *liveSession) runNativeEncodeLoop(
 	pacer := newRawFramePacerForRefresh(rawPipeKeepaliveInterval("", fps), refreshHz, fps)
 	maxTimeoutMs := pacer.maxReadTimeoutMs(40)
 	var pendingSurf, lastSurf media.FrameSurface
+	var lastCurtainSampleAt time.Time
 	defer func() {
 		if pendingSurf != nil {
 			pendingSurf.Release()
@@ -279,6 +301,9 @@ func (s *liveSession) runNativeEncodeLoop(
 			timeoutMs := uint32(pacer.readTimeoutMs(time.Now(), maxTimeoutMs))
 			surf, rerr := src.ReadSurface(ctx, timeoutMs)
 			if rerr != nil {
+				if errors.Is(rerr, media.ErrNativeUnavailable) {
+					s.disableNativeCapture.Store(true)
+				}
 				return rerr
 			}
 			if surf != nil {
@@ -305,6 +330,8 @@ func (s *liveSession) runNativeEncodeLoop(
 		} else {
 			continue
 		}
+
+		s.observeNativeCurtainFrame(ctx, src, encodeSurf, emitNow, &lastCurtainSampleAt)
 
 		pkt, eerr := enc.Encode(ctx, encodeSurf)
 		if eerr != nil {
@@ -353,11 +380,49 @@ func (s *liveSession) runNativeEncodeLoop(
 		}
 		frameID := s.nextFECFrameID()
 		select {
-		case rtpSendQueue <- pooledFrameBatch{packets: pkts, frameID: frameID}:
+		case rtpSendQueue <- pooledFrameBatch{packets: pkts, frameID: frameID, isKeyframe: pkt.IsKeyframe}:
 		case <-ctx.Done():
 			videostream.ReleaseAll(pkts)
 			return nil
 		}
 	}
 	return nil
+}
+
+func (s *liveSession) observeNativeCurtainFrame(
+	ctx context.Context,
+	src nativeVideoCaptureSource,
+	surf media.FrameSurface,
+	now time.Time,
+	lastSampleAt *time.Time,
+) {
+	if s == nil {
+		return
+	}
+	curtainActive := s.privacyCurtain.Load()
+	if !s.curtainGuard.shouldSample(curtainActive) {
+		return
+	}
+	if lastSampleAt != nil && !lastSampleAt.IsZero() && now.Sub(*lastSampleAt) < nativeCurtainSampleInterval {
+		return
+	}
+	var maskedOut, isBlack, ok bool
+	if obs, hasObs := src.(nativeCurtainFrameObserver); hasObs {
+		maskedOut = obs.ProtectedContentMaskedOut()
+		isBlack, ok = obs.SampleFrameMostlyBlack(ctx)
+	}
+	if !ok {
+		isBlack, ok = media.IsSurfaceMostlyBlack(surf)
+	}
+	if !ok && maskedOut {
+		isBlack = true
+		ok = true
+	}
+	if !ok {
+		return
+	}
+	if lastSampleAt != nil {
+		*lastSampleAt = now
+	}
+	s.observeCapturedBlackStateAt(now, isBlack, maskedOut)
 }

@@ -27,6 +27,7 @@ type nativeVideoControl struct {
 	intraRefreshFrames int
 	onBitrate          func(int64)
 	desktopSwitch      atomic.Bool
+	lastForceIDR       atomic.Int64
 }
 
 func (c *nativeVideoControl) setActive(enc media.VideoEncoder, fp videoEncoderFingerprint, intraRefreshFrames int, onBitrate func(int64)) {
@@ -39,6 +40,7 @@ func (c *nativeVideoControl) setActive(enc media.VideoEncoder, fp videoEncoderFi
 	c.hasFP = true
 	c.intraRefreshFrames = intraRefreshFrames
 	c.onBitrate = onBitrate
+	c.lastForceIDR.Store(0)
 	c.mu.Unlock()
 }
 
@@ -52,6 +54,7 @@ func (c *nativeVideoControl) clearActive(enc media.VideoEncoder) {
 		c.hasFP = false
 		c.intraRefreshFrames = 0
 		c.onBitrate = nil
+		c.lastForceIDR.Store(0)
 	}
 	c.mu.Unlock()
 }
@@ -136,6 +139,36 @@ func (c *nativeVideoControl) forceIDR() error {
 	err := enc.ForceIDR()
 	c.mu.RUnlock()
 	return err
+}
+
+func (c *nativeVideoControl) tryForceIDRRateLimited(now time.Time, cooldown time.Duration) (active bool, triggered bool, err error) {
+	if c == nil {
+		return false, false, nil
+	}
+	c.mu.RLock()
+	enc := c.enc
+	ok := c.hasFP && enc != nil
+	if !ok {
+		c.mu.RUnlock()
+		return false, false, nil
+	}
+	nowNano := now.UnixNano()
+	last := c.lastForceIDR.Load()
+	if last != 0 && nowNano-last < int64(cooldown) {
+		c.mu.RUnlock()
+		return true, false, nil
+	}
+	if !c.lastForceIDR.CompareAndSwap(last, nowNano) {
+		c.mu.RUnlock()
+		return true, false, nil
+	}
+	err = enc.ForceIDR()
+	c.mu.RUnlock()
+	if err != nil {
+		c.lastForceIDR.CompareAndSwap(nowNano, last)
+		return true, false, err
+	}
+	return true, true, nil
 }
 
 func (c *nativeVideoControl) applyIntraRefresh(periodFrames int) error {
@@ -543,10 +576,7 @@ func (s *liveSession) resetVideoCodecStreamState() {
 	s.videoFrameAt.Store(0)
 	s.videoMidStreamStalls.Store(0)
 	s.disableNativeEncoder.Store(false)
-	s.pliMu.Lock()
-	s.pliBurstCount = 0
-	s.pliWindowStart = time.Time{}
-	s.pliMu.Unlock()
+	s.resetPLIBurstState()
 }
 
 func (s *liveSession) fallbackVideo(reason string, requested protocol.VideoCodec) bool {

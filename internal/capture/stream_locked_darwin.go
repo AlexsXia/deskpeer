@@ -165,24 +165,19 @@ static void deskpeer_locked_bgra_to_yuv420p_scalar(
 	}
 }
 
-static int deskpeer_locked_capture_yuv420p_frame(
+static int deskpeer_locked_capture_bgra_frame(
 	int displayIndex,
 	int width,
 	int height,
-	unsigned char *bgraScratch,
-	size_t bgraCap,
-	unsigned char *outYUV,
+	unsigned char *outBGRA,
 	size_t outCap
 ) {
-	if (bgraScratch == NULL || outYUV == NULL || width <= 1 || height <= 1 || (width & 1) != 0 || (height & 1) != 0) {
+	if (outBGRA == NULL || width <= 1 || height <= 1 || (width & 1) != 0 || (height & 1) != 0) {
 		return 0;
 	}
 	size_t stride = (size_t)width * 4;
 	size_t needBGRA = stride * (size_t)height;
-	size_t yBytes = (size_t)width * (size_t)height;
-	size_t uvBytes = yBytes / 4;
-	size_t needYUV = yBytes + 2 * uvBytes;
-	if (bgraCap < needBGRA || outCap < needYUV) {
+	if (outCap < needBGRA) {
 		return 0;
 	}
 	CGDirectDisplayID displayID = deskpeer_locked_display_id(displayIndex);
@@ -211,7 +206,7 @@ static int deskpeer_locked_capture_yuv420p_frame(
 		return 0;
 	}
 	CGContextRef context = CGBitmapContextCreate(
-		bgraScratch,
+		outBGRA,
 		(size_t)width,
 		(size_t)height,
 		8,
@@ -251,7 +246,30 @@ static int deskpeer_locked_capture_yuv420p_frame(
 	CGContextDrawImage(context, destination, image);
 	CGContextRelease(context);
 	CGImageRelease(image);
+	return 1;
+}
 
+static int deskpeer_locked_capture_yuv420p_frame(
+	int displayIndex,
+	int width,
+	int height,
+	unsigned char *bgraScratch,
+	size_t bgraCap,
+	unsigned char *outYUV,
+	size_t outCap
+) {
+	if (bgraScratch == NULL || outYUV == NULL || width <= 1 || height <= 1 || (width & 1) != 0 || (height & 1) != 0) {
+		return 0;
+	}
+	size_t yBytes = (size_t)width * (size_t)height;
+	size_t uvBytes = yBytes / 4;
+	size_t needYUV = yBytes + 2 * uvBytes;
+	if (outCap < needYUV) {
+		return 0;
+	}
+	if (!deskpeer_locked_capture_bgra_frame(displayIndex, width, height, bgraScratch, bgraCap)) {
+		return 0;
+	}
 	unsigned char *outY = outYUV;
 	unsigned char *outU = outYUV + yBytes;
 	unsigned char *outV = outU + uvBytes;
@@ -322,7 +340,33 @@ func StartLockedDisplayStream(ctx context.Context, displayIndex, width, height, 
 	return startLockedDisplayStreamWithCaptureFn(w, h, fps, lockedDisplayTransientMissLimit, captureFn)
 }
 
+// StartLockedDisplayStreamBGRA probes and starts an asynchronous lock-screen
+// BGRA frame source compatible with native VideoToolbox encoding (both 4:2:0
+// and HEVC 4:4:4).
+func StartLockedDisplayStreamBGRA(ctx context.Context, displayIndex, width, height, fps int) (*LockedDisplayStream, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if !ScreenLocked() {
+		return nil, errors.New("macOS screen is not locked")
+	}
+	w := (max(width, 2) + 1) &^ 1
+	h := (max(height, 2) + 1) &^ 1
+	captureFn := func(out []byte) bool {
+		return captureLockedBGRAFrame(displayIndex, w, h, out)
+	}
+	return startLockedDisplayStreamWithFrameSize(w, h, fps, w*h*4, lockedDisplayTransientMissLimit, captureFn)
+}
+
 func startLockedDisplayStreamWithCaptureFn(width, height, fps int, missLimit time.Duration, captureFn lockedFrameCaptureFn) (*LockedDisplayStream, error) {
+	w := (max(width, 2) + 1) &^ 1
+	h := (max(height, 2) + 1) &^ 1
+	return startLockedDisplayStreamWithFrameSize(w, h, fps, w*h*3/2, missLimit, captureFn)
+}
+
+func startLockedDisplayStreamWithFrameSize(width, height, fps, frameSize int, missLimit time.Duration, captureFn lockedFrameCaptureFn) (*LockedDisplayStream, error) {
 	w := (max(width, 2) + 1) &^ 1
 	h := (max(height, 2) + 1) &^ 1
 	if fps <= 0 {
@@ -331,7 +375,9 @@ func startLockedDisplayStreamWithCaptureFn(width, height, fps int, missLimit tim
 	if missLimit <= 0 {
 		missLimit = lockedDisplayTransientMissLimit
 	}
-	frameSize := w * h * 3 / 2
+	if frameSize <= 0 {
+		frameSize = w * h * 3 / 2
+	}
 	slot0 := make([]byte, frameSize)
 	if !captureFn(slot0) {
 		return nil, errors.New("locked-screen capture returned no image")
@@ -493,6 +539,19 @@ func (s *LockedDisplayStream) Close() error {
 	})
 	<-s.doneCh
 	return nil
+}
+
+func captureLockedBGRAFrame(displayIndex, width, height int, outBGRA []byte) bool {
+	if len(outBGRA) < width*height*4 || len(outBGRA) == 0 {
+		return false
+	}
+	return C.deskpeer_locked_capture_bgra_frame(
+		C.int(displayIndex),
+		C.int(width),
+		C.int(height),
+		(*C.uchar)(unsafe.Pointer(&outBGRA[0])),
+		C.size_t(len(outBGRA)),
+	) != 0
 }
 
 func captureLockedYUV420PFrame(displayIndex, width, height int, bgraScratch, outYUV []byte) bool {

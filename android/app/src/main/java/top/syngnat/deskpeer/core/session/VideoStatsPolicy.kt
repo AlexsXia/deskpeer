@@ -21,11 +21,15 @@ internal object VideoStatsPolicy {
         reportedWidth: Int?,
         reportedHeight: Int?,
     ): SessionUiState {
-        // Once live decoded frames are flowing, never let control-channel target FPS/size overwrite measured RTP stats.
-        val nextFps = if (current.videoFrameSeen && current.fps != null) {
+        // Never display agent-reported target FPS while no real decoded frame has rendered
+        // (avoids showing "60 fps" over a solid black screen), and once live decoded frames
+        // are flowing never let control-channel target FPS/size overwrite measured RTP stats.
+        val nextFps = if (!current.videoFrameSeen) {
+            null
+        } else if (current.fps != null) {
             current.fps
         } else {
-            reportedFps?.takeIf { it > 0 } ?: current.fps
+            reportedFps?.takeIf { it > 0 }
         }
         val nextWidth = if (current.videoFrameSeen && (current.frameWidth ?: 0) > 0) {
             current.frameWidth
