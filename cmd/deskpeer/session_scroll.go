@@ -6,14 +6,22 @@ import (
 )
 
 const (
-	scrollCoalesceInterval = 8 * time.Millisecond
-	maxScrollDelta         = 1200 // 10 Win32 wheel detents max per event
-	preciseScrollScale     = 1.2  // 120 WHEEL_DELTA per ~100 DIPs (~3 lines)
-	windowsWheelScale      = 120.0 / 99.0
-	linuxWheelScale        = 120.0 / 50.0
-	darwinWheelScale       = 1.2
-	darwinMinWheelDelta    = 40 // 1-line minimum floor for slow macOS ticks
+	scrollCoalesceInterval        = 8 * time.Millisecond
+	scrollCoalesceIntervalHighFPS = 4 * time.Millisecond
+	maxScrollDelta                = 1200 // 10 Win32 wheel detents max per event
+	preciseScrollScale            = 1.2  // 120 WHEEL_DELTA per ~100 DIPs (~3 lines)
+	windowsWheelScale             = 120.0 / 99.0
+	linuxWheelScale               = 120.0 / 50.0
+	darwinWheelScale              = 1.2
+	darwinMinWheelDelta           = 40 // 1-line minimum floor for slow macOS ticks
 )
+
+func scrollCoalesceCadence(targetFPS int) time.Duration {
+	if targetFPS >= 90 {
+		return scrollCoalesceIntervalHighFPS
+	}
+	return scrollCoalesceInterval
+}
 
 func clampScrollDelta(delta int32) int32 {
 	if delta > maxScrollDelta {

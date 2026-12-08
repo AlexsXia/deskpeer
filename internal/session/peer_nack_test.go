@@ -978,3 +978,78 @@ func TestVideoNACKGeneratorIntervalIsLowLatency(t *testing.T) {
 		t.Fatalf("retry NACK at +cooldown = %d packets, want 1", len(got))
 	}
 }
+
+func TestNACKPacerRTTAdaptiveCooldownAndPersistence(t *testing.T) {
+	// Cooldown clamping: clamp(rtt+10ms, 25ms, 150ms).
+	if got := nackCooldownForRTT(0); got != videoNACKRetryCooldown {
+		t.Fatalf("cooldown(0) = %s, want %s", got, videoNACKRetryCooldown)
+	}
+	if got := nackCooldownForRTT(2 * time.Millisecond); got != 25*time.Millisecond {
+		t.Fatalf("cooldown(2ms LAN) = %s, want 25ms floor", got)
+	}
+	if got := nackCooldownForRTT(60 * time.Millisecond); got != 70*time.Millisecond {
+		t.Fatalf("cooldown(60ms WAN) = %s, want 70ms", got)
+	}
+	if got := nackCooldownForRTT(120 * time.Millisecond); got != 130*time.Millisecond {
+		t.Fatalf("cooldown(120ms WAN) = %s, want 130ms", got)
+	}
+	if got := nackCooldownForRTT(250 * time.Millisecond); got != 150*time.Millisecond {
+		t.Fatalf("cooldown(250ms high RTT) = %s, want 150ms cap", got)
+	}
+
+	// Simulate 120ms WAN link: cooldown adapts to 130ms via RTCP SR/RR round trip
+	// and persists for ~1000ms instead of giving up at 240ms or spamming 5x/RTT.
+	p := newNACKPacerInterceptor()
+	t0 := time.Unix(1_700_000_000, 0)
+	ntp := (uint64(0x12345678) << 16)
+	lsr := uint32((ntp >> 16) & 0xffffffff)
+	p.recordOutgoingSR([]rtcp.Packet{&rtcp.SenderReport{SSRC: 1, NTPTime: ntp}}, t0)
+	// RR arrives 130ms later with 10ms DLSR -> measured RTT = 120ms -> cooldown = 130ms.
+	dlsr := uint32(10 * 65536 / 1000)
+	p.observeIncomingRTCP([]rtcp.Packet{
+		&rtcp.ReceiverReport{
+			SSRC: 2,
+			Reports: []rtcp.ReceptionReport{{
+				SSRC:             1,
+				LastSenderReport: lsr,
+				Delay:            dlsr,
+			}},
+		},
+	}, t0.Add(130*time.Millisecond))
+	if got := p.effectiveCooldown(); got < 128*time.Millisecond || got > 132*time.Millisecond {
+		t.Fatalf("SR/RR-derived cooldown = %s, want ~130ms", got)
+	}
+
+	// Feed 6ms ticks for 1200ms on a 120ms WAN link (cooldown ~130ms).
+	// Verify: (a) no duplicate NACK spam within 130ms, (b) persists past 700ms,
+	// (c) stops cleanly after the 1000ms persistence window.
+	pkt := &rtcp.TransportLayerNack{
+		SenderSSRC: 1,
+		MediaSSRC:  42,
+		Nacks:      rtcp.NackPairsFromSequenceNumbers([]uint16{500}),
+	}
+	var sentTimes []time.Duration
+	base := t0.Add(200 * time.Millisecond)
+	for ms := time.Duration(0); ms <= 1200*time.Millisecond; ms += 6 * time.Millisecond {
+		if got := p.filterPackets([]rtcp.Packet{pkt}, base.Add(ms)); len(got) == 1 {
+			sentTimes = append(sentTimes, ms)
+		}
+	}
+	if len(sentTimes) < 6 || len(sentTimes) > 10 {
+		t.Fatalf("120ms WAN NACK send count over 1.2s = %d (%v), want 6..10", len(sentTimes), sentTimes)
+	}
+	if sentTimes[0] != 0 {
+		t.Fatalf("first NACK delayed by %s, want 0", sentTimes[0])
+	}
+	if sentTimes[len(sentTimes)-1] < 750*time.Millisecond {
+		t.Fatalf("WAN NACK gave up too early at %s, want persistence >= 750ms", sentTimes[len(sentTimes)-1])
+	}
+	if sentTimes[len(sentTimes)-1] > 1000*time.Millisecond {
+		t.Fatalf("WAN NACK persisted past 1000ms window: %s", sentTimes[len(sentTimes)-1])
+	}
+	for i := 1; i < len(sentTimes); i++ {
+		if gap := sentTimes[i] - sentTimes[i-1]; gap < 128*time.Millisecond {
+			t.Fatalf("duplicate NACK spam on 120ms WAN: gap[%d]=%s < 128ms", i, gap)
+		}
+	}
+}

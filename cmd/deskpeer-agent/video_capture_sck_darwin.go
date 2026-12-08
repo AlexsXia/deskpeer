@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"syngnat.top/deskpeer/internal/capture"
@@ -22,6 +23,92 @@ var (
 	darwinSCKRetryDelay             = 300 * time.Millisecond
 	darwinSCKRetryElapsedLimit      = 2500 * time.Millisecond
 )
+
+type darwinWarmStream interface {
+	darwinFrameStream
+	Close() error
+}
+
+type cachedDarwinStream struct {
+	stream darwinWarmStream
+	width  int
+	height int
+}
+
+type sessionVideoCaptureCache struct {
+	mu        sync.Mutex
+	key       warmCaptureKey
+	entry     *cachedDarwinStream
+	lastFrame []byte
+}
+
+func (c *sessionVideoCaptureCache) getIfMatch(key warmCaptureKey) (*cachedDarwinStream, []byte) {
+	if c == nil {
+		return nil, nil
+	}
+	c.mu.Lock()
+	if c.entry != nil && c.key == key {
+		entry := c.entry
+		seed := c.lastFrame
+		c.mu.Unlock()
+		return entry, seed
+	}
+	old := c.entry
+	c.entry = nil
+	c.lastFrame = nil
+	c.mu.Unlock()
+	if old != nil && old.stream != nil {
+		_ = old.stream.Close()
+	}
+	return nil, nil
+}
+
+func (c *sessionVideoCaptureCache) store(key warmCaptureKey, entry *cachedDarwinStream) {
+	if c == nil || entry == nil {
+		return
+	}
+	c.mu.Lock()
+	old := c.entry
+	c.key = key
+	c.entry = entry
+	c.lastFrame = nil
+	c.mu.Unlock()
+	if old != nil && old != entry && old.stream != nil {
+		_ = old.stream.Close()
+	}
+}
+
+func (c *sessionVideoCaptureCache) saveLastFrame(entry *cachedDarwinStream, frame []byte) {
+	if c == nil || entry == nil || len(frame) == 0 {
+		return
+	}
+	c.mu.Lock()
+	if c.entry == entry {
+		c.lastFrame = frame
+	}
+	c.mu.Unlock()
+}
+
+func (c *sessionVideoCaptureCache) invalidate(target *cachedDarwinStream) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	var old *cachedDarwinStream
+	if c.entry != nil && (target == nil || c.entry == target) {
+		old = c.entry
+		c.entry = nil
+		c.lastFrame = nil
+	}
+	c.mu.Unlock()
+	if old != nil && old.stream != nil {
+		_ = old.stream.Close()
+	}
+}
+
+func (c *sessionVideoCaptureCache) Release() {
+	c.invalidate(nil)
+}
 
 func shouldUseScreenCaptureKitStream() bool {
 	return !strings.EqualFold(strings.TrimSpace(os.Getenv("DESKPEER_CAPTURE_BACKEND")), "avfoundation")
@@ -60,6 +147,50 @@ func shouldRetryDarwinSCKError(err error) bool {
 	return true
 }
 
+func openDarwinSCKEntry(ctx context.Context, monitorID, width, height, fps int, hideCursor, chroma444, bt601 bool) (*cachedDarwinStream, error) {
+	var (
+		stream *capture.DisplayStream
+		err    error
+	)
+	const maxSCKAttempts = 2
+	for attempt := 0; attempt < maxSCKAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		attemptStart := time.Now()
+		if chroma444 {
+			stream, err = startDarwinDisplayStreamFormat(ctx, monitorID, width, height, fps, hideCursor, true)
+		} else if bt601 {
+			stream, err = startDarwinDisplayStreamOptions(ctx, monitorID, width, height, fps, hideCursor, false, true)
+		} else {
+			stream, err = startDarwinDisplayStream(ctx, monitorID, width, height, fps, hideCursor)
+		}
+		if err == nil {
+			return &cachedDarwinStream{
+				stream: stream,
+				width:  stream.Width,
+				height: stream.Height,
+			}, nil
+		}
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		if attempt+1 >= maxSCKAttempts || !shouldRetryDarwinSCKError(err) || time.Since(attemptStart) >= darwinSCKRetryElapsedLimit {
+			break
+		}
+		if darwinSCKRetryDelay > 0 {
+			timer := time.NewTimer(darwinSCKRetryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+	return nil, err
+}
+
 func startVideoCapture(
 	ctx context.Context,
 	logger *slog.Logger,
@@ -89,9 +220,11 @@ func startVideoCaptureWithRelayCap(
 	chroma444, hideCursor, allowNativeCapture bool,
 	stderr io.Writer,
 ) (captureProcess, string, error) {
+	cache := videoCaptureCacheFromContext(ctx)
 	screenLocked := capture.ScreenLocked()
 	backendEnv := os.Getenv("DESKPEER_CAPTURE_BACKEND")
 	if shouldTryLockedDarwinCapture(screenLocked, backendEnv, allowNativeCapture) {
+		cache.Release()
 		if proc, backend, lockedErr := startDarwinLockedCapture(ctx, logger, ffmpegPath, codec, encoder, speed, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps, chroma444, stderr); lockedErr == nil {
 			return proc, backend, nil
 		} else if logger != nil {
@@ -99,66 +232,69 @@ func startVideoCaptureWithRelayCap(
 		}
 	}
 	if allowNativeCapture && shouldUseScreenCaptureKitStream() {
-		var (
-			stream *capture.DisplayStream
-			err    error
-		)
 		inputPixFmt := "nv12"
 		if chroma444 {
 			inputPixFmt = "bgra"
 		}
-		const maxSCKAttempts = 2
-		for attempt := 0; attempt < maxSCKAttempts; attempt++ {
-			if ctx.Err() != nil {
-				return nil, "", ctx.Err()
-			}
-			attemptStart := time.Now()
-			if chroma444 {
-				stream, err = startDarwinDisplayStreamFormat(ctx, monitor.ID, width, height, fps, hideCursor, true)
-			} else if encoder == "libvpx" {
-				stream, err = startDarwinDisplayStreamOptions(ctx, monitor.ID, width, height, fps, hideCursor, false, true)
-			} else {
-				stream, err = startDarwinDisplayStream(ctx, monitor.ID, width, height, fps, hideCursor)
-			}
-			if err == nil {
-				break
-			}
-			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return nil, "", err
-			}
-			if attempt+1 >= maxSCKAttempts || !shouldRetryDarwinSCKError(err) || time.Since(attemptStart) >= darwinSCKRetryElapsedLimit {
-				break
-			}
-			if darwinSCKRetryDelay > 0 {
-				timer := time.NewTimer(darwinSCKRetryDelay)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return nil, "", ctx.Err()
-				case <-timer.C:
-				}
+		bt601 := !chroma444 && encoder == "libvpx"
+		key := warmCaptureKey{
+			monitorID:   monitor.ID,
+			bounds:      monitor.Bounds,
+			width:       width,
+			height:      height,
+			fps:         fps,
+			hideCursor:  hideCursor,
+			pixelFormat: inputPixFmt,
+			bt601:       bt601,
+		}
+		entry, seedFrame := cache.getIfMatch(key)
+		var err error
+		if entry == nil {
+			entry, err = openDarwinSCKEntry(ctx, monitor.ID, width, height, fps, hideCursor, chroma444, bt601)
+			if err == nil && cache != nil {
+				cache.store(key, entry)
 			}
 		}
-		if err == nil {
-			args := applyEncoderSpeed(videoRawStdinArgsWithRelayCap(inputPixFmt, stream.Width, stream.Height, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps, chroma444), encoder, speed)
+		if err == nil && entry != nil {
+			args := applyEncoderSpeed(videoRawStdinArgsWithRelayCap(inputPixFmt, entry.width, entry.height, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps, chroma444), encoder, speed)
 			keepaliveInterval := sckKeepaliveInterval(encoder, fps)
 			pumpCtx, pumpCancel := context.WithCancel(ctx)
-			proc, encErr := startRawPipeEncoder(pumpCtx, ffmpegPath, args, stderr, "", func(stdin io.WriteCloser) error {
-				return pumpDarwinFramesWithRefresh(pumpCtx, stream, keepaliveInterval, monitor.RefreshRate, fps, stdin, screenLocked)
-			}, func() {
+			stopFn := func() {
 				pumpCancel()
-				_ = stream.Close()
-			})
+				if cache == nil {
+					_ = entry.stream.Close()
+				}
+			}
+			proc, encErr := startRawPipeEncoder(pumpCtx, ffmpegPath, args, stderr, "", func(stdin io.WriteCloser) error {
+				lastFrame, readErr, pumpErr := pumpDarwinFramesWithSeed(pumpCtx, entry.stream, keepaliveInterval, monitor.RefreshRate, fps, stdin, screenLocked, seedFrame)
+				if readErr != nil {
+					if cache != nil {
+						cache.invalidate(entry)
+					} else {
+						_ = entry.stream.Close()
+					}
+				} else if cache != nil {
+					cache.saveLastFrame(entry, lastFrame)
+				}
+				return pumpErr
+			}, stopFn)
 			if encErr == nil {
 				return proc, "sck", nil
 			}
 			pumpCancel()
-			_ = stream.Close()
+			if cache == nil {
+				_ = entry.stream.Close()
+			}
 			return nil, "", encErr
+		}
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, "", err
 		}
 		if logger != nil {
 			logger.Warn("ScreenCaptureKit stream unavailable; falling back to avfoundation", "err", err)
 		}
+	} else {
+		cache.Release()
 	}
 
 	args := applyEncoderSpeed(videoCaptureArgsWithRelayCap(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps, chroma444, hideCursor), encoder, speed)

@@ -25,23 +25,33 @@ func RenderWindow(
 	reduceMotion := st.ReduceMotion || c.Preferences().ReduceMotion
 
 	ui.Column(c).Fill().Background(tok.ColorCanvasBG).Children(func() {
-		renderSessionTabBar(c, tok, st, act, reduceMotion)
-		if st.Agent.Active {
-			renderAgentTopBar(c, tok, st, act, reduceMotion)
-		} else if st.Files.Standalone {
-			renderFilesTopBar(c, tok, st, act, reduceMotion)
-		} else {
-			renderSessionToolbar(c, tok, st, act, reduceMotion)
+		if !st.FullscreenChromeHidden {
+			renderSessionTabBar(c, tok, st, act, reduceMotion)
+			if st.Agent.Active {
+				renderAgentTopBar(c, tok, st, act, reduceMotion)
+			} else if st.Files.Standalone {
+				renderFilesTopBar(c, tok, st, act, reduceMotion)
+			} else {
+				renderSessionToolbar(c, tok, st, act, reduceMotion)
+			}
+			renderAlertBanners(c, tok, st, act, reduceMotion)
 		}
-		renderAlertBanners(c, tok, st, act, reduceMotion)
 
-		ui.Row(c).WidthPercent(100).Grow(1).MinHeight(0).Padding(0, 12, 12, 12).Gap(12).Children(func() {
+		stageRow := ui.Row(c).WidthPercent(100).Grow(1).MinHeight(0).Gap(12)
+		if !st.FullscreenChromeHidden {
+			stageRow = stageRow.Padding(0, 12, 12, 12)
+		}
+		stageRow.Children(func() {
 			// Live Video, Headless CLI Terminal, Dual-Pane File Manager, or Remote Agent CLI Stage Container
 			stageBG := tok.ColorStageBG
 			if (st.Agent.Active && st.Agent.ViewMode == 0) || st.Files.Open {
 				stageBG = tok.ColorCanvasBG
 			}
-			stage := ui.Box(c).Key("n4-stage-"+st.Tabs.ActiveID).Grow(1).MinWidth(0).HeightPercent(100).Radius(styles.RadiusLG).Background(stageBG).Clip()
+			stageRadius := styles.RadiusLG
+			if st.FullscreenChromeHidden {
+				stageRadius = 0
+			}
+			stage := ui.Box(c).Key("n4-stage-"+st.Tabs.ActiveID).Grow(1).MinWidth(0).HeightPercent(100).Radius(stageRadius).Background(stageBG).Clip()
 			stageKind := styles.SurfaceStage
 			if (st.Agent.Active && st.Agent.ViewMode == 0) || st.Files.Open {
 				stageKind = styles.SurfaceGroove
@@ -88,6 +98,13 @@ func RenderWindow(
 	})
 
 	kit.OverlayHost(c, func() {
+		if st.FullscreenChromeHidden {
+			if st.FullscreenChromePeek {
+				renderFullscreenFloatingChrome(c, tok, st, act, reduceMotion)
+			} else {
+				renderFullscreenGrabHandle(c, tok, act)
+			}
+		}
 		renderOpenPopover(c, tok, st, act, reduceMotion)
 		renderAgentOverlays(c, tok, st, act, reduceMotion)
 		renderFileManagerModals(c, tok, st, act, reduceMotion)
@@ -153,7 +170,19 @@ func renderSessionToolbar(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 			renderToolbarToggleButton(c, tok, act.Translate("Diagnostics"), icons.Activity, 0, st.Diagnostics.Open, false, reduceMotion, act.ToggleDiagnostics)
 		}
 
-		kit.IconKeycap(c, tok, icons.Maximize, act.Translate("Fullscreen"), 30, false, st.Fullscreen, reduceMotion, act.ToggleFullscreen)
+		if st.Fullscreen && !st.Terminal.Active && !st.Agent.Active && !st.Files.Standalone {
+			if st.FullscreenChromeHidden {
+				renderToolbarToggleButton(c, tok, act.Translate("Pin top bar"), icons.ChevronDown, 0, true, false, reduceMotion, act.ToggleFullscreenChromeHidden)
+			} else {
+				renderToolbarToggleButton(c, tok, act.Translate("Hide top bar"), icons.ChevronUp, 0, false, false, reduceMotion, act.ToggleFullscreenChromeHidden)
+			}
+		}
+
+		fsLabel := act.Translate("Fullscreen")
+		if st.Fullscreen {
+			fsLabel = act.Translate("Exit fullscreen")
+		}
+		kit.IconKeycap(c, tok, icons.Maximize, fsLabel, 30, false, st.Fullscreen, reduceMotion, act.ToggleFullscreen)
 
 		kit.DangerButton(c, tok, act.Translate("Disconnect"), true, kit.ButtonOpts{
 			Height:       30,

@@ -518,3 +518,73 @@ func TestRTPStreamPacerCapsWideTURNAt94PctWireCeilingAndReusesTimer(t *testing.T
 		t.Fatal("expected rtpStreamPacer to reuse the same time.Timer across frames")
 	}
 }
+
+func TestRTPStreamPacerTightRelayKeyedOffRelayCapAndNoDeadlineCliffDump(t *testing.T) {
+	// isTightRelayPacingForCap must align with rtpSendQueueCapacity:
+	// a 20 Mbps wide TURN node sending a 4 Mbps target (e.g. file transfer) is NOT tight relay,
+	// whereas a 3.2 Mbps narrow TURN node IS tight relay.
+	if isTightRelayPacingForCap(20_000, true) {
+		t.Fatal("20 Mbps TURN node must not be classified as tight relay")
+	}
+	if !isTightRelayPacingForCap(3_200, true) {
+		t.Fatal("3.2 Mbps TURN node must be classified as tight relay")
+	}
+	if isTightRelayPacingForCap(3_200, false) {
+		t.Fatal("P2P must never be classified as tight relay")
+	}
+	// On a 20M wide TURN node throttled to 4 Mbps during file transfer, pacer
+	// should use wide-relay 2x pacing (8 Mbps) rather than tight-relay 1.28x (5.12 Mbps).
+	if got := rtpStreamPacingRateBps(4_000_000, 20_000, true); got != 8_000_000 {
+		t.Fatalf("20M wide TURN at 4M target pacing rate = %d, want 8000000 (2x wide relay)", got)
+	}
+
+	// Catch-up pacing rate caps at min(rate*2, 40 Mbps) (or rate if already > 40 Mbps).
+	if got := rtpCatchupPacingRateBps(12_000_000); got != 24_000_000 {
+		t.Fatalf("catchup(12M) = %d, want 24000000", got)
+	}
+	if got := rtpCatchupPacingRateBps(24_000_000); got != 40_000_000 {
+		t.Fatalf("catchup(24M) = %d, want 40000000 cap", got)
+	}
+	if got := rtpCatchupPacingRateBps(48_000_000); got != 48_000_000 {
+		t.Fatalf("catchup(48M) = %d, want 48000000", got)
+	}
+
+	// Oversized P2P frame crossing frameDeadline must drain tail packets smoothly
+	// at bounded catch-up rate rather than cliff-dumping all tail packets at 0ms.
+	pacer := newRTPStreamPacer(6_000_000, 0, 60, false)
+	defer pacer.stop()
+	pacer.maxBacklog = 20 * time.Millisecond
+	pacer.largeFrameMaxBacklog = 20 * time.Millisecond
+	// 120 packets * ~1228B = ~147 KB; at 12 Mbps -> ~98ms; crosses 20ms deadline
+	// after ~25 packets; remaining ~95 packets (~117 KB) at 24 Mbps catch-up take ~39ms.
+	pkts := make([]*rtp.Packet, 120)
+	for i := range pkts {
+		pkts[i] = &rtp.Packet{Payload: make([]byte, 1160)}
+	}
+	var writeTimes []time.Time
+	start := time.Now()
+	if err := pacer.writeFrame(context.Background(), pkts, func(*rtp.Packet) error {
+		writeTimes = append(writeTimes, time.Now())
+		return nil
+	}); err != nil {
+		t.Fatalf("writeFrame: %v", err)
+	}
+	totalSpan := time.Since(start)
+	// Tail packets written after the 20ms deadline must span >= 25ms (not a 0ms cliff dump!).
+	var firstPostDeadline, lastPostDeadline time.Time
+	for _, ts := range writeTimes {
+		if ts.Sub(start) >= 20*time.Millisecond {
+			if firstPostDeadline.IsZero() {
+				firstPostDeadline = ts
+			}
+			lastPostDeadline = ts
+		}
+	}
+	if firstPostDeadline.IsZero() {
+		t.Fatalf("test setup did not cross 20ms deadline (totalSpan=%v)", totalSpan)
+	}
+	tailSpan := lastPostDeadline.Sub(firstPostDeadline)
+	if tailSpan < 20*time.Millisecond {
+		t.Fatalf("P2P frameDeadline cliff-dump detected: post-deadline tail spanned only %v (totalSpan=%v)", tailSpan, totalSpan)
+	}
+}

@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -80,6 +81,7 @@ fun N4SessionScreen(
         N4FileManagerScreen(engine = engine, isOverlay = false, onCloseOrExit = onExit); return
     }
     val context = LocalContext.current
+    val density = LocalDensity.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val activity = remember(context) { context.findN4Activity() }
 
@@ -159,6 +161,7 @@ fun N4SessionScreen(
     val showPortraitDeckNow = state.phase == SessionPhase.CONNECTED && !orientation.isLandscape && portraitSplitDeck && state.permissions.mouse && !showKeyboard
     val showVirtualCursor = pointerMode.isVirtualMouse || showPortraitDeckNow
     LaunchedEffect(showVirtualCursor, engine) {
+        engine?.setHideRemoteCursor(showVirtualCursor)
         if (showVirtualCursor && engine != null) {
             val (nx, ny) = engine.currentPointer()
             viewport.updateCursor(nx.toFloat(), ny.toFloat())
@@ -168,7 +171,7 @@ fun N4SessionScreen(
     Column(modifier = Modifier.fillMaxSize().background(n4.videoCanvasBg)) {
         Box(modifier = Modifier.fillMaxWidth().weight(1f).onSizeChanged { stageSize = it }) {
             if (engine != null && state.phase == SessionPhase.CONNECTED) {
-                N4VideoSurface(engine = engine, viewport = viewport)
+                N4VideoSurface(engine = engine, viewport = viewport, targetFps = state.quality.fps)
                 RemoteGestureLayer(
                     engine = engine,
                     trackpad = showVirtualCursor,
@@ -218,6 +221,7 @@ fun N4SessionScreen(
                         controlsVisible = controlsVisible,
                         leftDragLocked = leftDragLocked,
                         hapticEnabled = appUiState.hapticFeedback,
+                        sensitivity = appUiState.trackpadSensitivity,
                         onLeftPressChanged = { pressed ->
                             leftPadHeld = pressed
                             if (pressed) engine.mouseDown("left") else engine.mouseUp("left")
@@ -229,6 +233,13 @@ fun N4SessionScreen(
                         onRightDown = { engine.mouseDown("right") },
                         onRightUp = { engine.mouseUp("right") },
                         onScroll = { engine.wheel(it) },
+                        onMovePointer = { dxNorm, dyNorm ->
+                            engine.movePointerNormalizedDelta(dxNorm, dyNorm)
+                            val (nx, ny) = engine.currentPointer()
+                            viewport.updateCursor(nx.toFloat(), ny.toFloat())
+                            viewport.autoPanCursorIntoView(nx.toFloat(), ny.toFloat(), stageSize.width.toFloat(), stageSize.height.toFloat(), remoteW, remoteH, with(density) { 36.dp.toPx() })
+                        },
+                        onTapLeftClick = { engine.clickLast("left") },
                     )
                 }
 
@@ -240,7 +251,7 @@ fun N4SessionScreen(
                     modifier = Modifier.align(Alignment.BottomEnd),
                 )
 
-                if (FloatingDockMath.shouldShowEdgeMouseHoldBar(orientation.isLandscape, state.permissions.mouse, showKeyboard, showEdgeMouseButtons, showPortraitDeckNow, stageSize.width, stageSize.height)) {
+                if (FloatingDockMath.shouldShowEdgeMouseHoldBar(orientation.isLandscape, state.permissions.mouse, showKeyboard, showEdgeMouseButtons, showPortraitDeckNow, stageSize.width, stageSize.height, pointerMode.isVirtualMouse)) {
                     val holdOnLeft = FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight)
                     N4EdgeMouseHoldBar(
                         onLeftEdge = holdOnLeft, leftHeld = leftEdgeHeld, rightHeld = rightEdgeHeld, hapticEnabled = appUiState.hapticFeedback,
@@ -349,6 +360,7 @@ fun N4SessionScreen(
                     engine.movePointerRelative(dx, dy, w, h, 1f)
                     val (nx, ny) = engine.currentPointer()
                     viewport.updateCursor(nx.toFloat(), ny.toFloat())
+                    viewport.autoPanCursorIntoView(nx.toFloat(), ny.toFloat(), w, h, remoteW, remoteH, with(density) { 36.dp.toPx() })
                 },
                 onScrollDelta = { dx, dy -> engine.wheel(delta = dy, deltaX = dx) },
                 onLeftClick = { engine.clickLast("left") },

@@ -72,6 +72,7 @@ import top.syngnat.deskpeer.core.session.VirtualMouseMath
 import top.syngnat.deskpeer.core.session.VirtualMousePadOffset
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
@@ -172,8 +173,9 @@ fun VirtualMouseCursor(
 }
 
 /**
- * Floating virtual mouse button pad with a dedicated drag handle, one-handed left
- * drag-lock toggle, holdable Left/Right mouse buttons, and a draggable/tappable scroll wheel.
+ * Floating virtual mouse pad with a dedicated drag handle, one-handed left
+ * drag-lock toggle, holdable Left/Right mouse buttons, a draggable/tappable
+ * scroll wheel, and an integrated bottom thumb trackpad for pointer movement.
  */
 @Composable
 fun VirtualMouseButtonPad(
@@ -181,11 +183,14 @@ fun VirtualMouseButtonPad(
     controlsVisible: Boolean,
     leftDragLocked: Boolean,
     hapticEnabled: Boolean,
+    sensitivity: Float = 1f,
     onLeftPressChanged: (Boolean) -> Unit,
     onToggleLeftDragLock: () -> Unit,
     onRightDown: () -> Unit,
     onRightUp: () -> Unit,
     onScroll: (Int) -> Unit,
+    onMovePointer: (dxNorm: Double, dyNorm: Double) -> Unit = { _, _ -> },
+    onTapLeftClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val p = LocalDeskPeerPalette.current
@@ -200,7 +205,7 @@ fun VirtualMouseButtonPad(
     val marginPx = with(density) { 12.dp.toPx() }
     val bottomClearancePx = with(density) { (if (controlsVisible) 136.dp else 20.dp).toPx() }
     val defaultPadWidthPx = with(density) { 216.dp.toPx() }
-    val defaultPadHeightPx = with(density) { 122.dp.toPx() }
+    val defaultPadHeightPx = with(density) { 206.dp.toPx() }
 
     var padSize by remember { mutableStateOf(IntSize.Zero) }
     val padWidthPx = if (padSize.width > 0) padSize.width.toFloat() else defaultPadWidthPx
@@ -260,6 +265,7 @@ fun VirtualMouseButtonPad(
 
     var leftButtonHeld by remember { mutableStateOf(false) }
     var rightButtonHeld by remember { mutableStateOf(false) }
+    var trackpadActive by remember { mutableStateOf(false) }
 
     val latestContainerW by rememberUpdatedState(containerW)
     val latestContainerH by rememberUpdatedState(containerH)
@@ -270,12 +276,15 @@ fun VirtualMouseButtonPad(
     val latestInsetR by rememberUpdatedState(insetRightPx)
     val latestInsetB by rememberUpdatedState(insetBottomPx)
     val latestHaptic by rememberUpdatedState(hapticEnabled)
+    val latestSensitivity by rememberUpdatedState(sensitivity)
     val latestLeftDragLocked by rememberUpdatedState(leftDragLocked)
     val latestOnLeftPressChanged by rememberUpdatedState(onLeftPressChanged)
     val latestOnToggleLeftDragLock by rememberUpdatedState(onToggleLeftDragLock)
     val latestOnRightDown by rememberUpdatedState(onRightDown)
     val latestOnRightUp by rememberUpdatedState(onRightUp)
     val latestOnScroll by rememberUpdatedState(onScroll)
+    val latestOnMovePointer by rememberUpdatedState(onMovePointer)
+    val latestOnTapLeftClick by rememberUpdatedState(onTapLeftClick)
 
     val dragHandleDesc = stringResource(R.string.virtual_mouse_drag_handle)
     val lockDesc = stringResource(R.string.virtual_mouse_drag_lock)
@@ -285,6 +294,7 @@ fun VirtualMouseButtonPad(
     val leftDesc = stringResource(R.string.virtual_mouse_left_button)
     val rightDesc = stringResource(R.string.virtual_mouse_right_button)
     val scrollDesc = stringResource(R.string.virtual_mouse_scroll_wheel)
+    val trackpadDesc = stringResource(R.string.virtual_mouse_trackpad_desc)
 
     Surface(
         modifier = modifier
@@ -391,7 +401,7 @@ fun VirtualMouseButtonPad(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(72.dp),
+                    .height(64.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -532,6 +542,85 @@ fun VirtualMouseButtonPad(
                         text = stringResource(R.string.session_tool_right_click),
                         color = if (rightButtonHeld) p.stageAccent else p.stageText,
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            val trackpadShape = RoundedCornerShape(
+                topStart = 12.dp,
+                topEnd = 12.dp,
+                bottomStart = 14.dp,
+                bottomEnd = 14.dp,
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(82.dp)
+                    .clip(trackpadShape)
+                    .background(if (trackpadActive) p.stageAccent.copy(alpha = 0.14f) else p.stageRaised)
+                    .border(1.dp, if (trackpadActive) p.stageAccent else p.stageBorder, trackpadShape)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            trackpadActive = true
+                            val startPos = down.position
+                            var lastPos = startPos
+                            var dragged = false
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) break
+                                    val dx = change.position.x - lastPos.x
+                                    val dy = change.position.y - lastPos.y
+                                    lastPos = change.position
+                                    if (!dragged && hypot(change.position.x - startPos.x, change.position.y - startPos.y) > viewConfiguration.touchSlop) {
+                                        dragged = true
+                                    }
+                                    if (dx != 0f || dy != 0f) {
+                                        val delta = VirtualMouseMath.padTrackpadNormalizedDelta(
+                                            dxPx = dx,
+                                            dyPx = dy,
+                                            padWidthPx = size.width.toFloat(),
+                                            padHeightPx = size.height.toFloat(),
+                                            sensitivity = latestSensitivity,
+                                        )
+                                        latestOnMovePointer(delta.dx, delta.dy)
+                                    }
+                                    change.consume()
+                                }
+                                if (!dragged) {
+                                    if (latestHaptic) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (latestLeftDragLocked) {
+                                        latestOnToggleLeftDragLock()
+                                    } else {
+                                        latestOnTapLeftClick()
+                                    }
+                                }
+                            } finally {
+                                trackpadActive = false
+                            }
+                        }
+                    }
+                    .semantics { contentDescription = trackpadDesc },
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Spacer(
+                        modifier = Modifier
+                            .size(width = 30.dp, height = 3.dp)
+                            .clip(CircleShape)
+                            .background(if (trackpadActive) p.stageAccent else p.stageBorder),
+                    )
+                    Text(
+                        text = stringResource(R.string.virtual_mouse_trackpad_hint),
+                        color = if (trackpadActive) p.stageAccent else p.stageMuted,
+                        style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                     )
                 }

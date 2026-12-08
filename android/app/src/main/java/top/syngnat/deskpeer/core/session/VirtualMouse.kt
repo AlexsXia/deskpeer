@@ -30,6 +30,11 @@ data class CursorScreenPoint(
     val yPx: Float,
 )
 
+data class NormalizedPointerDelta(
+    val dx: Double,
+    val dy: Double,
+)
+
 /**
  * Pure geometry helpers for the virtual mouse cursor projection and draggable
  * virtual mouse button pad clamping across portrait and landscape viewports.
@@ -112,6 +117,26 @@ object VirtualMouseMath {
             xPx = cx + panXPx + (unzoomedX - cx) * scale,
             yPx = cy + panYPx + (unzoomedY - cy) * scale,
         )
+    }
+
+    /**
+     * Converts a finger drag delta inside the integrated Virtual Mouse bottom
+     * touchpad into normalized remote desktop coordinates (`0..1` per axis),
+     * balanced so a thumb sweep covers ~85% width and ~75% height while keeping
+     * diagonal motion close to isotropic on 16:9 desktops.
+     */
+    fun padTrackpadNormalizedDelta(
+        dxPx: Float,
+        dyPx: Float,
+        padWidthPx: Float,
+        padHeightPx: Float,
+        sensitivity: Float = 1f,
+    ): NormalizedPointerDelta {
+        if (padWidthPx <= 0f || padHeightPx <= 0f) return NormalizedPointerDelta(0.0, 0.0)
+        val sens = sensitivity.coerceIn(0.4f, 3.0f).toDouble()
+        val dxNorm = (dxPx.toDouble() / (padWidthPx.toDouble() * 1.15)) * sens
+        val dyNorm = (dyPx.toDouble() / (padHeightPx.toDouble() * 1.35)) * sens
+        return NormalizedPointerDelta(dx = dxNorm, dy = dyNorm)
     }
 }
 

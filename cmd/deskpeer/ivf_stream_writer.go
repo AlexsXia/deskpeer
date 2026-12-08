@@ -308,6 +308,7 @@ func (w *ivfStreamWriter) discardPartial() {
 		releaseIVFFrameBuf(w.currentFrame)
 		w.currentFrame = nil
 	}
+	w.av1Depacketizer = nil
 }
 
 func (w *ivfStreamWriter) Close() error {

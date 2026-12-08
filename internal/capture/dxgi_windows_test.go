@@ -136,4 +136,13 @@ func TestDXGISkipUnchangedFrameAndPointerState(t *testing.T) {
 	if !dxgiNeedsCursorComposite(false, true, true) {
 		t.Fatal("visible hardware pointer must composite cursor")
 	}
+	// Backbuffer bypass guard: only hideCursor=true may skip maintaining s.lastBGRA,
+	// so hidden->visible cursor transitions with LastPresentTime==0 always have a
+	// fresh clean desktop copy.
+	if !dxgiShouldBypassBackbuffer(true) {
+		t.Fatal("hideCursor=true should bypass backbuffer copy")
+	}
+	if dxgiShouldBypassBackbuffer(false) {
+		t.Fatal("hideCursor=false must keep s.lastBGRA updated even when cursor is transiently hidden")
+	}
 }

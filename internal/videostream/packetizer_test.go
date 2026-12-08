@@ -145,3 +145,58 @@ func TestPacketizerAttachesZeroPlayoutDelayExtensionWhenConfigured(t *testing.T)
 		t.Fatalf("playout-delay extension = %x, want 000000", ext)
 	}
 }
+
+func TestPacketizeAtZeroTimeAdvancesTimestampOnlyForNonEmptyFrames(t *testing.T) {
+	packetizer, err := NewPacketizer(protocol.VideoCodecVP8, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := []byte{0x82, 0x49, 0x83, 0x42, 0x00, 0x01}
+
+	// Empty frame must not advance timestamp.
+	empty := packetizer.PacketizeAt(nil, time.Time{})
+	if len(empty) != 0 {
+		t.Fatalf("expected 0 packets for empty frame, got %d", len(empty))
+	}
+	first := packetizer.PacketizeAt(frame, time.Time{})
+	if len(first) == 0 {
+		t.Fatal("missing first packet")
+	}
+	if first[0].Timestamp != 0 {
+		t.Fatalf("empty frame unexpectedly advanced timestamp to %d", first[0].Timestamp)
+	}
+	// Non-empty frame with zero time must advance timestamp by p.step (1500 at 60fps).
+	second := packetizer.PacketizeAt(frame, time.Time{})
+	if len(second) == 0 {
+		t.Fatal("missing second packet")
+	}
+	if diff := second[0].Timestamp - first[0].Timestamp; diff != 1500 {
+		t.Fatalf("zero-time non-empty frame delta = %d, want 1500", diff)
+	}
+}
+
+func TestRTPMTUFitsIPv6MinimumMTUWithExtensionsAndOverhead(t *testing.T) {
+	if RTPMTU != 1160 {
+		t.Fatalf("RTPMTU = %d, want 1160", RTPMTU)
+	}
+	packetizer, err := NewPacketizer(protocol.VideoCodecVP9, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packetizer.SetPlayoutDelayExtID(5)
+	largeFrame := make([]byte, 4096)
+	copy(largeFrame, []byte{0x82, 0x49, 0x83, 0x42, 0x00, 0x01})
+	pkts := packetizer.Packetize(largeFrame)
+	if len(pkts) < 3 {
+		t.Fatalf("expected multi-packet frame, got %d packets", len(pkts))
+	}
+	// SRTP auth tag (10..16B) + TURN ChannelData (4B) + UDP (8B) + IPv6 (40B) = 68B worst-case.
+	const worstCaseWireOverhead = 16 + 4 + 8 + 40
+	for i, pkt := range pkts {
+		wireSize := pkt.MarshalSize() + worstCaseWireOverhead
+		if wireSize > 1280 {
+			t.Fatalf("packet %d wireSize = %d bytes (marshal=%d + overhead=%d) exceeds 1280-byte IPv6 minimum MTU",
+				i, wireSize, pkt.MarshalSize(), worstCaseWireOverhead)
+		}
+	}
+}

@@ -169,7 +169,7 @@ func probeFFmpegEncoders(ffmpeg string) (string, error) {
 
 func isHardwareAV1Encoder(name string) bool {
 	switch name {
-	case "av1_nvenc", "av1_qsv", "av1_mf":
+	case "av1_nvenc", "av1_qsv", "av1_amf", "av1_mf":
 		return true
 	default:
 		return false
@@ -214,20 +214,25 @@ func verifyHardwareAV1Candidates(ffmpeg string, support *videoCodecSupport, logg
 	support.encoders[protocol.VideoCodecAV1] = usable[0]
 }
 
+func hardwareProbeArgs(encoder string) []string {
+	pixFmt := videoCapturePixelFormat(encoder)
+	args := []string{
+		"-hide_banner", "-loglevel", "error",
+		"-probesize", "32", "-analyzeduration", "0",
+		"-f", "rawvideo", "-pixel_format", pixFmt, "-video_size", "256x256", "-framerate", "30",
+		"-i", "pipe:0",
+		"-frames:v", "1",
+	}
+	return append(args, videoEncoderArgs(protocol.VideoCodecAV1, encoder, 4_000_000, 30)...)
+}
+
 func probeHardwareEncoder(ffmpeg, encoder string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), hardwareProbeTimeout)
 	defer cancel()
-	args := []string{
-		"-hide_banner", "-loglevel", "error",
-		"-f", "rawvideo", "-pixel_format", "yuv420p", "-video_size", "256x256", "-framerate", "30",
-		"-i", "pipe:0",
-		"-frames:v", "1",
-		"-c:v", encoder,
-		"-f", "ivf", "pipe:1",
-	}
+	args := hardwareProbeArgs(encoder)
 	cmd := exec.CommandContext(ctx, ffmpeg, args...)
 	mediaexec.ConfigureProcess(cmd)
-	// Single zeroed 256x256 YUV420P frame = 256*256*3/2 = 98304 bytes.
+	// Single zeroed 256x256 YUV420P/NV12 frame = 256*256*3/2 = 98304 bytes.
 	cmd.Stdin = bytes.NewReader(make([]byte, 256*256*3/2))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -253,7 +258,7 @@ func parseVideoEncoderSupport(text string) videoCodecSupport {
 		encoderCandidates: map[protocol.VideoCodec][]string{},
 	}
 	var av1Candidates []string
-	for _, name := range []string{"av1_nvenc", "av1_qsv", "av1_mf", "libsvtav1", "libaom-av1"} {
+	for _, name := range []string{"av1_nvenc", "av1_qsv", "av1_amf", "av1_mf", "libsvtav1", "libaom-av1"} {
 		if hasEncoder(text, name) {
 			av1Candidates = append(av1Candidates, name)
 		}

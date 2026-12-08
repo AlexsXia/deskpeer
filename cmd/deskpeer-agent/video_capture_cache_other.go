@@ -1,5 +1,7 @@
-//go:build !linux
+//go:build !darwin && !windows && !linux
 
 package main
 
-func releaseCachedVideoCapture() {}
+type sessionVideoCaptureCache struct{}
+
+func (c *sessionVideoCaptureCache) Release() {}

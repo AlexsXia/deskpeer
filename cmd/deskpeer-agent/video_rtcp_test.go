@@ -101,14 +101,14 @@ func TestBitrateAdaptationResetsStreakAndEnforcesCooldown(t *testing.T) {
 	session.videoFrameSent.Store(true)
 	session.videoFrameAt.Store(time.Now().Add(-90 * time.Second).UnixNano())
 
-	// Deadband report resets high-loss streak.
+	// Clean report (<= 2% loss) resets high-loss streak.
 	session.adjustVideoBitrate(45)
-	session.adjustVideoBitrate(10)
+	session.adjustVideoBitrate(5) // 1% loss -> clean reset
 	for i := 0; i < 2; i++ {
 		session.adjustVideoBitrate(45)
 	}
 	if got := int(session.videoBitrateScale.Load()); got != 100 {
-		t.Fatalf("deadband failed to reset streak: scale=%d", got)
+		t.Fatalf("clean report failed to reset streak: scale=%d", got)
 	}
 
 	// 3rd consecutive moderate-loss report drops scale to 83.
@@ -156,6 +156,41 @@ func TestBitrateAdaptationResetsStreakAndEnforcesCooldown(t *testing.T) {
 	session.adjustVideoBitrate(0)
 	if got := int(session.videoBitrateScale.Load()); got != 95 {
 		t.Fatalf("scale after %d low-loss reports and relax window = %d, want 95", rtcpLowLossReportsRequired, got)
+	}
+}
+
+func TestDeadbandReportsHoldHighLossStreakAndClearLowLossStreak(t *testing.T) {
+	session := &liveSession{videoChanged: make(chan struct{}, 2)}
+	session.videoBitrateScale.Store(100)
+	session.videoFrameSent.Store(true)
+	session.videoFrameAt.Store(time.Now().Add(-90 * time.Second).UnixNano())
+
+	// Alternating 17% (45) and 3-4% deadband (10) must HOLD highLossStreak
+	// rather than zeroing it, so the 3rd high-loss report steps down to 83.
+	session.adjustVideoBitrate(45) // streak=1
+	session.adjustVideoBitrate(10) // 3% deadband -> holds streak=1
+	session.adjustVideoBitrate(45) // streak=2
+	session.adjustVideoBitrate(11) // 4% deadband -> holds streak=2
+	if got := int(session.videoBitrateScale.Load()); got != 100 {
+		t.Fatalf("premature downscale before 3rd high-loss report: scale=%d", got)
+	}
+	session.adjustVideoBitrate(45) // streak=3 -> downscale to 83
+	if got := int(session.videoBitrateScale.Load()); got != 83 {
+		t.Fatalf("deadband zeroed highLossStreak instead of holding: scale=%d, want 83", got)
+	}
+
+	// Deadband report MUST still clear lowLossStreak so recovery pauses cleanly.
+	session.lastBitrateChange.Store(time.Now().Add(-16 * time.Second).UnixNano())
+	session.bitrateMu.Lock()
+	session.lastCongestionAt = time.Now().Add(-(rtcpBitrateCeilingRelaxWindow + time.Second))
+	session.bitrateMu.Unlock()
+	for i := 0; i < rtcpLowLossReportsRequired-1; i++ {
+		session.adjustVideoBitrate(0)
+	}
+	session.adjustVideoBitrate(10) // 3% deadband -> resets lowLossStreak=0
+	session.adjustVideoBitrate(0)
+	if got := int(session.videoBitrateScale.Load()); got != 83 {
+		t.Fatalf("deadband failed to clear lowLossStreak: scale=%d, want 83", got)
 	}
 }
 

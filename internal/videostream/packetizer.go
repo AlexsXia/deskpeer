@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	RTPMTU               = 1200
+	RTPMTU               = 1160
 	rtpClockRate         = 90000
 	maxIdleTimestampJump = 90000
 )
@@ -91,7 +91,7 @@ func durationTo90kHzTicks(d time.Duration) uint32 {
 func (p *Packetizer) PacketizeAt(frame []byte, now time.Time) []*rtp.Packet {
 	if now.IsZero() {
 		out := p.buildPackets(frame)
-		if len(out) == 0 && !p.hasWallclock {
+		if len(out) > 0 {
 			p.timestamp += p.step
 		}
 		return out

@@ -29,7 +29,11 @@ type VideoSettings struct {
 	Codec             VideoCodec `json:"codec,omitempty"`
 	MaxBitrateKbps    int        `json:"max_bitrate_kbps,omitempty"`
 	ChromaSubsampling string     `json:"chroma_subsampling,omitempty"`
-	HideRemoteCursor  bool       `json:"hide_remote_cursor,omitempty"`
+	HideRemoteCursor      bool       `json:"hide_remote_cursor,omitempty"`
+	// ForceHideRemoteCursor asks the agent to hide the remote OS cursor from
+	// video capture even on host platforms without cursor-shape sync (e.g.
+	// mobile Virtual Mouse mode, which renders its own local pointer overlay).
+	ForceHideRemoteCursor bool       `json:"force_hide_remote_cursor,omitempty"`
 	// EncoderSpeed is the controller's requested software-encoder speed level
 	// ("" / "auto", "quality", "balanced", "fast"). Omitted means auto.
 	EncoderSpeed string `json:"encoder_speed,omitempty"`
@@ -237,7 +241,8 @@ func NormalizeVideoSettings(settings *VideoSettings, nativeWidth, nativeHeight, 
 	}
 	out.Codec = NormalizeVideoCodec(settings.Codec)
 	out.ChromaSubsampling = NormalizeChromaSubsampling(settings.ChromaSubsampling)
-	out.HideRemoteCursor = settings.HideRemoteCursor
+	out.HideRemoteCursor = settings.HideRemoteCursor || settings.ForceHideRemoteCursor
+	out.ForceHideRemoteCursor = settings.ForceHideRemoteCursor
 	out.EncoderSpeed = NormalizeEncoderSpeed(settings.EncoderSpeed)
 	if FPSIndex(settings.FPS) >= 0 {
 		out.FPS = settings.FPS

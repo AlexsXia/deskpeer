@@ -54,5 +54,5 @@ func videoCaptureArgsWithRelayCap(codec protocol.VideoCodec, encoder string, mon
 		"-vf", vf,
 	}
 	args = append(args, videoCaptureFPSArgs(encoder, fps)...)
-	return append(args, videoEncoderArgsWithChroma(codec, encoder, bitrate, fps, chroma444)...)
+	return append(args, videoEncoderArgsWithDimensions(codec, encoder, width, bitrate, fps, chroma444)...)
 }

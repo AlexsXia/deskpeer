@@ -127,6 +127,10 @@ final class SessionBackgroundCoordinator: NSObject, @unchecked Sendable {
 
     static func setMetalViewsPaused(_ paused: Bool, in rootView: UIView?) {
         guard let rootView else { return }
+        if let zoomable = rootView as? DeskPeerZoomableVideoRenderer {
+            zoomable.setRenderingPaused(paused)
+            return
+        }
         if let mtkView = rootView as? MTKView {
             mtkView.isPaused = paused
         }

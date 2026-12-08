@@ -153,6 +153,7 @@ fun SessionScreen(
     val state = chromeState ?: return
 
     val context = LocalContext.current
+    val density = LocalDensity.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val engine = viewModel.sessionController()
     if (state.agentMode && engine != null && state.phase == SessionPhase.CONNECTED) {
@@ -262,8 +263,11 @@ fun SessionScreen(
 
     DisposableEffect(engine) {
         onDispose {
-            if (leftDragLocked || leftPadHeld) {
+            if (leftDragLocked || leftPadHeld || leftEdgeHeld) {
                 engine?.mouseUp("left")
+            }
+            if (rightEdgeHeld) {
+                engine?.mouseUp("right")
             }
         }
     }
@@ -273,6 +277,7 @@ fun SessionScreen(
     }
 
     LaunchedEffect(pointerMode.isVirtualMouse, engine) {
+        engine?.setHideRemoteCursor(pointerMode.isVirtualMouse)
         if (pointerMode.isVirtualMouse && engine != null) {
             val (nx, ny) = engine.currentPointer()
             viewport.updateCursor(nx.toFloat(), ny.toFloat())
@@ -310,6 +315,7 @@ fun SessionScreen(
             VideoStage(
                 engine = engine,
                 viewport = viewport,
+                targetFps = state.quality.fps,
             )
             RemoteGestureLayer(
                 engine = engine,
@@ -365,6 +371,7 @@ fun SessionScreen(
                     controlsVisible = controlsVisible,
                     leftDragLocked = leftDragLocked,
                     hapticEnabled = appUiState.hapticFeedback,
+                    sensitivity = appUiState.trackpadSensitivity,
                     onLeftPressChanged = { pressed ->
                         leftPadHeld = pressed
                         if (pressed) {
@@ -385,6 +392,21 @@ fun SessionScreen(
                     onRightDown = { engine.mouseDown("right") },
                     onRightUp = { engine.mouseUp("right") },
                     onScroll = { delta -> engine.wheel(delta) },
+                    onMovePointer = { dxNorm, dyNorm ->
+                        engine.movePointerNormalizedDelta(dxNorm, dyNorm)
+                        val (nx, ny) = engine.currentPointer()
+                        viewport.updateCursor(nx.toFloat(), ny.toFloat())
+                        viewport.autoPanCursorIntoView(
+                            nx = nx.toFloat(),
+                            ny = ny.toFloat(),
+                            stageWidth = stageSize.width.toFloat(),
+                            stageHeight = stageSize.height.toFloat(),
+                            remoteWidth = remoteWidth,
+                            remoteHeight = remoteHeight,
+                            edgeMarginPx = with(density) { 36.dp.toPx() },
+                        )
+                    },
+                    onTapLeftClick = { engine.clickLast("left") },
                 )
             }
             SessionZoomPill(
@@ -405,6 +427,7 @@ fun SessionScreen(
                     portraitSplitDeckVisible = false,
                     stageWidthPx = stageSize.width,
                     stageHeightPx = stageSize.height,
+                    isVirtualMouse = pointerMode.isVirtualMouse,
                 )
             ) {
                 val holdOnLeft = FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight)
@@ -683,6 +706,7 @@ fun SessionScreen(
 private fun VideoStage(
     engine: SessionEngine,
     viewport: SessionViewportState,
+    targetFps: Int,
 ) {
     val context = LocalContext.current
     val eglBaseContext = engine.eglBaseContext ?: return
@@ -697,6 +721,9 @@ private fun VideoStage(
                 },
             )
         }
+    }
+    LaunchedEffect(renderer, targetFps) {
+        renderer.setTargetFrameRate(targetFps)
     }
     DisposableEffect(engine, renderer, viewport) {
         viewport.attachRenderer(renderer)

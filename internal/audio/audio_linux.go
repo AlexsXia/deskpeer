@@ -97,15 +97,16 @@ func (linuxCapture) Run(ctxDone <-chan struct{}, source Source, onPCM func(PCM) 
 }
 
 type linuxPlayer struct {
-	mu      sync.Mutex
-	queue   chan PCM
-	ctx     context.Context
-	cancel  context.CancelFunc
-	done    chan struct{}
-	stopped chan struct{}
-	closed  atomic.Bool
-	muted   atomic.Bool
-	err     error
+	mu        sync.Mutex
+	queue     chan PCM
+	muteReset chan struct{}
+	ctx       context.Context
+	cancel    context.CancelFunc
+	done      chan struct{}
+	stopped   chan struct{}
+	closed    atomic.Bool
+	muted     atomic.Bool
+	err       error
 
 	cmd        *exec.Cmd
 	stdin      io.WriteCloser
@@ -116,11 +117,12 @@ type linuxPlayer struct {
 func newPlatformPlayer() Player {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &linuxPlayer{
-		queue:   make(chan PCM, 16),
-		ctx:     ctx,
-		cancel:  cancel,
-		done:    make(chan struct{}),
-		stopped: make(chan struct{}),
+		queue:     make(chan PCM, 16),
+		muteReset: make(chan struct{}, 1),
+		ctx:       ctx,
+		cancel:    cancel,
+		done:      make(chan struct{}),
+		stopped:   make(chan struct{}),
 	}
 	go p.run()
 	return p
@@ -155,7 +157,16 @@ func (p *linuxPlayer) Write(pcm PCM) error {
 	return nil
 }
 
-func (p *linuxPlayer) SetMuted(muted bool) { p.muted.Store(muted) }
+func (p *linuxPlayer) SetMuted(muted bool) {
+	p.muted.Store(muted)
+	if muted {
+		drainPCMQueue(p.queue)
+		select {
+		case p.muteReset <- struct{}{}:
+		default:
+		}
+	}
+}
 
 func (p *linuxPlayer) Err() error {
 	p.mu.Lock()
@@ -205,18 +216,76 @@ func (p *linuxPlayer) Close() error {
 }
 func (p *linuxPlayer) run() {
 	defer close(p.stopped)
-	for {
-		select {
-		case <-p.done:
-			return
-		case pcm := <-p.queue:
-			if err := p.writePCM(pcm); err != nil {
+	jb := newAudioJitterBuffer()
+	var prefillTimer *time.Timer
+	var prefillC <-chan time.Time
+	stopPrefillTimer := func() {
+		if prefillTimer != nil {
+			if !prefillTimer.Stop() {
+				select {
+				case <-prefillTimer.C:
+				default:
+				}
+			}
+			prefillC = nil
+		}
+	}
+	armPrefillTimer := func() {
+		if prefillTimer == nil {
+			prefillTimer = time.NewTimer(audioJitterPrefillFlushTimeout)
+		} else {
+			stopPrefillTimer()
+			prefillTimer.Reset(audioJitterPrefillFlushTimeout)
+		}
+		prefillC = prefillTimer.C
+	}
+	defer stopPrefillTimer()
+
+	writeBatch := func(batch []PCM) {
+		for _, pkt := range batch {
+			if p.muted.Load() || p.closed.Load() {
+				jb.Reset()
+				return
+			}
+			if err := p.writePCM(pkt); err != nil {
 				p.mu.Lock()
 				if p.err == nil {
 					p.err = err
 				}
 				p.mu.Unlock()
+				return
 			}
+		}
+	}
+
+	for {
+		select {
+		case <-p.done:
+			return
+		case <-p.muteReset:
+			stopPrefillTimer()
+			drainPCMQueue(p.queue)
+			jb.Reset()
+		case <-prefillC:
+			prefillC = nil
+			if p.muted.Load() {
+				jb.Reset()
+				continue
+			}
+			writeBatch(jb.FlushPending(time.Now()))
+		case pcm := <-p.queue:
+			if p.muted.Load() {
+				stopPrefillTimer()
+				jb.Reset()
+				continue
+			}
+			batch := jb.Push(pcm, time.Now())
+			if len(batch) == 0 {
+				armPrefillTimer()
+				continue
+			}
+			stopPrefillTimer()
+			writeBatch(batch)
 		}
 	}
 }

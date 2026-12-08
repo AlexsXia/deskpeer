@@ -123,6 +123,31 @@ func (w *asyncRawPipeWriter) repeatLatest() ([]byte, error) {
 	return w.slots[w.latestSlot], nil
 }
 
+// seedLatest pre-populates the latest slot from a warm capture cache without
+// immediately scheduling a write, so a static desktop can emit Frame #0 via
+// repeatLatest() immediately if no fresh frame arrives on reattach.
+func (w *asyncRawPipeWriter) seedLatest(frame []byte) {
+	if len(frame) == 0 || len(frame) != len(w.slots[0]) {
+		return
+	}
+	w.mu.Lock()
+	if w.latestSlot < 0 && w.writing != 0 {
+		copy(w.slots[0], frame)
+		w.latestSlot = 0
+	}
+	w.mu.Unlock()
+}
+
+// snapshotLatest returns the most recently published frame buffer after close().
+func (w *asyncRawPipeWriter) snapshotLatest() []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.latestSlot < 0 {
+		return nil
+	}
+	return w.slots[w.latestSlot]
+}
+
 func (w *asyncRawPipeWriter) close() error {
 	w.mu.Lock()
 	w.closed = true

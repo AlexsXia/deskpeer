@@ -2,14 +2,20 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
+	"errors"
 	"image"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/pion/rtp"
+
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/videostream"
 )
 
 // Field log (2026-12-04, macOS host, AV1/libsvtav1, P2P 1080p60, 100 Mbps
@@ -167,12 +173,12 @@ func TestSettleVideoReconfigureUrgentPLISkipsQuietDelay(t *testing.T) {
 	s.requestUrgentVideoReconfigure()
 	<-s.videoChanged
 	start := time.Now()
-	urgent, exited := s.settleVideoReconfigure(context.Background(), make(chan error))
+	urgent, exitErr, exited := s.settleVideoReconfigure(context.Background(), make(chan error))
 	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
 		t.Fatalf("urgent PLI settle waited %s, want immediate bypass", elapsed)
 	}
-	if !urgent || exited {
-		t.Fatalf("urgent PLI settle = (urgent=%v, exited=%v), want (true, false)", urgent, exited)
+	if !urgent || exitErr != nil || exited {
+		t.Fatalf("urgent PLI settle = (urgent=%v, exitErr=%v, exited=%v), want (true, nil, false)", urgent, exitErr, exited)
 	}
 
 	// 2) Urgent PLI arriving while waiting in settle wakes up immediately.
@@ -181,12 +187,12 @@ func TestSettleVideoReconfigureUrgentPLISkipsQuietDelay(t *testing.T) {
 		s.requestUrgentVideoReconfigure()
 	}()
 	start = time.Now()
-	urgent, exited = s.settleVideoReconfigure(context.Background(), make(chan error))
+	urgent, exitErr, exited = s.settleVideoReconfigure(context.Background(), make(chan error))
 	if elapsed := time.Since(start); elapsed > 150*time.Millisecond {
 		t.Fatalf("mid-settle urgent PLI waited %s, want prompt wake", elapsed)
 	}
-	if !urgent || exited {
-		t.Fatalf("mid-settle urgent PLI = (urgent=%v, exited=%v), want (true, false)", urgent, exited)
+	if !urgent || exitErr != nil || exited {
+		t.Fatalf("mid-settle urgent PLI = (urgent=%v, exitErr=%v, exited=%v), want (true, nil, false)", urgent, exitErr, exited)
 	}
 }
 
@@ -557,5 +563,164 @@ func TestAsyncRawPipeWriterTripleBufferRaceFreeAndPropagatesErrors(t *testing.T)
 	}
 	if err := w2.close(); err != boom {
 		t.Fatalf("failed writer close err = %v, want %v", err, boom)
+	}
+}
+
+func TestSettleVideoReconfigureReturnsFatalExitError(t *testing.T) {
+	prevQuiet := videoReconfigureQuiet
+	videoReconfigureQuiet = time.Second
+	t.Cleanup(func() { videoReconfigureQuiet = prevQuiet })
+
+	s := &liveSession{videoChanged: make(chan struct{}, 1)}
+	done := make(chan error, 1)
+	fatalErr := errors.New("nvenc device lost")
+	done <- fatalErr
+	urgent, exitErr, exited := s.settleVideoReconfigure(context.Background(), done)
+	if urgent || !exited || !errors.Is(exitErr, fatalErr) {
+		t.Fatalf("settleVideoReconfigure = (urgent=%v, exitErr=%v, exited=%v), want (false, %v, true)", urgent, exitErr, exited, fatalErr)
+	}
+}
+
+func TestVideoEncoderFingerprintIncludesMonitorBoundsAndDrainClearsUrgent(t *testing.T) {
+	s := newMonitorTestSession([]capture.Monitor{
+		{ID: 0, Bounds: image.Rect(0, 0, 1920, 1080), RefreshRate: 60, Primary: true},
+	})
+	s.monitorID.Store(0)
+	s.videoBitrateScale.Store(100)
+	s.setVideoCodec(protocol.VideoCodecVP9)
+	s.applyVideoSettings(&protocol.VideoSettings{Width: 1920, Height: 1080, FPS: 60, Codec: protocol.VideoCodecVP9})
+
+	fp1, ok := s.currentVideoEncoderFingerprint()
+	if !ok {
+		t.Fatal("expected valid fingerprint")
+	}
+
+	// Display geometry change with identical monitor.ID must change fingerprint!
+	s.monitorsMu.Lock()
+	s.monitors = []capture.Monitor{{ID: 0, Bounds: image.Rect(1920, 0, 3840, 1080), RefreshRate: 60, Primary: true}}
+	s.monitorsMu.Unlock()
+	fp2, ok := s.currentVideoEncoderFingerprint()
+	if !ok || fp2 == fp1 {
+		t.Fatalf("monitor bounds change did not alter fingerprint: fp1=%+v fp2=%+v", fp1, fp2)
+	}
+
+	// Draining s.videoChanged must clear any stale urgentVideoRestart flag.
+	s.requestUrgentVideoReconfigure()
+	if !s.drainVideoChanged() {
+		t.Fatal("expected drainVideoChanged to consume queued signal")
+	}
+	if s.urgentVideoRestart.Load() {
+		t.Fatal("drainVideoChanged left stale urgentVideoRestart=true")
+	}
+}
+
+func TestPacerBackpressureClockConcurrentMonotonic(t *testing.T) {
+	var clk pacerBackpressureClock
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			clk.begin()
+			time.Sleep(100 * time.Microsecond)
+			clk.end()
+		}
+		close(done)
+	}()
+
+	var prev time.Duration
+	for {
+		select {
+		case <-done:
+			wg.Wait()
+			if clk.total() <= 0 {
+				t.Fatal("expected positive cumulative backpressure duration")
+			}
+			return
+		default:
+			cur := clk.total()
+			if cur < prev {
+				t.Fatalf("pacerBackpressureClock regressed: prev=%v cur=%v", prev, cur)
+			}
+			prev = cur
+		}
+	}
+}
+
+func writeTestIVFHeader(w io.Writer, fourCC string) error {
+	hdr := make([]byte, 32)
+	copy(hdr[0:4], "DKIF")
+	binary.LittleEndian.PutUint16(hdr[6:8], 32)
+	copy(hdr[8:12], fourCC)
+	binary.LittleEndian.PutUint16(hdr[12:14], 320)
+	binary.LittleEndian.PutUint16(hdr[14:16], 180)
+	binary.LittleEndian.PutUint32(hdr[16:20], 30)
+	binary.LittleEndian.PutUint32(hdr[20:24], 1)
+	_, err := w.Write(hdr)
+	return err
+}
+
+func writeTestIVFFrame(w io.Writer, payload []byte, pts uint64) error {
+	hdr := make([]byte, 12)
+	binary.LittleEndian.PutUint32(hdr[0:4], uint32(len(payload)))
+	binary.LittleEndian.PutUint64(hdr[4:12], pts)
+	if _, err := w.Write(hdr); err != nil {
+		return err
+	}
+	_, err := w.Write(payload)
+	return err
+}
+
+func TestIVFToRTPPipelineStampsFramesAheadOfPacerBackpressure(t *testing.T) {
+	pr, pw := io.Pipe()
+	packetizer, err := videostream.NewPacketizer(protocol.VideoCodecVP8, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rtpSendQueue := make(chan []*rtp.Packet, 1)
+	done := make(chan error, 2)
+	var bp pacerBackpressureClock
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	go runIVFToRTPPipeline(ctx, pr, protocol.VideoCodecVP8, packetizer, rtpSendQueue, &bp, nil, done)
+
+	// Producer writes 6 IVF frames 30ms apart while the consumer stalls for 220ms
+	// on frame #0 (simulating a tight-TURN keyframe pacing stall).
+	go func() {
+		defer pw.Close()
+		_ = writeTestIVFHeader(pw, "VP80")
+		frame := []byte{0x82, 0x49, 0x83, 0x42, 0x00, 0x01}
+		for i := 0; i < 6; i++ {
+			_ = writeTestIVFFrame(pw, frame, uint64(i))
+			time.Sleep(30 * time.Millisecond)
+		}
+	}()
+
+	var timestamps []uint32
+	for pkts := range rtpSendQueue {
+		if len(timestamps) == 0 {
+			// Stall consumer 220ms after receiving frame #0 so rtpSendQueue fills up!
+			time.Sleep(220 * time.Millisecond)
+		}
+		timestamps = append(timestamps, pkts[0].Timestamp)
+	}
+	if len(timestamps) != 6 {
+		t.Fatalf("received %d frames, want 6", len(timestamps))
+	}
+	// Each consecutive frame delta must stay close to ~30ms (2700 ticks) and
+	// NEVER suffer a 200ms+ (18000+ tick) artificial timestamp jump from pacer stall!
+	for i := 1; i < len(timestamps); i++ {
+		delta := timestamps[i] - timestamps[i-1]
+		if delta > 9000 { // > 100ms
+			t.Fatalf("artificial RTP timestamp jump between frame %d and %d: delta=%d ticks (%.1fms), timestamps=%v",
+				i-1, i, delta, float64(delta)/90.0, timestamps)
+		}
+		if delta < 900 { // < 10ms (clustered collapse after unblock)
+			t.Fatalf("clustered RTP timestamp collapse between frame %d and %d: delta=%d ticks (%.1fms), timestamps=%v",
+				i-1, i, delta, float64(delta)/90.0, timestamps)
+		}
 	}
 }

@@ -82,8 +82,10 @@ type SessionState struct {
 	PrivacyCurtain     bool
 	PrivacyAvail      bool
 	Monitors          []MonitorOption
-	OpenPopover       string // "", "display", "audio", "actions"
-	Fullscreen        bool
+	OpenPopover            string // "", "display", "audio", "actions"
+	Fullscreen             bool
+	FullscreenChromeHidden bool
+	FullscreenChromePeek   bool
 	Diagnostics       SessionDiagnosticsState
 	FileTransfer      FileTransferCardState
 	Files             FileManagerState
@@ -127,10 +129,12 @@ type SessionActions struct {
 	SendLockScreen      func()
 	SendFile            func()
 	DismissFileTransfer func()
-	ToggleDiagnostics   func()
-	CopyDiagnostics     func()
-	ToggleFullscreen    func()
-	ReconnectTURN       func()
+	ToggleDiagnostics            func()
+	CopyDiagnostics              func()
+	ToggleFullscreen             func()
+	ToggleFullscreenChromeHidden func()
+	SetFullscreenChromePeek      func(bool)
+	ReconnectTURN                func()
 	Disconnect          func()
 	Files               FileManagerActions
 	Terminal            TerminalActions
@@ -248,6 +252,12 @@ func (a SessionActions) Safe() SessionActions {
 	}
 	if out.ToggleFullscreen == nil {
 		out.ToggleFullscreen = func() {}
+	}
+	if out.ToggleFullscreenChromeHidden == nil {
+		out.ToggleFullscreenChromeHidden = func() {}
+	}
+	if out.SetFullscreenChromePeek == nil {
+		out.SetFullscreenChromePeek = func(bool) {}
 	}
 	if out.ReconnectTURN == nil {
 		out.ReconnectTURN = func() {}

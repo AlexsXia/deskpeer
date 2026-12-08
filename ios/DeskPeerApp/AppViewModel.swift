@@ -1535,8 +1535,7 @@ final class AppViewModel: ObservableObject {
                 self.sessionTerminalStore.publish(state)
                 self.sessionAgentStore.publish(state)
                 self.sessionFileManagerStore.publish(state)
-                if self.themePreset != "n4" ||
-                    self.activeSessionState?.phase != state.phase ||
+                if self.activeSessionState?.phase != state.phase ||
                     self.activeSessionState?.headlessMode != state.headlessMode ||
                     self.activeSessionState?.shellMode != state.shellMode ||
                     self.activeSessionState?.filesMode != state.filesMode ||

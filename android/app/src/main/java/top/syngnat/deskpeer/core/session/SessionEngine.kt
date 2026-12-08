@@ -384,6 +384,8 @@ class SessionEngine(
     private var shellMode = isShellRequested
     @Volatile
     private var filesMode = isFilesRequested
+    @Volatile
+    private var hideRemoteCursor = false
     private val fileManagerController = FileManagerController(
         localFs = AndroidLocalFsProvider(appContext),
         isClosed = { closed.get() },
@@ -565,7 +567,7 @@ class SessionEngine(
 
             runWebRtc {
                 val videoFree = isAgentRequested || isShellRequested || isFilesRequested
-                createPeer(creds, mode = if (videoFree) DecoderMode.SOFTWARE else decoderMode)
+                createPeer(creds, mode = if (videoFree) DecoderMode.SOFTWARE else decoderMode, videoFree = videoFree)
                 if (!videoFree) {
                     probeVideoCapabilities()
                     if (localVideoCodecs.isEmpty() && decoderMode == DecoderMode.AUTO) {
@@ -573,7 +575,7 @@ class SessionEngine(
                             "DeskPeerSession",
                             "DefaultVideoDecoderFactory reported no AV1/VP9/VP8 capabilities (err=$localVideoProbeError); retrying with SoftwareVideoDecoderFactory",
                         )
-                        recreatePeerOnWebRtcThread(creds, mode = DecoderMode.SOFTWARE)
+                        recreatePeerOnWebRtcThread(creds, mode = DecoderMode.SOFTWARE, videoFree = false)
                         probeVideoCapabilities()
                     }
                 }
@@ -793,6 +795,14 @@ class SessionEngine(
         return update.persistP2PPreference
     }
 
+    fun setHideRemoteCursor(hide: Boolean) {
+        if (hideRemoteCursor == hide) return
+        hideRemoteCursor = hide
+        if (!closed.get() && stateFlow.value.controlReady) {
+            sendVideoSettings()
+        }
+    }
+
     fun movePointerAbsolute(x: Double, y: Double) {
         if (!canMouse()) return
         lastPointerX = x.coerceIn(0.0, 1.0)
@@ -805,6 +815,13 @@ class SessionEngine(
         val base = min(viewWidth, viewHeight).coerceAtLeast(1f)
         lastPointerX = (lastPointerX + (dx / base) * sensitivity).coerceIn(0.0, 1.0)
         lastPointerY = (lastPointerY + (dy / base) * sensitivity).coerceIn(0.0, 1.0)
+        queuePointerMove()
+    }
+
+    fun movePointerNormalizedDelta(dxNorm: Double, dyNorm: Double) {
+        if (!canMouse()) return
+        lastPointerX = (lastPointerX + dxNorm).coerceIn(0.0, 1.0)
+        lastPointerY = (lastPointerY + dyNorm).coerceIn(0.0, 1.0)
         queuePointerMove()
     }
 
@@ -1324,7 +1341,7 @@ class SessionEngine(
         }
     }
 
-    private fun recreatePeerOnWebRtcThread(creds: IceCredentials, mode: DecoderMode) {
+    private fun recreatePeerOnWebRtcThread(creds: IceCredentials, mode: DecoderMode, videoFree: Boolean = false) {
         channels.values.forEach { channel ->
             runCatching { channel.unregisterObserver() }
             runCatching { channel.close() }
@@ -1354,15 +1371,24 @@ class SessionEngine(
         peer = null
         runCatching { factory?.dispose() }
         factory = null
-        createPeer(creds, mode = mode)
+        createPeer(creds, mode = mode, videoFree = videoFree)
     }
 
-    private fun createPeer(creds: IceCredentials, mode: DecoderMode = decoderMode) {
+    private fun createPeer(
+        creds: IceCredentials,
+        mode: DecoderMode = decoderMode,
+        videoFree: Boolean = isAgentRequested || isShellRequested || isFilesRequested,
+    ) {
         WebRtcRuntime.initialize(appContext)
+        val sharedEglContext = if (shouldInitializeEglBaseForSession(videoFree = videoFree, mode = mode)) {
+            (eglBase ?: EglBase.create().also { eglBase = it }).eglBaseContext
+        } else {
+            null
+        }
         val decoderFactory = when (mode) {
             DecoderMode.SOFTWARE -> SoftwareVideoDecoderFactory()
-            DecoderMode.HARDWARE -> LowLatencyHardwareOnlyVideoDecoderFactory((eglBase ?: EglBase.create().also { eglBase = it }).eglBaseContext)
-            DecoderMode.AUTO -> LowLatencyDefaultVideoDecoderFactory((eglBase ?: EglBase.create().also { eglBase = it }).eglBaseContext)
+            DecoderMode.HARDWARE -> LowLatencyHardwareOnlyVideoDecoderFactory(sharedEglContext)
+            DecoderMode.AUTO -> LowLatencyDefaultVideoDecoderFactory(sharedEglContext)
         }
         val connectionFactory = PeerConnectionFactory.builder()
             .setOptions(PeerConnectionFactory.Options())
@@ -2291,7 +2317,7 @@ class SessionEngine(
         val nativeHeight = monitor?.height?.takeIf { it > 0 } ?: 1080
         val nativeWidth = monitor?.width?.takeIf { it > 0 } ?: 1920
         val height = min(selectedHeight, nativeHeight)
-        val width = max(1, (nativeWidth.toDouble() * height / nativeHeight).roundToInt())
+        val width = computeScaledVideoWidth(nativeWidth, nativeHeight, height)
         val codec = resolveOutgoingVideoSettingsCodec(
             codecOverride = codecOverride,
             preferredCodec = state.quality.codec,
@@ -2316,6 +2342,8 @@ class SessionEngine(
                     height = height,
                     codec = codec.wireValue,
                     maxBitrateKbps = effectiveBitrateKbps.takeIf { it > 0 },
+                    hideRemoteCursor = if (hideRemoteCursor) true else null,
+                    forceHideRemoteCursor = if (hideRemoteCursor) true else null,
                     encoderSpeed = state.quality.encoderSpeed.wireValue,
                 ),
             ),

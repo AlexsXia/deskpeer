@@ -7,14 +7,16 @@ import android.media.MediaFormat
 import android.os.Bundle
 import android.view.Surface
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
 
 class LowLatencyMediaCodecWrapperTest {
     private class FakeMediaCodecWrapper(
-        private val failConfigureWithPriority: Boolean = false,
-        private val failFirstStart: Boolean = false,
+        private val failConfigure: Boolean = false,
+        private val failStart: Boolean = false,
     ) : MediaCodecWrapper {
         var configured = false
         var started = false
@@ -23,15 +25,15 @@ class LowLatencyMediaCodecWrapperTest {
 
         override fun configure(format: MediaFormat, surface: Surface?, crypto: MediaCrypto?, flags: Int) {
             configureAttempts++
-            if (failConfigureWithPriority && !released) {
-                throw IllegalStateException("rejected low latency format")
+            if (failConfigure && !released) {
+                throw IllegalStateException("rejected format")
             }
             configured = true
         }
 
         override fun start() {
-            if (failFirstStart) {
-                throw IllegalStateException("rejected on start after low latency configure")
+            if (failStart) {
+                throw IllegalStateException("rejected on start")
             }
             started = true
         }
@@ -54,42 +56,89 @@ class LowLatencyMediaCodecWrapperTest {
     }
 
     @Test
-    fun `configure rejection releases failed codec and recreates fresh delegate for backup configure`() {
-        val first = FakeMediaCodecWrapper(failConfigureWithPriority = true)
-        val second = FakeMediaCodecWrapper(failConfigureWithPriority = false)
+    fun `configure rejection steps down to low-latency without operating rate before stock fallback`() {
+        val stage0 = FakeMediaCodecWrapper(failConfigure = true)
+        val stage1 = FakeMediaCodecWrapper(failConfigure = false)
+        val stage2 = FakeMediaCodecWrapper(failConfigure = false)
+        val created = ArrayDeque(listOf(stage1, stage2))
         var createCalls = 0
         val factory = MediaCodecWrapperFactory {
             createCalls++
-            second
+            created.removeFirst()
         }
-        val wrapper = LowLatencyMediaCodecWrapper(factory, first, "c2.test.vp9.decoder")
+        val wrapper = LowLatencyMediaCodecWrapper(factory, stage0, "c2.qti.vp9.decoder", sdkInt = 34)
         wrapper.configure(MediaFormat(), null, null, 0)
         wrapper.start()
 
-        assertTrue("first codec must be released before recreating", first.released)
+        assertTrue("stage 0 codec must be released before recreating", stage0.released)
         assertEquals(1, createCalls)
-        assertEquals(1, second.configureAttempts)
-        assertTrue(second.configured)
-        assertTrue(second.started)
+        assertTrue(stage1.configured)
+        assertTrue(stage1.started)
+        assertFalse("stock stage should not be touched when stage 1 succeeds", stage2.configured)
+        assertEquals("low-latency+priority", wrapper.activeStage?.name)
+        assertTrue(wrapper.activeStage?.includeLowLatencyAndPriority == true)
+        assertFalse(wrapper.activeStage?.includeOperatingRate == true)
     }
 
     @Test
-    fun `start rejection releases failed codec, recreates, configures backup, and starts`() {
-        val first = FakeMediaCodecWrapper(failFirstStart = true)
-        val second = FakeMediaCodecWrapper(failFirstStart = false)
+    fun `configure rejection across both tuned stages falls back cleanly to stock format`() {
+        val stage0 = FakeMediaCodecWrapper(failConfigure = true)
+        val stage1 = FakeMediaCodecWrapper(failConfigure = true)
+        val stage2 = FakeMediaCodecWrapper(failConfigure = false)
+        val created = ArrayDeque(listOf(stage1, stage2))
         var createCalls = 0
         val factory = MediaCodecWrapperFactory {
             createCalls++
-            second
+            created.removeFirst()
         }
-        val wrapper = LowLatencyMediaCodecWrapper(factory, first, "c2.test.av1.decoder")
+        val wrapper = LowLatencyMediaCodecWrapper(factory, stage0, "c2.test.vp9.decoder", sdkInt = 34)
         wrapper.configure(MediaFormat(), null, null, 0)
         wrapper.start()
 
-        assertTrue("first codec must be released when start() rejects low latency", first.released)
+        assertTrue(stage0.released)
+        assertTrue(stage1.released)
+        assertEquals(2, createCalls)
+        assertTrue(stage2.configured)
+        assertTrue(stage2.started)
+        assertEquals("stock", wrapper.activeStage?.name)
+    }
+
+    @Test
+    fun `start rejection steps down from stage 0 to stage 1 preserving low latency`() {
+        val stage0 = FakeMediaCodecWrapper(failStart = true)
+        val stage1 = FakeMediaCodecWrapper(failStart = false)
+        var createCalls = 0
+        val factory = MediaCodecWrapperFactory {
+            createCalls++
+            stage1
+        }
+        val wrapper = LowLatencyMediaCodecWrapper(factory, stage0, "c2.test.av1.decoder", sdkInt = 34)
+        wrapper.configure(MediaFormat(), null, null, 0)
+        wrapper.start()
+
+        assertTrue("stage 0 codec must be released when start() rejects", stage0.released)
         assertEquals(1, createCalls)
-        assertEquals(1, second.configureAttempts)
-        assertTrue(second.configured)
-        assertTrue(second.started)
+        assertEquals(1, stage1.configureAttempts)
+        assertTrue(stage1.configured)
+        assertTrue(stage1.started)
+        assertEquals("low-latency+priority", wrapper.activeStage?.name)
+    }
+
+    @Test
+    fun `resolution-safe operating rate clamps to resolution ceiling and maps vendor low-latency keys`() {
+        // 4K@30fps decoder must NOT be forced to 60/120 operating rate.
+        assertEquals(30, LowLatencyFormatPolicy.chooseResolutionSafeOperatingRate(resolutionMaxFps = 30, globalMaxFps = 240))
+        // 1440p@60fps decoder clamps to 60.
+        assertEquals(60, LowLatencyFormatPolicy.chooseResolutionSafeOperatingRate(resolutionMaxFps = 60, globalMaxFps = 240))
+        // 1080p@240fps decoder caps at 120.
+        assertEquals(120, LowLatencyFormatPolicy.chooseResolutionSafeOperatingRate(resolutionMaxFps = 240, globalMaxFps = 240))
+        // Missing resolution ceiling falls back to global ceiling, then 120.
+        assertEquals(90, LowLatencyFormatPolicy.chooseResolutionSafeOperatingRate(resolutionMaxFps = null, globalMaxFps = 90))
+        assertEquals(120, LowLatencyFormatPolicy.chooseResolutionSafeOperatingRate(resolutionMaxFps = null, globalMaxFps = null))
+
+        assertEquals("vendor.qti-ext-dec-low-latency.enable", LowLatencyFormatPolicy.vendorLowLatencyKey("c2.qti.av1.decoder"))
+        assertEquals("vendor.low-latency.enable", LowLatencyFormatPolicy.vendorLowLatencyKey("c2.mtk.vp9.decoder"))
+        assertEquals("vendor.rtc-ext-dec-low-latency.enable", LowLatencyFormatPolicy.vendorLowLatencyKey("c2.exynos.vp9.decoder"))
+        assertNull(LowLatencyFormatPolicy.vendorLowLatencyKey("c2.google.vp9.decoder"))
     }
 }

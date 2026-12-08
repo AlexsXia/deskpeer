@@ -113,7 +113,7 @@ func (cs *controllerSession) syncVideoDecoderLocked() {
 		transport := cs.videoTransport
 		width, height := cs.videoSettings.Width, cs.videoSettings.Height
 		chroma444 := cs.videoChroma444Active.Load()
-		outW, outH := cs.desired444DecoderOutputSizeLocked(width, height, chroma444)
+		outW, outH := cs.desiredDecoderOutputSizeLocked(width, height)
 		track := cs.videoTracks[codec]
 		running := cs.videoDecoderStarted
 		matches := running &&
@@ -179,7 +179,7 @@ func (cs *controllerSession) startVideoDecoderLocked() {
 	cs.remoteVideoTrack = track
 	cs.videoReceiver = cs.videoReceivers[codec]
 	width, height := cs.videoSettings.Width, cs.videoSettings.Height
-	outW, outH := cs.desired444DecoderOutputSizeLocked(width, height, chroma444)
+	outW, outH := cs.desiredDecoderOutputSizeLocked(width, height)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	generation := cs.videoDecoderGeneration + 1
@@ -320,6 +320,7 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 		cs.reportVideoDecoderFailure(generation, fmt.Sprintf(tr("Could not start the %s decoder."), strings.ToUpper(string(codec)))+": "+err.Error())
 		return
 	}
+	var decodedFrames atomic.Int64
 	err, feedErr := superviseDecoderPipes(
 		runCtx,
 		stdin,
@@ -332,16 +333,16 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 			_ = track.SetReadDeadline(time.Now())
 		},
 		func() error {
-			return cs.feedVideoRTP(runCtx, runCancel, track, stdin, codec, width, height, hardwareDevice != "")
+			return cs.feedVideoRTP(runCtx, runCancel, track, stdin, codec, width, height, hardwareDevice != "", &decodedFrames)
 		},
 		func() error {
 			switch outputFormat {
 			case videoDecoderOutputRawNV12:
-				return cs.readRawNV12Frames(runCtx, stdout, width, height)
+				return cs.readRawNV12FramesScaled(runCtx, stdout, outWidth, outHeight, width, height, &decodedFrames)
 			case videoDecoderOutputRawRGBA:
-				return cs.readRawRGBAFramesScaled(runCtx, stdout, outWidth, outHeight, width, height)
+				return cs.readRawRGBAFramesScaled(runCtx, stdout, outWidth, outHeight, width, height, &decodedFrames)
 			default:
-				return cs.readY4MFrames(runCtx, stdout)
+				return cs.readY4MFramesWithCounter(runCtx, stdout, &decodedFrames)
 			}
 		},
 	)
@@ -452,7 +453,39 @@ func (cs *controllerSession) tryHardwareDecoderFallback(generation uint64, codec
 	return true
 }
 
-func (cs *controllerSession) feedVideoRTP(ctx context.Context, cancel context.CancelFunc, track *webrtc.TrackRemote, dst io.Writer, codec protocol.VideoCodec, width, height int, hardware bool) error {
+var errIVFQueueOverflow = errors.New("video IVF frame queue overflow")
+
+func (cs *controllerSession) feedVideoRTP(ctx context.Context, cancel context.CancelFunc, track *webrtc.TrackRemote, dst io.Writer, codec protocol.VideoCodec, width, height int, hardware bool, decodedFrames *atomic.Int64) error {
+	return cs.feedVideoRTPStream(
+		ctx,
+		cancel,
+		func() (*rtp.Packet, error) {
+			pkt, _, err := track.ReadRTP()
+			return pkt, err
+		},
+		track.SetReadDeadline,
+		func() { cs.requestVideoKeyframe(track) },
+		dst,
+		codec,
+		width,
+		height,
+		hardware,
+		decodedFrames,
+	)
+}
+
+func (cs *controllerSession) feedVideoRTPStream(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	readRTP func() (*rtp.Packet, error),
+	setReadDeadline func(time.Time) error,
+	requestPLI func(),
+	dst io.Writer,
+	codec protocol.VideoCodec,
+	width, height int,
+	hardware bool,
+	decodedFrames *atomic.Int64,
+) error {
 	writer, err := newVideoIVFWriter(dst, codec, width, height)
 	if err != nil {
 		cs.setVideoStatus(fmt.Sprintf(tr("Could not prepare the %s stream."), strings.ToUpper(string(codec))) + ": " + err.Error())
@@ -460,16 +493,23 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, cancel context.Ca
 	}
 	defer func() { _ = writer.Close() }()
 	// Clear any expired read deadline left over by a prior background pause / decoder stop.
-	_ = track.SetReadDeadline(time.Time{})
+	if setReadDeadline != nil {
+		_ = setReadDeadline(time.Time{})
+	}
+	if decodedFrames == nil {
+		decodedFrames = new(atomic.Int64)
+	}
 
 	feedCtx, feedCancel := context.WithCancel(ctx)
 	defer feedCancel()
 
 	packets := make(chan *rtp.Packet, 4096)
 	readerDone := make(chan error, 1)
+	readerExited := make(chan struct{})
 	go func() {
+		defer close(readerExited)
 		for {
-			packet, _, err := track.ReadRTP()
+			packet, err := readRTP()
 			if err != nil {
 				readerDone <- err
 				return
@@ -477,15 +517,16 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, cancel context.Ca
 			select {
 			case packets <- packet:
 			case <-feedCtx.Done():
-				readerDone <- nil
 				return
 			}
 		}
 	}()
 	defer func() {
 		feedCancel()
-		_ = track.SetReadDeadline(time.Now())
-		<-readerDone
+		if setReadDeadline != nil {
+			_ = setReadDeadline(time.Now())
+		}
+		<-readerExited
 	}()
 
 	var counters videoFeedCounters
@@ -509,9 +550,9 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, cancel context.Ca
 		defer close(watchdogDone)
 		runVideoDecoderWatchdog(feedCtx, &counters, videoWatchdogConfig{
 			hardware:        hardware,
-			firstFrameReady: cs.firstFrameReady.Load,
-			renderedCount:   cs.renderedFrameCount.Load,
-			requestPLI:      func() { cs.requestVideoKeyframe(track) },
+			firstFrameReady: func() bool { return decodedFrames.Load() > 0 },
+			decodedCount:    decodedFrames.Load,
+			requestPLI:      requestPLI,
 			cancel: func() {
 				feedCancel()
 				if cancel != nil {
@@ -523,6 +564,13 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, cancel context.Ca
 
 	defer func() {
 		feedCancel()
+		// Cancel the parent decoder context BEFORE waiting on <-writerDone so
+		// superviseDecoderPipes's context.AfterFunc closes stdin and kills
+		// FFmpeg immediately, unblocking runVideoIVFStdinWriter if stdin.Write
+		// is wedged when feedVideoRTP exits via readerDone or encodeErr.
+		if cancel != nil {
+			cancel()
+		}
 		close(frameQueue)
 		<-writerDone
 		<-watchdogDone
@@ -530,7 +578,9 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, cancel context.Ca
 
 	reorderer := newRTPReorderer()
 	assembler := newRTPFrameAssembler(codec)
-	cs.requestVideoKeyframe(track)
+	if requestPLI != nil {
+		requestPLI()
+	}
 	var lastGapLog time.Time
 	var timer *time.Timer
 	var timerC <-chan time.Time
@@ -595,7 +645,11 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, cancel context.Ca
 		isKey := isKeyframeFrameWithSeq(codec, framePackets, true)
 		if enqueueIVFFrame(frameQueue, queuedIVFFrame{buf: encoded, isKeyframe: isKey}) {
 			queueOverflowed = true
-			cs.requestVideoKeyframe(track)
+			assembler.requestKeyframeReset()
+			if requestPLI != nil {
+				requestPLI()
+			}
+			return errIVFQueueOverflow
 		}
 		return nil
 	}
@@ -603,12 +657,11 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, cancel context.Ca
 		wasWaiting := assembler.waitingForKeyframe()
 		queueOverflowed = false
 		ok := assembler.pushBatch(batch, gap, writeFrame)
-		if queueOverflowed {
-			assembler.requestKeyframeReset()
-		}
 		counters.waitingForKeyframe.Store(assembler.waitingForKeyframe())
 		if gap || queueOverflowed || (!wasWaiting && assembler.waitingForKeyframe()) {
-			cs.requestVideoKeyframe(track)
+			if requestPLI != nil {
+				requestPLI()
+			}
 			if now := time.Now(); now.Sub(lastGapLog) >= 5*time.Second {
 				lastGapLog = now
 				if queueOverflowed {
@@ -743,8 +796,11 @@ func videoDecoderOutputFormat(opts videoDecoderOptions) string {
 		}
 		return videoDecoderOutputY4M
 	}
-	if opts.Chroma444 && opts.UseRawVideo && opts.Width > 0 && opts.Height > 0 {
-		return videoDecoderOutputRawRGBA
+	if opts.UseRawVideo && opts.Width > 0 && opts.Height > 0 {
+		if opts.Chroma444 {
+			return videoDecoderOutputRawRGBA
+		}
+		return videoDecoderOutputRawNV12
 	}
 	return videoDecoderOutputY4M
 }
@@ -808,12 +864,25 @@ func videoDecoderArgsForOptions(opts videoDecoderOptions) []string {
 	)
 	switch videoDecoderOutputFormat(opts) {
 	case videoDecoderOutputRawNV12:
-		vf := "hwdownload,format=nv12"
-		if opts.Width > 0 && opts.Height > 0 {
-			// Guard rawvideo byte-stream alignment against an in-flight old-resolution
-			// keyframe racing past ControlVideoStatus; 1:1 dimensions pass through
-			// without scaling.
-			vf = fmt.Sprintf("hwdownload,format=nv12,scale=%d:%d:flags=fast_bilinear", opts.Width, opts.Height)
+		outW, outH := opts.Width, opts.Height
+		scaleFlags := "fast_bilinear"
+		if opts.OutWidth > 0 && opts.OutHeight > 0 && (opts.OutWidth != opts.Width || opts.OutHeight != opts.Height) {
+			outW, outH = opts.OutWidth, opts.OutHeight
+			scaleFlags = "lanczos"
+		}
+		var vf string
+		if opts.HardwareDevice != "" {
+			vf = "hwdownload,format=nv12"
+			if outW > 0 && outH > 0 {
+				// Guard rawvideo byte-stream alignment against an in-flight old-resolution
+				// keyframe racing past ControlVideoStatus; 1:1 dimensions pass through
+				// without scaling, while shrink >= 1.95 uses Lanczos in FFmpeg.
+				vf = fmt.Sprintf("hwdownload,format=nv12,scale=%d:%d:flags=%s", outW, outH, scaleFlags)
+			}
+		} else {
+			// Direct software 4:2:0 NV12 rawvideo eliminates Y4M framing and Go
+			// scalar interleaveChromaNV12 while supporting background Lanczos prescale.
+			vf = fmt.Sprintf("scale=%d:%d:flags=%s:in_color_matrix=bt709:out_color_matrix=bt709,format=nv12", outW, outH, scaleFlags)
 		}
 		// Output -threads 1 is mandatory for -f rawvideo: otherwise FFmpeg's
 		// auto-threaded rawvideo encoder holds 1 full decoded frame internally
@@ -956,6 +1025,10 @@ func (a *rtpFrameAssembler) pushBatch(batch []*rtp.Packet, gap bool, writeFrame 
 			a.seenInitialKeyframe = true
 		}
 		if err := writeFrame(a.framePackets); err != nil {
+			if errors.Is(err, errIVFQueueOverflow) {
+				a.requestKeyframeReset()
+				continue
+			}
 			return false
 		}
 		a.framePackets = a.framePackets[:0]
@@ -1116,8 +1189,15 @@ type videoPresentState struct {
 }
 
 func (cs *controllerSession) readRawNV12Frames(ctx context.Context, src io.Reader, width, height int) error {
+	return cs.readRawNV12FramesScaled(ctx, src, width, height, width, height, nil)
+}
+
+func (cs *controllerSession) readRawNV12FramesScaled(ctx context.Context, src io.Reader, width, height, sourceWidth, sourceHeight int, decodedFrames *atomic.Int64) error {
 	if width <= 0 || height <= 0 || width > maxY4MWidth || height > maxY4MHeight || int64(width)*int64(height) > maxY4MPixels {
 		return fmt.Errorf("raw NV12 frame size %dx%d exceeds the supported limit", width, height)
+	}
+	if sourceWidth <= 0 || sourceHeight <= 0 {
+		sourceWidth, sourceHeight = width, height
 	}
 	reader := bufio.NewReaderSize(src, 4<<20)
 	chromaWidth, chromaHeight := (width+1)/2, (height+1)/2
@@ -1145,9 +1225,11 @@ func (cs *controllerSession) readRawNV12Frames(ctx context.Context, src io.Reade
 			}
 			return err
 		}
-		// Hardware decode targets 8-bit 4:2:0 NV12 surfaces encoded in standard
-		// BT.709 TV (limited) range; full-range 4:4:4 SharpText always uses
-		// software Y4M decode via readY4MFrames.
+		if decodedFrames != nil {
+			decodedFrames.Add(1)
+		}
+		// Hardware and software 4:2:0 decode target 8-bit NV12 surfaces in
+		// standard BT.709 TV (limited) range.
 		img := &ui.YUVImage{
 			Format:    ui.NV12,
 			Width:     width,
@@ -1161,15 +1243,20 @@ func (cs *controllerSession) readRawNV12Frames(ctx context.Context, src io.Reade
 			Strides: [3]int{width, uvStride, 0},
 			Matrix:  ui.BT709,
 		}
-		cs.queueVideoFrame(&decodedVideoFrame{image: img, buffer: frame})
+		cs.queueVideoFrame(&decodedVideoFrame{
+			image:        img,
+			buffer:       frame,
+			sourceWidth:  sourceWidth,
+			sourceHeight: sourceHeight,
+		})
 	}
 }
 
 func (cs *controllerSession) readRawRGBAFrames(ctx context.Context, src io.Reader, width, height int) error {
-	return cs.readRawRGBAFramesScaled(ctx, src, width, height, width, height)
+	return cs.readRawRGBAFramesScaled(ctx, src, width, height, width, height, nil)
 }
 
-func (cs *controllerSession) readRawRGBAFramesScaled(ctx context.Context, src io.Reader, width, height, sourceWidth, sourceHeight int) error {
+func (cs *controllerSession) readRawRGBAFramesScaled(ctx context.Context, src io.Reader, width, height, sourceWidth, sourceHeight int, decodedFrames *atomic.Int64) error {
 	if width <= 0 || height <= 0 || width > maxY4MWidth || height > maxY4MHeight || int64(width)*int64(height) > maxY4MPixels {
 		return fmt.Errorf("raw RGBA frame size %dx%d exceeds the supported limit", width, height)
 	}
@@ -1199,6 +1286,9 @@ func (cs *controllerSession) readRawRGBAFramesScaled(ctx context.Context, src io
 			}
 			return err
 		}
+		if decodedFrames != nil {
+			decodedFrames.Add(1)
+		}
 		cs.queueVideoFrame(&decodedVideoFrame{
 			rgba: &image.RGBA{
 				Pix:    frame,
@@ -1213,6 +1303,10 @@ func (cs *controllerSession) readRawRGBAFramesScaled(ctx context.Context, src io
 }
 
 func (cs *controllerSession) readY4MFrames(ctx context.Context, src io.Reader) error {
+	return cs.readY4MFramesWithCounter(ctx, src, nil)
+}
+
+func (cs *controllerSession) readY4MFramesWithCounter(ctx context.Context, src io.Reader, decodedFrames *atomic.Int64) error {
 	reader := bufio.NewReaderSize(src, 4<<20)
 	header, err := reader.ReadString('\n')
 	if err != nil {
@@ -1255,6 +1349,9 @@ func (cs *controllerSession) readY4MFrames(ctx context.Context, src io.Reader) e
 			raw := yuvScratch[:yuvBytes]
 			if _, err := io.ReadFull(reader, raw); err != nil {
 				return err
+			}
+			if decodedFrames != nil {
+				decodedFrames.Add(1)
 			}
 			rgbaBytes := planeSize * 4
 			var frame []byte
@@ -1308,6 +1405,9 @@ func (cs *controllerSession) readY4MFrames(ctx context.Context, src io.Reader) e
 		uv := yuvScratch[:2*cSize]
 		if _, err := io.ReadFull(reader, uv); err != nil {
 			return err
+		}
+		if decodedFrames != nil {
+			decodedFrames.Add(1)
 		}
 		// Convert I420 (planar U/V) to NV12 (interleaved Cb/Cr) here in the background
 		// decoder goroutine so UI main thread UpdateYUV uploads without CPU conversion.
@@ -1482,6 +1582,33 @@ func (cs *controllerSession) recycleVideoBuffer(frame *decodedVideoFrame) {
 	}
 }
 
+func frameSourceDimensions(frame *decodedVideoFrame) (int, int) {
+	if frame == nil {
+		return 0, 0
+	}
+	if frame.sourceWidth > 0 && frame.sourceHeight > 0 {
+		return frame.sourceWidth, frame.sourceHeight
+	}
+	if frame.rgba != nil {
+		b := frame.rgba.Bounds()
+		return b.Dx(), b.Dy()
+	}
+	if frame.image != nil {
+		return frame.image.Width, frame.image.Height
+	}
+	return 0, 0
+}
+
+func (cs *controllerSession) hasPendingVideoFrame() bool {
+	if cs == nil {
+		return false
+	}
+	cs.videoPresent.mu.Lock()
+	has := cs.videoPresent.pending != nil
+	cs.videoPresent.mu.Unlock()
+	return has
+}
+
 func (cs *controllerSession) stageVideoFrame(frame *decodedVideoFrame, nextStatus string, sessionWin *mygo.Window) {
 	if cs == nil || frame == nil {
 		return
@@ -1490,6 +1617,10 @@ func (cs *controllerSession) stageVideoFrame(frame *decodedVideoFrame, nextStatu
 		cs.recycleVideoBuffer(frame)
 		return
 	}
+	frameW, frameH := frameSourceDimensions(frame)
+	prevW, prevH := cs.remoteVideoWidth.Load(), cs.remoteVideoHeight.Load()
+	sizeChanged := frameW > 0 && frameH > 0 && (int32(frameW) != prevW || int32(frameH) != prevH)
+
 	cs.videoPresent.mu.Lock()
 	dropped := cs.videoPresent.pending
 	cs.videoPresent.pending = frame
@@ -1503,7 +1634,13 @@ func (cs *controllerSession) stageVideoFrame(frame *decodedVideoFrame, nextStatu
 	if nextStatus != "" {
 		cs.markUIStateDirty()
 	}
-	cs.requestVideoRedraw(sessionWin)
+	// While drawVideoStage is actively driving VSync partial repaints via
+	// p.AnimationFrame(), skip full sessionWin.Invalidate() rebuilds unless
+	// waking from idle, updating toolbar status (<= 1Hz), or handling a
+	// first-frame or resolution transition.
+	if !cs.videoDrawActive.Load() || nextStatus != "" || !cs.firstFrameReady.Load() || sizeChanged {
+		cs.requestVideoRedraw(sessionWin)
+	}
 }
 
 func (cs *controllerSession) requestVideoRedraw(sessionWin *mygo.Window) {
@@ -1545,6 +1682,7 @@ func (cs *controllerSession) clearVideoPresentFrames() {
 	cs.videoPresent.pendingStatus = ""
 	cs.videoPresent.mu.Unlock()
 	cs.videoPresent.redrawQueued.Store(false)
+	cs.videoDrawActive.Store(false)
 }
 
 // commitPendingVideoFrame runs on the UI main thread right before drawing the
@@ -1712,12 +1850,12 @@ func (cs *controllerSession) videoDisplayLoop() {
 	schedulePlayout := func() {
 		targetFPS := int(cs.targetVideoFPSAtomic.Load())
 		now := time.Now()
-		ready, wait := pacer.nextAction(now, targetFPS)
+		ready, wait := pacer.nextAction(now, targetFPS, cs.hasPendingVideoFrame())
 		if ready {
 			stopPaceTimer()
 			presentNext(now)
 			if pacer.len() > 0 {
-				if _, nextWait := pacer.nextAction(now, targetFPS); nextWait > 0 {
+				if _, nextWait := pacer.nextAction(now, targetFPS, cs.hasPendingVideoFrame()); nextWait > 0 {
 					armPaceTimer(nextWait)
 				}
 			}

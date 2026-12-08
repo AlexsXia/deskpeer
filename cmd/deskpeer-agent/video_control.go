@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"image"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -15,6 +17,11 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/session"
 )
+
+type sessionTransportState struct {
+	mu           sync.Mutex
+	turnDNSCache map[string][]net.IP
+}
 
 var (
 	errVideoFallbackRequested  = errors.New("video fallback requested")
@@ -43,6 +50,22 @@ func (s *liveSession) requestUrgentVideoReconfigure() {
 	s.requestVideoReconfigure()
 }
 
+// drainVideoChanged consumes any queued reconfigure signal and clears any
+// stale urgentVideoRestart flag so a consumed urgent request cannot leak into
+// a later normal reconfigure.
+func (s *liveSession) drainVideoChanged() bool {
+	if s == nil || s.videoChanged == nil {
+		return false
+	}
+	select {
+	case <-s.videoChanged:
+		s.urgentVideoRestart.Store(false)
+		return true
+	default:
+		return false
+	}
+}
+
 // Reconfigure requests are coalesced: every FFmpeg restart costs a capture
 // restart plus a fresh keyframe burst, so a burst of settings messages (the
 // controller's bitrate slider sends one per step; field logs showed five
@@ -55,14 +78,14 @@ var (
 // settleVideoReconfigure waits until no further reconfigure request arrived
 // for videoReconfigureQuiet (bounded by videoReconfigureMaxDelay) while the
 // current encoder keeps streaming. Urgent restarts (e.g. PLI storm recovery)
-// bypass the quiet timer immediately. Returns (urgent, encoderExited).
-func (s *liveSession) settleVideoReconfigure(ctx context.Context, done <-chan error) (urgent bool, exited bool) {
+// bypass the quiet timer immediately. Returns (urgent, exitErr, encoderExited).
+func (s *liveSession) settleVideoReconfigure(ctx context.Context, done <-chan error) (urgent bool, exitErr error, exited bool) {
 	if s.urgentVideoRestart.Swap(false) {
 		select {
 		case <-s.videoChanged:
 		default:
 		}
-		return true, false
+		return true, nil, false
 	}
 	quiet := time.NewTimer(videoReconfigureQuiet)
 	defer quiet.Stop()
@@ -71,16 +94,16 @@ func (s *liveSession) settleVideoReconfigure(ctx context.Context, done <-chan er
 	for {
 		select {
 		case <-ctx.Done():
-			return false, false
-		case <-done:
-			return false, true
+			return false, nil, false
+		case err := <-done:
+			return false, err, true
 		case <-limit.C:
-			return s.urgentVideoRestart.Swap(false), false
+			return s.urgentVideoRestart.Swap(false), nil, false
 		case <-quiet.C:
-			return s.urgentVideoRestart.Swap(false), false
+			return s.urgentVideoRestart.Swap(false), nil, false
 		case <-s.videoChanged:
 			if s.urgentVideoRestart.Swap(false) {
-				return true, false
+				return true, nil, false
 			}
 			if !quiet.Stop() {
 				select {
@@ -94,19 +117,20 @@ func (s *liveSession) settleVideoReconfigure(ctx context.Context, done <-chan er
 }
 
 type videoEncoderFingerprint struct {
-	codec        protocol.VideoCodec
-	encoder      string
-	width        int
-	height       int
-	fps          int
-	bitrateBps   int
-	chroma444    bool
-	hideCursor   bool
-	encoderSpeed string
-	monitorID    int
-	relay        bool
-	relayCapKbps int
-	allowNative  bool
+	codec         protocol.VideoCodec
+	encoder       string
+	width         int
+	height        int
+	fps           int
+	bitrateBps    int
+	chroma444     bool
+	hideCursor    bool
+	encoderSpeed  string
+	monitorID     int
+	monitorBounds image.Rectangle
+	relay         bool
+	relayCapKbps  int
+	allowNative   bool
 }
 
 func (s *liveSession) currentVideoEncoderFingerprint() (videoEncoderFingerprint, bool) {
@@ -137,19 +161,20 @@ func (s *liveSession) currentVideoEncoderFingerprint() (videoEncoderFingerprint,
 	hideCursor := s.effectiveHideRemoteCursor(settings)
 	encoderSpeed := s.activeEncoderSpeedWithChroma(encoder, settings, width, height, fps, chroma444)
 	return videoEncoderFingerprint{
-		codec:        codec,
-		encoder:      encoder,
-		width:        width,
-		height:       height,
-		fps:          fps,
-		bitrateBps:   bitrateBps,
-		chroma444:    chroma444,
-		hideCursor:   hideCursor,
-		encoderSpeed: encoderSpeed,
-		monitorID:    monitor.ID,
-		relay:        relay,
-		relayCapKbps: relayCapKbps,
-		allowNative:  !s.disableNativeCapture.Load(),
+		codec:         codec,
+		encoder:       encoder,
+		width:         width,
+		height:        height,
+		fps:           fps,
+		bitrateBps:    bitrateBps,
+		chroma444:     chroma444,
+		hideCursor:    hideCursor,
+		encoderSpeed:  encoderSpeed,
+		monitorID:     monitor.ID,
+		monitorBounds: monitor.Bounds,
+		relay:         relay,
+		relayCapKbps:  relayCapKbps,
+		allowNative:   !s.disableNativeCapture.Load(),
 	}, true
 }
 
@@ -373,6 +398,29 @@ func (s *liveSession) syncPeerVideoWireRateCap() {
 }
 
 func (s *liveSession) applySelectedCandidatePair(localTyp webrtc.ICECandidateType, localAddr string, remoteTyp webrtc.ICECandidateType, remoteAddr string, lookupIP func(string) ([]net.IP, error)) (relay, changed bool, relayCapKbps int) {
+	s.transportState.mu.Lock()
+	defer s.transportState.mu.Unlock()
+
+	cachedLookup := lookupIP
+	if lookupIP != nil {
+		cachedLookup = func(host string) ([]net.IP, error) {
+			key := normalizeCandidateHost(host)
+			if key != "" && s.transportState.turnDNSCache != nil {
+				if ips, ok := s.transportState.turnDNSCache[key]; ok {
+					return ips, nil
+				}
+			}
+			ips, err := lookupIP(host)
+			if err == nil && len(ips) > 0 && key != "" {
+				if s.transportState.turnDNSCache == nil {
+					s.transportState.turnDNSCache = make(map[string][]net.IP)
+				}
+				s.transportState.turnDNSCache[key] = append([]net.IP(nil), ips...)
+			}
+			return ips, err
+		}
+	}
+
 	relay = localTyp == webrtc.ICECandidateTypeRelay || remoteTyp == webrtc.ICECandidateTypeRelay
 	relayChanged := s.relayTransport.Swap(relay) != relay
 	capChanged := false
@@ -387,7 +435,7 @@ func (s *liveSession) applySelectedCandidatePair(localTyp webrtc.ICECandidateTyp
 		}
 		matched := false
 		for _, addr := range addrs {
-			if matchedCap, ok := matchTURNNodeMaxKbps(s.iceCreds, addr, lookupIP); ok {
+			if matchedCap, ok := matchTURNNodeMaxKbps(s.iceCreds, addr, cachedLookup); ok {
 				if int(s.relayMaxBitrateKbps.Swap(int32(matchedCap))) != matchedCap {
 					capChanged = true
 				}
@@ -397,7 +445,7 @@ func (s *liveSession) applySelectedCandidatePair(localTyp webrtc.ICECandidateTyp
 			}
 		}
 		if !matched && len(addrs) == 0 {
-			if matchedCap, ok := matchTURNNodeMaxKbps(s.iceCreds, "", lookupIP); ok {
+			if matchedCap, ok := matchTURNNodeMaxKbps(s.iceCreds, "", cachedLookup); ok {
 				if int(s.relayMaxBitrateKbps.Swap(int32(matchedCap))) != matchedCap {
 					capChanged = true
 				}
@@ -438,12 +486,13 @@ func (s *liveSession) tryApplySelectedCandidatePair(peer *session.Peer) bool {
 	if err != nil || pair == nil || pair.Local == nil || pair.Remote == nil {
 		return false
 	}
-	relay, _, relayCapKbps := s.applySelectedCandidatePair(
+	relay, changed, relayCapKbps := s.applySelectedCandidatePair(
 		pair.Local.Typ, pair.Local.Address,
 		pair.Remote.Typ, pair.Remote.Address,
 		lookupTURNNodeIPs,
 	)
-	if !s.relayTransportDetected.Swap(true) && s.agent != nil {
+	firstDetection := !s.relayTransportDetected.Swap(true)
+	if (firstDetection || changed) && s.agent != nil {
 		s.agent.log.Info(
 			"selected transport",
 			"relay", relay,
@@ -489,11 +538,17 @@ func (s *liveSession) probeRelayTransportBounded(ctx context.Context, peer *sess
 }
 
 func (s *liveSession) detectRelayTransport(peer *session.Peer) {
-	if peer == nil || s.relayTransportDetected.Load() {
+	if peer == nil {
+		return
+	}
+	// Always re-check selected candidate pair even if relayTransportDetected
+	// was previously set so ICE transitions (e.g. Relay -> P2P) update
+	// relayTransport and SetVideoWireRateCap cleanly.
+	if s.tryApplySelectedCandidatePair(peer) {
 		return
 	}
 	for attempt := 0; attempt < 10; attempt++ {
-		if s.relayTransportDetected.Load() {
+		if s.ctx != nil && s.ctx.Err() != nil {
 			return
 		}
 		if s.tryApplySelectedCandidatePair(peer) {

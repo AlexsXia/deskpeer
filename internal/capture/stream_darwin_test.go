@@ -56,3 +56,28 @@ func TestStartDisplayStreamRespectsCanceledContext(t *testing.T) {
 		t.Fatalf("canceled StartDisplayStreamWithFormat took %s, want prompt return", elapsed)
 	}
 }
+
+func TestSCKMinimumFrameIntervalProvidesVSyncHeadroom(t *testing.T) {
+	for _, tc := range []struct {
+		fps     int
+		wantFPS int
+	}{
+		{0, 60},
+		{30, 30},
+		{60, 60},
+		{90, 90},
+		{120, 120},
+		{240, 120},
+	} {
+		val, scale := sckMinimumFrameInterval(tc.fps)
+		if val != 1000 || scale != int32(tc.wantFPS*1050) {
+			t.Fatalf("sckMinimumFrameInterval(%d) = (%d, %d), want (1000, %d)", tc.fps, val, scale, tc.wantFPS*1050)
+		}
+		// Must be strictly shorter than nominal 1/wantFPS by ~5% so VSync jitter never drops frames.
+		interval := float64(val) / float64(scale)
+		nominal := 1.0 / float64(tc.wantFPS)
+		if interval >= nominal || interval < nominal*0.90 {
+			t.Fatalf("fps=%d interval=%.6fs vs nominal=%.6fs, want ~5%% headroom", tc.fps, interval, nominal)
+		}
+	}
+}

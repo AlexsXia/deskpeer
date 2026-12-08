@@ -209,6 +209,7 @@ fun N4FloatingDock(
 fun N4VideoSurface(
     engine: SessionEngine,
     viewport: SessionViewportState,
+    targetFps: Int = 60,
 ) {
     val context = LocalContext.current
     val egl = engine.eglBaseContext ?: return
@@ -223,6 +224,9 @@ fun N4VideoSurface(
                 },
             )
         }
+    }
+    LaunchedEffect(renderer, targetFps) {
+        renderer.setTargetFrameRate(targetFps)
     }
     DisposableEffect(engine, renderer, viewport) {
         viewport.attachRenderer(renderer)

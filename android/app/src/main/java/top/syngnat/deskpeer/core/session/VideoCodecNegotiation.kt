@@ -1,6 +1,7 @@
 package top.syngnat.deskpeer.core.session
 
 import org.webrtc.RtpCapabilities
+import kotlin.math.roundToInt
 
 enum class VideoCodec(val wireValue: String, val transport: String) {
     AUTO("auto", ""),
@@ -101,7 +102,22 @@ fun resolveAutoVideoStatusDecision(
     )
 }
 
-internal const val WEBRTC_ZERO_PLAYOUT_DELAY_FIELD_TRIAL = "WebRTC-ZeroPlayoutDelay/Enabled/"
+internal const val WEBRTC_ZERO_PLAYOUT_DELAY_FIELD_TRIAL =
+    "WebRTC-ZeroPlayoutDelay/min_pacing:0ms,max_decode_queue_size:4/"
+
+internal fun shouldInitializeEglBaseForSession(videoFree: Boolean, mode: DecoderMode): Boolean {
+    // Video sessions always require EglBase for the OpenGL renderer surface regardless of
+    // DecoderMode (HARDWARE, AUTO, or SOFTWARE / AUTO software fallback).
+    @Suppress("UNUSED_PARAMETER")
+    val ignored = mode
+    return !videoFree
+}
+
+internal fun computeScaledVideoWidth(nativeWidth: Int, nativeHeight: Int, targetHeight: Int): Int {
+    if (nativeWidth <= 0 || nativeHeight <= 0 || targetHeight <= 0) return 2
+    val rawWidth = (nativeWidth.toDouble() * targetHeight / nativeHeight).roundToInt()
+    return (rawWidth and 1.inv()).coerceAtLeast(2)
+}
 
 fun nextVideoCodecFallback(active: VideoCodec, negotiated: Collection<VideoCodec>): VideoCodec? {
     return when (active) {

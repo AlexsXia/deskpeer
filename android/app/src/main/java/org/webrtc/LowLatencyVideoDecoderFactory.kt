@@ -162,31 +162,110 @@ private class LowLatencyMediaCodecWrapperFactory(
     }
 }
 
+internal data class DecoderConfigureStage(
+    val name: String,
+    val includeOperatingRate: Boolean,
+    val includeLowLatencyAndPriority: Boolean,
+)
+
+internal object LowLatencyFormatPolicy {
+    fun chooseResolutionSafeOperatingRate(
+        resolutionMaxFps: Int?,
+        globalMaxFps: Int?,
+    ): Int? {
+        val cap = resolutionMaxFps?.takeIf { it > 0 } ?: globalMaxFps?.takeIf { it > 0 }
+        if (cap == null) {
+            return VideoStatsPolicy.chooseDecoderOperatingRate(null)
+        }
+        // Respect resolution-specific decoder ceiling (e.g., 4K@30fps or 1440p@60fps)
+        // so KEY_OPERATING_RATE does not trigger vendor configure/start rejections.
+        return minOf(120, cap).coerceAtLeast(30)
+    }
+
+    fun vendorLowLatencyKey(codecName: String): String? {
+        val lower = codecName.trim().lowercase()
+        return when {
+            lower.startsWith("c2.qti.") || lower.startsWith("omx.qcom.") -> "vendor.qti-ext-dec-low-latency.enable"
+            lower.startsWith("c2.mtk.") || lower.startsWith("omx.mtk.") -> "vendor.low-latency.enable"
+            lower.startsWith("c2.exynos.") || lower.startsWith("omx.exynos.") -> "vendor.rtc-ext-dec-low-latency.enable"
+            else -> null
+        }
+    }
+
+    fun buildConfigureStages(includeOperatingRate: Boolean): List<DecoderConfigureStage> {
+        val stages = mutableListOf<DecoderConfigureStage>()
+        if (includeOperatingRate) {
+            stages += DecoderConfigureStage(
+                name = "low-latency+priority+operating-rate",
+                includeOperatingRate = true,
+                includeLowLatencyAndPriority = true,
+            )
+        }
+        stages += DecoderConfigureStage(
+            name = "low-latency+priority",
+            includeOperatingRate = false,
+            includeLowLatencyAndPriority = true,
+        )
+        stages += DecoderConfigureStage(
+            name = "stock",
+            includeOperatingRate = false,
+            includeLowLatencyAndPriority = false,
+        )
+        return stages
+    }
+}
+
 internal class LowLatencyMediaCodecWrapper(
     private val base: MediaCodecWrapperFactory,
     initialDelegate: MediaCodecWrapper,
     private val codecName: String,
+    private val sdkInt: Int = Build.VERSION.SDK_INT,
 ) : MediaCodecWrapper {
-    private data class BackupConfig(
-        val format: MediaFormat,
+    private data class ConfigureContext(
+        val baseFormat: MediaFormat,
         val surface: Surface?,
         val crypto: MediaCrypto?,
         val flags: Int,
+        val operatingRate: Int?,
+        val supportsLowLatencyFeature: Boolean,
+        val vendorLowLatencyKey: String?,
+        val stages: List<DecoderConfigureStage>,
     )
 
     private var delegate: MediaCodecWrapper = initialDelegate
-    private var appliedLowLatency = false
-    private var lastBackupConfig: BackupConfig? = null
+    private var configureContext: ConfigureContext? = null
+    private var activeStageIndex = 0
+
+    internal val activeStage: DecoderConfigureStage?
+        get() = configureContext?.stages?.getOrNull(activeStageIndex)
 
     private fun isRecoverableCodecFailure(ex: Exception): Boolean {
         return ex is IllegalArgumentException || ex is IllegalStateException || ex is MediaCodec.CodecException
     }
 
-    private fun recreateAndConfigureBackup(cfg: BackupConfig) {
+    private fun buildFormatForStage(ctx: ConfigureContext, stage: DecoderConfigureStage): MediaFormat {
+        val format = snapshotBasicVideoFormat(ctx.baseFormat)
+        if (!stage.includeLowLatencyAndPriority) {
+            return format
+        }
+        format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+        if (sdkInt >= Build.VERSION_CODES.R && ctx.supportsLowLatencyFeature) {
+            format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+        } else if (sdkInt < Build.VERSION_CODES.R && ctx.vendorLowLatencyKey != null) {
+            format.setInteger(ctx.vendorLowLatencyKey, 1)
+        }
+        if (stage.includeOperatingRate && ctx.operatingRate != null) {
+            format.setInteger(MediaFormat.KEY_OPERATING_RATE, ctx.operatingRate)
+        }
+        return format
+    }
+
+    private fun recreateAndConfigureStage(ctx: ConfigureContext, stageIndex: Int) {
         runCatching { delegate.release() }
         delegate = base.createByCodecName(codecName)
-        appliedLowLatency = false
-        delegate.configure(cfg.format, cfg.surface, cfg.crypto, cfg.flags)
+        activeStageIndex = stageIndex
+        val stageFormat = buildFormatForStage(ctx, ctx.stages[stageIndex])
+        delegate.configure(stageFormat, ctx.surface, ctx.crypto, ctx.flags)
     }
 
     override fun configure(
@@ -196,45 +275,106 @@ internal class LowLatencyMediaCodecWrapper(
         flags: Int,
     ) {
         val backupFormat = snapshotBasicVideoFormat(format)
-        val backupConfig = BackupConfig(backupFormat, surface, crypto, flags)
-        lastBackupConfig = backupConfig
-        val tunedFormat = snapshotBasicVideoFormat(format).apply {
-            setInteger(MediaFormat.KEY_PRIORITY, 0)
-            val caps = runCatching {
-                val mime = format.getString(MediaFormat.KEY_MIME)
-                if (mime != null) delegate.codecInfo.getCapabilitiesForType(mime) else null
-            }.getOrNull()
-            val maxFps = caps?.videoCapabilities?.supportedFrameRates?.upper?.toInt()
-            setInteger(MediaFormat.KEY_OPERATING_RATE, VideoStatsPolicy.chooseDecoderOperatingRate(maxFps))
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                caps?.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency) == true
-            ) {
-                setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-            }
+        val caps = runCatching {
+            val mime = format.getString(MediaFormat.KEY_MIME)
+            if (mime != null) delegate.codecInfo.getCapabilitiesForType(mime) else null
+        }.getOrNull()
+        val width = runCatching {
+            if (format.containsKey(MediaFormat.KEY_WIDTH)) format.getInteger(MediaFormat.KEY_WIDTH) else 0
+        }.getOrDefault(0)
+        val height = runCatching {
+            if (format.containsKey(MediaFormat.KEY_HEIGHT)) format.getInteger(MediaFormat.KEY_HEIGHT) else 0
+        }.getOrDefault(0)
+        val videoCaps = caps?.videoCapabilities
+        val resolutionMaxFps = if (videoCaps != null && width > 0 && height > 0) {
+            runCatching { videoCaps.getSupportedFrameRatesFor(width, height).upper.toInt() }.getOrNull()
+        } else {
+            null
         }
-        appliedLowLatency = true
-        try {
-            delegate.configure(tunedFormat, surface, crypto, flags)
-        } catch (ex: Exception) {
-            if (!isRecoverableCodecFailure(ex)) {
-                throw ex
+        val globalMaxFps = runCatching { videoCaps?.supportedFrameRates?.upper?.toInt() }.getOrNull()
+        val operatingRate = LowLatencyFormatPolicy.chooseResolutionSafeOperatingRate(
+            resolutionMaxFps = resolutionMaxFps,
+            globalMaxFps = globalMaxFps,
+        )
+        val supportsLowLatency = sdkInt >= Build.VERSION_CODES.R && runCatching {
+            caps?.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency) == true
+        }.getOrDefault(false)
+        val vendorKey = LowLatencyFormatPolicy.vendorLowLatencyKey(codecName)
+        val stages = LowLatencyFormatPolicy.buildConfigureStages(includeOperatingRate = operatingRate != null)
+        val ctx = ConfigureContext(
+            baseFormat = backupFormat,
+            surface = surface,
+            crypto = crypto,
+            flags = flags,
+            operatingRate = operatingRate,
+            supportsLowLatencyFeature = supportsLowLatency,
+            vendorLowLatencyKey = vendorKey,
+            stages = stages,
+        )
+        configureContext = ctx
+        activeStageIndex = 0
+
+        var stageIndex = 0
+        while (stageIndex < ctx.stages.size) {
+            val stage = ctx.stages[stageIndex]
+            try {
+                if (stageIndex == 0) {
+                    val stageFormat = buildFormatForStage(ctx, stage)
+                    delegate.configure(stageFormat, surface, crypto, flags)
+                } else {
+                    recreateAndConfigureStage(ctx, stageIndex)
+                }
+                activeStageIndex = stageIndex
+                return
+            } catch (ex: Exception) {
+                val hasNextStage = stageIndex + 1 < ctx.stages.size
+                if (!hasNextStage || !isRecoverableCodecFailure(ex)) {
+                    throw ex
+                }
+                val nextStage = ctx.stages[stageIndex + 1]
+                Log.w(
+                    "DeskPeerDecoder",
+                    "MediaFormat stage '${stage.name}' rejected by $codecName; recreating and retrying '${nextStage.name}'",
+                    ex,
+                )
+                stageIndex++
             }
-            Log.w("DeskPeerDecoder", "low-latency MediaFormat rejected by $codecName; recreating and retrying stock format", ex)
-            recreateAndConfigureBackup(backupConfig)
         }
     }
 
     override fun start() {
-        try {
-            delegate.start()
-        } catch (ex: Exception) {
-            val backup = lastBackupConfig
-            if (!appliedLowLatency || backup == null || !isRecoverableCodecFailure(ex)) {
-                throw ex
+        val ctx = configureContext
+        while (true) {
+            try {
+                delegate.start()
+                return
+            } catch (ex: Exception) {
+                val nextStageIndex = activeStageIndex + 1
+                if (ctx == null || nextStageIndex >= ctx.stages.size || !isRecoverableCodecFailure(ex)) {
+                    throw ex
+                }
+                val failedStage = ctx.stages[activeStageIndex]
+                val nextStage = ctx.stages[nextStageIndex]
+                Log.w(
+                    "DeskPeerDecoder",
+                    "start() rejected after stage '${failedStage.name}' by $codecName; recreating and retrying '${nextStage.name}'",
+                    ex,
+                )
+                // Reconfigure at the next fallback stage; if configure itself rejects a stage, step further.
+                var configuredNext = false
+                var candidate = nextStageIndex
+                while (candidate < ctx.stages.size && !configuredNext) {
+                    try {
+                        recreateAndConfigureStage(ctx, candidate)
+                        configuredNext = true
+                    } catch (cfgEx: Exception) {
+                        if (candidate + 1 >= ctx.stages.size || !isRecoverableCodecFailure(cfgEx)) {
+                            throw cfgEx
+                        }
+                        candidate++
+                    }
+                }
             }
-            Log.w("DeskPeerDecoder", "low-latency start() rejected by $codecName; recreating and retrying stock format", ex)
-            recreateAndConfigureBackup(backup)
-            delegate.start()
         }
     }
     override fun flush() = delegate.flush()

@@ -12,6 +12,7 @@ struct N4EdgeMouseHoldOverlay: View {
     let keyboardOpen: Bool
     let showEdgeMouseButtons: Bool
     let portraitSplitDeckVisible: Bool
+    let isVirtualMouse: Bool
     let dockOnRight: Bool
     let leftHeld: Bool
     let rightHeld: Bool
@@ -28,7 +29,8 @@ struct N4EdgeMouseHoldOverlay: View {
                 showEdgeMouseButtons: showEdgeMouseButtons,
                 portraitSplitDeckVisible: portraitSplitDeckVisible,
                 stageWidth: Double(geo.size.width),
-                stageHeight: Double(geo.size.height)
+                stageHeight: Double(geo.size.height),
+                isVirtualMouse: isVirtualMouse
             ) {
                 let onLeft = FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight: dockOnRight)
                 let anyHeld = leftHeld || rightHeld

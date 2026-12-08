@@ -176,7 +176,7 @@ struct N4GesturesDrawerContent: View {
             stageToggleRow(L10n.t("显示悬浮虚拟鼠标按键"), isOn: $showMouseButtons)
             stageToggleRow(
                 L10n.t("侧边黑边左右键"),
-                subtitle: L10n.t("横屏时在左侧黑边显示按住左键与按住右键，方便双手按住拖拽、框选与旋转视角"),
+                subtitle: L10n.t("触控模式横屏时在左侧黑边显示按住左键与按住右键，开启指针模式时自动隐藏"),
                 isOn: $showEdgeMouseButtons
             )
             stageToggleRow(L10n.t("竖屏单手分屏触控舱"), isOn: $portraitSplitDeck)

@@ -137,7 +137,9 @@ object FloatingDockMath {
 
     /**
      * Reports whether the landscape side-edge Hold Left / Hold Right mouse bar
-     * should be shown (inside the letterbox black bar when controlling in landscape).
+     * should be shown (inside the letterbox black bar when controlling in Direct
+     * Touch landscape mode; hidden automatically when Virtual Mouse pointer mode
+     * is active because the floating Virtual Mouse pad already provides mouse buttons).
      */
     fun shouldShowEdgeMouseHoldBar(
         isLandscape: Boolean,
@@ -147,8 +149,9 @@ object FloatingDockMath {
         portraitSplitDeckVisible: Boolean,
         stageWidthPx: Int,
         stageHeightPx: Int,
+        isVirtualMouse: Boolean = false,
     ): Boolean {
-        if (!canControlMouse || !showEdgeMouseButtons || keyboardOpen || portraitSplitDeckVisible) {
+        if (!canControlMouse || !showEdgeMouseButtons || keyboardOpen || portraitSplitDeckVisible || isVirtualMouse) {
             return false
         }
         return isLandscape || (stageWidthPx > 0 && stageHeightPx > 0 && stageWidthPx > stageHeightPx)

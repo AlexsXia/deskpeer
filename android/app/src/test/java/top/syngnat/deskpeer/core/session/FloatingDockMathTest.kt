@@ -137,6 +137,18 @@ class FloatingDockMathTest {
                 stageHeightPx = 1080,
             ),
         )
+        assertFalse(
+            FloatingDockMath.shouldShowEdgeMouseHoldBar(
+                isLandscape = true,
+                canControlMouse = true,
+                keyboardOpen = false,
+                showEdgeMouseButtons = true,
+                portraitSplitDeckVisible = false,
+                stageWidthPx = 2400,
+                stageHeightPx = 1080,
+                isVirtualMouse = true,
+            ),
+        )
         assertTrue(FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight = true))
         assertFalse(FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight = false))
     }

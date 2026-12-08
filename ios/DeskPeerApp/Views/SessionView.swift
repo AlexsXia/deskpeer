@@ -91,6 +91,7 @@ struct SessionView: View {
                 AppOrientationController.shared.resetToDefault()
             } else {
                 AppOrientationController.shared.apply(sessionOrientation: sessionOrientation)
+                engine.setHideRemoteCursor(pointerMode.isVirtualMouse)
             }
         }
         .onChange(of: state.shellMode || state.headlessMode || state.filesMode) { isNonVideo in
@@ -106,9 +107,8 @@ struct SessionView: View {
             AppOrientationController.shared.resetToDefault()
         }
         .onChange(of: pointerMode) { newMode in
-            if !newMode.isVirtualMouse {
-                releaseVirtualMousePressesIfNeeded()
-            }
+            releaseVirtualMousePressesIfNeeded()
+            engine.setHideRemoteCursor(newMode.isVirtualMouse)
         }
         .onChange(of: showMouseButtons) { visible in
             if !visible {
@@ -402,6 +402,7 @@ struct SessionView: View {
                     controlsVisible: controlsVisible,
                     leftDragLocked: leftDragLocked,
                     hapticEnabled: hapticEnabled,
+                    sensitivity: sensitivity,
                     onLeftPressChanged: { pressed in
                         leftPadHeld = pressed
                         if pressed {
@@ -421,7 +422,13 @@ struct SessionView: View {
                     },
                     onRightDown: { engine.mouseDownLast(button: "right") },
                     onRightUp: { engine.mouseUpLast(button: "right") },
-                    onScroll: { delta in engine.wheelLast(delta: delta) }
+                    onScroll: { delta in engine.wheelLast(delta: delta) },
+                    onMovePointer: { dxNorm, dyNorm in
+                        viewportStore.moveCursorRelative(dxNorm: dxNorm, dyNorm: dyNorm, engine: engine)
+                    },
+                    onTapLeftClick: {
+                        engine.clickLast(button: "left")
+                    }
                 )
             }
 
@@ -433,7 +440,8 @@ struct SessionView: View {
                     showEdgeMouseButtons: showEdgeMouseButtons,
                     portraitSplitDeckVisible: false,
                     stageWidth: Double(geo.size.width),
-                    stageHeight: Double(geo.size.height)
+                    stageHeight: Double(geo.size.height),
+                    isVirtualMouse: pointerMode.isVirtualMouse
                 ) {
                     SessionEdgeMouseHoldBar(
                         onLeftEdge: FloatingDockMath.edgeMouseHoldOnLeftEdge(dockOnRight: dockOnRight),
@@ -1562,7 +1570,7 @@ private struct GestureGuideSheet: View {
                                     Text(L10n.t("侧边黑边左右键"))
                                         .font(.subheadline.weight(.medium))
                                         .foregroundColor(p.stageText)
-                                    Text(L10n.t("横屏时在左侧黑边显示按住左键与按住右键，方便双手按住拖拽、框选与旋转视角"))
+                                    Text(L10n.t("触控模式横屏时在左侧黑边显示按住左键与按住右键，开启指针模式时自动隐藏"))
                                         .font(.caption)
                                         .foregroundColor(p.stageMuted)
                                 }
@@ -1737,20 +1745,124 @@ struct VirtualMouseCursorView: View {
     }
 }
 
+struct VirtualMouseTrackpadTouchSurface: UIViewRepresentable {
+    let sensitivity: Double
+    let onMove: (Double, Double) -> Void
+    let onTap: () -> Void
+    let onActiveChanged: (Bool) -> Void
+
+    func makeUIView(context: Context) -> TrackpadUIView {
+        let view = TrackpadUIView()
+        view.backgroundColor = .clear
+        view.isMultipleTouchEnabled = true
+        view.isExclusiveTouch = false
+        view.sensitivity = sensitivity
+        view.onMove = onMove
+        view.onTap = onTap
+        view.onActiveChanged = onActiveChanged
+        return view
+    }
+
+    func updateUIView(_ uiView: TrackpadUIView, context: Context) {
+        uiView.sensitivity = sensitivity
+        uiView.onMove = onMove
+        uiView.onTap = onTap
+        uiView.onActiveChanged = onActiveChanged
+    }
+
+    static func dismantleUIView(_ uiView: TrackpadUIView, coordinator: ()) {
+        uiView.resetActiveIfNeeded()
+    }
+
+    final class TrackpadUIView: UIView {
+        var sensitivity: Double = 1.0
+        var onMove: ((Double, Double) -> Void)?
+        var onTap: (() -> Void)?
+        var onActiveChanged: ((Bool) -> Void)?
+
+        private var activeTouch: UITouch?
+        private var startPoint: CGPoint = .zero
+        private var lastPoint: CGPoint = .zero
+        private var dragged = false
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard activeTouch == nil, let touch = touches.first else { return }
+            activeTouch = touch
+            let pt = touch.location(in: self)
+            startPoint = pt
+            lastPoint = pt
+            dragged = false
+            onActiveChanged?(true)
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard let touch = activeTouch, touches.contains(touch) else { return }
+            let pt = touch.location(in: self)
+            let dx = Double(pt.x - lastPoint.x)
+            let dy = Double(pt.y - lastPoint.y)
+            lastPoint = pt
+            if !dragged {
+                let dist = hypot(Double(pt.x - startPoint.x), Double(pt.y - startPoint.y))
+                if dist > 6.0 {
+                    dragged = true
+                }
+            }
+            if dx != 0 || dy != 0 {
+                let delta = VirtualMouseMath.padTrackpadNormalizedDelta(
+                    dx: dx,
+                    dy: dy,
+                    padWidth: Double(bounds.width),
+                    padHeight: Double(bounds.height),
+                    sensitivity: sensitivity
+                )
+                onMove?(delta.dx, delta.dy)
+            }
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard let touch = activeTouch, touches.contains(touch) else { return }
+            let wasDragged = dragged
+            activeTouch = nil
+            dragged = false
+            onActiveChanged?(false)
+            if !wasDragged {
+                onTap?()
+            }
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard let touch = activeTouch, touches.contains(touch) else { return }
+            activeTouch = nil
+            dragged = false
+            onActiveChanged?(false)
+        }
+
+        func resetActiveIfNeeded() {
+            guard activeTouch != nil else { return }
+            activeTouch = nil
+            dragged = false
+            onActiveChanged?(false)
+        }
+    }
+}
+
 struct VirtualMouseButtonPadLayer: View {
     let controlsVisible: Bool
     let leftDragLocked: Bool
     let hapticEnabled: Bool
+    var sensitivity: Double = 1.0
     let onLeftPressChanged: (Bool) -> Void
     let onToggleLeftDragLock: () -> Void
     let onRightDown: () -> Void
     let onRightUp: () -> Void
     let onScroll: (Int) -> Void
+    var onMovePointer: (Double, Double) -> Void = { _, _ in }
+    var onTapLeftClick: () -> Void = {}
 
     @Environment(\.deskPeerPalette) private var p
 
     private let padWidth: CGFloat = 216
-    private let padHeight: CGFloat = 118
+    private let padHeight: CGFloat = 204
     private let margin: CGFloat = 12
 
     @State private var userPositioned = false
@@ -1759,6 +1871,7 @@ struct VirtualMouseButtonPadLayer: View {
     @State private var leftHeld = false
     @State private var leftUnlockTapConsumed = false
     @State private var rightHeld = false
+    @State private var trackpadActive = false
     @State private var scrollStartY: CGFloat?
     @State private var scrollLastY: CGFloat?
     @State private var scrollAccumY: Double = 0
@@ -1993,7 +2106,46 @@ struct VirtualMouseButtonPadLayer: View {
                         )
                         .accessibilityLabel("虚拟鼠标右键")
                 }
-                .frame(height: 68)
+                .frame(height: 64)
+
+                ZStack {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(trackpadActive ? p.stageAccent.opacity(0.14) : p.stageRaised)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .stroke(trackpadActive ? p.stageAccent : p.stageBorder, lineWidth: 1)
+                        )
+                    VStack(spacing: 6) {
+                        Capsule()
+                            .fill(trackpadActive ? p.stageAccent : p.stageBorder)
+                            .frame(width: 30, height: 3)
+                        Text("滑动移动指针 · 轻点左键")
+                            .font(.caption2.weight(.medium))
+                            .foregroundColor(trackpadActive ? p.stageAccent : p.stageMuted)
+                            .lineLimit(1)
+                    }
+                    .allowsHitTesting(false)
+                    VirtualMouseTrackpadTouchSurface(
+                        sensitivity: sensitivity,
+                        onMove: onMovePointer,
+                        onTap: {
+                            if hapticEnabled {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            }
+                            if leftDragLocked {
+                                onToggleLeftDragLock()
+                            } else {
+                                onTapLeftClick()
+                            }
+                        },
+                        onActiveChanged: { active in
+                            trackpadActive = active
+                        }
+                    )
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 82)
+                .accessibilityLabel("虚拟鼠标滑动控制区")
             }
             .padding(8)
             .frame(width: padWidth, height: padHeight)

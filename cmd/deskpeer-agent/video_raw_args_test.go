@@ -25,6 +25,8 @@ func TestVideoRawStdinArgsBuildPipeCommand(t *testing.T) {
 	args := videoRawStdinArgs("nv12", 1920, 1080, protocol.VideoCodecVP9, "libvpx-vp9", 1920, 1080, 60, false, false, 100, 0)
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
+		"-probesize 32",
+		"-analyzeduration 0",
 		"-f rawvideo",
 		"-pixel_format nv12",
 		"-video_size 1920x1080",
@@ -37,6 +39,8 @@ func TestVideoRawStdinArgsBuildPipeCommand(t *testing.T) {
 		"-overshoot-pct 15",
 		"-max-intra-rate 300",
 		"-static-thresh 1",
+		"-aq-mode 3",
+		"-sharpness 2",
 		"-b:v 12000000",
 		"-minrate 12000000",
 		"-maxrate 12000000",
@@ -48,6 +52,9 @@ func TestVideoRawStdinArgsBuildPipeCommand(t *testing.T) {
 			t.Fatalf("raw stdin args missing %q: %s", want, joined)
 		}
 	}
+	if strings.Contains(joined, "-fflags nobuffer") {
+		t.Fatalf("raw stdin args must not pass -fflags nobuffer (drops Frame #0): %s", joined)
+	}
 	if strings.Contains(joined, "-use_wallclock_as_timestamps") {
 		t.Fatalf("steady-paced raw stdin args must not pass -use_wallclock_as_timestamps: %s", joined)
 	}
@@ -56,22 +63,22 @@ func TestVideoRawStdinArgsBuildPipeCommand(t *testing.T) {
 	}
 
 	scaled := strings.Join(videoRawStdinArgs("bgra", 2560, 1440, protocol.VideoCodecVP8, "libvpx", 1280, 720, 60, false, false, 100, 0), " ")
-	if !strings.Contains(scaled, "scale=1280:720:flags=bicubic:out_color_matrix=bt470bg,format=yuv420p") {
-		t.Fatalf("scaled VP8 raw args missing expected BT.601 bicubic scale filter: %s", scaled)
+	if !strings.Contains(scaled, "scale=1280:720:flags=lanczos+accurate_rnd:out_color_matrix=bt470bg,format=yuv420p") {
+		t.Fatalf("scaled VP8 raw args missing expected BT.601 lanczos scale filter: %s", scaled)
 	}
 	if !strings.Contains(scaled, "-slices 4") {
 		t.Fatalf("scaled VP8 raw args missing -slices 4: %s", scaled)
 	}
 
 	raw444 := strings.Join(videoRawStdinArgsWithChroma("bgra", 2560, 1440, protocol.VideoCodecVP9, "libvpx-vp9", 1920, 1080, 60, false, false, 100, 50_000, true), " ")
-	for _, want := range []string{"scale=1920:1080:flags=bicubic:out_color_matrix=bt709,format=yuv444p", "-profile:v 1", "-pix_fmt yuv444p", "-qmin 6", "-qmax 32", "-minrate 24000000"} {
+	for _, want := range []string{"scale=1920:1080:flags=lanczos+accurate_rnd:out_color_matrix=bt709,format=yuv444p", "-profile:v 1", "-pix_fmt yuv444p", "-qmin 6", "-qmax 32", "-minrate 24000000"} {
 		if !strings.Contains(raw444, want) {
 			t.Fatalf("raw 444 stdin args missing %q: %s", want, raw444)
 		}
 	}
 
 	raw444Native1440 := strings.Join(videoRawStdinArgsWithChroma("bgra", 2560, 1440, protocol.VideoCodecVP9, "libvpx-vp9", 2560, 1440, 60, false, false, 100, 100_000, true), " ")
-	for _, want := range []string{"scale=flags=bilinear:out_color_matrix=bt709,format=yuv444p", "-profile:v 1", "-pix_fmt yuv444p", "-qmin 6", "-qmax 32", "-minrate 32000000"} {
+	for _, want := range []string{"scale=flags=bilinear:out_color_matrix=bt709,format=yuv444p", "-profile:v 1", "-pix_fmt yuv444p", "-tile-columns 3", "-qmin 6", "-qmax 32", "-minrate 32000000"} {
 		if !strings.Contains(raw444Native1440, want) {
 			t.Fatalf("raw 1440p 444 stdin args missing %q: %s", want, raw444Native1440)
 		}
@@ -83,13 +90,16 @@ func TestVideoRawStdinArgsBuildPipeCommand(t *testing.T) {
 	}
 
 	y4m := strings.Join(videoY4MStdinArgs(protocol.VideoCodecVP9, "libvpx-vp9", 1920, 1080, 60, false, false, 100, 0), " ")
-	for _, want := range []string{"-use_wallclock_as_timestamps 1", "-f yuv4mpegpipe", "-i pipe:0", "-vf format=yuv420p"} {
+	for _, want := range []string{"-probesize 32", "-analyzeduration 0", "-use_wallclock_as_timestamps 1", "-f yuv4mpegpipe", "-i pipe:0", "-vf format=yuv420p"} {
 		if !strings.Contains(y4m, want) {
 			t.Fatalf("y4m stdin args missing %q: %s", want, y4m)
 		}
 	}
-	if strings.Contains(y4m, "flags=bicubic") {
-		t.Fatalf("y4m stdin args should not run a redundant bicubic scale pass: %s", y4m)
+	if strings.Contains(y4m, "-fflags nobuffer") {
+		t.Fatalf("y4m stdin args must not pass -fflags nobuffer (drops Frame #0): %s", y4m)
+	}
+	if strings.Contains(y4m, "flags=lanczos") || strings.Contains(y4m, "flags=bicubic") {
+		t.Fatalf("y4m stdin args should not run a redundant scale pass: %s", y4m)
 	}
 	y4mVP8 := strings.Join(videoY4MStdinArgs(protocol.VideoCodecVP8, "libvpx", 1920, 1080, 60, false, false, 100, 0), " ")
 	if !strings.Contains(y4mVP8, "in_color_matrix=bt709:out_color_matrix=bt470bg,format=yuv420p") {
@@ -399,5 +409,93 @@ func TestMinimalFFmpegSVTAV1SmokeEncodeAndDecode(t *testing.T) {
 		if !bytes.HasPrefix(y4mData, []byte("YUV4MPEG2")) {
 			t.Fatalf("libdav1d smoke output missing YUV4MPEG2 header (len=%d)", len(y4mData))
 		}
+	}
+}
+
+func TestVideoRawAndY4MPipePreserveFrameZero(t *testing.T) {
+	ffmpeg, err := mediaexec.FindFFmpeg()
+	if err != nil {
+		t.Skipf("ffmpeg unavailable: %v", err)
+	}
+	encoders, err := probeFFmpegEncoders(ffmpeg)
+	if err != nil || !hasEncoder(encoders, "libvpx-vp9") {
+		t.Skip("libvpx-vp9 encoder unavailable in local ffmpeg")
+	}
+
+	const (
+		w           = 320
+		h           = 180
+		inputFrames = 3
+	)
+	runAndCount := func(name string, args []string, feed func(io.WriteCloser) error) int {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var stderr bytes.Buffer
+		proc, err := startRawPipeEncoder(ctx, ffmpeg, args, &stderr, "", feed, nil)
+		if err != nil {
+			t.Fatalf("%s startRawPipeEncoder: %v", name, err)
+		}
+		reader, err := videostream.NewIVFFrameReader(proc.Stdout(), protocol.VideoCodecVP9)
+		if err != nil {
+			_ = proc.Wait()
+			t.Fatalf("%s NewIVFFrameReader: %v (stderr=%s)", name, err, stderr.String())
+		}
+		count := 0
+		for {
+			_, rerr := reader.ReadFrame()
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			if rerr != nil {
+				_ = proc.Wait()
+				t.Fatalf("%s ReadFrame: %v (stderr=%s)", name, rerr, stderr.String())
+			}
+			count++
+		}
+		if werr := proc.Wait(); werr != nil {
+			t.Fatalf("%s proc.Wait: %v (stderr=%s)", name, werr, stderr.String())
+		}
+		return count
+	}
+
+	rawArgs := videoRawStdinArgs("bgra", w, h, protocol.VideoCodecVP9, "libvpx-vp9", w, h, 60, false, false, 100, 0)
+	if got := runAndCount("rawvideo", rawArgs, func(stdin io.WriteCloser) error {
+		frame := make([]byte, w*h*4)
+		for i := 0; i < inputFrames; i++ {
+			frame[0] = byte(i * 40)
+			if _, werr := stdin.Write(frame); werr != nil {
+				return werr
+			}
+			// Y4M VP9 uses -use_wallclock_as_timestamps 1 + -fps_mode vfr, so space
+			// frames by 25ms to avoid identical-microsecond VFR deduplication.
+			time.Sleep(25 * time.Millisecond)
+		}
+		return nil
+	}); got != inputFrames {
+		t.Fatalf("rawvideo encoded %d/%d frames (Frame #0 dropped!)", got, inputFrames)
+	}
+
+	y4mArgs := videoY4MStdinArgs(protocol.VideoCodecVP9, "libvpx-vp9", w, h, 60, false, false, 100, 0)
+	if got := runAndCount("yuv4mpegpipe", y4mArgs, func(stdin io.WriteCloser) error {
+		if _, werr := io.WriteString(stdin, fmt.Sprintf("YUV4MPEG2 W%d H%d F60:1 Ip A1:1 C420jpeg\n", w, h)); werr != nil {
+			return werr
+		}
+		frame := make([]byte, w*h*3/2)
+		for i := 0; i < inputFrames; i++ {
+			frame[0] = byte(i * 40)
+			if _, werr := io.WriteString(stdin, "FRAME\n"); werr != nil {
+				return werr
+			}
+			if _, werr := stdin.Write(frame); werr != nil {
+				return werr
+			}
+			// Y4M VP9 uses -use_wallclock_as_timestamps 1 + -fps_mode vfr, so space
+			// frames by 25ms to avoid identical-microsecond VFR deduplication.
+			time.Sleep(25 * time.Millisecond)
+		}
+		return nil
+	}); got != inputFrames {
+		t.Fatalf("yuv4mpegpipe encoded %d/%d frames (Frame #0 dropped!)", got, inputFrames)
 	}
 }

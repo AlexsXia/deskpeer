@@ -108,8 +108,16 @@ func (cs *controllerSession) setFitMode(mode int) {
 		cs.actualPanY = 0.5
 	}
 	cs.markUIStateDirty()
-	if cs.videoChroma444Active.Load() {
-		cs.schedule444PrescaleSync()
+	if mode == sessionFitActual {
+		cs.stopPrescaleTimer()
+		cs.mu.Lock()
+		running := cs.videoDecoderStarted
+		cs.mu.Unlock()
+		if running && !cs.closed.Load() {
+			go cs.syncVideoDecoder()
+		}
+	} else {
+		cs.schedulePrescaleSync()
 	}
 	if cs.app != nil {
 		cs.app.invalidateSessionWindow()
