@@ -267,8 +267,8 @@ done
 "$dest/ffmpeg" -hide_banner -muxers | grep -E ' yuv4mpegpipe '
 "$dest/ffmpeg" -hide_banner -muxers | grep -E ' rawvideo '
 "$dest/ffmpeg" -hide_banner -muxers | grep -E ' s16le '
-"$dest/ffmpeg" -hide_banner -bsfs | grep -E ' av1_frame_split '
-"$dest/ffmpeg" -hide_banner -bsfs | grep -E ' vp9_superframe_split '
+"$dest/ffmpeg" -hide_banner -bsfs | grep -Eq '(^|[[:space:]])av1_frame_split($|[[:space:]])'
+"$dest/ffmpeg" -hide_banner -bsfs | grep -Eq '(^|[[:space:]])vp9_superframe_split($|[[:space:]])'
 smoke_ivf="$(mktemp)"
 smoke_y4m="$(mktemp)"
 smoke_nv12="$(mktemp)"
