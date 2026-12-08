@@ -292,16 +292,34 @@ func (cs *controllerSession) attachSnapshotToPrompt(artifactID string) {
 			return
 		}
 	}
+	var snapPreview []byte
+	if len(dl.state.Data) > 0 {
+		snapPreview = append([]byte(nil), dl.state.Data...)
+	}
 	as.pendingAttachments = append(as.pendingAttachments, &agentPendingAttachment{
-		id:       attID,
-		name:     nonEmptyString(dl.state.Name, "host-snapshot.png"),
-		mimeType: nonEmptyString(dl.state.MimeType, "image/png"),
-		size:     dl.state.Size,
-		isImage:  true,
-		relPath:  dl.state.RelPath,
-		ready:    true,
-		progress: 1,
+		id:          attID,
+		name:        nonEmptyString(dl.state.Name, "host-snapshot.png"),
+		mimeType:    nonEmptyString(dl.state.MimeType, "image/png"),
+		size:        dl.state.Size,
+		isImage:     true,
+		relPath:     dl.state.RelPath,
+		previewData: snapPreview,
+		ready:       true,
+		progress:    1,
 	})
+	if len(snapPreview) > 0 {
+		ck.artifactsByID[attID] = &agentArtifactDownload{
+			state: uibridge.AgentArtifactState{
+				ID:       attID,
+				Name:     nonEmptyString(dl.state.Name, "host-snapshot.png"),
+				MimeType: nonEmptyString(dl.state.MimeType, "image/png"),
+				Size:     dl.state.Size,
+				IsImage:  true,
+				RelPath:  dl.state.RelPath,
+				Data:     snapPreview,
+			},
+		}
+	}
 	as.mu.Unlock()
 	cs.showSessionToast(tr("Snapshot attached to prompt"), badgeSuccess)
 	cs.updateSessionUI(func() {})
@@ -332,6 +350,32 @@ func (cs *controllerSession) findMessageArtifactLocked(as *sessionAgentState, ar
 			if art.ID == artifactID {
 				return art, true
 			}
+		}
+		for _, att := range as.messages[i].attachments {
+			if att.ID == artifactID {
+				return uibridge.AgentArtifactState{
+					ID:       att.ID,
+					Name:     att.Name,
+					MimeType: att.MimeType,
+					Size:     att.Size,
+					IsImage:  att.IsImage,
+					RelPath:  att.RelPath,
+					Data:     att.PreviewData,
+				}, true
+			}
+		}
+	}
+	for _, att := range as.pendingAttachments {
+		if att.id == artifactID {
+			return uibridge.AgentArtifactState{
+				ID:       att.id,
+				Name:     att.name,
+				MimeType: att.mimeType,
+				Size:     att.size,
+				IsImage:  att.isImage,
+				RelPath:  att.relPath,
+				Data:     att.previewData,
+			}, true
 		}
 	}
 	return uibridge.AgentArtifactState{}, false

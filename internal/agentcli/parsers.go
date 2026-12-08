@@ -108,6 +108,7 @@ func (p *StreamParser) ParseLine(rawLine string) []protocol.AgentStreamEvent {
 // into the chat stream.
 func (p *StreamParser) ParseLineWithMeta(rawLine string, truncated bool) []protocol.AgentStreamEvent {
 	line := strings.TrimRight(rawLine, "\r\n")
+	line = strings.TrimPrefix(line, "\ufeff")
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" {
 		if !p.sawJSON && p.sawPlainText {

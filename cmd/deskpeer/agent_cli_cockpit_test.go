@@ -7,6 +7,8 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -75,6 +77,61 @@ func makeTinyPNGBytes(t *testing.T) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
 	img.Set(0, 0, color.RGBA{R: 255, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func makeSamplePreviewPNG(t *testing.T) []byte {
+	t.Helper()
+	const w, h = 320, 200
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			switch {
+			case y < 28:
+				// Light window titlebar
+				img.Set(x, y, color.RGBA{R: 238, G: 241, B: 248, A: 255})
+			case x < 72:
+				// Sidebar
+				img.Set(x, y, color.RGBA{R: 245, G: 246, B: 251, A: 255})
+			default:
+				// Subtle indigo-tinted canvas
+				r := uint8(248 - (y*12)/h)
+				g := uint8(250 - (y*10)/h)
+				b := uint8(255 - (x*6)/w)
+				img.Set(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+			}
+		}
+	}
+	// Traffic lights
+	for i, c := range []color.RGBA{{239, 95, 86, 255}, {245, 189, 79, 255}, {98, 197, 84, 255}} {
+		cx, cy := 16+i*16, 14
+		for dy := -4; dy <= 4; dy++ {
+			for dx := -4; dx <= 4; dx++ {
+				if dx*dx+dy*dy <= 16 {
+					img.Set(cx+dx, cy+dy, c)
+				}
+			}
+		}
+	}
+	// Accent hero banner & code/card blocks inside the mockup screenshot
+	for y := 44; y < 84; y++ {
+		for x := 88; x < 302; x++ {
+			img.Set(x, y, color.RGBA{R: 79, G: 70, B: 229, A: 255})
+		}
+	}
+	for row := 0; row < 3; row++ {
+		y0 := 100 + row*28
+		for y := y0; y < y0+16; y++ {
+			barW := 240 - row*34
+			for x := 88; x < barW; x++ {
+				img.Set(x, y, color.RGBA{R: 199, G: 207, B: 230, A: 255})
+			}
+		}
+	}
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
 		t.Fatal(err)
@@ -474,5 +531,243 @@ func TestAgentCockpitVerifierRegressionsAndNarrowLayout(t *testing.T) {
 	}
 	if rect.X+rect.W > 1060 {
 		t.Fatalf("Disconnect button overflows 1060px width: rect=%+v", rect)
+	}
+}
+
+func TestAgentCockpitVisualThemeHarmonyAndEmptyReplyFallback(t *testing.T) {
+	previewDir := os.Getenv("DESKPEER_AGENT_PREVIEW_DIR")
+	cases := []struct {
+		name       string
+		preset     string
+		appearance int
+		wantDark   bool
+	}{
+		{"12t-light", PresetID12T, appearanceLight, false},
+		{"12t-dark", PresetID12T, appearanceDark, true},
+		{"n4-light", PresetIDN4, appearanceLight, false},
+		{"n4-dark", PresetIDN4, appearanceDark, true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, cs, drain, _, _ := newTestCockpitSession(t, "zh-Hans", tc.appearance)
+			a.accountPrefs.ThemePreset = tc.preset
+			cs.targetName = "DESKTOP-P68O8P6"
+			// Simulate realistic host: 1 available + 3 unavailable agents (matches user's Windows PC)
+			catWire, _ := protocol.MarshalAgentMessage(protocol.AgentMessage{
+				Type: protocol.AgentMsgCatalog,
+				Catalog: &protocol.AgentCatalog{
+					DefaultAgentID:        "agy",
+					DefaultCwd:            `C:\Users\dev\deskpeer`,
+					AllowedRoots:          []string{`C:\Users\dev\deskpeer`},
+					DefaultApprovalPolicy: protocol.AgentApprovalPolicyBalanced,
+					SupportsSnapshot:      true,
+					SupportsTasks:         true,
+					Agents: []protocol.AgentDescriptor{
+						{ID: "agy", Name: "Antigravity CLI", Available: true, SupportsStream: true, SupportsPty: true, Modes: []string{"accept-edits", "plan", "auto"}, DefaultMode: "accept-edits"},
+						{ID: "codex", Name: "OpenAI Codex CLI", Available: false, StatusReason: "Not found in PATH"},
+						{ID: "claude", Name: "Claude Code CLI", Available: false, StatusReason: "Not found in PATH"},
+						{ID: "gemini", Name: "Gemini CLI", Available: false, StatusReason: "Not found in PATH"},
+					},
+				},
+			})
+			cs.handleAgentMessage(catWire)
+			drain()
+
+			render := func(c *ui.Context) {
+				drain()
+				if tc.preset == PresetIDN4 {
+					a.renderN4SessionView(c)
+				} else {
+					a.sessionView(c)
+				}
+			}
+
+			// 1. Empty state: must NOT render pitch-black backdrop in Light Mode and must NOT say "隐私屏"
+			ttEmpty := ui.NewTester(render, 1280, 800)
+			if ttEmpty.HasText("隐私屏") {
+				t.Fatalf("%s rendered mistranslated '隐私屏'; texts=%v", tc.name, ttEmpty.Texts())
+			}
+			if !ttEmpty.HasText("审批: 均衡") {
+				t.Fatalf("%s missing '审批: 均衡'; texts=%v", tc.name, ttEmpty.Texts())
+			}
+			if !ttEmpty.HasText("其余 3 个不可用") {
+				t.Fatalf("%s expected collapsed unavailable agents pill; texts=%v", tc.name, ttEmpty.Texts())
+			}
+			imgEmpty := ttEmpty.Image()
+			// Sample outer canvas margin below header (x=24, y=260) — must match light/dark canvas, NEVER pitch black in light mode!
+			bgSample := color.NRGBAModel.Convert(imgEmpty.At(24, 260)).(color.NRGBA)
+			if tc.wantDark {
+				if bgSample.R > 60 || bgSample.G > 60 || bgSample.B > 70 {
+					t.Fatalf("%s expected dark canvas at (24,260), got %+v", tc.name, bgSample)
+				}
+			} else {
+				if bgSample.R < 215 || bgSample.G < 215 || bgSample.B < 215 {
+					t.Fatalf("%s expected light canvas at (24,260), got %+v", tc.name, bgSample)
+				}
+			}
+			if previewDir != "" {
+				_ = os.MkdirAll(previewDir, 0o755)
+				if f, err := os.Create(filepath.Join(previewDir, tc.name+"-empty.png")); err == nil {
+					_ = png.Encode(f, imgEmpty)
+					_ = f.Close()
+				}
+			}
+
+			// 2. Populated chat with code block, grouped tools, checkpoint, approval + diff drawer
+			cs.submitAgentDraft("你好，帮我检查下 cmd/deskpeer/session_agent_view.go:223 的配色并修复")
+			drain()
+			cs.agent.mu.Lock()
+			runID := cs.agent.activeRunID
+			cs.agent.mu.Unlock()
+			for _, ev := range []protocol.AgentStreamEvent{
+				{Kind: protocol.AgentEventToolStart, ToolID: "t1", ToolName: "Read", ToolSummary: "session_agent_view.go", Seq: 1},
+				{Kind: protocol.AgentEventToolEnd, ToolID: "t1", ToolName: "Read", Seq: 2},
+				{Kind: protocol.AgentEventToolStart, ToolID: "t2", ToolName: "Edit", ToolSummary: "Background(p.OpaqueBG)", Seq: 3},
+				{Kind: protocol.AgentEventToolEnd, ToolID: "t2", ToolName: "Edit", Seq: 4},
+				{Kind: protocol.AgentEventTextDelta, Text: "已定位问题：`cmd/deskpeer/session_agent_view.go:223` 误用了视频黑底 `p.StageBG`。\n\n```go\nui.Box(c).Fill().Background(p.OpaqueBG)\n```\n\n现已改为随主题自适应画布并重构顶部工具栏与底部输入卡片。", Seq: 5},
+				{Kind: protocol.AgentEventTurnDone, Seq: 6, DurationMs: 2400, InputTokens: 1240, OutputTokens: 186, CheckpointID: "cp-ui-1", ChangedFiles: 2, Additions: 48, Deletions: 22},
+			} {
+				e := ev
+				w, _ := protocol.MarshalAgentMessage(protocol.AgentMessage{Type: protocol.AgentMsgEvent, RunID: runID, Event: &e})
+				cs.handleAgentMessage(w)
+			}
+			drain()
+
+			ttChat := ui.NewTester(render, 1280, 800)
+			if previewDir != "" {
+				if f, err := os.Create(filepath.Join(previewDir, tc.name+"-chat.png")); err == nil {
+					_ = png.Encode(f, ttChat.Image())
+					_ = f.Close()
+				}
+			}
+
+			// 2b. Multi-turn conversation (Turn 2 with inline image thumbnail + pending composer thumbnail + Approval card)
+			samplePNG := makeSamplePreviewPNG(t)
+			cs.submitAgentDraft("顺便把浅色模式下的审批按钮文案也改掉，然后跑一遍单测验证")
+			drain()
+			cs.agent.mu.Lock()
+			runID2 := cs.agent.activeRunID
+			if len(cs.agent.messages) >= 2 {
+				cs.agent.messages[len(cs.agent.messages)-2].attachments = []uibridge.AgentAttachmentState{
+					{ID: "att-1", Name: "screenshot.png", MimeType: "image/png", IsImage: true, Size: int64(len(samplePNG)), Ready: true, PreviewData: samplePNG},
+				}
+			}
+			cs.agent.pendingAttachments = []*agentPendingAttachment{
+				{id: "att-pending-1", name: "ui_detail.png", mimeType: "image/png", size: int64(len(samplePNG)), isImage: true, ready: true, previewData: samplePNG},
+			}
+			cs.agent.mu.Unlock()
+			for _, ev := range []protocol.AgentStreamEvent{
+				{Kind: protocol.AgentEventToolStart, ToolID: "t3", ToolName: "Edit", ToolSummary: "cmd/deskpeer/i18n.go", Seq: 7},
+				{Kind: protocol.AgentEventToolEnd, ToolID: "t3", ToolName: "Edit", Seq: 8},
+				{Kind: protocol.AgentEventTextDelta, Text: "已将 `Shield` 替换为独立文案 `Safety`（中文「审批」），接下来需要运行全量校验命令：", Seq: 9},
+				{Kind: protocol.AgentEventApprovalRequest, Seq: 10, Approval: &protocol.AgentApprovalRequest{
+					ID: "ap-ui-1", Action: "shell", Title: "执行全量测试命令", Detail: "go test -count=1 ./internal/repoguard ./cmd/deskpeer", Risk: "medium",
+				}},
+			} {
+				e := ev
+				w, _ := protocol.MarshalAgentMessage(protocol.AgentMessage{Type: protocol.AgentMsgEvent, RunID: runID2, Event: &e})
+				cs.handleAgentMessage(w)
+			}
+			drain()
+
+			ttMulti := ui.NewTester(render, 1280, 800)
+			if !ttMulti.HasText("screenshot.png") || !ttMulti.HasText("ui_detail.png") {
+				t.Fatalf("%s expected both sent and pending image attachment thumbnails; texts=%v", tc.name, ttMulti.Texts())
+			}
+			if previewDir != "" {
+				if f, err := os.Create(filepath.Join(previewDir, tc.name+"-multiturn.png")); err == nil {
+					_ = png.Encode(f, ttMulti.Image())
+					_ = f.Close()
+				}
+			}
+
+			// 2b-ii. Clicking the inline image thumbnail opens the full-size image lightbox immediately from local preview data
+			cs.openArtifactPreview("att-1")
+			drain()
+			if prev := cs.agentSnapshot().Cockpit.PreviewArtifact; prev == nil || prev.Loading || len(prev.Data) == 0 || !prev.IsImage {
+				t.Fatalf("%s expected immediate local image lightbox preview, got %+v", tc.name, prev)
+			}
+			ttLightbox := ui.NewTester(render, 1280, 800)
+			if !ttLightbox.HasText("screenshot.png") {
+				t.Fatalf("%s expected image lightbox title screenshot.png; texts=%v", tc.name, ttLightbox.Texts())
+			}
+			if previewDir != "" {
+				if f, err := os.Create(filepath.Join(previewDir, tc.name+"-img-lightbox.png")); err == nil {
+					_ = png.Encode(f, ttLightbox.Image())
+					_ = f.Close()
+				}
+			}
+			cs.closeArtifactPreview()
+			cs.agent.mu.Lock()
+			cs.agent.pendingAttachments = nil
+			cs.agent.mu.Unlock()
+			drain()
+
+			// 2c. Open floating Diff drawer over the multi-turn chat
+			cs.openAgentDiffDrawer()
+			diffW, _ := protocol.MarshalAgentMessage(protocol.AgentMessage{
+				Type: protocol.AgentMsgGitDiffResult,
+				GitDiff: &protocol.AgentGitDiff{
+					IsGitRepo: true, Branch: "feat/v0.0.72", TotalFiles: 2, TotalAdditions: 48, TotalDeletions: 22,
+					Files: []protocol.AgentGitFileDiff{
+						{
+							Path: "cmd/deskpeer/session_agent_view.go", Status: "M", Additions: 36, Deletions: 18,
+							Hunks: []protocol.AgentGitDiffHunk{{
+								Header: "@@ -221,4 +221,5 @@ func renderLegacyAgentStage",
+								Lines: []string{
+									"- ui.Column(c).Fill().Padding(12).Background(p.StageBG)",
+									"+ ui.Box(c).Fill().Background(p.OpaqueBG).Children(func() {",
+									"+   ui.Column(c).Fill().Padding(12, 16, 14, 16).Gap(10)",
+								},
+							}},
+						},
+						{
+							Path: "cmd/deskpeer/i18n.go", Status: "M", Additions: 12, Deletions: 4,
+							Hunks: []protocol.AgentGitDiffHunk{{
+								Header: "@@ -1982,2 +1982,4 @@",
+								Lines: []string{
+									`+ "Safety": "审批",`,
+									`+ "Shell":  "终端",`,
+								},
+							}},
+						},
+					},
+				},
+			})
+			cs.handleAgentMessage(diffW)
+			drain()
+			ttDiffDrawer := ui.NewTester(render, 1280, 800)
+			if previewDir != "" {
+				if f, err := os.Create(filepath.Join(previewDir, tc.name+"-diff-drawer.png")); err == nil {
+					_ = png.Encode(f, ttDiffDrawer.Image())
+					_ = f.Close()
+				}
+			}
+			cs.closeAgentDiffDrawer()
+			drain()
+
+			// 3. Old-host empty reply fallback (SupportsTasks=false + turn_done with 0 text)
+			cs.agent.mu.Lock()
+			cs.agent.cockpit.supportsTasks = false
+			cs.agent.messages = nil
+			cs.agent.mu.Unlock()
+			cs.submitAgentDraft("你好")
+			drain()
+			cs.agent.mu.Lock()
+			emptyRunID := cs.agent.activeRunID
+			cs.agent.mu.Unlock()
+			doneW, _ := protocol.MarshalAgentMessage(protocol.AgentMessage{
+				Type:  protocol.AgentMsgEvent,
+				RunID: emptyRunID,
+				Event: &protocol.AgentStreamEvent{Kind: protocol.AgentEventTurnDone, DurationMs: 13700},
+			})
+			cs.handleAgentMessage(doneW)
+			drain()
+			ttFallback := ui.NewTester(render, 1280, 800)
+			if !ttFallback.HasText("切换原版终端") {
+				t.Fatalf("%s expected old-host empty reply fallback button '切换原版终端'; texts=%v", tc.name, ttFallback.Texts())
+			}
+		})
 	}
 }

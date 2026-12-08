@@ -93,31 +93,51 @@ func renderAgentTopBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 
 		if len(ag.Agents) > 0 {
 			kit.VerticalDivider(c, tok, 22)
+			var selectable []uibridge.AgentOption
+			var unavailable []uibridge.AgentOption
+			for _, opt := range ag.Agents {
+				if opt.Selectable() {
+					selectable = append(selectable, opt)
+				} else {
+					unavailable = append(unavailable, opt)
+				}
+			}
 			ui.ScrollHorizontal(c).Shrink(1).MinWidth(0).MaxWidth(280).Height(32).Scrollbars(false).Children(func() {
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Height(32).Children(func() {
-					for _, opt := range ag.Agents {
+					for _, opt := range selectable {
 						item := opt
 						selected := item.ID == ag.SelectedAgentID
 						btnKey := "agent-select-" + item.ID
-						label := formatAgentOptionLabel(item, act.Translate)
-						tip := agentOptionTooltip(item, act.Translate)
-						if selected && item.Selectable() {
-							kit.PrimaryButton(c, tok, label, kit.ButtonOpts{
+						if selected {
+							kit.PrimaryButton(c, tok, item.Name, kit.ButtonOpts{
 								Key:          btnKey,
-								Tooltip:      tip,
 								Height:       28,
 								Radius:       styles.RadiusPill,
 								ReduceMotion: reduceMotion,
 							}, func() { aAct.SelectAgent(item.ID) })
 						} else {
-							kit.KeycapButton(c, tok, label, kit.ButtonOpts{
+							kit.KeycapButton(c, tok, item.Name, kit.ButtonOpts{
 								Key:          btnKey,
-								Tooltip:      tip,
 								Height:       28,
 								Radius:       styles.RadiusPill,
-								Disabled:     !item.Selectable(),
 								ReduceMotion: reduceMotion,
 							}, func() { aAct.SelectAgent(item.ID) })
+						}
+					}
+					if len(unavailable) > 0 && len(selectable) > 0 {
+						summary := formatUnavailableAgentsSummary(ag.Agents, act.Translate)
+						kit.StatusPill(c, tok, fmt.Sprintf(act.Translate("Other %d unavailable"), len(unavailable)), styles.ToneNeutral, false).Tooltip(summary)
+					} else if len(selectable) == 0 {
+						for _, opt := range unavailable {
+							item := opt
+							kit.KeycapButton(c, tok, formatAgentOptionLabel(item, act.Translate), kit.ButtonOpts{
+								Key:          "agent-select-" + item.ID,
+								Tooltip:      agentOptionTooltip(item, act.Translate),
+								Height:       28,
+								Radius:       styles.RadiusPill,
+								Disabled:     true,
+								ReduceMotion: reduceMotion,
+							}, nil)
 						}
 					}
 				})

@@ -7,6 +7,7 @@ struct N4AgentPendingAttachmentStrip: View {
     @Environment(\.n4Palette) private var n4
     let attachments: [AgentAttachmentItem]
     let onRemove: (String) -> Void
+    @State private var previewItem: AgentImagePreviewItem?
 
     var body: some View {
         if !attachments.isEmpty {
@@ -17,6 +18,9 @@ struct N4AgentPendingAttachmentStrip: View {
                     }
                 }
             }
+            .sheet(item: $previewItem) { item in
+                N4AgentImageLightboxSheet(item: item)
+            }
         }
     }
 
@@ -25,6 +29,7 @@ struct N4AgentPendingAttachmentStrip: View {
         let hasError = !(att.error?.isEmpty ?? true)
         let borderColor = hasError ? n4.stageDanger : (att.uploading ? n4.stageAccent : n4.stageBorder)
         let bgColor = hasError ? n4.stageDanger.opacity(0.14) : n4.stageRaised
+        let thumb = att.isImage ? AgentAttachmentPreviewStore.shared.image(for: att.id) : nil
 
         return HStack(spacing: 6) {
             if att.uploading {
@@ -35,6 +40,17 @@ struct N4AgentPendingAttachmentStrip: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 12))
                     .foregroundStyle(n4.stageDanger)
+            } else if let thumb {
+                Button {
+                    previewItem = AgentImagePreviewItem(id: att.id, name: att.name, image: thumb)
+                } label: {
+                    Image(uiImage: thumb)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 34, height: 34)
+                        .clipShape(RoundedRectangle(cornerRadius: N4TokensGen.radiusXs, style: .continuous))
+                }
+                .buttonStyle(.plain)
             } else {
                 Image(systemName: att.isImage ? "photo" : "doc.text")
                     .font(.system(size: 12, weight: .semibold))
@@ -86,6 +102,7 @@ struct N4AgentPendingAttachmentStrip: View {
 struct N4AgentMessageAttachments: View {
     @Environment(\.n4Palette) private var n4
     let attachments: [AgentAttachmentItem]
+    @State private var previewItem: AgentImagePreviewItem?
 
     var body: some View {
         if !attachments.isEmpty {
@@ -93,26 +110,53 @@ struct N4AgentMessageAttachments: View {
                 HStack(spacing: 6) {
                     ForEach(attachments) { att in
                         let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
-                        HStack(spacing: 5) {
-                            Image(systemName: att.isImage ? "photo" : "doc.text")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(n4.stageAccentText)
-                            Text(att.name)
-                                .font(.system(size: N4TokensGen.textXs, weight: .medium))
-                                .foregroundStyle(n4.stageAccentText)
-                                .lineLimit(1)
-                                .frame(maxWidth: 140, alignment: .leading)
-                            if att.size > 0 {
-                                Text(AgentAttachmentHelper.formatCompactFileSize(att.size))
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(n4.stageAccentText.opacity(0.8))
+                        if att.isImage, let thumb = AgentAttachmentPreviewStore.shared.image(for: att.id) {
+                            Button {
+                                previewItem = AgentImagePreviewItem(id: att.id, name: att.name, image: thumb)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    Image(uiImage: thumb)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: 144, height: 88)
+                                        .clipped()
+                                    Text(att.name)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(n4.stageAccentText)
+                                        .lineLimit(1)
+                                        .frame(width: 132, alignment: .leading)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 4)
+                                }
+                                .background(n4.stageBg.opacity(0.28), in: shape)
+                                .clipShape(shape)
                             }
+                            .buttonStyle(.plain)
+                        } else {
+                            HStack(spacing: 5) {
+                                Image(systemName: att.isImage ? "photo" : "doc.text")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(n4.stageAccentText)
+                                Text(att.name)
+                                    .font(.system(size: N4TokensGen.textXs, weight: .medium))
+                                    .foregroundStyle(n4.stageAccentText)
+                                    .lineLimit(1)
+                                    .frame(maxWidth: 140, alignment: .leading)
+                                if att.size > 0 {
+                                    Text(AgentAttachmentHelper.formatCompactFileSize(att.size))
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(n4.stageAccentText.opacity(0.8))
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(n4.stageBg.opacity(0.22), in: shape)
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(n4.stageBg.opacity(0.22), in: shape)
                     }
                 }
+            }
+            .sheet(item: $previewItem) { item in
+                N4AgentImageLightboxSheet(item: item)
             }
         }
     }

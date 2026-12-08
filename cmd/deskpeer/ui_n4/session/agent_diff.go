@@ -107,14 +107,13 @@ func renderAgentDiffFileCard(
 }
 
 func renderAgentDiffHunk(c *ui.Context, tok styles.Tokens, hunk uibridge.AgentDiffHunkState) {
-	ui.Column(c).WidthPercent(100).Padding(6, 8).Gap(2).Radius(styles.RadiusSM).
-		Background(tok.ColorStageSurface).Border(1, tok.ColorStageBorder).Children(func() {
+	kit.Groove(c, tok, 6, 8, 2, styles.RadiusSM, func() {
 		if strings.TrimSpace(hunk.Header) != "" {
-			ui.Text(c, hunk.Header).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorStageAccent)
+			ui.Text(c, hunk.Header).Font(styles.FontMono).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextSecondary)
 		}
 		for _, line := range hunk.Lines {
-			fg := tok.ColorStageText
-			bg := tok.ColorStageSurface
+			fg := tok.ColorTextPrimary
+			bg := ui.Transparent
 			if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
 				fg = tok.ColorSuccess
 				bg = tok.ColorSuccessSoft
@@ -122,7 +121,11 @@ func renderAgentDiffHunk(c *ui.Context, tok styles.Tokens, hunk uibridge.AgentDi
 				fg = tok.ColorDanger
 				bg = tok.ColorDangerSoft
 			}
-			ui.Box(c).WidthPercent(100).Padding(1, 4).Radius(styles.RadiusXS).Background(bg).Children(func() {
+			box := ui.Box(c).WidthPercent(100).Padding(1, 4).Radius(styles.RadiusXS)
+			if bg != ui.Transparent {
+				box.Background(bg)
+			}
+			box.Children(func() {
 				ui.Text(c, line).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(fg).Selectable()
 			})
 		}

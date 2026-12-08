@@ -194,6 +194,9 @@ extension WebRTCSessionEngine {
         let cleanMime = mimeType.trimmingCharacters(in: .whitespacesAndNewlines)
         let isImg = AgentAttachmentHelper.isImage(name: safeName, mimeType: cleanMime)
         let uploadId = Wire.newId()
+        if isImg, !data.isEmpty {
+            AgentAttachmentPreviewStore.shared.put(id: uploadId, data: data)
+        }
         let item = AgentAttachmentItem(
             id: uploadId,
             name: safeName,

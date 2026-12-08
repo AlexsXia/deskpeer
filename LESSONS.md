@@ -757,3 +757,14 @@
 - **证据**：2026-12-08 本机实测 `/usr/local/bin/codex`（`0.174.0`）、`/Users/yangguofeng/.local/bin/claude`（`2.1.337`）与 `/Users/yangguofeng/.local/bin/agy`（`1.5.26`）完整真实输出流；新增回归测试覆盖：`internal/protocol/agent_cli_test.go`、`internal/agentcli/capabilities_attachments_test.go`（含本机真 `codex`/`claude` 探测与真实 `agy 1.5.26`/`codex 0.174.0` 流回放）、`cmd/deskpeer-agent/agent_cli_uploads_test.go`（含 Pion loopback `upload_id` 报错与在途配额）、`cmd/deskpeer/agent_cli_attachments_test.go`（12T + N4 浅深双主题渲染 + 附件重试不污染草稿/待发队列）、Android `AgentAttachmentsTest.kt`、iOS `DeskPeerCoreTests.swift` & `DeskPeerCoreVerify`。
 - **Seen**：1×（2026-12-08）
 - **正确做法**：对接任意外部 AI CLI 时，把审批/图片/输出标志都视作可探测能力而非静态常量，并在三端保持「单轮错误归气泡、会话错误归横幅、附件由宿主机按 ID 解析并清理」的统一契约。
+
+### L-076 桌面端 Agent CLI 非视频工作区严禁套用视频黑底 `p.StageBG` 或浅色混暗色代码块，且须收口工具栏层级、区分审批文案并为空回复提供明确引导
+
+- **规则**：
+  1. **非视频 Agent 工作区严格跟随主界面浅/深色画布**：12T `renderLegacyAgentStage` 严禁使用远控视频黑底 `p.StageBG`（`#141117`），必须使用 `p.OpaqueBG`（浅色 `#F6F2F9` / 深色 `#17141C`）承托卡片与居中阅读流；N4 浅色模式下的代码块、工具输出、Diff Hunk 与文件预览严禁在浅色卡片内硬套暗黑 `tok.ColorStageSurface`（与浅色 `ColorSuccessSoft`/`ColorDangerSoft` 严重冲突），必须使用随主题自适应的 `kit.Groove`（`styles.SurfaceGroove` + `ColorTextPrimary`/`ColorTextMuted`）。
+  2. **禁止多行重复按钮墙与翻译串用**：禁止在顶栏之外叠加 2–3 行重复按钮（如 N4 重复渲染 `History`/`New Chat`/`Diff`）或把未安装 Agent 展开为多枚超宽灰条；Agent 审批策略不得复用宿主机隐私屏的 `"Shield"`（译为「隐私屏」），必须使用独立文案 `"Safety"`（译为「审批」）；12T 的目录/历史/变更/任务/预览/审查/移交面板必须以浮动侧抽屉/弹窗呈现而非内联挤扁聊天区，输入框与模式/附件操作须收敛于同一张底部 Composer 卡片。
+  3. **空回复可观测兜底与 Windows BOM 兼容**：`internal/agentcli/parsers.go` 必须剥离行首 UTF-8 BOM（`\ufeff`）避免 Windows CLI 包装脚本破坏 JSON 识别；当助手轮次结束但无文本、无工具且无报错时（如远端被控端仍为旧版 `v0.0.71` 未适配新版 `agy` 嵌套 JSON 协议），气泡内必须展示明确说明（区分旧版被控端提示升级/切原版终端，或提示本次无文本输出）并提供一键切换/重试操作。
+- **原因**：2026-12-08 用户实机截图反馈桌面 12T 浅色模式打开远程 Agent CLI 时出现顶栏浅白、主体死黑、满屏刺眼白贴纸按钮、暗灰“方式”字迹难辨、“隐私屏: 均衡”误译以及向未升级 `v0.0.71` Windows 宿主机发“你好”后 13.7s 返回完全空白气泡。
+- **证据**：2026-12-08 用户实机截图（`media_1796717642943_f148eb91.png`、`media_1796717744016_5e7acbcb.png`）与本机真实 `agy 1.5.26` 输出核验；重塑 12T 与 N4 桌面 Agent 驾驶舱并新增四象限无头渲染像素与文本回归测试（`cmd/deskpeer/agent_cli_cockpit_test.go`）及渲染截图目检。
+- **Seen**：1×（2026-12-08）
+- **正确做法**：任何桌面端大页面改造后，必须用 `ui.NewTester` 导出 12T/N4 × 浅/深四象限 PNG 亲自目检背景、文字对比度、按钮分组密度与中文文案，再提交发版。

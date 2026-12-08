@@ -4325,7 +4325,7 @@ final class DeskPeerCoreTests: XCTestCase {
         )
         st = AgentStreamReducer.reduce(
             state: st,
-            message: AgentMessage(type: AgentMessage.typeError, error: "too big", errorCode: "attachment_too_large", uploadId: "up-2")
+            message: AgentMessage(type: AgentMessage.typeError, uploadId: "up-2", error: "too big", errorCode: "attachment_too_large")
         )
         XCTAssertFalse(st.pendingAttachments.first?.uploading ?? true)
         XCTAssertNotNil(st.pendingAttachments.first?.error)

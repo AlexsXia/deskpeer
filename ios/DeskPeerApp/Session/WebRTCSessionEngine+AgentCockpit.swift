@@ -218,6 +218,9 @@ extension WebRTCSessionEngine {
         guard !isClosed() else { return }
         let attId = snapshot.attachment?.id ?? snapshot.artifact.attachmentId
         if !attId.isEmpty {
+            if !snapshot.data.isEmpty {
+                AgentAttachmentPreviewStore.shared.put(id: attId, data: snapshot.data)
+            }
             let item = snapshot.toAttachmentItem()
             var next = state
             next.agentState = AgentStreamReducer.beginAttachmentUpload(state: next.agentState, item: item)

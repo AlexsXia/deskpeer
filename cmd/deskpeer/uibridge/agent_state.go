@@ -63,16 +63,17 @@ type AgentMessageBlock struct {
 // AgentAttachmentState describes a pending or sent image/file attachment in an
 // Agent CLI conversation.
 type AgentAttachmentState struct {
-	ID        string
-	Name      string
-	MimeType  string
-	Size      int64
-	IsImage   bool
-	RelPath   string
-	Uploading bool
-	Progress  float32
-	Ready     bool
-	ErrorText string
+	ID          string
+	Name        string
+	MimeType    string
+	Size        int64
+	IsImage     bool
+	RelPath     string
+	PreviewData []byte
+	Uploading   bool
+	Progress    float32
+	Ready       bool
+	ErrorText   string
 }
 
 // AgentChatMessageState describes one user or assistant message in the chat timeline.

@@ -20,17 +20,18 @@ import (
 )
 
 type agentPendingAttachment struct {
-	id        string
-	name      string
-	mimeType  string
-	size      int64
-	isImage   bool
-	relPath   string
-	uploading bool
-	progress  float32
-	ready     bool
-	errText   string
-	cancelled bool
+	id          string
+	name        string
+	mimeType    string
+	size        int64
+	isImage     bool
+	relPath     string
+	previewData []byte
+	uploading   bool
+	progress    float32
+	ready       bool
+	errText     string
+	cancelled   bool
 }
 
 func (a *agentPendingAttachment) toBridge() uibridge.AgentAttachmentState {
@@ -38,16 +39,17 @@ func (a *agentPendingAttachment) toBridge() uibridge.AgentAttachmentState {
 		return uibridge.AgentAttachmentState{}
 	}
 	return uibridge.AgentAttachmentState{
-		ID:        a.id,
-		Name:      a.name,
-		MimeType:  a.mimeType,
-		Size:      a.size,
-		IsImage:   a.isImage,
-		RelPath:   a.relPath,
-		Uploading: a.uploading,
-		Progress:  a.progress,
-		Ready:     a.ready,
-		ErrorText: a.errText,
+		ID:          a.id,
+		Name:        a.name,
+		MimeType:    a.mimeType,
+		Size:        a.size,
+		IsImage:     a.isImage,
+		RelPath:     a.relPath,
+		PreviewData: a.previewData,
+		Uploading:   a.uploading,
+		Progress:    a.progress,
+		Ready:       a.ready,
+		ErrorText:   a.errText,
 	}
 }
 
@@ -168,16 +170,34 @@ func (cs *controllerSession) uploadAgentAttachmentBytes(name, mimeType string, d
 		return
 	}
 	uploadID := protocol.NewID()
+	var previewCopy []byte
+	if isImg && len(data) > 0 {
+		previewCopy = append([]byte(nil), data...)
+	}
 	item := &agentPendingAttachment{
-		id:        uploadID,
-		name:      safeName,
-		mimeType:  strings.TrimSpace(mimeType),
-		size:      int64(len(data)),
-		isImage:   isImg,
-		uploading: true,
-		progress:  0,
+		id:          uploadID,
+		name:        safeName,
+		mimeType:    strings.TrimSpace(mimeType),
+		size:        int64(len(data)),
+		isImage:     isImg,
+		previewData: previewCopy,
+		uploading:   true,
+		progress:    0,
 	}
 	as.pendingAttachments = append(as.pendingAttachments, item)
+	if isImg && len(previewCopy) > 0 {
+		ck := as.ensureCockpitLocked()
+		ck.artifactsByID[uploadID] = &agentArtifactDownload{
+			state: uibridge.AgentArtifactState{
+				ID:       uploadID,
+				Name:     safeName,
+				MimeType: strings.TrimSpace(mimeType),
+				Size:     int64(len(previewCopy)),
+				IsImage:  true,
+				Data:     previewCopy,
+			},
+		}
+	}
 	as.errText = ""
 	as.mu.Unlock()
 	cs.updateSessionUI(func() {})

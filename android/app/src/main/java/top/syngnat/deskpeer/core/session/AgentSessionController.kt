@@ -673,6 +673,9 @@ internal class AgentSessionController(
         val cleanMime = mimeType.trim()
         val isImage = isImageAttachmentFile(safeName, cleanMime)
         val uploadId = Wire.newId()
+        if (isImage && bytes.isNotEmpty()) {
+            AgentAttachmentPreviewStore.put(uploadId, bytes)
+        }
         val item = AgentAttachmentItem(
             id = uploadId,
             name = safeName,
@@ -1305,6 +1308,9 @@ internal class AgentSessionController(
             ?: return false
         val attName = snap.attachment?.name?.ifBlank { snap.artifact.name } ?: snap.artifact.name.ifBlank { "snapshot.png" }
         val attMime = snap.attachment?.mimeType?.ifBlank { snap.artifact.mimeType } ?: snap.artifact.mimeType.ifBlank { "image/png" }
+        if (snap.bytes.isNotEmpty()) {
+            AgentAttachmentPreviewStore.put(attId, snap.bytes)
+        }
         val item = AgentAttachmentItem(
             id = attId,
             name = attName,

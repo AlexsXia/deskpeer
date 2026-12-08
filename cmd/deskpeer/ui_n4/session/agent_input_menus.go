@@ -28,29 +28,49 @@ func renderAgentCockpitStrip(
 	if ck.Diff.TotalFiles > 0 {
 		diffLbl = fmt.Sprintf("%s (%d)", diffLbl, ck.Diff.TotalFiles)
 	}
-	ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Wrap().Shrink(0).Children(func() {
+	policyLbl := uibridge.FormatApprovalPolicyLabel(ck.ApprovalPolicy, act.Translate)
+	nextPolicy := "safe_auto"
+	switch ck.ApprovalPolicy {
+	case "safe_auto":
+		nextPolicy = "strict"
+	case "strict":
+		nextPolicy = "balanced"
+	}
+
+	kit.GrooveRow(c, tok, 6, 10, 6, styles.RadiusMD, func() {
 		kit.KeycapButton(c, tok, tasksLbl, kit.ButtonOpts{
 			Icon: icons.ListChecks, Height: 26, ReduceMotion: reduceMotion,
 		}, cAct.ToggleTasksDrawer)
 		kit.KeycapButton(c, tok, diffLbl, kit.ButtonOpts{
 			Icon: icons.GitDiff, Height: 26, Disabled: ag.CurrentCwd == "", ReduceMotion: reduceMotion,
 		}, cAct.OpenDiff)
-		kit.KeycapButton(c, tok, act.Translate("Handoff"), kit.ButtonOpts{
-			Icon: icons.ArrowLeftRight, Height: 26, ReduceMotion: reduceMotion,
-		}, cAct.OpenHandoffModal)
 		kit.KeycapButton(c, tok, act.Translate("Cross-Review"), kit.ButtonOpts{
 			Icon: icons.Shield, Height: 26, Disabled: ag.CurrentCwd == "", ReduceMotion: reduceMotion,
 		}, func() { cAct.OpenCrossReview("") })
+		kit.KeycapButton(c, tok, act.Translate("Handoff"), kit.ButtonOpts{
+			Icon: icons.ArrowLeftRight, Height: 26, ReduceMotion: reduceMotion,
+		}, cAct.OpenHandoffModal)
+
+		kit.VerticalDivider(c, tok, 18)
+
+		kit.KeycapButton(c, tok, act.Translate("Safety")+": "+policyLbl, kit.ButtonOpts{
+			Key:          "agent-policy-btn",
+			Icon:         icons.Shield,
+			Height:       26,
+			ReduceMotion: reduceMotion,
+		}, func() { cAct.SelectApprovalPolicy(nextPolicy) })
+
+		ui.Box(c).Grow(1).MinWidth(4)
+
 		if ck.CanEscalate {
-			ui.Box(c).Grow(1)
-			kit.KeycapButton(c, tok, act.Translate("Open Desktop View"), kit.ButtonOpts{
-				Icon: icons.Monitor, Height: 26, ReduceMotion: reduceMotion,
+			kit.KeycapButton(c, tok, act.Translate("Desktop"), kit.ButtonOpts{
+				Icon: icons.Monitor, Tooltip: act.Translate("Open Desktop View"), Height: 26, ReduceMotion: reduceMotion,
 			}, func() { cAct.EscalateSession("desktop") })
-			kit.KeycapButton(c, tok, act.Translate("Browse Workspace Files"), kit.ButtonOpts{
-				Icon: icons.Folder, Height: 26, ReduceMotion: reduceMotion,
+			kit.KeycapButton(c, tok, act.Translate("Files"), kit.ButtonOpts{
+				Icon: icons.Folder, Tooltip: act.Translate("Browse Workspace Files"), Height: 26, ReduceMotion: reduceMotion,
 			}, func() { cAct.EscalateSession("files") })
-			kit.KeycapButton(c, tok, act.Translate("Open Shell in Workspace"), kit.ButtonOpts{
-				Icon: icons.Terminal, Height: 26, ReduceMotion: reduceMotion,
+			kit.KeycapButton(c, tok, act.Translate("Shell"), kit.ButtonOpts{
+				Icon: icons.Terminal, Tooltip: act.Translate("Open Shell in Workspace"), Height: 26, ReduceMotion: reduceMotion,
 			}, func() { cAct.EscalateSession("shell") })
 		}
 	})
@@ -64,28 +84,9 @@ func renderAgentComposerCockpitTools(
 	act uibridge.SessionActions,
 	reduceMotion bool,
 ) {
+	_ = agentReadyToSend
 	cAct := act.Agent.Cockpit
 	ck := ag.Cockpit
-
-	// Approval Policy selector (Balanced / Safe Auto / Strict)
-	policyLbl := uibridge.FormatApprovalPolicyLabel(ck.ApprovalPolicy, act.Translate)
-	nextPolicy := "safe_auto"
-	switch ck.ApprovalPolicy {
-	case "safe_auto":
-		nextPolicy = "strict"
-	case "strict":
-		nextPolicy = "balanced"
-	}
-	kit.KeycapButton(c, tok, act.Translate("Shield")+": "+policyLbl, kit.ButtonOpts{
-		Key:          "agent-policy-btn",
-		Icon:         icons.Shield,
-		Height:       24,
-		Radius:       styles.RadiusPill,
-		ReduceMotion: reduceMotion,
-	}, func() {
-		cAct.SelectApprovalPolicy(nextPolicy)
-	})
-
 	peekLbl := act.Translate("Peek Host")
 	if ck.SnapshotLoading {
 		peekLbl = act.Translate("Capturing…")
@@ -93,24 +94,11 @@ func renderAgentComposerCockpitTools(
 	kit.KeycapButton(c, tok, peekLbl, kit.ButtonOpts{
 		Key:          "agent-peek-btn",
 		Icon:         icons.Camera,
-		Height:       24,
+		Height:       26,
 		Radius:       styles.RadiusPill,
 		Disabled:     ck.SnapshotLoading || !ag.Ready,
 		ReduceMotion: reduceMotion,
 	}, cAct.CaptureSnapshot)
-
-	diffLbl := act.Translate("Diff")
-	if ck.Diff.TotalFiles > 0 {
-		diffLbl = fmt.Sprintf("%s (%d)", diffLbl, ck.Diff.TotalFiles)
-	}
-	kit.KeycapButton(c, tok, diffLbl, kit.ButtonOpts{
-		Key:          "agent-diff-btn",
-		Icon:         icons.GitDiff,
-		Height:       24,
-		Radius:       styles.RadiusPill,
-		Disabled:     !agentReadyToSend,
-		ReduceMotion: reduceMotion,
-	}, cAct.OpenDiff)
 }
 
 func renderAgentSlashMenu(

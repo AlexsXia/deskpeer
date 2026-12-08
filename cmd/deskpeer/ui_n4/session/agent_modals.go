@@ -1,13 +1,8 @@
 package session
 
 import (
-	"bytes"
 	"fmt"
-	"image"
-	_ "image/jpeg"
-	_ "image/png"
 	"strings"
-	"sync"
 
 	"github.com/egoist/mygo/ui"
 
@@ -16,27 +11,6 @@ import (
 	"syngnat.top/deskpeer/internal/ui/desktop/kit"
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
-
-var artifactBitmapCache sync.Map
-
-func decodeArtifactBitmap(art *uibridge.AgentArtifactState) *ui.Bitmap {
-	if art == nil || !art.IsImage || len(art.Data) == 0 {
-		return nil
-	}
-	key := fmt.Sprintf("%s:%d", art.ID, len(art.Data))
-	if cached, ok := artifactBitmapCache.Load(key); ok {
-		if bmp, ok := cached.(*ui.Bitmap); ok {
-			return bmp
-		}
-	}
-	img, _, err := image.Decode(bytes.NewReader(art.Data))
-	if err != nil {
-		return nil
-	}
-	bmp := ui.NewBitmap(img)
-	artifactBitmapCache.Store(key, bmp)
-	return bmp
-}
 
 func renderAgentFilePreviewModal(
 	c *ui.Context,
@@ -78,8 +52,7 @@ func renderAgentFilePreviewModal(
 				return
 			}
 			ui.Scroll(c).WidthPercent(100).MaxHeight(480).Children(func() {
-				ui.Column(c).WidthPercent(100).Padding(10, 12).Gap(2).Radius(styles.RadiusSM).
-					Background(tok.ColorStageSurface).Border(1, tok.ColorStageBorder).Children(func() {
+				kit.Groove(c, tok, 10, 12, 2, styles.RadiusSM, func() {
 					lines := strings.Split(fp.Content, "\n")
 					start := fp.StartLine
 					if start <= 0 {
@@ -88,8 +61,8 @@ func renderAgentFilePreviewModal(
 					for i, ln := range lines {
 						num := fmt.Sprintf("%4d", start+i)
 						ui.Row(c).WidthPercent(100).Gap(10).Children(func() {
-							ui.Text(c, num).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorStageMuted).Shrink(0)
-							ui.Text(c, ln).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorStageText).Grow(1).Selectable()
+							ui.Text(c, num).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).Shrink(0)
+							ui.Text(c, ln).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorTextPrimary).Grow(1).Selectable()
 						})
 					}
 				})
@@ -138,12 +111,15 @@ func renderAgentArtifactPreviewModal(
 				ui.Text(c, act.Translate("Downloading artifact…")).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
 				return
 			}
-			if bmp := decodeArtifactBitmap(art); bmp != nil {
-				ui.Box(c).WidthPercent(100).MaxHeight(460).Center().Radius(styles.RadiusSM).
-					Background(tok.ColorStageBG).Border(1, tok.ColorStageBorder).Children(func() {
-					ui.Image(c, bmp).MaxWidthPercent(100).MaxHeight(440).Fit(ui.Contain)
-				})
-				return
+			if art.IsImage {
+				if bmp := uibridge.DecodeCachedImageBitmap(art.ID, art.Data); bmp != nil {
+					kit.Groove(c, tok, 10, 12, 0, styles.RadiusSM, func() {
+						ui.Box(c).WidthPercent(100).MaxHeight(450).Center().Children(func() {
+							ui.Image(c, bmp).MaxWidthPercent(100).MaxHeight(440).Fit(ui.Contain)
+						})
+					})
+					return
+				}
 			}
 			ui.Text(c, act.Translate("Preview unavailable for this artifact type. Use Save to download locally.")).
 				FontSize(styles.TextSM).TextColor(tok.ColorTextSecondary)

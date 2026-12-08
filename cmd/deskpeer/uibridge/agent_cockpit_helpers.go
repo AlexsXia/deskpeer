@@ -78,6 +78,44 @@ func ApplyAtCompletion(draft, filePath string) string {
 	return draft[:idx+1] + "@" + clean + " "
 }
 
+var knownFileRefExts = map[string]bool{
+	"go": true, "mod": true, "sum": true,
+	"kt": true, "kts": true, "java": true, "xml": true, "gradle": true,
+	"swift": true, "m": true, "mm": true, "h": true, "c": true, "cc": true, "cpp": true, "hpp": true,
+	"ts": true, "tsx": true, "js": true, "jsx": true, "mjs": true, "cjs": true, "vue": true, "svelte": true,
+	"py": true, "rb": true, "rs": true, "php": true, "cs": true, "dart": true, "lua": true, "zig": true,
+	"sh": true, "bash": true, "zsh": true, "ps1": true, "bat": true, "cmd": true, "nsh": true,
+	"json": true, "jsonc": true, "yaml": true, "yml": true, "toml": true, "ini": true, "cfg": true, "conf": true, "plist": true, "strings": true,
+	"md": true, "mdx": true, "txt": true, "rst": true, "csv": true, "sql": true, "graphql": true, "proto": true,
+	"html": true, "htm": true, "css": true, "scss": true, "less": true, "svg": true,
+	"png": true, "jpg": true, "jpeg": true, "webp": true, "gif": true, "pdf": true, "log": true, "lock": true, "env": true,
+}
+
+func looksLikeWorkspaceFilePath(p string) bool {
+	if p == "" || strings.HasPrefix(p, "http") || strings.Contains(p, "://") {
+		return false
+	}
+	if strings.HasPrefix(p, ".") && !strings.ContainsAny(p, `/\`) {
+		return false
+	}
+	dot := strings.LastIndexByte(p, '.')
+	if dot <= 0 || dot >= len(p)-1 {
+		return false
+	}
+	ext := p[dot+1:]
+	if strings.ContainsAny(ext, `/\`) {
+		return false
+	}
+	// Reject camelCase/PascalCase struct field identifiers like p.StageBG or ui.Box.
+	if ext != strings.ToLower(ext) {
+		return false
+	}
+	if knownFileRefExts[ext] {
+		return true
+	}
+	return strings.ContainsAny(p, `/\`) && len(ext) <= 6
+}
+
 // ExtractFileRefs scans text for workspace-like file or file:line references.
 func ExtractFileRefs(text string) []AgentFilePathRef {
 	if strings.TrimSpace(text) == "" {
@@ -94,7 +132,7 @@ func ExtractFileRefs(text string) []AgentFilePathRef {
 			continue
 		}
 		p := strings.TrimSpace(m[1])
-		if p == "" || strings.HasPrefix(p, "http") || strings.Contains(p, "://") || strings.HasPrefix(p, ".") && !strings.Contains(p, "/") {
+		if !looksLikeWorkspaceFilePath(p) {
 			continue
 		}
 		line := 0

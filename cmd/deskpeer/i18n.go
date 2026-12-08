@@ -1983,6 +1983,18 @@ var zhHansMessages = map[string]string{
 	"Running adversarial review on current diff…":                     "正在对当前变更执行对抗式审查…",
 	"No review findings reported.":                                    "未发现需要处理的问题。",
 	"Fix Selected":                                                    "修复所选问题",
+	"Safety":                                                          "审批",
+	"Shell":                                                           "终端",
+	"Other %d unavailable":                                            "其余 %d 个不可用",
+	"Ask the remote Agent CLI… (/ for commands, @ for files)":         "向远程 Agent CLI 提问…（输入 / 快捷指令，@ 引用文件）",
+	"Quick prompts":                                                   "快捷开始",
+	"Inspect Git changes":                                             "查看工作区改动",
+	"Run project tests":                                               "运行项目测试",
+	"Summarize this project":                                          "梳理项目结构",
+	"Please summarize the current project structure and recent changes.": "请梳理当前工作区的项目结构与最近的代码改动。",
+	"No text reply received — the remote host is running an older DeskPeer version that does not parse this CLI's streaming output yet. Update DeskPeer on the remote host or switch to Raw CLI Terminal.": "未收到文本回复 — 远程主机上的 DeskPeer 被控端版本较旧，尚未适配当前 CLI 的流式输出格式。请先更新远程主机至最新版，或切换到「原版 CLI 终端」使用。",
+	"Turn completed with no text output.":                             "本次执行已完成，但未返回文本内容。",
+	"Switch to Raw Terminal":                                          "切换原版终端",
 }
 
 var (

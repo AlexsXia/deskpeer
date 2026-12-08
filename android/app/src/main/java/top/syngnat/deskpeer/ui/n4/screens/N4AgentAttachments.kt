@@ -1,5 +1,6 @@
 package top.syngnat.deskpeer.ui.n4.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -166,6 +169,11 @@ internal fun N4AgentPendingAttachmentStrip(
     val chipShape = RoundedCornerShape(N4TokensGen.RadiusSm)
     val removeDesc = stringResource(R.string.agent_attachment_remove)
     val annotateDesc = stringResource(R.string.agent_annotate_button)
+    var previewTarget by remember { mutableStateOf<Pair<String, ImageBitmap>?>(null) }
+
+    previewTarget?.let { (name, bmp) ->
+        N4AgentAttachmentImageLightbox(name = name, bitmap = bmp, onDismiss = { previewTarget = null })
+    }
 
     Row(
         modifier = Modifier
@@ -176,6 +184,7 @@ internal fun N4AgentPendingAttachmentStrip(
     ) {
         attachments.forEach { att ->
             val hasError = !att.error.isNullOrBlank()
+            val thumbBitmap = if (att.isImage) rememberAttachmentImageBitmap(att.id) else null
             val borderColor = when {
                 hasError -> n4.stageDanger
                 att.uploading -> n4.stageAccent
@@ -188,6 +197,9 @@ internal fun N4AgentPendingAttachmentStrip(
                     .clip(chipShape)
                     .background(bgColor, chipShape)
                     .border(1.dp, borderColor, chipShape)
+                    .clickable(enabled = thumbBitmap != null, role = Role.Button) {
+                        thumbBitmap?.let { previewTarget = att.name to it }
+                    }
                     .padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -203,6 +215,14 @@ internal fun N4AgentPendingAttachmentStrip(
                         contentDescription = null,
                         tint = iconTint,
                         modifier = Modifier.size(14.dp),
+                    )
+                    thumbBitmap != null -> Image(
+                        bitmap = thumbBitmap,
+                        contentDescription = att.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(N4TokensGen.RadiusXs)),
                     )
                     att.isImage -> Icon(
                         imageVector = Icons.Outlined.Image,
@@ -264,52 +284,6 @@ internal fun N4AgentPendingAttachmentStrip(
                         contentDescription = null,
                         tint = n4.stageMuted,
                         modifier = Modifier.size(13.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun N4AgentMessageAttachments(attachments: List<AgentAttachmentItem>) {
-    if (attachments.isEmpty()) return
-    val n4 = LocalN4Palette.current
-    val chipShape = RoundedCornerShape(N4TokensGen.RadiusSm)
-    Row(
-        modifier = Modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        attachments.forEach { att ->
-            Row(
-                modifier = Modifier
-                    .clip(chipShape)
-                    .background(n4.stageRaised, chipShape)
-                    .border(1.dp, n4.stageBorder, chipShape)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Icon(
-                    imageVector = if (att.isImage) Icons.Outlined.Image else Icons.Outlined.Description,
-                    contentDescription = null,
-                    tint = n4.stageAccent,
-                    modifier = Modifier.size(13.dp),
-                )
-                Text(
-                    text = att.name,
-                    color = n4.stageText,
-                    fontSize = N4TokensGen.TextXs,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 148.dp),
-                )
-                if (att.size > 0L) {
-                    Text(
-                        text = formatCompactFileSize(att.size),
-                        color = n4.stageMuted,
-                        fontSize = 10.sp,
                     )
                 }
             }
