@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -44,6 +45,14 @@ type User struct {
 	DisabledAt   *time.Time
 }
 
+type MACCandidate struct {
+	MAC       string `json:"mac"`
+	Interface string `json:"interface,omitempty"`
+	IPv4      string `json:"ipv4,omitempty"`
+	Wired     bool   `json:"wired,omitempty"`
+	Primary   bool   `json:"primary,omitempty"`
+}
+
 type Device struct {
 	ID             string
 	UserID         string
@@ -56,6 +65,7 @@ type Device struct {
 	Favorite       bool
 	AuthPolicy     string
 	MACAddress     string
+	MACCandidates  []MACCandidate
 	LastIP         string
 	PreferredCodec string
 	Tags           string
@@ -104,6 +114,7 @@ type DevicePatch struct {
 	Favorite       *bool
 	AuthPolicy     *string
 	MACAddress     *string
+	MACCandidates  *[]MACCandidate
 	LastIP         *string
 	PreferredCodec *string
 	Tags           *string
@@ -191,6 +202,7 @@ func (s *Store) initialize(ctx context.Context, path string) error {
 			favorite INTEGER NOT NULL DEFAULT 0,
 			auth_policy TEXT NOT NULL DEFAULT 'trusted',
 			mac_address TEXT NOT NULL DEFAULT '',
+			mac_candidates TEXT NOT NULL DEFAULT '',
 			last_ip TEXT NOT NULL DEFAULT '',
 			preferred_codec TEXT NOT NULL DEFAULT '',
 			tags TEXT NOT NULL DEFAULT '',
@@ -339,6 +351,7 @@ func (s *Store) ensureDeviceMetadataColumns(ctx context.Context) error {
 		{"favorite", `ALTER TABLE devices ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0`},
 		{"auth_policy", `ALTER TABLE devices ADD COLUMN auth_policy TEXT NOT NULL DEFAULT 'trusted'`},
 		{"mac_address", `ALTER TABLE devices ADD COLUMN mac_address TEXT NOT NULL DEFAULT ''`},
+		{"mac_candidates", `ALTER TABLE devices ADD COLUMN mac_candidates TEXT NOT NULL DEFAULT ''`},
 		{"last_ip", `ALTER TABLE devices ADD COLUMN last_ip TEXT NOT NULL DEFAULT ''`},
 		{"preferred_codec", `ALTER TABLE devices ADD COLUMN preferred_codec TEXT NOT NULL DEFAULT ''`},
 		{"tags", `ALTER TABLE devices ADD COLUMN tags TEXT NOT NULL DEFAULT ''`},
@@ -814,7 +827,7 @@ func (s *Store) CreateDevice(ctx context.Context, userID, name, platform, public
 	return Device{}, errors.New("create device: could not allocate unique device code")
 }
 
-const deviceSelectColumns = `id,user_id,name,platform,public_key,role,device_code,group_name,favorite,auth_policy,mac_address,last_ip,preferred_codec,tags,created_at,last_seen_at`
+const deviceSelectColumns = `id,user_id,name,platform,public_key,role,device_code,group_name,favorite,auth_policy,mac_address,mac_candidates,last_ip,preferred_codec,tags,created_at,last_seen_at`
 
 func (s *Store) ListDevices(ctx context.Context, userID string) ([]Device, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+deviceSelectColumns+`
@@ -917,6 +930,9 @@ func (s *Store) UpdateDeviceMetadata(ctx context.Context, userID, deviceID strin
 	if patch.MACAddress != nil {
 		device.MACAddress = strings.TrimSpace(*patch.MACAddress)
 	}
+	if patch.MACCandidates != nil {
+		device.MACCandidates = cloneMACCandidates(*patch.MACCandidates)
+	}
 	if patch.LastIP != nil {
 		device.LastIP = strings.TrimSpace(*patch.LastIP)
 	}
@@ -929,8 +945,9 @@ func (s *Store) UpdateDeviceMetadata(ctx context.Context, userID, deviceID strin
 	if patch.Tags != nil {
 		device.Tags = strings.TrimSpace(*patch.Tags)
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE devices SET name=?, group_name=?, favorite=?, auth_policy=?, mac_address=?, last_ip=?, preferred_codec=?, tags=? WHERE id=? AND user_id=?`,
-		device.Name, device.GroupName, boolToInt(device.Favorite), device.AuthPolicy, device.MACAddress, device.LastIP, device.PreferredCodec, device.Tags, deviceID, userID)
+	macCandidatesRaw := encodeMACCandidates(device.MACCandidates)
+	_, err = tx.ExecContext(ctx, `UPDATE devices SET name=?, group_name=?, favorite=?, auth_policy=?, mac_address=?, mac_candidates=?, last_ip=?, preferred_codec=?, tags=? WHERE id=? AND user_id=?`,
+		device.Name, device.GroupName, boolToInt(device.Favorite), device.AuthPolicy, device.MACAddress, macCandidatesRaw, device.LastIP, device.PreferredCodec, device.Tags, deviceID, userID)
 	if err != nil {
 		return Device{}, fmt.Errorf("update device metadata: %w", err)
 	}
@@ -1175,16 +1192,18 @@ func scanUser(row scanner) (User, error) {
 func scanDevice(row scanner) (Device, error) {
 	var device Device
 	var fav int
+	var macCandidatesRaw string
 	var createdAt int64
 	var lastSeenAt sql.NullInt64
 	if err := row.Scan(
 		&device.ID, &device.UserID, &device.Name, &device.Platform, &device.PublicKey, &device.Role, &device.DeviceCode,
-		&device.GroupName, &fav, &device.AuthPolicy, &device.MACAddress, &device.LastIP, &device.PreferredCodec, &device.Tags,
+		&device.GroupName, &fav, &device.AuthPolicy, &device.MACAddress, &macCandidatesRaw, &device.LastIP, &device.PreferredCodec, &device.Tags,
 		&createdAt, &lastSeenAt,
 	); err != nil {
 		return Device{}, err
 	}
 	device.Favorite = fav != 0
+	device.MACCandidates = decodeMACCandidates(macCandidatesRaw)
 	if device.AuthPolicy == "" {
 		device.AuthPolicy = "trusted"
 	}
@@ -1194,6 +1213,38 @@ func scanDevice(row scanner) (Device, error) {
 		device.LastSeenAt = &t
 	}
 	return device, nil
+}
+
+func cloneMACCandidates(in []MACCandidate) []MACCandidate {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]MACCandidate, len(in))
+	copy(out, in)
+	return out
+}
+
+func encodeMACCandidates(in []MACCandidate) string {
+	if len(in) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+func decodeMACCandidates(raw string) []MACCandidate {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	var out []MACCandidate
+	if err := json.Unmarshal([]byte(trimmed), &out); err != nil || len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func normalizeEmail(email string) string {

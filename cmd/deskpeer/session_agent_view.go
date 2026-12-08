@@ -44,19 +44,6 @@ func (a *app) legacyConnectCTALabel() string {
 	}
 }
 
-func (a *app) legacyConnectCardButtonText() string {
-	switch a.connectSessionKind {
-	case 1:
-		return tr("Agent CLI") + " ↗"
-	case 2:
-		return tr("Remote Shell") + " ↗"
-	case 3:
-		return tr("File Transfer") + " ↗"
-	default:
-		return tr("Connect") + " ↗"
-	}
-}
-
 func (a *app) renderLegacyWorkbenchChannelsRow(c *ui.Context, p palette) {
 	if a.connectSessionKind == 1 {
 		tText(c, "Agent CLI only — no screen sharing or free shell.").FontSize(10.5).TextColor(p.TextMuted).Shrink(0)
@@ -92,19 +79,6 @@ func (a *app) renderLegacyWorkbenchChannelsRow(c *ui.Context, p palette) {
 			}
 		}
 	})
-}
-
-func (a *app) renderLegacyDeviceConnectButtons(c *ui.Context, p palette, device client.Device) {
-	craftedSegmentedFull(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell", "File Transfer")
-	label := a.legacyConnectCTALabel()
-	primaryButton(c, p, label, playSVG, a.busy || !device.Online, func() {
-		a.selected = device.ID
-		a.connectMode = 0
-		a.unattendedConnect = false
-		a.pinPopoverOpen = false
-		a.unattendedPassword = ""
-		a.startSession()
-	}).WidthPercent(100).Height(36)
 }
 
 func workbenchDockActionWidth() float32 {

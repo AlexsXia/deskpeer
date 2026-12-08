@@ -98,23 +98,34 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 		if pv, ok := a.devicePreview(d.ID); ok {
 			preview = pv.Bitmap
 		}
+		macCands := make([]uibridge.DeviceMACCandidate, 0, len(d.MACCandidates))
+		for _, mc := range d.MACCandidates {
+			macCands = append(macCands, uibridge.DeviceMACCandidate{
+				MAC:       mc.MAC,
+				Interface: mc.Interface,
+				IPv4:      mc.IPv4,
+				Wired:     mc.Wired,
+				Primary:   mc.Primary,
+			})
+		}
 		summaries = append(summaries, uibridge.DeviceSummary{
-			ID:             d.ID,
-			Name:           d.Name,
-			Platform:       d.Platform,
-			DeviceCode:     formatRemoteCode(d.DeviceCode),
-			Fingerprint:    d.Fingerprint(),
+			ID:                 d.ID,
+			Name:               d.Name,
+			Platform:           d.Platform,
+			DeviceCode:         formatRemoteCode(d.DeviceCode),
+			Fingerprint:        d.Fingerprint(),
 			Online:             d.Online,
 			Controllable:       isRemoteControllableDevice(d),
 			IsLocal:            a.isLocalDevice(d),
 			IsWoLRelay:         isWoLRelayDevice(d),
 			Selected:           d.ID == a.selected,
-			Favorite:       d.Favorite,
-			Group:          d.GroupName,
-			AuthPolicy:     d.AuthPolicy,
-			WakeMAC:        d.MACAddress,
-			LastIP:         d.LastIP,
-			PreferredCodec: d.PreferredCodec,
+			Favorite:           d.Favorite,
+			Group:              d.GroupName,
+			AuthPolicy:         d.AuthPolicy,
+			WakeMAC:            d.MACAddress,
+			MACCandidates:      macCands,
+			LastIP:             d.LastIP,
+			PreferredCodec:     d.PreferredCodec,
 			LastSeenLabel:      lastSeen,
 			Preview:            preview,
 			ActiveSessionCount: a.sessionCountForDevice(d.ID),
@@ -186,8 +197,10 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 			ConfirmDeleteID:  a.confirmDeleteDeviceID,
 			InspectorEditing: a.fleetInspectorEditing != "" && a.fleetInspectorEditing == a.selected,
 			InspectorSaving:  a.fleetInspectorSaving,
+			InspectorName:    a.fleetInspectorName,
 			InspectorGroup:   a.fleetInspectorGroup,
 			InspectorMAC:     a.fleetInspectorMAC,
+			InspectorMACMode: a.fleetInspectorMACMode,
 			InspectorPolicy:  a.fleetInspectorPolicy,
 			InspectorCodec:   a.fleetInspectorCodec,
 		},
@@ -476,17 +489,25 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 			for _, d := range a.devices {
 				if d.ID == id {
 					a.fleetInspectorEditing = id
-					a.fleetInspectorGroup = d.GroupName
-					a.fleetInspectorMAC = d.MACAddress
-					a.fleetInspectorPolicy = d.AuthPolicy
-					a.fleetInspectorCodec = d.PreferredCodec
+					a.fleetInspectorSyncedID = ""
+					a.syncFleetInspectorFields(d)
 					return
 				}
 			}
 		},
 		CancelEditInspector: func() { a.fleetInspectorEditing = "" },
+		SetInspectorName:    func(v string) { a.fleetInspectorName = v },
 		SetInspectorGroup:   func(v string) { a.fleetInspectorGroup = v },
 		SetInspectorMAC:     func(v string) { a.fleetInspectorMAC = v },
+		SetInspectorMACMode: func(mode int) {
+			for _, d := range a.devices {
+				if d.ID == a.selected {
+					a.setFleetInspectorMACMode(mode, d)
+					return
+				}
+			}
+			a.fleetInspectorMACMode = mode
+		},
 		SetInspectorPolicy:  func(v string) { a.fleetInspectorPolicy = v },
 		SetInspectorCodec:   func(v string) { a.fleetInspectorCodec = v },
 		SaveInspector: func(id string) {

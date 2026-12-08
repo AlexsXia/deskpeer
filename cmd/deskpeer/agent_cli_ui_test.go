@@ -264,15 +264,15 @@ func TestAgentCLIConnectionModeSelectionClassicAndN4(t *testing.T) {
 		t.Fatalf("connectSessionKind = %d, want 0", a.connectSessionKind)
 	}
 
-	// 3. Classic 12T Fleet Inspector mode selection
+	// 3. 12T Workbench mode selection (My Devices is dedicated to device maintenance)
 	a.accountPrefs.ThemePreset = "12t"
-	a.activeNav = navFleet
+	a.activeNav = navWorkspace
 	ttClassic := ui.NewTester(a.view, 1280, 800)
 	if err := ttClassic.Click("Agent CLI"); err != nil {
-		t.Fatalf("click Agent CLI in Classic device inspector: %v", err)
+		t.Fatalf("click Agent CLI in 12T workbench: %v", err)
 	}
 	if a.connectSessionKind != 1 || !ttClassic.HasText("Connect Agent CLI") {
-		t.Fatalf("expected Classic inspector connectSessionKind=1 and Connect Agent CLI button")
+		t.Fatalf("expected 12T workbench connectSessionKind=1 and Connect Agent CLI button")
 	}
 
 	// 4. Verify request payload & video transceiver skip for Agent CLI mode

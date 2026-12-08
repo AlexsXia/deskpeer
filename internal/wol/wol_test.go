@@ -202,6 +202,59 @@ func TestSelectPrimaryMACPrefersPhysicalWiredAndSkipsVirtualVPN(t *testing.T) {
 	}
 }
 
+func TestSelectDetectedMACsReturnsMultipleRankedAndFiltersDummy(t *testing.T) {
+	up := net.FlagUp | net.FlagBroadcast
+	candidates := []interfaceCandidate{
+		{
+			Name:         "en8",
+			Flags:        up,
+			HardwareAddr: net.HardwareAddr{0x02, 0x00, 0x00, 0x00, 0x00, 0x00},
+			IPv4s:        []net.IP{net.ParseIP("192.168.1.2")},
+		},
+		{
+			Name:         "vmenet0",
+			Flags:        up,
+			HardwareAddr: net.HardwareAddr{0x70, 0x85, 0xC2, 0x00, 0x00, 0x01},
+			IPv4s:        []net.IP{net.ParseIP("192.168.64.1")},
+		},
+		{
+			Name:         "WLAN",
+			Flags:        up,
+			HardwareAddr: net.HardwareAddr{0xAC, 0xDE, 0x48, 0x11, 0x22, 0x33},
+			IPv4s:        []net.IP{net.ParseIP("192.168.1.150")},
+		},
+		{
+			Name:         "以太网",
+			Flags:        up,
+			HardwareAddr: net.HardwareAddr{0x70, 0x85, 0xC2, 0xAA, 0xBB, 0xCC},
+			IPv4s:        []net.IP{net.ParseIP("192.168.1.100")},
+		},
+		{
+			Name:         "以太网 2",
+			Flags:        up,
+			HardwareAddr: net.HardwareAddr{0x70, 0x85, 0xC2, 0xAA, 0xBB, 0xCC}, // duplicate MAC
+			IPv4s:        []net.IP{net.ParseIP("192.168.1.101")},
+		},
+	}
+
+	got := selectDetectedMACs(candidates, net.ParseIP("192.168.1.100"))
+	if len(got) != 2 {
+		t.Fatalf("selectDetectedMACs len = %d (%+v), want 2", len(got), got)
+	}
+	if got[0].MAC != "70:85:C2:AA:BB:CC" || !got[0].Primary || !got[0].Wired || got[0].Interface != "以太网" || got[0].IPv4 != "192.168.1.100" {
+		t.Fatalf("unexpected primary candidate: %+v", got[0])
+	}
+	if got[1].MAC != "AC:DE:48:11:22:33" || got[1].Primary || got[1].Wired || got[1].Interface != "WLAN" {
+		t.Fatalf("unexpected secondary candidate: %+v", got[1])
+	}
+	if !IsDummyMAC("02:00:00:00:00:00") || !IsDummyMAC("00:00:00:00:00:00") || !IsDummyMAC("FF:FF:FF:FF:FF:FF") {
+		t.Fatal("expected dummy/zero/broadcast MACs to be flagged by IsDummyMAC")
+	}
+	if IsDummyMAC("70:85:C2:AA:BB:CC") {
+		t.Fatal("valid physical MAC must not be flagged as dummy")
+	}
+}
+
 func TestValidateBroadcastAddrSSRFProtection(t *testing.T) {
 	valid := []struct {
 		in   string

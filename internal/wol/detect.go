@@ -6,6 +6,18 @@ import (
 	"strings"
 )
 
+const maxDetectedMACs = 8
+
+// DetectedMAC describes an auto-detected local network interface MAC candidate
+// suitable for Wake-on-LAN selection.
+type DetectedMAC struct {
+	MAC       string `json:"mac"`
+	Interface string `json:"interface,omitempty"`
+	IPv4      string `json:"ipv4,omitempty"`
+	Wired     bool   `json:"wired,omitempty"`
+	Primary   bool   `json:"primary,omitempty"`
+}
+
 type interfaceCandidate struct {
 	Name         string
 	Flags        net.Flags
@@ -13,14 +25,31 @@ type interfaceCandidate struct {
 	IPv4s        []net.IP
 }
 
-// DetectPrimaryMAC inspects local network interfaces and returns the best
-// physical unicast Ethernet/NIC MAC address in uppercase AA:BB:CC:DD:EE:FF
-// format, suitable for automatic Wake-on-LAN registration. Returns "" when no
-// reliable physical interface can be identified.
-func DetectPrimaryMAC() string {
+// IsDummyMAC reports whether mac is a known placeholder / non-routable hardware
+// address (such as 00:00:00:00:00:00, 02:00:00:00:00:00, or FF:FF:FF:FF:FF:FF)
+// that cannot wake a real network adapter.
+func IsDummyMAC(mac string) bool {
+	hw, err := net.ParseMAC(strings.TrimSpace(mac))
+	if err != nil || len(hw) != 6 {
+		return false
+	}
+	return isZeroMAC(hw) || isDummyPlaceholderMAC(hw) || hw[0]&0x01 != 0
+}
+
+func isDummyPlaceholderMAC(hw net.HardwareAddr) bool {
+	if len(hw) != 6 {
+		return false
+	}
+	return hw[0] == 0x02 && hw[1] == 0 && hw[2] == 0 && hw[3] == 0 && hw[4] == 0 && hw[5] == 0
+}
+
+// DetectMACAddresses inspects local network interfaces and returns ranked,
+// deduplicated physical unicast NIC candidates in uppercase AA:BB:CC:DD:EE:FF
+// format for automatic Wake-on-LAN registration and user selection.
+func DetectMACAddresses() []DetectedMAC {
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return ""
+		return nil
 	}
 	candidates := make([]interfaceCandidate, 0, len(ifaces))
 	for _, iface := range ifaces {
@@ -42,7 +71,19 @@ func DetectPrimaryMAC() string {
 		}
 		candidates = append(candidates, cand)
 	}
-	return selectPrimaryMAC(candidates, detectPreferredOutboundIPv4())
+	return selectDetectedMACs(candidates, detectPreferredOutboundIPv4())
+}
+
+// DetectPrimaryMAC inspects local network interfaces and returns the best
+// physical unicast Ethernet/NIC MAC address in uppercase AA:BB:CC:DD:EE:FF
+// format, suitable for automatic Wake-on-LAN registration. Returns "" when no
+// reliable physical interface can be identified.
+func DetectPrimaryMAC() string {
+	detected := DetectMACAddresses()
+	if len(detected) == 0 {
+		return ""
+	}
+	return detected[0].MAC
 }
 
 func detectPreferredOutboundIPv4() net.IP {
@@ -64,9 +105,16 @@ func detectPreferredOutboundIPv4() net.IP {
 }
 
 func selectPrimaryMAC(candidates []interfaceCandidate, preferredIP net.IP) string {
+	detected := selectDetectedMACs(candidates, preferredIP)
+	if len(detected) == 0 {
+		return ""
+	}
+	return detected[0].MAC
+}
+
+func selectDetectedMACs(candidates []interfaceCandidate, preferredIP net.IP) []DetectedMAC {
 	type scored struct {
-		mac   string
-		name  string
+		entry DetectedMAC
 		score int
 	}
 	var ranked []scored
@@ -75,7 +123,7 @@ func selectPrimaryMAC(candidates []interfaceCandidate, preferredIP net.IP) strin
 			continue
 		}
 		hw := c.HardwareAddr
-		if len(hw) != 6 || isZeroMAC(hw) || hw[0]&0x01 != 0 {
+		if len(hw) != 6 || isZeroMAC(hw) || isDummyPlaceholderMAC(hw) || hw[0]&0x01 != 0 {
 			continue
 		}
 		if isVirtualDetectInterface(c.Name) || isKnownVirtualOUI(hw) {
@@ -93,14 +141,19 @@ func selectPrimaryMAC(candidates []interfaceCandidate, preferredIP net.IP) strin
 
 		hasActiveIPv4 := false
 		matchesPreferred := false
+		activeIP := ""
 		for _, ip := range c.IPv4s {
 			ip4 := ip.To4()
 			if ip4 == nil || ip4.IsLoopback() || isVPNFakeIP(ip4) || isLinkLocalIPv4(ip4) {
 				continue
 			}
 			hasActiveIPv4 = true
+			if activeIP == "" {
+				activeIP = ip4.String()
+			}
 			if preferredIP != nil && ip4.Equal(preferredIP) {
 				matchesPreferred = true
+				activeIP = ip4.String()
 			}
 		}
 		if hasActiveIPv4 {
@@ -109,27 +162,46 @@ func selectPrimaryMAC(candidates []interfaceCandidate, preferredIP net.IP) strin
 		if matchesPreferred {
 			score += 60
 		}
-		score += interfaceTypeScore(c.Name)
+		typeScore := interfaceTypeScore(c.Name)
+		score += typeScore
 
 		if !hasActiveIPv4 && hw[0]&0x02 != 0 {
 			continue
 		}
 		ranked = append(ranked, scored{
-			mac:   strings.ToUpper(hw.String()),
-			name:  c.Name,
+			entry: DetectedMAC{
+				MAC:       strings.ToUpper(hw.String()),
+				Interface: strings.TrimSpace(c.Name),
+				IPv4:      activeIP,
+				Wired:     typeScore > 0,
+			},
 			score: score,
 		})
 	}
 	if len(ranked) == 0 {
-		return ""
+		return nil
 	}
 	sort.Slice(ranked, func(i, j int) bool {
 		if ranked[i].score != ranked[j].score {
 			return ranked[i].score > ranked[j].score
 		}
-		return ranked[i].name < ranked[j].name
+		return ranked[i].entry.Interface < ranked[j].entry.Interface
 	})
-	return ranked[0].mac
+	seen := make(map[string]struct{}, len(ranked))
+	out := make([]DetectedMAC, 0, len(ranked))
+	for _, r := range ranked {
+		if _, dup := seen[r.entry.MAC]; dup {
+			continue
+		}
+		seen[r.entry.MAC] = struct{}{}
+		entry := r.entry
+		entry.Primary = len(out) == 0
+		out = append(out, entry)
+		if len(out) >= maxDetectedMACs {
+			break
+		}
+	}
+	return out
 }
 
 func isZeroMAC(hw net.HardwareAddr) bool {
@@ -171,7 +243,8 @@ func isVirtualDetectInterface(name string) bool {
 		"virbr", "vmnet", "vboxnet", "vethernet", "hyper-v", "wsl",
 		"clash", "mihomo", "sing-box", "singbox", "awdl", "llw", "anpi",
 		"podman", "flannel", "kube", "teredo", "isatap", "hamachi",
-		"radmin", "npcap", "bridge", "ap0",
+		"radmin", "npcap", "bridge", "ap0", "ap1", "vmenet", "feth",
+		"orbstack", "colima",
 	} {
 		if strings.Contains(lower, token) {
 			return true
@@ -180,7 +253,7 @@ func isVirtualDetectInterface(name string) bool {
 	if lower == "lo" || lower == "lo0" {
 		return true
 	}
-	for _, prefix := range []string{"tun", "tap", "wg", "zt", "cni", "meta"} {
+	for _, prefix := range []string{"tun", "tap", "wg", "zt", "cni", "meta", "p2p", "gif", "stf", "ipsec"} {
 		if strings.HasPrefix(lower, prefix) {
 			return true
 		}

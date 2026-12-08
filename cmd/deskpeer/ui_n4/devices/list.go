@@ -237,36 +237,6 @@ func renderDeviceInspector(c *ui.Context, tok styles.Tokens, st uibridge.AppStat
 	}).Fill()
 }
 
-func renderInspectorEditForm(c *ui.Context, tok styles.Tokens, st uibridge.AppState, dev uibridge.DeviceSummary, act uibridge.Actions, reduceMotion bool) {
-	ui.Column(c).WidthPercent(100).Gap(8).Grow(1).Children(func() {
-		ui.Text(c, act.Translate("Group")).FontSize(styles.TextXS).FontWeight(650).TextColor(tok.ColorTextMuted)
-		kit.TextField(c, tok, st.Connect.InspectorGroup, kit.TextFieldOpts{
-			Placeholder: act.Translate("e.g. Studio / Office"),
-			Height:      34,
-			OnChange:    act.SetInspectorGroup,
-		})
-		if !dev.IsWoLRelay {
-			ui.Text(c, act.Translate("Wake-on-LAN MAC")).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextMuted)
-			kit.TextField(c, tok, st.Connect.InspectorMAC, kit.TextFieldOpts{
-				Placeholder: "AA:BB:CC:DD:EE:FF",
-				Height:      34,
-				OnChange:    act.SetInspectorMAC,
-			})
-		}
-		ui.Box(c).Grow(1)
-		ui.Row(c).WidthPercent(100).Gap(8).Justify(ui.End).Children(func() {
-			kit.KeycapButton(c, tok, act.Translate("Cancel"), kit.ButtonOpts{Height: 34, ReduceMotion: reduceMotion}, act.CancelEditInspector)
-			kit.PrimaryButton(c, tok, act.Translate("Save"), kit.ButtonOpts{
-				Height:       34,
-				Disabled:     st.Connect.InspectorSaving,
-				ReduceMotion: reduceMotion,
-			}, func() {
-				act.SaveInspector(dev.ID)
-			})
-		})
-	})
-}
-
 func inspectorField(c *ui.Context, tok styles.Tokens, label, value string) {
 	ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 		ui.Text(c, label).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextMuted).SingleLine()

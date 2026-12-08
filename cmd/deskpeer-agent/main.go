@@ -110,6 +110,7 @@ type agent struct {
 	wolIface           string
 	wolLimiter         wolRelayRateLimiter
 	detectMACFn        func() string
+	detectMACsFn       func() []wol.DetectedMAC
 	wakeFn             func(wol.WakeOptions) (wol.WakeResult, error)
 
 	mu       sync.Mutex

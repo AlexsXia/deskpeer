@@ -46,8 +46,10 @@ type Actions struct {
 	ConfirmDeleteDevice  func(deviceID string)
 	StartEditInspector   func(deviceID string)
 	CancelEditInspector  func()
+	SetInspectorName     func(string)
 	SetInspectorGroup    func(string)
 	SetInspectorMAC      func(string)
+	SetInspectorMACMode  func(int)
 	SetInspectorPolicy   func(string)
 	SetInspectorCodec    func(string)
 	SaveInspector        func(deviceID string)
@@ -216,11 +218,17 @@ func (a *Actions) fillDeviceDefaults() {
 	if a.CancelEditInspector == nil {
 		a.CancelEditInspector = func() {}
 	}
+	if a.SetInspectorName == nil {
+		a.SetInspectorName = func(string) {}
+	}
 	if a.SetInspectorGroup == nil {
 		a.SetInspectorGroup = func(string) {}
 	}
 	if a.SetInspectorMAC == nil {
 		a.SetInspectorMAC = func(string) {}
+	}
+	if a.SetInspectorMACMode == nil {
+		a.SetInspectorMACMode = func(int) {}
 	}
 	if a.SetInspectorPolicy == nil {
 		a.SetInspectorPolicy = func(string) {}

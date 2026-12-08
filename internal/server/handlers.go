@@ -49,6 +49,8 @@ const (
 	maxDeviceGroupLen     = 64
 	maxDeviceTagsLen      = 256
 	maxDeviceMACLen       = 32
+	maxDeviceMACCands     = 8
+	maxDeviceMACEntryLen  = 64
 	maxDeviceIPLen        = 64
 	maxDevicesPerUser     = 128
 )
@@ -495,22 +497,23 @@ func (s *Server) handleUpdatePreferences(w http.ResponseWriter, r *http.Request)
 }
 
 type deviceJSON struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Platform       string `json:"platform"`
-	PublicKey      string `json:"public_key,omitempty"`
-	Role           string `json:"role"`
-	DeviceCode     string `json:"device_code,omitempty"`
-	GroupName      string `json:"group_name,omitempty"`
-	Favorite       bool   `json:"favorite,omitempty"`
-	AuthPolicy     string `json:"auth_policy,omitempty"`
-	MACAddress     string `json:"mac_address,omitempty"`
-	LastIP         string `json:"last_ip,omitempty"`
-	PreferredCodec string `json:"preferred_codec,omitempty"`
-	Tags           string `json:"tags,omitempty"`
-	Online         bool   `json:"online"`
-	CreatedAt      string `json:"created_at"`
-	LastSeenAt     string `json:"last_seen_at,omitempty"`
+	ID             string               `json:"id"`
+	Name           string               `json:"name"`
+	Platform       string               `json:"platform"`
+	PublicKey      string               `json:"public_key,omitempty"`
+	Role           string               `json:"role"`
+	DeviceCode     string               `json:"device_code,omitempty"`
+	GroupName      string               `json:"group_name,omitempty"`
+	Favorite       bool                 `json:"favorite,omitempty"`
+	AuthPolicy     string               `json:"auth_policy,omitempty"`
+	MACAddress     string               `json:"mac_address,omitempty"`
+	MACCandidates  []store.MACCandidate `json:"mac_candidates,omitempty"`
+	LastIP         string               `json:"last_ip,omitempty"`
+	PreferredCodec string               `json:"preferred_codec,omitempty"`
+	Tags           string               `json:"tags,omitempty"`
+	Online         bool                 `json:"online"`
+	CreatedAt      string               `json:"created_at"`
+	LastSeenAt     string               `json:"last_seen_at,omitempty"`
 }
 
 func toDeviceJSON(device store.Device) deviceJSON {
@@ -525,6 +528,7 @@ func toDeviceJSON(device store.Device) deviceJSON {
 		Favorite:       device.Favorite,
 		AuthPolicy:     device.AuthPolicy,
 		MACAddress:     device.MACAddress,
+		MACCandidates:  device.MACCandidates,
 		LastIP:         device.LastIP,
 		PreferredCodec: device.PreferredCodec,
 		Tags:           device.Tags,
@@ -539,6 +543,7 @@ func toDeviceJSON(device store.Device) deviceJSON {
 func sanitizeGuestTarget(d store.Device) store.Device {
 	d.LastIP = ""
 	d.MACAddress = ""
+	d.MACCandidates = nil
 	d.GroupName = ""
 	d.Tags = ""
 	d.Favorite = false
@@ -547,14 +552,15 @@ func sanitizeGuestTarget(d store.Device) store.Device {
 }
 
 type updateDeviceRequest struct {
-	Name           *string `json:"name"`
-	GroupName      *string `json:"group_name"`
-	Favorite       *bool   `json:"favorite"`
-	AuthPolicy     *string `json:"auth_policy"`
-	MACAddress     *string `json:"mac_address"`
-	LastIP         *string `json:"last_ip"`
-	PreferredCodec *string `json:"preferred_codec"`
-	Tags           *string `json:"tags"`
+	Name           *string               `json:"name"`
+	GroupName      *string               `json:"group_name"`
+	Favorite       *bool                 `json:"favorite"`
+	AuthPolicy     *string               `json:"auth_policy"`
+	MACAddress     *string               `json:"mac_address"`
+	MACCandidates  *[]store.MACCandidate `json:"mac_candidates"`
+	LastIP         *string               `json:"last_ip"`
+	PreferredCodec *string               `json:"preferred_codec"`
+	Tags           *string               `json:"tags"`
 }
 
 func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
@@ -608,6 +614,52 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	var normalizedMACCands *[]store.MACCandidate
+	if req.MACCandidates != nil {
+		if len(*req.MACCandidates) > maxDeviceMACCands {
+			writeError(w, http.StatusBadRequest, "invalid_request", "mac_candidates exceeds maximum count")
+			return
+		}
+		cleaned := make([]store.MACCandidate, 0, len(*req.MACCandidates))
+		seen := make(map[string]struct{}, len(*req.MACCandidates))
+		for _, cand := range *req.MACCandidates {
+			mac := strings.TrimSpace(cand.MAC)
+			hw, err := net.ParseMAC(mac)
+			if err != nil || len(hw) != 6 {
+				writeError(w, http.StatusBadRequest, "invalid_request", "invalid mac_candidates MAC address format")
+				return
+			}
+			norm := strings.ToUpper(hw.String())
+			if _, dup := seen[norm]; dup {
+				continue
+			}
+			iface := strings.TrimSpace(cand.Interface)
+			if len(iface) > maxDeviceMACEntryLen {
+				writeError(w, http.StatusBadRequest, "invalid_request", "mac_candidates interface exceeds maximum length")
+				return
+			}
+			ipStr := strings.TrimSpace(cand.IPv4)
+			if len(ipStr) > maxDeviceMACEntryLen {
+				writeError(w, http.StatusBadRequest, "invalid_request", "mac_candidates ipv4 exceeds maximum length")
+				return
+			}
+			if ipStr != "" {
+				if addr, err := netip.ParseAddr(ipStr); err != nil || !addr.Is4() {
+					writeError(w, http.StatusBadRequest, "invalid_request", "invalid mac_candidates ipv4 format")
+					return
+				}
+			}
+			seen[norm] = struct{}{}
+			cleaned = append(cleaned, store.MACCandidate{
+				MAC:       norm,
+				Interface: iface,
+				IPv4:      ipStr,
+				Wired:     cand.Wired,
+				Primary:   cand.Primary,
+			})
+		}
+		normalizedMACCands = &cleaned
+	}
 	if req.LastIP != nil {
 		ipStr := strings.TrimSpace(*req.LastIP)
 		if len(ipStr) > maxDeviceIPLen {
@@ -627,6 +679,7 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		Favorite:       req.Favorite,
 		AuthPolicy:     req.AuthPolicy,
 		MACAddress:     req.MACAddress,
+		MACCandidates:  normalizedMACCands,
 		LastIP:         req.LastIP,
 		PreferredCodec: req.PreferredCodec,
 		Tags:           req.Tags,
