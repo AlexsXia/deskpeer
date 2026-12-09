@@ -50,14 +50,11 @@ func Start(opts Options) (*Session, error) {
 	}
 	slave := os.NewFile(uintptr(slaveFD), slaveName)
 
-	// Enable non-blocking mode and register with Go's netpoller only after
-	// TIOCPTYGRANT/TIOCPTYUNLK and slave open have completed so kqueue never
-	// observes an unlinked /dev/ptmx descriptor.
-	if err := unix.SetNonblock(masterFD, true); err != nil {
-		_ = slave.Close()
-		_ = unix.Close(masterFD)
-		return nil, fmt.Errorf("set /dev/ptmx non-blocking: %w", err)
-	}
+	// Keep /dev/ptmx in blocking mode so master.Read() enters XNU ptc_read
+	// directly instead of macOS kqueue EVFILT_READ (which can miss short-lived
+	// child writes on macOS 15 x86_64 until ptsclose()/ttywait() times out at
+	// 600ms and flushes unread output). Session.Read() reads from the pollable
+	// OS pipe pr so Session.Close() still unblocks callers immediately.
 	master := os.NewFile(uintptr(masterFD), "/dev/ptmx")
 
 	ws := &unix.Winsize{Row: uint16(rows), Col: uint16(cols)}
