@@ -167,6 +167,21 @@ func (g *guestRegistry) evictTargetCodesLocked(targetID string) {
 	}
 }
 
+func (g *guestRegistry) lookupActiveCodeTarget(rawCode string) (store.Device, bool) {
+	code := normalizeGuestCode(rawCode)
+	if len(code) != 9 {
+		return store.Device{}, false
+	}
+	hash := g.codeHash(code)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pair, ok := g.byCode[hash]
+	if !ok || !time.Now().UTC().Before(pair.expiresAt) {
+		return store.Device{}, false
+	}
+	return pair.target, true
+}
+
 func (g *guestRegistry) join(rawCode, remoteIP string) (guestJoinResult, error) {
 	code := normalizeGuestCode(rawCode)
 	if len(code) != 9 {
@@ -367,7 +382,7 @@ func (s *Server) handleGuestJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, errGuestCode) && s.store != nil {
-		dev, dbErr := s.store.GetDeviceByCode(r.Context(), code)
+		dev, _, dbErr := s.lookupTargetByCodeAny(r.Context(), code)
 		if dbErr == nil {
 			fixedResult, joinErr := s.guests.joinFixedTarget(dev, ip)
 			if joinErr != nil {

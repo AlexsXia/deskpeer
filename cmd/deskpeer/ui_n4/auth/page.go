@@ -86,29 +86,43 @@ func renderHeader(c *ui.Context, tok styles.Tokens, a uibridge.AuthState, act ui
 }
 
 func renderFooter(c *ui.Context, tok styles.Tokens, a uibridge.AuthState, act uibridge.Actions, reduceMotion bool) {
-	// Bottom Guest Quick-Connect Shortcut Strip
-	kit.GrooveRow(c, tok, 10, 14, 10, styles.RadiusMD, func() {
-		ui.Icon(c, icons.SVG(icons.Link)).Size(float32(icons.SizeSM), float32(icons.SizeSM)).TextColor(tok.ColorTextSecondary)
-		ui.Text(c, act.Translate("Need quick assistance without signing in?")).
-			FontSize(styles.TextSM).TextColor(tok.ColorTextSecondary).Grow(1).SingleLine().TruncateMiddle()
-		kit.KeycapButton(c, tok, act.Translate("Remote code"), kit.ButtonOpts{
-			Height:       30,
-			TrailingIcon: icons.ArrowRight,
-			ReduceMotion: reduceMotion,
-		}, func() {
-			act.SelectTab(uibridge.TabRemoteCode)
+	// Prominent Guest Quick-Connect Card (no login required)
+	kit.Card(c, tok, 14, 16, 10, func() {
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(12).Children(func() {
+			badge := ui.Column(c).Width(34).Height(34).Radius(styles.RadiusMD).Center().Shrink(0)
+			styles.ApplySurface(badge, tok, styles.SurfaceKeycap, false, false).Children(func() {
+				ui.Icon(c, icons.SVG(icons.Link)).Size(float32(icons.SizeMD), float32(icons.SizeMD)).TextColor(tok.ColorTextPrimary)
+			})
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, act.Translate("Just need a quick connection?")).
+					FontSize(styles.TextBase).FontWeight(600).TextColor(tok.ColorTextPrimary)
+				ui.Text(c, act.Translate("Connect or share this PC with a 9-digit Remote code — no login required.")).
+					FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).LineHeight(1.35)
+			})
+			kit.KeycapButton(c, tok, act.Translate("Remote code"), kit.ButtonOpts{
+				Height:       32,
+				TrailingIcon: icons.ArrowRight,
+				ReduceMotion: reduceMotion,
+			}, func() {
+				act.SelectTab(uibridge.TabRemoteCode)
+			})
 		})
 	})
 
-	if a.ShowMacPermsBtn {
-		ui.Row(c).WidthPercent(100).Justify(ui.Center).Children(func() {
+	ui.Row(c).WidthPercent(100).Gap(8).Justify(ui.Center).Children(func() {
+		kit.KeycapButton(c, tok, act.Translate("Quick start guide"), kit.ButtonOpts{
+			Icon:         icons.Help,
+			Height:       32,
+			ReduceMotion: reduceMotion,
+		}, act.OpenOnboarding)
+		if a.ShowMacPermsBtn {
 			kit.KeycapButton(c, tok, act.Translate("macOS permissions"), kit.ButtonOpts{
 				Icon:         icons.Shield,
 				Height:       32,
 				ReduceMotion: reduceMotion,
 			}, act.OpenMacPermissions)
-		})
-	}
+		}
+	})
 }
 
 // renderAuthError expands/collapses an inline error banner without shifting

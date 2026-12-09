@@ -511,6 +511,9 @@ type deviceJSON struct {
 	LastIP         string               `json:"last_ip,omitempty"`
 	PreferredCodec string               `json:"preferred_codec,omitempty"`
 	Tags           string               `json:"tags,omitempty"`
+	AccessScope    string               `json:"access_scope,omitempty"`
+	GrantMode      string               `json:"grant_mode,omitempty"`
+	GrantID        string               `json:"grant_id,omitempty"`
 	Online         bool                 `json:"online"`
 	CreatedAt      string               `json:"created_at"`
 	LastSeenAt     string               `json:"last_seen_at,omitempty"`
@@ -686,6 +689,12 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
+			if grant, gErr := s.store.UpdateExternalGrantMetadata(r.Context(), user.ID, deviceID, req.Name, req.GroupName, req.Favorite); gErr == nil {
+				if target, _, tErr := s.lookupTargetDeviceAny(r.Context(), deviceID); tErr == nil {
+					writeJSON(w, http.StatusOK, s.externalDeviceJSON(target, grant))
+					return
+				}
+			}
 			writeError(w, http.StatusNotFound, "not_found", "device not found")
 			return
 		}
@@ -714,6 +723,15 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 			item.Online = true
 		}
 		out = append(out, item)
+	}
+	if grants, gErr := s.store.ListExternalGrantsForController(r.Context(), user.ID); gErr == nil {
+		for _, g := range grants {
+			target, _, tErr := s.lookupTargetDeviceAny(r.Context(), g.TargetDeviceID)
+			if tErr != nil {
+				continue
+			}
+			out = append(out, s.externalDeviceJSON(target, g))
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"devices": out})
 }
@@ -775,16 +793,19 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 	user, _ := userFromContext(r.Context())
-	device, err := s.store.GetDevice(r.Context(), r.PathValue("id"))
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "not_found", "device not found")
+	deviceID := r.PathValue("id")
+	device, err := s.store.GetDevice(r.Context(), deviceID)
+	if err != nil || device.UserID != user.ID {
+		if grant, gErr := s.store.GetExternalGrant(r.Context(), user.ID, deviceID); gErr == nil {
+			if target, _, tErr := s.lookupTargetDeviceAny(r.Context(), deviceID); tErr == nil {
+				writeJSON(w, http.StatusOK, s.externalDeviceJSON(target, grant))
+				return
+			}
+		}
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusInternalServerError, "internal_error", "could not get device")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "could not get device")
-		return
-	}
-	if device.UserID != user.ID {
 		writeError(w, http.StatusNotFound, "not_found", "device not found")
 		return
 	}
@@ -804,6 +825,11 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.store.DeleteDevice(r.Context(), user.ID, deviceID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
+			if gErr := s.store.DeleteExternalGrantForController(r.Context(), user.ID, deviceID); gErr == nil {
+				s.audit(r, user.ID, deviceID, "external_device.removed", "{}")
+				writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+				return
+			}
 			writeError(w, http.StatusNotFound, "not_found", "device not found")
 			return
 		}

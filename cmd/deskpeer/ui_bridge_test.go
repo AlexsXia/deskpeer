@@ -579,8 +579,8 @@ func TestN4SessionStateCacheInvalidatesOnFullscreenAndLocaleChange(t *testing.T)
 	// Native/OS fullscreen toggle WITHOUT markUIStateDirty must still invalidate cache immediately.
 	fullscreen = true
 	sessTT.Frame()
-	if cs.n4Cache.builds != builds+1 || !cs.n4Cache.state.Fullscreen {
-		t.Fatalf("fullscreen toggle did not invalidate cache: builds=%d (want %d) Fullscreen=%v", cs.n4Cache.builds, builds+1, cs.n4Cache.state.Fullscreen)
+	if cs.n4Cache.builds != builds+1 || !cs.n4Cache.state.Fullscreen || !cs.n4Cache.state.FullscreenChromeHidden {
+		t.Fatalf("fullscreen toggle did not invalidate cache: builds=%d (want %d) Fullscreen=%v Hidden=%v", cs.n4Cache.builds, builds+1, cs.n4Cache.state.Fullscreen, cs.n4Cache.state.FullscreenChromeHidden)
 	}
 
 	// Locale switch WITHOUT markUIStateDirty must immediately invalidate cache and update copy.
@@ -589,6 +589,9 @@ func TestN4SessionStateCacheInvalidatesOnFullscreenAndLocaleChange(t *testing.T)
 	sessTT.Frame()
 	if cs.n4Cache.builds != builds+1 {
 		t.Fatalf("locale switch did not invalidate cache: builds=%d (want %d)", cs.n4Cache.builds, builds+1)
+	}
+	if err := sessTT.Click("展开顶栏"); err != nil {
+		t.Fatalf("expected localized fullscreen handle after locale switch: %v", err)
 	}
 	if !sessTT.HasText("显示") {
 		t.Fatal("expected Chinese toolbar copy after locale switch without markUIStateDirty")

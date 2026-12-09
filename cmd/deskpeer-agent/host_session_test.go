@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -410,6 +411,75 @@ func TestAutoLockOnDisconnectLocksAfterCurtainDisable(t *testing.T) {
 	a.sessionClosed(active)
 	if lockCalls != 1 {
 		t.Fatalf("disabled policy triggered lockCalls = %d, want 1", lockCalls)
+	}
+}
+
+func TestPerSessionControlLockOnDisconnectOverridesHostPolicy(t *testing.T) {
+	dir := t.TempDir()
+	policyPath := filepath.Join(dir, "host-policy.json")
+
+	lockCalls := 0
+	a := &agent{
+		log:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+		hostPolicyPath: policyPath,
+		lockScreen: func() error {
+			lockCalls++
+			return nil
+		},
+	}
+
+	sendLockToggle := func(s *liveSession, on bool) {
+		raw, err := json.Marshal(protocol.ControlMessage{
+			Type:    protocol.ControlLockOnDisconnect,
+			Enabled: &on,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.handleControl(raw)
+	}
+
+	// 1. Host policy OFF, controller enables lock-on-disconnect for this session -> MUST lock.
+	if err := hostsession.SavePolicy(policyPath, hostsession.Policy{AutoLockOnDisconnect: false}); err != nil {
+		t.Fatal(err)
+	}
+	s1 := &liveSession{id: "sess-force-on", agent: a, permissions: protocol.AllPermissions(), done: make(chan struct{})}
+	s1.hostStartedAt.Store(time.Now().UTC().Unix())
+	a.current = s1
+	sendLockToggle(s1, true)
+	close(s1.done)
+	a.sessionClosed(s1)
+	if lockCalls != 1 {
+		t.Fatalf("per-session force-on lockCalls = %d, want 1", lockCalls)
+	}
+
+	// 2. Host policy ON, controller disables lock-on-disconnect for this session -> MUST NOT lock.
+	if err := hostsession.SavePolicy(policyPath, hostsession.Policy{AutoLockOnDisconnect: true}); err != nil {
+		t.Fatal(err)
+	}
+	s2 := &liveSession{id: "sess-force-off", agent: a, permissions: protocol.AllPermissions(), done: make(chan struct{})}
+	s2.hostStartedAt.Store(time.Now().UTC().Unix())
+	a.current = s2
+	sendLockToggle(s2, false)
+	close(s2.done)
+	a.sessionClosed(s2)
+	if lockCalls != 1 {
+		t.Fatalf("per-session force-off unexpectedly locked: lockCalls = %d, want 1", lockCalls)
+	}
+
+	// 3. View-only session (Keyboard=false) MUST NOT be able to override lock-on-disconnect.
+	if err := hostsession.SavePolicy(policyPath, hostsession.Policy{AutoLockOnDisconnect: false}); err != nil {
+		t.Fatal(err)
+	}
+	viewOnly := protocol.Permissions{Screen: true}
+	s3 := &liveSession{id: "sess-view-only", agent: a, permissions: viewOnly, done: make(chan struct{})}
+	s3.hostStartedAt.Store(time.Now().UTC().Unix())
+	a.current = s3
+	sendLockToggle(s3, true)
+	close(s3.done)
+	a.sessionClosed(s3)
+	if lockCalls != 1 {
+		t.Fatalf("view-only session unexpectedly triggered lock: lockCalls = %d, want 1", lockCalls)
 	}
 }
 

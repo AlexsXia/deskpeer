@@ -107,3 +107,46 @@ func (cs *controllerSession) sendShowDesktop() {
 		cs.showSessionToast(tr("Toggled Show Desktop"), badgeAccent)
 	}
 }
+
+func (cs *controllerSession) syncLockOnDisconnectControl() {
+	if cs == nil || cs.isNonDesktopMode() || !cs.permissionSnapshot().Keyboard {
+		return
+	}
+	on := cs.lockOnDisconnect.Load()
+	msg := protocol.ControlMessage{
+		Type:    protocol.ControlLockOnDisconnect,
+		Enabled: &on,
+	}
+	if cs.controlSendFn != nil {
+		_ = cs.controlSendFn(msg)
+		return
+	}
+	cs.mu.Lock()
+	control := cs.channels.Control
+	cs.mu.Unlock()
+	if control != nil && control.ReadyState() == webrtc.DataChannelStateOpen {
+		_ = session.SendControl(control, msg)
+	}
+}
+
+func (cs *controllerSession) setLockOnDisconnect(on bool) {
+	if cs == nil || cs.isNonDesktopMode() || !cs.permissionSnapshot().Keyboard {
+		return
+	}
+	cs.lockOnDisconnect.Store(on)
+	cs.syncLockOnDisconnectControl()
+	if on {
+		cs.showSessionToast(tr("Will lock remote screen on disconnect"), badgeAccent)
+	} else {
+		cs.showSessionToast(tr("Auto-lock on disconnect turned off"), badgeNeutral)
+	}
+	cs.markUIStateDirty()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) toggleLockOnDisconnect() {
+	if cs == nil {
+		return
+	}
+	cs.setLockOnDisconnect(!cs.lockOnDisconnect.Load())
+}

@@ -71,6 +71,12 @@ func renderBottomUtilityDock(c *ui.Context, tok styles.Tokens, st uibridge.AppSt
 		}
 		kit.StatusPill(c, tok, telText, tone, true)
 
+		kit.KeycapButton(c, tok, act.Translate("Add device"), kit.ButtonOpts{
+			Icon:         icons.Plus,
+			Height:       34,
+			ReduceMotion: reduceMotion,
+		}, act.OpenAddExternal)
+
 		kit.KeycapButton(c, tok, act.Translate("Refresh"), kit.ButtonOpts{
 			Icon:         icons.Refresh,
 			Height:       34,

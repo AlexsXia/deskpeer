@@ -34,9 +34,10 @@ const (
 	ControlSystemAction   ControlType = "system.action"
 	ControlTerminalMode   ControlType = "terminal.mode"
 	ControlAgentMode      ControlType = "agent.mode"
-	ControlFilesMode      ControlType = "files.mode"
-	ControlMouseLock      ControlType = "mouse_lock"
-	ControlError          ControlType = "error"
+	ControlFilesMode        ControlType = "files.mode"
+	ControlMouseLock        ControlType = "mouse_lock"
+	ControlLockOnDisconnect ControlType = "session.lock_on_disconnect"
+	ControlError            ControlType = "error"
 )
 
 const (

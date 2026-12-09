@@ -47,6 +47,7 @@ type LocalUIPrefs struct {
 	UpdateProxy          updatecache.ProxyConfig   `json:"update_proxy,omitempty"`
 	DefaultChannels      DefaultDataChannels       `json:"default_channels"`
 	Shortcuts            ShortcutPrefs             `json:"shortcuts,omitempty"`
+	OnboardingDismissed  bool                      `json:"onboarding_dismissed,omitempty"`
 }
 
 func defaultLocalUIPrefs() LocalUIPrefs {

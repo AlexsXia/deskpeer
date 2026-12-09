@@ -140,6 +140,8 @@ func (s *Server) handleWSMessage(ctx context.Context, c *client, env protocol.En
 		return s.forwardPresence(ctx, c, env)
 	case protocol.TypeWoLResult:
 		return s.handleWoLResult(ctx, c, env)
+	case protocol.TypeGrantDecision:
+		return s.handleWSGrantDecision(ctx, c, env)
 	case protocol.TypeAuthResume:
 		return nil
 	default:
@@ -227,10 +229,39 @@ func (s *Server) forwardToTarget(ctx context.Context, c *client, env protocol.En
 			return errors.New("guest device is not paired with this target")
 		}
 	case c.share != nil || target.share != nil:
-		return errors.New("share devices may only communicate with paired guests")
+		// Allow signed-in controller <-> persistent share host when an external grant exists
+		// (or when continuing an already-registered session between them).
+		allowedShare := false
+		if !registerSession {
+			if peer, ok := s.hub.peer(env.SessionID, c.deviceID); ok && peer == targetID {
+				allowedShare = true
+			}
+		} else if c.user.ID != "" && target.share != nil && s.store != nil {
+			if _, err := s.store.GetExternalGrant(ctx, c.user.ID, targetID); err == nil {
+				allowedShare = true
+			}
+		}
+		if !allowedShare {
+			return errors.New("share devices may only communicate with paired guests")
+		}
 	default:
-		if c.user.ID == "" || target.user.ID != c.user.ID {
+		if c.user.ID == "" {
 			return errors.New("target device is not available to this user")
+		}
+		if target.user.ID != c.user.ID {
+			allowedExt := false
+			if !registerSession {
+				if peer, ok := s.hub.peer(env.SessionID, c.deviceID); ok && peer == targetID {
+					allowedExt = true
+				}
+			} else if s.store != nil {
+				if _, err := s.store.GetExternalGrant(ctx, c.user.ID, targetID); err == nil {
+					allowedExt = true
+				}
+			}
+			if !allowedExt {
+				return errors.New("target device is not available to this user")
+			}
 		}
 	}
 	if registerSession {
@@ -263,12 +294,39 @@ func (s *Server) prepareAndValidateSessionRequest(ctx context.Context, controlle
 	if err := env.DecodePayload(&payload); err != nil {
 		return err
 	}
+	isExternalGrant := false
+	var extGrant store.ExternalDeviceGrant
+	if controller.guest == nil && controller.share == nil && controller.user.ID != "" {
+		sameAccount := target.guest == nil && target.share == nil && target.user.ID != "" && target.user.ID == controller.user.ID
+		if !sameAccount && s.store != nil && target.deviceID != "" {
+			if g, err := s.store.GetExternalGrant(ctx, controller.user.ID, target.deviceID); err == nil {
+				isExternalGrant = true
+				extGrant = g
+			}
+		}
+	}
+
 	if payload.Mode == protocol.SessionModeTrusted {
-		if controller.guest != nil || controller.share != nil || target.guest != nil || target.share != nil {
+		if controller.guest != nil || controller.share != nil || target.guest != nil {
 			return errors.New("trusted sessions require signed-in devices")
 		}
-		if controller.user.ID == "" || target.user.ID != controller.user.ID {
-			return errors.New("trusted sessions require the same account")
+		if controller.user.ID == "" {
+			return errors.New("trusted sessions require signed-in devices")
+		}
+		sameAccount := target.share == nil && target.user.ID == controller.user.ID
+		if !sameAccount {
+			if !isExternalGrant || extGrant.GrantMode != protocol.GrantModeTrusted {
+				return errors.New("trusted sessions require the same account or host-approved permanent trust")
+			}
+		}
+	}
+
+	if payload.Mode == protocol.SessionModeUnattended && isExternalGrant {
+		if strings.TrimSpace(payload.Unattended) == "" {
+			return errors.New("unattended PIN payload is required")
+		}
+		if !s.unattendedTargetLimiter.Allow(target.deviceID) {
+			return errors.New("too many unattended attempts; try again later")
 		}
 	}
 
@@ -318,12 +376,20 @@ func (s *Server) prepareAndValidateSessionRequest(ctx context.Context, controlle
 	// Overwrite controller identity fields from server-authenticated state so spoofed
 	// SessionRequestPayload metadata (including mixed-case variants) cannot impersonate
 	// another device or account.
+	deleteRawFieldFold("controller_user_id")
+	deleteRawFieldFold("external_grant")
 	if controller.guest != nil {
 		deleteRawFieldFold("controller_email")
 		deleteRawFieldFold("controller_public_key")
 	} else if controller.user.ID != "" {
+		if err := setRawStringField("controller_user_id", controller.user.ID); err != nil {
+			return err
+		}
 		if err := setRawStringField("controller_email", controller.user.Email); err != nil {
 			return err
+		}
+		if isExternalGrant {
+			rawFields["external_grant"] = json.RawMessage("true")
 		}
 		deleteRawFieldFold("controller_public_key")
 		if s.store != nil && controller.deviceID != "" {
@@ -366,7 +432,10 @@ func (s *Server) forwardPresence(ctx context.Context, c *client, env protocol.En
 	return nil
 }
 
-func (s *Server) broadcastPresence(_ context.Context, userID, deviceID string, online bool) {
+func (s *Server) broadcastPresence(ctx context.Context, userID, deviceID string, online bool) {
+	if deviceID != "" {
+		s.broadcastPresenceToExternalGrants(ctx, deviceID, online)
+	}
 	if userID == "" {
 		return
 	}

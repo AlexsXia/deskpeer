@@ -29,6 +29,7 @@ func RenderMainWindow(c *ui.Context, st uibridge.AppState, rawActions uibridge.A
 		renderUnifiedTopBar(c, tok, st, act, reduceMotion)
 		host.RenderActiveBanner(c, tok, st.Host, act, reduceMotion)
 		host.RenderHealthBanner(c, tok, st.HostHealth, act, reduceMotion)
+		host.RenderPostGuestBanner(c, tok, st, act, reduceMotion)
 
 		pageKey := fmt.Sprintf("tab-%d-%v", st.ActiveTab, st.SignedIn)
 		stage := ui.Column(c).WidthPercent(100).Grow(1).MinHeight(0)
@@ -53,6 +54,8 @@ func RenderMainWindow(c *ui.Context, st uibridge.AppState, rawActions uibridge.A
 		host.RenderClosePromptModal(c, tok, st.ClosePromptOpen, act, reduceMotion)
 		host.RenderHealthGuideModal(c, tok, st.HostHealth, act, reduceMotion)
 		updater.RenderMacInstallModal(c, tok, st.MacInstall, act, reduceMotion)
+		host.RenderOnboardingModal(c, tok, st, act, reduceMotion)
+		host.RenderAddExternalModal(c, tok, st, act, reduceMotion)
 		updater.RenderDrawer(c, tok, st.Update, act, reduceMotion)
 		if st.ToastText != "" {
 			kit.ToastOverlay(c, tok, st.ToastText, mapToastTone(st.ToastTone))
@@ -154,6 +157,7 @@ func renderUnifiedTopBar(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 					ReduceMotion: reduceMotion,
 				}, act.Update.Open)
 			}
+			kit.IconKeycap(c, tok, icons.Help, act.Translate("Quick start guide"), 30, false, st.OnboardingOpen, reduceMotion, act.OpenOnboarding)
 			if st.SignedIn {
 				kit.UserAvatarKeycap(c, tok, st.UserEmail, reduceMotion, func() {
 					act.SelectTab(uibridge.TabSettings)

@@ -69,6 +69,36 @@ type DeviceSummary struct {
 	LastSeenLabel      string
 	Preview            *ui.Bitmap
 	ActiveSessionCount int
+	IsExternal         bool
+	GrantMode          string
+	GrantID            string
+}
+
+type AddExternalModalState struct {
+	Open      bool
+	Code      string
+	Alias     string
+	PIN       string
+	ShowPIN   bool
+	Busy      bool
+	ErrorText string
+}
+
+type PostGuestPromptState struct {
+	Visible    bool
+	TargetID   string
+	TargetName string
+	Requesting bool
+	StatusText string
+}
+
+type IncomingGrantItem struct {
+	ID               string
+	ControllerUserID string
+	ControllerEmail  string
+	TargetDeviceID   string
+	TargetName       string
+	GrantMode        string
 }
 
 type AuthState struct {
@@ -183,7 +213,10 @@ type AppState struct {
 	Host            HostState
 	HostHealth      HostHealthState
 	Update          UpdateState
-	MacInstall      MacInstallState
+	MacInstall          MacInstallState
+	OnboardingOpen      bool
+	AddExternal         AddExternalModalState
+	PostGuestPrompt     PostGuestPromptState
 	ClosePromptOpen     bool
 	ActiveSessionsCount int
 

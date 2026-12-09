@@ -95,6 +95,8 @@ type SettingsState struct {
 	HostShells              []ShellOption
 	HostDefaultShell        string
 	AgentCLI                AgentCLISettingsState
+	IncomingGrants          []IncomingGrantItem
+	IncomingGrantsBusy      bool
 
 	// macOS permissions
 	MacPermsBusy   bool
@@ -148,6 +150,8 @@ type SettingsActions struct {
 	RefreshMacPermissions     func()
 	OpenMacPermissionSettings func(key string)
 	SetHostDefaultShell       func(string)
+	RefreshIncomingGrants     func()
+	RevokeIncomingGrant       func(grantID, controllerUserID string)
 	AgentCLI                  AgentCLISettingsActions
 }
 
@@ -278,6 +282,12 @@ func (a SettingsActions) safe() SettingsActions {
 	}
 	if out.SetHostDefaultShell == nil {
 		out.SetHostDefaultShell = func(string) {}
+	}
+	if out.RefreshIncomingGrants == nil {
+		out.RefreshIncomingGrants = func() {}
+	}
+	if out.RevokeIncomingGrant == nil {
+		out.RevokeIncomingGrant = func(string, string) {}
 	}
 	out.CustomICE = out.CustomICE.safe()
 	out.UpdateProxy = out.UpdateProxy.safe()

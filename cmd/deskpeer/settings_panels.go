@@ -275,13 +275,6 @@ func (a *app) settingsSecurityPanel(c *ui.Context, p palette, fp, autoStatus str
 		compactToggleRow(c, p, "Host privacy blackout screen", curtainDesc, &curtainOn, func(v bool) {
 			a.setPersistentHostPrivacyCurtain(v)
 		})
-
-		autoLock := a.accountPrefs.AutoLockOnDisconnect
-		compactToggleRow(c, p, "Auto-lock on disconnect", "", &autoLock, func(v bool) {
-			a.persistSettingsChange(func(next *client.AccountPreferences) {
-				next.AutoLockOnDisconnect = v
-			})
-		})
 		if autoErr != autostart.ErrUnsupported {
 			compactToggleRow(c, p, "Launch DeskPeer on system startup", autoStatus, &autostartOn, func(enable bool) {
 				a.toggleOSAutostart(enable)
@@ -292,6 +285,7 @@ func (a *app) settingsSecurityPanel(c *ui.Context, p palette, fp, autoStatus str
 		}
 	})
 
+	a.incomingExternalGrantsCard(c, p)
 	a.renderLegacyAgentCLISettingsCard(c, p)
 	a.renderLegacyHostShellSettingsCard(c, p)
 }

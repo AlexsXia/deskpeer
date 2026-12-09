@@ -91,44 +91,97 @@ func workbenchDockActionWidth() float32 {
 func (a *app) renderLegacyWorkbenchActionDock(c *ui.Context, p palette, device client.Device) {
 	actionW := workbenchDockActionWidth()
 
-	// Row 1: Pre-connect channels / mode note (only show offline warning here;
-	// P2P / TURN status already lives in the bottom-right global status bar)
-	ui.Row(c).WidthPercent(100).Height(34).Padding(0, 12).Gap(10).AlignItems(ui.Center).Background(p.SurfaceSubtle).Shrink(0).Children(func() {
-		a.renderLegacyWorkbenchChannelsRow(c, p)
-		ui.Box(c).Grow(1)
-		if !device.Online {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-				ui.Box(c).Width(6).Height(6).Radius(3).Background(p.TextMuted).Shrink(0)
-				tText(c, "Device offline").FontSize(10.5).FontWeight(600).TextColor(p.TextMuted).SingleLine()
-				if isRemoteControllableDevice(device) && strings.TrimSpace(device.MACAddress) != "" {
-					secondaryButton(c, p, "Wake", playSVG, false, func() {
-						a.wakeSingleDevice(device)
-					}).Height(24).PaddingX(8)
-				}
-			})
-		}
-	})
-	ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+	if !device.Online {
+		ui.Row(c).WidthPercent(100).Height(34).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(p.SurfaceSubtle).Shrink(0).Children(func() {
+			ui.Box(c).Width(6).Height(6).Radius(3).Background(p.TextMuted).Shrink(0)
+			tText(c, "Device offline").FontSize(10.5).FontWeight(600).TextColor(p.TextMuted).SingleLine()
+			ui.Box(c).Grow(1)
+			if isRemoteControllableDevice(device) && strings.TrimSpace(device.MACAddress) != "" {
+				secondaryButton(c, p, "Wake", playSVG, false, func() {
+					a.wakeSingleDevice(device)
+				}).Height(24).PaddingX(8)
+			}
+		})
+		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+	}
 
-	// Row 2: 4-way session kind selector + Device details (keeps all 4 modes
-	// unclipped at 1060px+ in both Chinese and English, with right-edge button
-	// aligned cleanly to the Connect CTA directly below)
-	ui.Row(c).WidthPercent(100).Height(44).Padding(0, 12).Gap(8).Justify(ui.SpaceBetween).AlignItems(ui.Center).Background(p.CardBG).Shrink(0).Children(func() {
-		craftedSegmented(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell", "File Transfer")
+	// Collapsible Advanced Connect Options (channels + P2P/TURN) — hidden by default so beginners
+	// immediately focus on Mode + Connect Desktop without network/channel jargon.
+	if a.workbenchOptionsOpen {
+		ui.Row(c).WidthPercent(100).Height(38).Padding(0, 12).Gap(10).AlignItems(ui.Center).Background(p.SurfaceSubtle).Shrink(0).Children(func() {
+			a.renderLegacyWorkbenchChannelsRow(c, p)
+			ui.Box(c).Grow(1)
+			if craftedSegmented(c, p, &a.transportMode, tr("Transport"), "P2P", "TURN") {
+				a.setUserTransportMode(a.transportMode == 1)
+			}
+		})
+		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+	}
+
+	renderOptionsBtn := func() {
+		optLabel := tr("Options")
+		if a.transportMode == 1 {
+			optLabel = tr("Options") + " · TURN"
+		}
+		optBG := p.FlatButtonBG
+		optBorder := p.Border
+		optFG := p.Text
+		if a.workbenchOptionsOpen || a.transportMode == 1 {
+			optBG = p.AccentSoft
+			optBorder = p.AccentSoftBorder
+			optFG = p.Accent
+		}
+		optBtn := ui.ButtonBase(c).
+			Label(tr("Connect options")).
+			Tooltip(tr("Channels & P2P / TURN transport")).
+			Height(34).
+			Padding(0, 10).
+			Radius(7).
+			Center().
+			Shrink(0).
+			Background(optBG).
+			Border(1, optBorder)
+		optBtn.Children(func() {
+			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, icons.SVG(icons.Sliders)).Size(13, 13).TextColor(optFG)
+				ui.Text(c, optLabel).FontSize(11.5).FontWeight(600).TextColor(optFG).SingleLine()
+			})
+		})
+		if optBtn.Clicked() {
+			a.workbenchOptionsOpen = !a.workbenchOptionsOpen
+		}
+	}
+
+	renderDetailsBtn := func() {
 		secondaryButton(c, p, "Device details", serverSVG, false, func() {
 			a.selected = device.ID
 			a.selectNav(navFleet)
-		}).Width(actionW).Height(34).PaddingX(8)
+		}).Height(34).PaddingX(10).Shrink(0)
+	}
+
+	// Wide window (>=1180px): single clean 52px primary row.
+	// Narrow window (<1180px, e.g. 1060px): tidy 2-row layout so all labels stay unclipped in ZH & EN.
+	winW, _ := c.Size()
+	if winW == 0 || winW >= 1180 {
+		ui.Row(c).WidthPercent(100).Height(52).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(p.CardBG).Shrink(0).Children(func() {
+			craftedSegmented(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell", "File Transfer")
+			ui.Box(c).Grow(1)
+			renderOptionsBtn()
+			renderDetailsBtn()
+			a.renderLegacyWorkbenchConnectControls(c, p, device, actionW)
+		})
+		return
+	}
+
+	ui.Row(c).WidthPercent(100).Height(44).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(p.CardBG).Shrink(0).Children(func() {
+		craftedSegmented(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell", "File Transfer")
+		ui.Box(c).Grow(1)
+		renderOptionsBtn()
 	})
 	ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-
-	// Row 3: Transport (P2P / TURN) & primary Connect CTA anchored at right.
-	// Same-account workbench devices always connect directly via SessionModeTrusted
-	// without needing an unattended PIN.
-	ui.Row(c).WidthPercent(100).Height(44).Padding(0, 12).Gap(8).Justify(ui.SpaceBetween).AlignItems(ui.Center).Background(p.CardBG).Shrink(0).Children(func() {
-		if craftedSegmented(c, p, &a.transportMode, tr("Transport"), "P2P", "TURN") {
-			a.setUserTransportMode(a.transportMode == 1)
-		}
+	ui.Row(c).WidthPercent(100).Height(44).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(p.CardBG).Shrink(0).Children(func() {
+		renderDetailsBtn()
+		ui.Box(c).Grow(1)
 		a.renderLegacyWorkbenchConnectControls(c, p, device, actionW)
 	})
 }
@@ -136,13 +189,8 @@ func (a *app) renderLegacyWorkbenchActionDock(c *ui.Context, p palette, device c
 func (a *app) renderLegacyWorkbenchConnectControls(c *ui.Context, p palette, device client.Device, width float32) {
 	label := a.legacyConnectCTALabel()
 	primaryButton(c, p, label, playSVG, a.busy || !device.Online, func() {
-		a.selected = device.ID
-		a.connectMode = 0
-		a.unattendedConnect = false
-		a.pinPopoverOpen = false
-		a.unattendedPassword = ""
-		a.startSession()
-	}).Width(width).Height(34).PaddingX(8)
+		a.connectWorkbenchDevice(device)
+	}).Width(width).Height(36).PaddingX(10)
 }
 
 func (a *app) renderLegacyQuickConnectSessionControls(c *ui.Context, p palette, fp string) {

@@ -21,41 +21,84 @@ func renderOpenPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 	if st.OpenPopover == "display" {
 		width = 372
 	}
-	pop := ui.Box(c).Absolute().Top(84).Right(18).Width(width).ZIndex(11)
-	motion.ApplyPopoverTransition(pop, "session-pop:"+st.OpenPopover, reduceMotion).Children(func() {
-		kit.HeroCard(c, tok, 12, 14, 10, func() {
-			switch st.OpenPopover {
-			case "display":
-				ui.Scroll(c).WidthPercent(100).MaxHeight(640).Children(func() {
-					ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
-						renderDisplayPopover(c, tok, st, act, reduceMotion)
+	renderPopBody := func(pop ui.Element) {
+		motion.ApplyPopoverTransition(pop, "session-pop:"+st.OpenPopover, reduceMotion).Children(func() {
+			kit.HeroCard(c, tok, 12, 14, 10, func() {
+				switch st.OpenPopover {
+				case "display":
+					ui.Scroll(c).WidthPercent(100).MaxHeight(640).Children(func() {
+						ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
+							renderDisplayPopover(c, tok, st, act, reduceMotion)
+						})
 					})
-				})
-			case "audio":
-				ui.Text(c, act.Translate("Audio & microphone")).FontSize(styles.TextSM).FontWeight(700).TextColor(tok.ColorTextPrimary)
-				kit.ToggleRow(c, tok, act.Translate("Remote sound"), "", st.AudioEnabled, false, reduceMotion, act.ToggleAudio)
-				kit.ToggleRow(c, tok, act.Translate("Microphone"), st.MicLabel, st.MicEnabled, !st.MicSupported, reduceMotion, act.ToggleMic)
-			case "actions":
-				ui.Scroll(c).WidthPercent(100).MaxHeight(640).Children(func() {
-					ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
-						ui.Text(c, act.Translate("Remote actions")).FontSize(styles.TextSM).FontWeight(700).TextColor(tok.ColorTextPrimary)
-						kit.KeycapButton(c, tok, act.Translate("Show All Windows"), kit.ButtonOpts{Icon: icons.AllWindows, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendShowAllWindows)
-						kit.KeycapButton(c, tok, act.Translate("Show Desktop"), kit.ButtonOpts{Icon: icons.ShowDesktop, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendShowDesktop)
-						kit.KeycapButton(c, tok, "Ctrl + Alt + Del", kit.ButtonOpts{Icon: icons.Keyboard, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendCtrlAltDel)
-						kit.KeycapButton(c, tok, act.Translate("Lock remote screen"), kit.ButtonOpts{Icon: icons.Lock, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendLockScreen)
-						kit.ToggleRow(c, tok, act.Translate("Clipboard sync"), "", st.ClipboardSync, false, reduceMotion, act.ToggleClipboardSync)
-						if st.SwapCmdCtrlVisible {
-							kit.ToggleRow(c, tok, act.Translate("Cmd↔Ctrl"), act.Translate("Swap Command and Control keys across macOS and Windows/Linux."), st.SwapCmdCtrl, false, reduceMotion, act.ToggleSwapCmdCtrl)
-						}
-						if st.PrivacyAvail {
-							kit.ToggleRow(c, tok, act.Translate("Privacy curtain"), "", st.PrivacyCurtain, false, reduceMotion, act.TogglePrivacy)
-						}
-						renderGamingControlsSection(c, tok, st, act, reduceMotion)
+				case "audio":
+					ui.Text(c, act.Translate("Audio & microphone")).FontSize(styles.TextSM).FontWeight(700).TextColor(tok.ColorTextPrimary)
+					kit.ToggleRow(c, tok, act.Translate("Remote sound"), "", st.AudioEnabled, false, reduceMotion, act.ToggleAudio)
+					kit.ToggleRow(c, tok, act.Translate("Microphone"), st.MicLabel, st.MicEnabled, !st.MicSupported, reduceMotion, act.ToggleMic)
+				case "actions":
+					ui.Scroll(c).WidthPercent(100).MaxHeight(640).Children(func() {
+						ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
+							ui.Text(c, act.Translate("Remote actions")).FontSize(styles.TextSM).FontWeight(700).TextColor(tok.ColorTextPrimary)
+							kit.KeycapButton(c, tok, act.Translate("Show All Windows"), kit.ButtonOpts{Icon: icons.AllWindows, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendShowAllWindows)
+							kit.KeycapButton(c, tok, act.Translate("Show Desktop"), kit.ButtonOpts{Icon: icons.ShowDesktop, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendShowDesktop)
+							kit.KeycapButton(c, tok, "Ctrl + Alt + Del", kit.ButtonOpts{Icon: icons.Keyboard, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendCtrlAltDel)
+							kit.KeycapButton(c, tok, act.Translate("Lock remote screen"), kit.ButtonOpts{Icon: icons.Lock, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendLockScreen)
+							kit.ToggleRow(c, tok, act.Translate("Clipboard sync"), "", st.ClipboardSync, false, reduceMotion, act.ToggleClipboardSync)
+							if st.SwapCmdCtrlVisible {
+								kit.ToggleRow(c, tok, act.Translate("Cmd↔Ctrl"), act.Translate("Swap Command and Control keys across macOS and Windows/Linux."), st.SwapCmdCtrl, false, reduceMotion, act.ToggleSwapCmdCtrl)
+							}
+							if st.CanAddGuestDevice {
+								addLbl := act.Translate("Add to My devices")
+								if st.AddGuestBusy {
+									addLbl = act.Translate("Waiting for host…")
+								}
+								kit.PrimaryButton(c, tok, addLbl, kit.ButtonOpts{
+									Icon:         icons.Plus,
+									Height:       32,
+									FullWidth:    true,
+									Disabled:     st.AddGuestBusy,
+									ReduceMotion: reduceMotion,
+								}, act.RequestAddGuestDevice)
+								kit.Divider(c, tok)
+							}
+							lockSub := act.Translate("Lock the remote screen automatically when this session disconnects.")
+							if !st.KeyboardAllowed {
+								lockSub = act.Translate("Permission off")
+							}
+							kit.ToggleRow(c, tok, act.Translate("Auto-lock on disconnect"), lockSub, st.LockOnDisconnect, !st.KeyboardAllowed, reduceMotion, act.ToggleLockOnDisconnect)
+							if st.PrivacyAvail {
+								kit.ToggleRow(c, tok, act.Translate("Privacy curtain"), "", st.PrivacyCurtain, false, reduceMotion, act.TogglePrivacy)
+							}
+							renderGamingControlsSection(c, tok, st, act, reduceMotion)
+						})
 					})
-				})
-			}
+				}
+			})
 		})
-	})
+	}
+	if st.FullscreenChromeHidden && st.FullscreenChromePeek {
+		_, winH := c.Size()
+		switch st.FullscreenHandleEdge {
+		case uibridge.FullscreenHandleEdgeLeft:
+			topY := uibridge.FullscreenSideCapsuleTop(st.FullscreenHandlePos, winH, 368)
+			renderPopBody(ui.Box(c).Absolute().Left(248).Top(topY).Width(width).ZIndex(11))
+			return
+		case uibridge.FullscreenHandleEdgeRight:
+			topY := uibridge.FullscreenSideCapsuleTop(st.FullscreenHandlePos, winH, 368)
+			renderPopBody(ui.Box(c).Absolute().Right(248).Top(topY).Width(width).ZIndex(11))
+			return
+		default:
+			ui.Column(c).Absolute().Top(50).Left(0).Right(0).AlignItems(ui.Center).ZIndex(11).PassThrough().Children(func() {
+				renderPopBody(ui.Box(c).Width(width))
+			})
+			return
+		}
+	}
+	topOffset := float32(46)
+	if st.Agent.Active {
+		topOffset = 90
+	}
+	renderPopBody(ui.Box(c).Absolute().Top(topOffset).Right(14).Width(width).ZIndex(11))
 }
 
 func renderDisplayPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {

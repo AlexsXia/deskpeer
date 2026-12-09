@@ -145,6 +145,8 @@ func (a *app) buildN4SettingsState() uibridge.SettingsState {
 		HostShells:              a.buildBridgeHostShellOptions(),
 		HostDefaultShell:        a.hostDefaultShell,
 		AgentCLI:                a.buildBridgeAgentCLISettingsState(),
+		IncomingGrants:          a.buildBridgeIncomingGrants(),
+		IncomingGrantsBusy:      a.incomingGrantsBusy,
 
 		MacPermsBusy:   a.macPermissionsBusy,
 		MacPermsError:  a.macPermissionsErr,
@@ -166,6 +168,7 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 				a.loadAgentCLISettings()
 				a.refreshHostShellOptions()
 				a.detectAgentCLIsAsync(false)
+				a.loadIncomingGrantsAsync()
 			}
 		},
 		SetShowMacPermsPage: func(show bool) {
@@ -304,8 +307,10 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 			a.checkMacPermissions(true)
 			_ = key
 		},
-		SetHostDefaultShell: a.setPersistentHostDefaultShell,
-		AgentCLI:            a.buildBridgeAgentCLISettingsActions(),
+		SetHostDefaultShell:   a.setPersistentHostDefaultShell,
+		RefreshIncomingGrants: a.loadIncomingGrantsAsync,
+		RevokeIncomingGrant:   a.revokeIncomingGrant,
+		AgentCLI:              a.buildBridgeAgentCLISettingsActions(),
 	}
 }
 
@@ -325,6 +330,7 @@ func (a *app) buildN4HostState() uibridge.HostState {
 	approvalAgent := a.hostApproval.IsAgentCLI()
 	approvalShell := a.hostApproval.IsShell()
 	approvalFiles := a.hostApproval.IsFiles()
+	approvalGrant := a.hostApproval.IsDeviceGrant()
 	activeAgent := a.hostSession.IsAgentCLI()
 	activeShell := a.hostSession.IsShell()
 	activeFiles := a.hostSession.IsFiles()
@@ -365,6 +371,8 @@ func (a *app) buildN4HostState() uibridge.HostState {
 		ApprovalIsAgentCLI:  approvalAgent,
 		ApprovalIsShell:     approvalShell,
 		ApprovalIsFiles:     approvalFiles,
+		ApprovalIsGrant:     approvalGrant,
+		ApprovalNote:        a.hostApproval.Note,
 		ApprovalSubmitting:  a.hostApprovalSubmitting,
 		ApprovalError:       a.hostApprovalError,
 		ApprovalExpiresSec:  expSec,
@@ -417,7 +425,10 @@ func (a *app) buildN4HostActions() uibridge.HostActions {
 			viewOnly := protocol.Permissions{Screen: true}
 			a.decideHostApprovalWith(true, viewOnly, false)
 		},
-		RejectApproval: func() { a.decideHostApproval(false) },
+		RejectApproval:       func() { a.decideHostApproval(false) },
+		ApproveGrantTrusted:  func() { a.submitHostGrantDecision(true, protocol.GrantModeTrusted) },
+		ApproveGrantApproval: func() { a.submitHostGrantDecision(true, protocol.GrantModeApproval) },
+		RejectGrant:          func() { a.submitHostGrantDecision(false, "") },
 	}
 }
 

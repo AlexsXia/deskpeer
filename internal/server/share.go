@@ -39,13 +39,16 @@ type shareRegisterRequest struct {
 	Name      string `json:"name"`
 	Platform  string `json:"platform"`
 	PublicKey string `json:"public_key"`
+	DeviceID  string `json:"device_id,omitempty"`
+	Token     string `json:"token,omitempty"`
 }
 
 type shareRegistration struct {
-	DeviceID  string     `json:"device_id"`
-	Token     string     `json:"token"`
-	ExpiresAt int64      `json:"expires_at"`
-	Target    deviceJSON `json:"target"`
+	DeviceID   string     `json:"device_id"`
+	DeviceCode string     `json:"device_code,omitempty"`
+	Token      string     `json:"token"`
+	ExpiresAt  int64      `json:"expires_at"`
+	Target     deviceJSON `json:"target"`
 }
 
 type shareContextKey struct{}
@@ -91,6 +94,17 @@ func (r *shareRegistry) create(name, platform, publicKey string) (shareRegistrat
 	}, nil
 }
 
+func (r *shareRegistry) put(token string, device store.Device, expiresAt time.Time) {
+	key := auth.HashToken(token)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now().UTC()
+	if now.Sub(r.lastPrune) >= registryPruneEvery || len(r.byToken) >= maxShareTargets {
+		r.pruneLocked(now)
+	}
+	r.byToken[key] = &shareTarget{target: device, expiresAt: expiresAt}
+}
+
 func (r *shareRegistry) lookup(token string) (*shareTarget, bool) {
 	key := auth.HashToken(token)
 	r.mu.Lock()
@@ -127,6 +141,15 @@ func (s *Server) requireShare(next http.Handler) http.Handler {
 			return
 		}
 		target, ok := s.shares.lookup(token)
+		if !ok && s.store != nil {
+			if sh, err := s.store.GetShareDeviceByTokenHash(r.Context(), auth.HashToken(token)); err == nil {
+				exp := time.Now().UTC().Add(shareSessionTTL)
+				dev := sh.ToDevice()
+				s.shares.put(token, dev, exp)
+				target = &shareTarget{target: dev, expiresAt: exp}
+				ok = true
+			}
+		}
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired share token")
 			return
@@ -170,6 +193,60 @@ func (s *Server) handleShareRegister(w http.ResponseWriter, r *http.Request) {
 	publicKey := strings.TrimSpace(req.PublicKey)
 	if publicKey == "" || len(publicKey) > 4096 {
 		writeError(w, http.StatusBadRequest, "invalid_request", "public_key is required")
+		return
+	}
+	if s.store != nil {
+		resumeToken := strings.TrimSpace(req.Token)
+		if resumeToken == "" {
+			resumeToken = bearerToken(r.Header.Get("Authorization"))
+		}
+		if resumeToken != "" {
+			if sh, err := s.store.GetShareDeviceByTokenHash(r.Context(), auth.HashToken(resumeToken)); err == nil && sh.PublicKey == publicKey {
+				_ = s.store.UpdateShareDeviceMeta(r.Context(), sh.ID, name, platform)
+				sh.Name = name
+				sh.Platform = platform
+				sh.LastSeenAt = time.Now().UTC()
+				dev := sh.ToDevice()
+				exp := time.Now().UTC().Add(shareSessionTTL)
+				s.shares.put(resumeToken, dev, exp)
+				writeJSON(w, http.StatusOK, shareRegistration{
+					DeviceID:   dev.ID,
+					DeviceCode: dev.DeviceCode,
+					Token:      resumeToken,
+					ExpiresAt:  exp.Unix(),
+					Target:     toDeviceJSON(dev),
+				})
+				return
+			}
+		}
+		token, err := auth.NewOpaqueToken()
+		if err != nil {
+			s.log.Error("create share token", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "could not create share device")
+			return
+		}
+		deviceToken, err := auth.NewOpaqueToken()
+		if err != nil {
+			s.log.Error("create share device id", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "could not create share device")
+			return
+		}
+		sh, err := s.store.CreateShareDevice(r.Context(), "share-"+deviceToken, name, platform, publicKey, auth.HashToken(token))
+		if err != nil {
+			s.log.Error("persist share device", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "could not create share device")
+			return
+		}
+		dev := sh.ToDevice()
+		exp := time.Now().UTC().Add(shareSessionTTL)
+		s.shares.put(token, dev, exp)
+		writeJSON(w, http.StatusCreated, shareRegistration{
+			DeviceID:   dev.ID,
+			DeviceCode: dev.DeviceCode,
+			Token:      token,
+			ExpiresAt:  exp.Unix(),
+			Target:     toDeviceJSON(dev),
+		})
 		return
 	}
 	result, err := s.shares.create(name, platform, publicKey)
@@ -259,7 +336,11 @@ func (s *Server) handleShareWebSocket(w http.ResponseWriter, r *http.Request) {
 	helloDeadline := time.Now().Add(wsHelloTimeout)
 	c := &client{hub: s.hub, conn: conn, share: target}
 	defer func() {
+		deviceID := c.deviceID
 		s.hub.remove(c)
+		if deviceID != "" {
+			s.broadcastPresenceToExternalGrants(s.lifecycleCtx, deviceID, false)
+		}
 		_ = conn.Close(websocket.StatusNormalClosure, "bye")
 	}()
 
@@ -305,6 +386,8 @@ func (s *Server) handleShareWSMessage(ctx context.Context, c *client, env protoc
 		err := s.forwardToTarget(ctx, c, env, false)
 		s.hub.removeSession(env.SessionID, c.deviceID)
 		return err
+	case protocol.TypeGrantDecision:
+		return s.handleWSGrantDecision(ctx, c, env)
 	default:
 		return errors.New("unsupported share message type")
 	}
@@ -321,5 +404,9 @@ func (s *Server) handleShareHello(c *client, env protocol.Envelope) error {
 	if old := s.hub.add(c); old != nil && old != c {
 		old.close(websocket.StatusPolicyViolation, "device connected elsewhere")
 	}
+	if s.store != nil {
+		_ = s.store.TouchShareDevice(s.lifecycleCtx, c.deviceID)
+	}
+	s.broadcastPresenceToExternalGrants(s.lifecycleCtx, c.deviceID, true)
 	return nil
 }

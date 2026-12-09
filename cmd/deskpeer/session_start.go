@@ -467,7 +467,13 @@ func (a *app) dialSessionTab(
 	peer.OnICECandidate(cs.onLocalICECandidate)
 	peer.OnExtraICECandidate(cs.onExtraICECandidate)
 
-	requestPayload, err := buildSessionRequestPayload(device, cs.id, localID, pin, !guestMode && userID != "")
+	trusted := !guestMode && userID != "" && (!device.IsExternal() || device.IsTrustedExternal())
+	if !guestMode && device.IsExternal() && !device.IsTrustedExternal() && pin == "" {
+		if savedPIN := a.savedExternalDevicePIN(device.ID); savedPIN != "" {
+			pin = savedPIN
+		}
+	}
+	requestPayload, err := buildSessionRequestPayload(device, cs.id, localID, pin, trusted)
 	if err != nil {
 		failTab(err)
 		return

@@ -43,7 +43,9 @@ type Server struct {
 	unattendedIPLimiter     *attemptLimiter
 	unattendedTargetLimiter *attemptLimiter
 	shares                  *shareRegistry
-	shareRegisterLimiter *attemptLimiter
+	shareRegisterLimiter    *attemptLimiter
+	grants                  *grantRegistry
+	grantRequestLimiter     *attemptLimiter
 	qrAuth               *qrAuthRegistry
 	qrStartLimiter       *attemptLimiter
 	qrPollLimiter        *attemptLimiter
@@ -77,7 +79,9 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
 		unattendedIPLimiter:     newAttemptLimiter(unattendedIPAttemptLimit, unattendedAttemptWindow),
 		unattendedTargetLimiter: newAttemptLimiter(unattendedTargetAttemptLimit, unattendedAttemptWindow),
 		shares:                  newShareRegistry(),
-		shareRegisterLimiter: newAttemptLimiter(shareRegisterAttempt, shareRegisterWindow),
+		shareRegisterLimiter:    newAttemptLimiter(shareRegisterAttempt, shareRegisterWindow),
+		grants:                  newGrantRegistry(),
+		grantRequestLimiter:     newAttemptLimiter(grantRequestAttemptLimit, grantRequestWindow),
 		qrAuth:               newQRAuthRegistry(),
 		qrStartLimiter:       newAttemptLimiter(qrAuthStartLimit, qrAuthStartWindow),
 		qrPollLimiter:        newAttemptLimiter(qrAuthPollLimit, qrAuthPollWindow),
@@ -241,6 +245,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /ws/guest", s.requireGuest(http.HandlerFunc(s.handleGuestWebSocket)))
 	mux.HandleFunc("POST /api/v1/share/register", s.handleShareRegister)
 	mux.Handle("POST /api/v1/share/codes", s.requireShare(http.HandlerFunc(s.handleShareCode)))
+	mux.Handle("GET /api/v1/share/grants", s.requireShare(http.HandlerFunc(s.handleListShareIncomingGrants)))
+	mux.Handle("DELETE /api/v1/share/grants/{id}", s.requireShare(http.HandlerFunc(s.handleRevokeShareGrant)))
 	mux.Handle("GET /api/v1/share/ice", s.requireShare(http.HandlerFunc(s.handleShareICE)))
 	mux.Handle("GET /ws/share", s.requireShare(http.HandlerFunc(s.handleShareWebSocket)))
 	mux.Handle("GET /api/v1/me", s.requireUser(http.HandlerFunc(s.handleMe)))
@@ -248,6 +254,11 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/v1/account/preferences", s.requireUser(http.HandlerFunc(s.handleUpdatePreferences)))
 	mux.Handle("GET /api/v1/devices", s.requireUser(http.HandlerFunc(s.handleListDevices)))
 	mux.Handle("POST /api/v1/devices", s.requireUser(http.HandlerFunc(s.handleCreateDevice)))
+	mux.Handle("POST /api/v1/devices/external", s.requireUser(http.HandlerFunc(s.handleAddExternalDevice)))
+	mux.Handle("POST /api/v1/grants/request", s.requireUser(http.HandlerFunc(s.handleCreateGrantRequest)))
+	mux.Handle("GET /api/v1/grants/request/{id}", s.requireUser(http.HandlerFunc(s.handleGetGrantRequest)))
+	mux.Handle("GET /api/v1/grants/incoming", s.requireUser(http.HandlerFunc(s.handleListIncomingGrants)))
+	mux.Handle("DELETE /api/v1/grants/{id}", s.requireUser(http.HandlerFunc(s.handleRevokeGrant)))
 	mux.Handle("GET /api/v1/devices/{id}", s.requireUser(http.HandlerFunc(s.handleGetDevice)))
 	mux.Handle("PATCH /api/v1/devices/{id}", s.requireUser(http.HandlerFunc(s.handleUpdateDevice)))
 	mux.Handle("DELETE /api/v1/devices/{id}", s.requireUser(http.HandlerFunc(s.handleDeleteDevice)))

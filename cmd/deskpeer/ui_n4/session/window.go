@@ -26,20 +26,24 @@ func RenderWindow(
 
 	ui.Column(c).Fill().Background(tok.ColorCanvasBG).Children(func() {
 		if !st.FullscreenChromeHidden {
-			renderSessionTabBar(c, tok, st, act, reduceMotion)
 			if st.Agent.Active {
+				renderSessionTabBar(c, tok, st, act, reduceMotion, nil)
 				renderAgentTopBar(c, tok, st, act, reduceMotion)
-			} else if st.Files.Standalone {
-				renderFilesTopBar(c, tok, st, act, reduceMotion)
 			} else {
-				renderSessionToolbar(c, tok, st, act, reduceMotion)
+				renderSessionTabBar(c, tok, st, act, reduceMotion, func() {
+					renderSessionControls(c, tok, st, act, reduceMotion, false)
+				})
 			}
 			renderAlertBanners(c, tok, st, act, reduceMotion)
 		}
 
 		stageRow := ui.Row(c).WidthPercent(100).Grow(1).MinHeight(0).Gap(12)
 		if !st.FullscreenChromeHidden {
-			stageRow = stageRow.Padding(0, 12, 12, 12)
+			if st.Agent.Active {
+				stageRow = stageRow.Padding(0, 12, 12, 12)
+			} else {
+				stageRow = stageRow.Padding(8, 12, 12, 12)
+			}
 		}
 		stageRow.Children(func() {
 			// Live Video, Headless CLI Terminal, Dual-Pane File Manager, or Remote Agent CLI Stage Container
@@ -102,7 +106,7 @@ func RenderWindow(
 			if st.FullscreenChromePeek {
 				renderFullscreenFloatingChrome(c, tok, st, act, reduceMotion)
 			} else {
-				renderFullscreenGrabHandle(c, tok, act)
+				renderFullscreenGrabHandle(c, tok, st, act)
 			}
 		}
 		renderOpenPopover(c, tok, st, act, reduceMotion)
@@ -115,95 +119,124 @@ func RenderWindow(
 	})
 }
 
-func renderSessionToolbar(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {
-	ui.Row(c).WidthPercent(100).Height(44).Padding(0, 14, 0, 14).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).DragWindow().Children(func() {
-			mark := ui.Column(c).Width(28).Height(28).Radius(styles.RadiusXS).Center()
-			styles.ApplySurface(mark, tok, styles.SurfacePrimary, false, false).Children(func() {
-				ui.Image(c, icons.BrandGinkgoSVG(tok.Dark)).Size(18, 18).Fit(ui.Contain)
-			})
-			ui.Column(c).Gap(1).Children(func() {
-				ui.Text(c, st.DeviceName).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
-				meta := st.CompactMeta
-				if meta == "" {
-					meta = st.StatusText
-				}
-				ui.Text(c, meta).FontSize(styles.TextXS).TextColor(tok.ColorSuccess).SingleLine()
-			})
-		})
-
-		if st.Terminal.IsShellSession {
-			kit.StatusPill(c, tok, act.Translate("Remote Shell"), styles.ToneAccent, st.Terminal.Ready && !st.Terminal.Exited)
-			if st.Diagnostics.RTTMs > 0 {
-				pathLbl := st.Diagnostics.PathLabel
-				if pathLbl == "" {
-					pathLbl = "P2P"
-				}
-				kit.StatusPill(c, tok, fmt.Sprintf("%.0f ms · %s", st.Diagnostics.RTTMs, pathLbl), styles.ToneSuccess, true)
+func renderSessionControls(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion, inFloatingCapsule bool) {
+	switch {
+	case st.Terminal.IsShellSession:
+		kit.StatusPill(c, tok, act.Translate("Remote Shell"), styles.ToneAccent, st.Terminal.Ready && !st.Terminal.Exited)
+		if st.Diagnostics.RTTMs > 0 {
+			pathLbl := st.Diagnostics.PathLabel
+			if pathLbl == "" {
+				pathLbl = "P2P"
 			}
-		} else if st.ViewOnly {
-			kit.StatusPill(c, tok, act.Translate("View only"), styles.ToneWarning, true)
+			kit.StatusPill(c, tok, fmt.Sprintf("%.0f ms · %s", st.Diagnostics.RTTMs, pathLbl), styles.ToneSuccess, true)
 		}
-
-		ui.Box(c).Grow(1).HeightPercent(100).DragWindow()
-
-		// Right Layered Control Keycaps
-		if !st.Terminal.Active {
-			renderToolbarToggleButton(c, tok, act.Translate("Display"), icons.Monitor, icons.ChevronDown, st.OpenPopover == "display", false, reduceMotion, func() { act.TogglePopover("display") })
-
-			audioIc := icons.Volume
-			if !st.AudioEnabled {
-				audioIc = icons.VolumeOff
+	case st.Files.Standalone:
+		kit.StatusPill(c, tok, act.Translate("File Transfer"), styles.ToneAccent, st.Files.Ready)
+		if st.Diagnostics.RTTMs > 0 {
+			pathLbl := st.Diagnostics.PathLabel
+			if pathLbl == "" {
+				pathLbl = "P2P"
 			}
-			renderToolbarToggleButton(c, tok, act.Translate("Audio"), audioIc, icons.ChevronDown, st.OpenPopover == "audio", false, reduceMotion, func() { act.TogglePopover("audio") })
-
-			renderToolbarToggleButton(c, tok, act.Translate("Actions"), icons.Sliders, icons.ChevronDown, st.OpenPopover == "actions", false, reduceMotion, func() { act.TogglePopover("actions") })
+			kit.StatusPill(c, tok, fmt.Sprintf("%.0f ms · %s", st.Diagnostics.RTTMs, pathLbl), styles.ToneSuccess, true)
 		}
-
-		if !st.Terminal.IsShellSession {
-			filesBtnLabel := act.Translate("File Transfer")
-			if st.Files.ActiveTaskCount > 0 {
-				filesBtnLabel = fmt.Sprintf("%s (%d)", filesBtnLabel, st.Files.ActiveTaskCount)
-			}
-			renderToolbarToggleButton(c, tok, filesBtnLabel, icons.Folder, 0, st.Files.Open, st.FilesDisabled, reduceMotion, act.Files.ToggleOpen)
-
-			renderToolbarToggleButton(c, tok, act.Translate("Diagnostics"), icons.Activity, 0, st.Diagnostics.Open, false, reduceMotion, act.ToggleDiagnostics)
-		}
-
-		if st.Fullscreen && !st.Terminal.Active && !st.Agent.Active && !st.Files.Standalone {
-			if st.FullscreenChromeHidden {
-				renderToolbarToggleButton(c, tok, act.Translate("Pin top bar"), icons.ChevronDown, 0, true, false, reduceMotion, act.ToggleFullscreenChromeHidden)
-			} else {
-				renderToolbarToggleButton(c, tok, act.Translate("Hide top bar"), icons.ChevronUp, 0, false, false, reduceMotion, act.ToggleFullscreenChromeHidden)
-			}
-		}
-
 		fsLabel := act.Translate("Fullscreen")
 		if st.Fullscreen {
 			fsLabel = act.Translate("Exit fullscreen")
 		}
-		kit.IconKeycap(c, tok, icons.Maximize, fsLabel, 30, false, st.Fullscreen, reduceMotion, act.ToggleFullscreen)
+		kit.IconKeycap(c, tok, icons.Maximize, fsLabel, 28, false, st.Fullscreen, reduceMotion, act.ToggleFullscreen).Tooltip(fsLabel)
+	default:
+		renderDesktopSessionControls(c, tok, st, act, reduceMotion)
+	}
 
-		kit.DangerButton(c, tok, act.Translate("Disconnect"), true, kit.ButtonOpts{
-			Height:       30,
-			ReduceMotion: reduceMotion,
-		}, act.Disconnect)
-	})
+	kit.DangerButton(c, tok, act.Translate("Disconnect"), true, kit.ButtonOpts{
+		Height:       28,
+		ReduceMotion: reduceMotion,
+	}, act.Disconnect)
+
+	if inFloatingCapsule && st.FullscreenChromeHidden {
+		kit.IconKeycap(c, tok, icons.ChevronUp, act.Translate("Collapse"), 28, false, false, reduceMotion, func() {
+			act.ClosePopovers()
+			act.SetFullscreenChromePeek(false)
+		}).Tooltip(act.Translate("Collapse"))
+	}
 }
 
-func renderToolbarToggleButton(c *ui.Context, tok styles.Tokens, label string, icon, trailing icons.Name, active, disabled, reduceMotion bool, onClick func()) {
+func renderDesktopSessionControls(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {
+	if st.ViewOnly {
+		kit.StatusPill(c, tok, act.Translate("View only"), styles.ToneWarning, true)
+	}
+
+	// Merged live telemetry + diagnostics toggle.
+	diagText := st.CompactMeta
+	if diagText == "" {
+		diagText = act.Translate("Diagnostics")
+	}
+	renderToolbarToggleButton(c, tok, diagText, icons.Activity, 0, st.Diagnostics.Open, false, reduceMotion, act.ToggleDiagnostics).
+		Label(act.Translate("Diagnostics")).
+		Tooltip(act.Translate("Diagnostics"))
+
+	kit.VerticalDivider(c, tok, 16)
+
+	if !st.Terminal.Active {
+		renderToolbarToggleButton(c, tok, act.Translate("Display"), icons.Monitor, icons.ChevronDown, st.OpenPopover == "display", false, reduceMotion, func() { act.TogglePopover("display") })
+		renderToolbarToggleButton(c, tok, act.Translate("Actions"), icons.Sliders, icons.ChevronDown, st.OpenPopover == "actions", false, reduceMotion, func() { act.TogglePopover("actions") })
+
+		audioIc := icons.Volume
+		if !st.AudioEnabled {
+			audioIc = icons.VolumeOff
+		}
+		kit.IconKeycap(c, tok, audioIc, act.Translate("Audio"), 28, false, st.OpenPopover == "audio", reduceMotion, func() { act.TogglePopover("audio") }).
+			Tooltip(act.Translate("Audio"))
+	}
+
+	if st.Files.ActiveTaskCount > 0 {
+		renderToolbarToggleButton(c, tok, fmt.Sprintf("%d", st.Files.ActiveTaskCount), icons.Folder, 0, st.Files.Open, st.FilesDisabled, reduceMotion, act.Files.ToggleOpen).
+			Label(act.Translate("File Transfer")).
+			Tooltip(act.Translate("File Transfer"))
+	} else {
+		filesClick := act.Files.ToggleOpen
+		if st.FilesDisabled {
+			filesClick = nil
+		}
+		filesBtn := kit.IconKeycap(c, tok, icons.Folder, act.Translate("File Transfer"), 28, false, st.Files.Open, reduceMotion, filesClick).
+			Disabled(st.FilesDisabled).
+			Tooltip(act.Translate("File Transfer"))
+		if st.FilesDisabled {
+			filesBtn.Opacity(motion.DisabledOpacity)
+		}
+	}
+
+	kit.VerticalDivider(c, tok, 16)
+
+	if st.Fullscreen && !st.Terminal.Active && !st.Agent.Active && !st.Files.Standalone {
+		if st.FullscreenChromeHidden {
+			kit.IconKeycap(c, tok, icons.ChevronDown, act.Translate("Pin top bar"), 28, false, false, reduceMotion, act.ToggleFullscreenChromeHidden).
+				Tooltip(act.Translate("Pin top bar"))
+		} else {
+			kit.IconKeycap(c, tok, icons.ChevronUp, act.Translate("Hide top bar"), 28, false, false, reduceMotion, act.ToggleFullscreenChromeHidden).
+				Tooltip(act.Translate("Hide top bar"))
+		}
+	}
+
+	fsLabel := act.Translate("Fullscreen")
+	if st.Fullscreen {
+		fsLabel = act.Translate("Exit fullscreen")
+	}
+	kit.IconKeycap(c, tok, icons.Maximize, fsLabel, 28, false, st.Fullscreen, reduceMotion, act.ToggleFullscreen).Tooltip(fsLabel)
+}
+
+func renderToolbarToggleButton(c *ui.Context, tok styles.Tokens, label string, icon, trailing icons.Name, active, disabled, reduceMotion bool, onClick func()) ui.Element {
 	opts := kit.ButtonOpts{
 		Icon:         icon,
 		TrailingIcon: trailing,
-		Height:       30,
+		Height:       28,
 		Disabled:     disabled,
 		ReduceMotion: reduceMotion,
 	}
 	if active {
-		kit.PrimaryButton(c, tok, label, opts, onClick)
-	} else {
-		kit.KeycapButton(c, tok, label, opts, onClick)
+		return kit.PrimaryButton(c, tok, label, opts, onClick)
 	}
+	return kit.KeycapButton(c, tok, label, opts, onClick)
 }
 
 func renderAlertBanners(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {

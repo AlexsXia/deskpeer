@@ -455,6 +455,9 @@ func (a *app) closeSessionTab(id string) {
 	target.mu.Lock()
 	target.reconnectPIN = ""
 	target.mu.Unlock()
+	if target.guestMode && target.mediaConnected.Load() {
+		a.rememberPostGuestAddPrompt(target)
+	}
 	target.close()
 
 	if idx >= 0 {

@@ -227,9 +227,10 @@ type liveSession struct {
 	channels         session.Channels
 	permsMu          sync.RWMutex
 	permissions      protocol.Permissions
-	paused           atomic.Bool
-	privacyCurtain   atomic.Bool
-	localPriority    atomic.Bool
+	paused                   atomic.Bool
+	privacyCurtain           atomic.Bool
+	localPriority            atomic.Bool
+	lockOnDisconnectOverride atomic.Int32 // 0=unset (follow host policy), 1=force off, 2=force on
 	auditMu          sync.Mutex
 	auditEvents      []hostsession.AuditEvent
 	lastReceivedFile *hostsession.ReceivedFile
@@ -927,6 +928,8 @@ func (a *agent) listen(ctx context.Context, ws *client.SignalConn) error {
 			}
 		case protocol.TypeWoLRequest:
 			go a.handleWoLRequest(env)
+		case protocol.TypeGrantRequest:
+			go a.handleGrantRequest(env)
 		}
 	}
 }
@@ -1112,6 +1115,12 @@ func (a *agent) handleRequest(env protocol.Envelope) error {
 		if strings.HasPrefix(env.DeviceID, "guest-") {
 			a.sendReject(env, "External guests cannot use trusted mode.")
 			return errors.New("guest cannot use trusted mode")
+		}
+		if payload.ExternalGrant {
+			if strings.TrimSpace(payload.ControllerUserID) == "" || !a.isLocallyTrustedExternalUser(payload.ControllerUserID) {
+				a.sendReject(env, "Permanent trusted access is not enabled for this controller on this host.")
+				return errors.New("external controller lacks local trusted grant")
+			}
 		}
 		return a.acceptTrustedRequestWithPayload(env, mode, payload)
 	case protocol.SessionModeUnattended:
@@ -2018,6 +2027,14 @@ func (s *liveSession) handleControl(data []byte) {
 		s.agent.log.Debug("controller file status", "file_id", message.FileID, "name", message.FileName, "sent", message.Sent, "total", message.Total)
 	case protocol.ControlSystemAction:
 		s.handleSystemAction(message.Action)
+	case protocol.ControlLockOnDisconnect:
+		if message.Enabled != nil && s.currentPermissions().Keyboard {
+			if *message.Enabled {
+				s.lockOnDisconnectOverride.Store(2)
+			} else {
+				s.lockOnDisconnectOverride.Store(1)
+			}
+		}
 	case protocol.ControlError:
 		s.agent.log.Warn("controller reported error", "message", message.Message)
 	}

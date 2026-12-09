@@ -102,11 +102,11 @@ func buildSessionEndOverlayState(cs *controllerSession) uibridge.SessionEndOverl
 	}
 }
 
-func (a *app) render12TSessionTabBar(c *ui.Context, p palette) {
+func (a *app) render12TSessionTabBar(c *ui.Context, p palette, right func()) {
 	bar := c.TitleBar()
 	h := max(bar.Height, float32(36))
-	padLeft := max(bar.Left+10, float32(12))
-	padRight := max(bar.Right+10, float32(12))
+	padLeft := max(bar.Left+10, float32(10))
+	padRight := max(bar.Right+10, float32(10))
 	tabs := a.buildSessionTabsState()
 
 	ui.Column(c).WidthPercent(100).Shrink(0).Background(p.TopBarBG).Children(func() {
@@ -118,8 +118,8 @@ func (a *app) render12TSessionTabBar(c *ui.Context, p palette) {
 			Gap(6).
 			AlignItems(ui.Center).
 			Children(func() {
-				ui.ScrollHorizontal(c).Shrink(1).MinWidth(0).Height(30).Scrollbars(false).Children(func() {
-					ui.Row(c).Gap(5).AlignItems(ui.Center).Height(30).Children(func() {
+				ui.ScrollHorizontal(c).Shrink(1).MinWidth(0).Height(28).Scrollbars(false).Children(func() {
+					ui.Row(c).Gap(5).AlignItems(ui.Center).Height(28).Children(func() {
 						for _, tab := range tabs.Items {
 							a.render12TSessionTabPill(c, p, tab)
 						}
@@ -142,7 +142,10 @@ func (a *app) render12TSessionTabBar(c *ui.Context, p palette) {
 				if addBtn.Clicked() {
 					a.focusWorkbenchForNewTab()
 				}
-				ui.Box(c).Grow(1).MinWidth(24).HeightPercent(100).DragWindow()
+				ui.Box(c).Grow(1).MinWidth(16).HeightPercent(100).DragWindow()
+				if right != nil {
+					ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(right)
+				}
 			})
 		ui.Box(c).WidthPercent(100).Height(1).Background(p.Border)
 	})
@@ -179,11 +182,11 @@ func (a *app) render12TSessionTabPill(c *ui.Context, p palette, tab uibridge.Ses
 
 	ui.Row(c).
 		Key("12t-session-tab-"+tabID).
-		Height(28).
-		MinWidth(116).
-		MaxWidth(210).
-		Padding(0, 5, 0, 9).
-		Gap(6).
+		Height(26).
+		MinWidth(104).
+		MaxWidth(196).
+		Padding(0, 5, 0, 8).
+		Gap(5).
 		AlignItems(ui.Center).
 		Radius(7).
 		Background(bg).

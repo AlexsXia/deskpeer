@@ -61,6 +61,9 @@ type Device struct {
 	LastIP         string               `json:"last_ip,omitempty"`
 	PreferredCodec string               `json:"preferred_codec,omitempty"`
 	Tags           string               `json:"tags,omitempty"`
+	AccessScope    string               `json:"access_scope,omitempty"`
+	GrantMode      string               `json:"grant_mode,omitempty"`
+	GrantID        string               `json:"grant_id,omitempty"`
 	Online         bool                 `json:"online"`
 	CreatedAt      string               `json:"created_at"`
 	LastSeenAt     string               `json:"last_seen_at,omitempty"`
@@ -837,17 +840,31 @@ func (c *Client) CreateGuestCode(ctx context.Context, deviceID string) (GuestCod
 }
 
 type ShareRegistration struct {
-	DeviceID  string `json:"device_id"`
-	Token     string `json:"token"`
-	ExpiresAt int64  `json:"expires_at"`
-	Target    Device `json:"target"`
+	DeviceID   string `json:"device_id"`
+	DeviceCode string `json:"device_code,omitempty"`
+	Token      string `json:"token"`
+	ExpiresAt  int64  `json:"expires_at"`
+	Target     Device `json:"target"`
 }
 
 func (c *Client) RegisterShare(ctx context.Context, name, platform, publicKey string) (ShareRegistration, error) {
+	return c.RegisterShareWithResume(ctx, name, platform, publicKey, "", "")
+}
+
+func (c *Client) RegisterShareWithResume(ctx context.Context, name, platform, publicKey, deviceID, token string) (ShareRegistration, error) {
 	var result ShareRegistration
-	err := c.doJSON(ctx, http.MethodPost, "/api/v1/share/register", "", map[string]string{
-		"name": name, "platform": platform, "public_key": publicKey,
-	}, &result)
+	body := map[string]string{
+		"name":       name,
+		"platform":   platform,
+		"public_key": publicKey,
+	}
+	if deviceID != "" {
+		body["device_id"] = deviceID
+	}
+	if token != "" {
+		body["token"] = token
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/share/register", "", body, &result)
 	return result, err
 }
 

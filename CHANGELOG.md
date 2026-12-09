@@ -4,6 +4,8 @@
 
 ### 中文
 
+- **新增**：新增桌面端外部设备长期授权与设备列表管理，支持按会话单独开关「断开自动锁屏」，并重做首次登录与新手引导流程。
+- **优化**：优化桌面端全屏远控悬浮顶栏与可拖拽侧边把手交互，精简工具栏按钮并保持双主题一致体验。
 - **修复**：优化双显卡笔记本高分屏 120 FPS 硬编通路并消除冗余整帧内存拷贝，彻底解决 2K 120 FPS 掉帧不稳、偶发 0 FPS 卡顿以及操作跟手延迟的问题，同时保留高清文字画质与流畅硬件编解码。
 - **修复**：修复手机控制 Windows 锁屏或熄屏时持续无画面的问题，自动唤醒熄屏显示并等待安全桌面恢复，避免误触发编码器切换导致卡死。
 - **修复**：修复安卓远控在 Windows 锁屏输入密码后输入法候选栏滞留导致点击重复上屏的问题，并在软键盘栏新增「直输/密码」快捷切换模式。
@@ -11,6 +13,8 @@
 
 ### English
 
+- **New**: Added persistent external-device authorization management, per-session auto-lock-on-disconnect toggles, and a redesigned first-run onboarding guide on desktop.
+- **Improved**: Refined the desktop fullscreen floating top bar and draggable edge handle with cleaner controls across both themes.
 - **Fixed**: Streamlined dual-GPU high-refresh hardware encoding and eliminated redundant per-frame copies, fixing 2K 120 FPS frame drops, 0 FPS stalls, and input lag while keeping crisp 4:4:4 text.
 - **Fixed**: Resolved blank video when controlling a locked or display-off Windows PC from mobile by actively waking the display during recovery and deferring premature codec fallbacks.
 - **Fixed**: Fixed Android IME candidate suggestions lingering after lock-screen password entry (which caused duplicate characters on tap) and added a quick Direct/Password toggle in the keyboard bar.

@@ -827,3 +827,11 @@
 - **证据**：2026-12-09 基线提交 `22cf4b1` 可证伪复现失败日志（`TestReproV012_TrayQuitWithRunningServiceHasNoServiceStopOption`、`TestReproV012_OrphanAgentSurvivesStopManagedAgent`、`TestReproV012_LockedCaptureStartFailsInsteadOfTransient`）与修复后全端通过回归测试：`TestNVENCBufferFormatPolicyAndCompatibility`、`TestScaleBGRAScaledAndPreferBGRA444Propagation`、`TestStaticFirstFrameWakeAndTransientLockClassification`、`TestRunNativeMediaVideoRunDoesNotDisableNativeOnLockedEncoderStartFailure`、`TestWindowsTrayQuitWithRunningServiceStopsServiceAndHandlesCancel`、`TestStopManagedAgentTerminatesOrphanUserAgentViaLockMetaAndIgnoresSystemLock`、Android `VideoCodecNegotiationTest` / `LiveTextInputTest` 与 iOS `DeskPeerCoreVerify`。
 - **Seen**：1×（2026-12-09）
 - **正确做法**：跨 GPU 会话必须对齐采集像素格式、编码注册格式与零拷贝通路；熄屏/锁屏等暂时性桌面前提错误不得污染原生硬件能力标记或触发移动端过早切换编码器；输入法桥接在提交与结束组合时必须确保编辑状态与候选栏同步重置；Windows 托盘完全退出必须对称回收 GUI 之外的服务与脱管代理进程。
+
+### L-082 12T 自定义弹窗必须使用 `ui.DialogBase`，禁止在 `ui.Modal` 内部再套自定义背景卡片（避免双层白框）
+
+- **规则**：MyGo 的 `ui.Modal(c, &open, fn)` 自带默认白色弹窗外壳（背景、内边距、圆角、阴影）。凡需要自定义宽度、背景色、边框与阴影的 12T 模态弹窗，一律使用 `ui.DialogBase(c, &open, func(backdrop, panel ui.Element) { ... })` 直接样式化 `panel`（N4 则使用 `kit.ModalOverlay`），禁止在 `ui.Modal` 回调里再包一层带 `Background`/`Border`/`Radius`/`Shadow` 的 `ui.Column`。
+- **原因**：`addExternalDeviceModal` 与 `onboardingGuideModal` 使用 `ui.Modal` 并内嵌自绘卡片容器，导致渲染出「白底大框套白底小框」的双层多余外壳。
+- **证据**：2026-12-09 用户实机截图反馈 `添加外部设备弹窗后面怎么还有个多余的弹窗`；修复见 `cmd/deskpeer/external_devices_view.go` 与 `cmd/deskpeer/onboarding_view.go`。
+- **Seen**：1×（2026-12-09）
+- **正确做法**：新建 12T 模态框时直接参照 `confirmDeleteDeviceModal` 使用 `ui.DialogBase` 配置 `backdrop` 与 `panel`，并离屏渲染截图核验弹窗边缘无双层外壳。

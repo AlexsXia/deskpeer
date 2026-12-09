@@ -70,6 +70,7 @@ object Wire {
     const val CONTROL_FILES_MODE = "files.mode"
     const val CONTROL_FILE_PROGRESS = "file.progress"
     const val CONTROL_MOUSE_LOCK = "mouse_lock"
+    const val CONTROL_LOCK_ON_DISCONNECT = "session.lock_on_disconnect"
     const val ERROR_CODE_AGENT_CLI = "agent_cli_failed"
     const val ERROR_CODE_FILE_TRANSFER = "file_transfer_failed"
 

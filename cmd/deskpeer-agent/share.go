@@ -89,14 +89,31 @@ func runShareOnly(baseURL string) error {
 		}
 		registerCtx, cancel := context.WithTimeout(wsCtx, 20*time.Second)
 		defer cancel()
-		reg, regErr := c.RegisterShare(registerCtx, deviceName(), runtime.GOOS, publicKey)
+		prevID, prevTok := "", ""
+		if saved, loadErr := hostsession.LoadShareState(""); loadErr == nil &&
+			saved.ServerURL == baseURL && saved.PublicKey == publicKey && saved.Token != "" {
+			prevID = saved.DeviceID
+			prevTok = saved.Token
+		}
+		reg, regErr := c.RegisterShareWithResume(registerCtx, deviceName(), runtime.GOOS, publicKey, prevID, prevTok)
 		if regErr != nil {
 			return client.ShareRegistration{}, regErr
 		}
 		c.SetTokens(reg.Token, "")
 		c.SetShareSignal(true)
 		a.setLocalDeviceID(reg.DeviceID)
-		logger.Info("share target ready", "device_id", reg.DeviceID, "name", deviceName())
+		devCode := reg.DeviceCode
+		if devCode == "" {
+			devCode = reg.Target.DeviceCode
+		}
+		_ = hostsession.SaveShareState("", hostsession.ShareDeviceState{
+			ServerURL:  baseURL,
+			DeviceID:   reg.DeviceID,
+			DeviceCode: devCode,
+			Token:      reg.Token,
+			PublicKey:  publicKey,
+		})
+		logger.Info("share target ready", "device_id", reg.DeviceID, "device_code", devCode, "name", deviceName())
 		return reg, nil
 	}
 

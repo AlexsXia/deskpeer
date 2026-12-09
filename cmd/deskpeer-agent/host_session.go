@@ -636,26 +636,36 @@ func (a *agent) sessionClosed(s *liveSession) {
 			nextPrimary.publishHostPresence()
 		}
 	}
-	if !remainingDesktop && wasStarted && isDesktopLiveSession(s) && a.effectiveHostPolicyPath() != "" {
-		a.waitPrivacyCurtainIdle(3 * time.Second)
-		a.disablePrivacyCurtain()
-		a.maybeAutoLockOnDisconnect(s.id)
+	if !remainingDesktop && wasStarted && isDesktopLiveSession(s) {
+		override := s.lockOnDisconnectOverride.Load()
+		if a.effectiveHostPolicyPath() != "" {
+			a.waitPrivacyCurtainIdle(3 * time.Second)
+			a.disablePrivacyCurtain()
+		}
+		a.maybeAutoLockOnDisconnect(s.id, override)
 	}
 }
 
-func (a *agent) maybeAutoLockOnDisconnect(sessionID string) {
-	policyPath := a.effectiveHostPolicyPath()
-	if a == nil || policyPath == "" {
+func (a *agent) maybeAutoLockOnDisconnect(sessionID string, override int32) {
+	if a == nil || override == 1 {
 		return
 	}
-	policy, err := hostsession.LoadPolicy(policyPath)
-	if err != nil {
-		if a.log != nil {
-			a.log.Warn("load host policy for auto-lock failed", "session_id", sessionID, "policy_path", policyPath, "err", err)
+	shouldLock := override == 2
+	if !shouldLock {
+		policyPath := a.effectiveHostPolicyPath()
+		if policyPath == "" {
+			return
 		}
-		return
+		policy, err := hostsession.LoadPolicy(policyPath)
+		if err != nil {
+			if a.log != nil {
+				a.log.Warn("load host policy for auto-lock failed", "session_id", sessionID, "policy_path", policyPath, "err", err)
+			}
+			return
+		}
+		shouldLock = policy.AutoLockOnDisconnect
 	}
-	if !policy.AutoLockOnDisconnect {
+	if !shouldLock {
 		return
 	}
 	lockFn := a.lockScreen

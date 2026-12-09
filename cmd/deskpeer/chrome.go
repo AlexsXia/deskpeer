@@ -5,6 +5,8 @@ import (
 	"net"
 
 	"github.com/egoist/mygo/ui"
+
+	"syngnat.top/deskpeer/internal/ui/desktop/icons"
 )
 
 func signalingDisplayHost(baseURL string) string {
@@ -84,6 +86,7 @@ func windowTitleBar(c *ui.Context, a *app, p palette, contextLabel string, right
 		if a.hasUpdateBadge() {
 			a.updateBadge(c, p)
 		}
+		headerIconButton(c, p, icons.SVG(icons.Help), "Quick start guide", a.openOnboardingGuide)
 	})
 }
 

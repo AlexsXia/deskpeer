@@ -93,6 +93,7 @@ const (
 	RotateCcw
 	ListChecks
 	ArrowLeftRight
+	Help
 	maxIconSentinel
 )
 
@@ -173,6 +174,7 @@ var registry = map[Name]*ui.SVG{
 	RotateCcw:     wrapStrokeSVG(`<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6.1L3.5 8.5"/><path d="M3.5 4v4.5H8"/>`),
 	ListChecks:    wrapStrokeSVG(`<polyline points="3.5 7 5 8.5 7.5 5.5"/><line x1="10.5" y1="7" x2="20.5" y2="7"/><polyline points="3.5 12.5 5 14 7.5 11"/><line x1="10.5" y1="12.5" x2="20.5" y2="12.5"/><polyline points="3.5 18 5 19.5 7.5 16.5"/><line x1="10.5" y1="18" x2="20.5" y2="18"/>`),
 	ArrowLeftRight: wrapStrokeSVG(`<path d="M16 4l4 4-4 4"/><path d="M20 8H4"/><path d="M8 20l-4-4 4-4"/><path d="M4 16h16"/>`),
+	Help:           wrapStrokeSVG(`<circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.4a2.5 2.5 0 0 1 4.7.9c0 1.6-2.3 2.1-2.3 3.4"/><circle cx="12" cy="16.4" r="0.8" fill="currentColor" stroke="none"/>`),
 }
 
 type FileCategory uint8

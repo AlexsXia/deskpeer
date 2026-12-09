@@ -2,27 +2,116 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
+	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/ui/desktop/icons"
 )
 
 const (
-	fullscreenChromeRevealEdgePx    float32 = 8
-	fullscreenChromeHideThresholdPx float32 = 118
+	fullscreenChromeHideThresholdPx     float32 = 64
+	fullscreenChromeSidePanelWidthPx    float32 = 236
+	fullscreenChromeSideHideThresholdPx float32 = 258
+	fullscreenHandleDragThresholdPx     float32 = 5
 )
+
+func (a *app) fullscreenHandlePosValue() float32 {
+	if a == nil || !a.fullscreenHandlePosInit {
+		return 0.5
+	}
+	return a.fullscreenHandlePos
+}
+
+func (a *app) dragFullscreenHandle(cs *controllerSession, dx, dy, winW, winH float32) {
+	if a == nil {
+		return
+	}
+	if winW <= 0 {
+		winW = 1280
+	}
+	if winH <= 0 {
+		winH = 800
+	}
+	x0, y0, w, h := uibridge.FullscreenHandleRect(a.fullscreenHandleEdge, a.fullscreenHandlePosValue(), winW, winH)
+	if !a.fullscreenHandleDragging {
+		a.fullscreenHandleDragging = true
+		a.fullscreenHandleDragMoved = false
+		a.fullscreenHandleDragDist = 0
+		a.fullscreenHandleDragX = x0
+		a.fullscreenHandleDragY = y0
+	}
+	if dx == 0 && dy == 0 {
+		return
+	}
+	a.fullscreenHandleDragDist += float32(math.Abs(float64(dx)) + math.Abs(float64(dy)))
+	maxX := max(float32(0), winW-w)
+	maxY := max(float32(0), winH-h-uibridge.FullscreenHandleMarginBottom)
+	a.fullscreenHandleDragX = min(max(a.fullscreenHandleDragX+dx, 0), maxX)
+	a.fullscreenHandleDragY = min(max(a.fullscreenHandleDragY+dy, 0), maxY)
+	if a.fullscreenHandleDragDist >= fullscreenHandleDragThresholdPx {
+		a.fullscreenHandleDragMoved = true
+	}
+	if cs != nil {
+		cs.markUIStateDirty()
+	}
+	if win := a.sessionWin.Load(); win != nil {
+		win.Invalidate()
+	}
+}
+
+func (a *app) endFullscreenHandleDrag(cs *controllerSession, winW, winH float32, canceled bool) bool {
+	if a == nil || !a.fullscreenHandleDragging {
+		return false
+	}
+	wasDragged := a.fullscreenHandleDragMoved
+	if !canceled && wasDragged {
+		_, _, w, h := uibridge.FullscreenHandleRect(a.fullscreenHandleEdge, a.fullscreenHandlePosValue(), winW, winH)
+		edge, pos := uibridge.SnapFullscreenHandle(a.fullscreenHandleDragX+w/2, a.fullscreenHandleDragY+h/2, winW, winH)
+		a.fullscreenHandleEdge = edge
+		a.fullscreenHandlePos = pos
+		a.fullscreenHandlePosInit = true
+	}
+	a.fullscreenHandleDragging = false
+	a.fullscreenHandleDragMoved = false
+	a.fullscreenHandleDragDist = 0
+	if cs != nil {
+		cs.markUIStateDirty()
+	}
+	if win := a.sessionWin.Load(); win != nil {
+		win.Invalidate()
+	}
+	return wasDragged
+}
+
+func isOutsideFullscreenPeek(edge uint8, x, y, winW float32) bool {
+	switch edge {
+	case uibridge.FullscreenHandleEdgeLeft:
+		return x > fullscreenChromeSideHideThresholdPx
+	case uibridge.FullscreenHandleEdgeRight:
+		return winW > 0 && x < winW-fullscreenChromeSideHideThresholdPx
+	default:
+		return y > fullscreenChromeHideThresholdPx
+	}
+}
 
 func (a *app) reconcileFullscreenChrome(isFullscreen bool) (hidden, peek bool) {
 	if a == nil {
 		return false, false
 	}
 	if !isFullscreen {
+		a.fullscreenChromeWasFS = false
 		a.fullscreenChromeHidden = false
 		a.fullscreenChromePeek = false
 		return false, false
+	}
+	if !a.fullscreenChromeWasFS {
+		a.fullscreenChromeWasFS = true
+		a.fullscreenChromeHidden = !a.fullscreenChromePinned
+		a.fullscreenChromePeek = false
 	}
 	return a.fullscreenChromeHidden, a.fullscreenChromePeek
 }
@@ -63,8 +152,13 @@ func (a *app) setFullscreenChromeHidden(cs *controllerSession, hidden bool) {
 	if a == nil {
 		return
 	}
-	if hidden && !sessionWindowFullscreen(a, cs) {
+	isFS := sessionWindowFullscreen(a, cs)
+	if hidden && !isFS {
 		hidden = false
+	}
+	if isFS {
+		a.fullscreenChromeWasFS = true
+		a.fullscreenChromePinned = !hidden
 	}
 	a.fullscreenChromeHidden = hidden
 	a.fullscreenChromePeek = false
@@ -73,9 +167,9 @@ func (a *app) setFullscreenChromeHidden(cs *controllerSession, hidden bool) {
 			cs.closeAllSessionPopovers()
 			hint := shortcutHintLabel(a.shortcutPrefs(), shortcutToggleFullscreen)
 			if strings.TrimSpace(hint) != "" {
-				cs.showSessionToast(fmt.Sprintf(tr("Top bar hidden — move cursor to top edge or click the top handle to show, press %s to exit fullscreen"), hint), badgeNeutral)
+				cs.showSessionToast(fmt.Sprintf(tr("Top bar hidden — click the top handle to show, press %s to exit fullscreen"), hint), badgeNeutral)
 			} else {
-				cs.showSessionToast(tr("Top bar hidden — move cursor to top edge or click the top handle to show"), badgeNeutral)
+				cs.showSessionToast(tr("Top bar hidden — click the top handle to show"), badgeNeutral)
 			}
 		} else {
 			cs.showSessionToast(tr("Top bar pinned"), badgeNeutral)
@@ -113,7 +207,7 @@ func (a *app) setFullscreenChromePeek(cs *controllerSession, peek bool) {
 	}
 }
 
-func (a *app) handleFullscreenChromePointerMove(cs *controllerSession, y float32, heldButton bool) {
+func (a *app) handleFullscreenChromePointerMove(cs *controllerSession, x, y, winW float32, heldButton bool) {
 	if a == nil || cs == nil || !a.fullscreenChromeHidden {
 		return
 	}
@@ -124,48 +218,376 @@ func (a *app) handleFullscreenChromePointerMove(cs *controllerSession, y float32
 	if heldButton {
 		return
 	}
-	if y <= fullscreenChromeRevealEdgePx {
-		a.setFullscreenChromePeek(cs, true)
-	} else if a.fullscreenChromePeek && y > fullscreenChromeHideThresholdPx {
+	// Never auto-reveal on edge hover: users frequently click remote browser tabs
+	// and window/sidebar controls along edges. Only auto-collapse the peeking capsule
+	// once the pointer moves away from its docked edge.
+	if a.fullscreenChromePeek && isOutsideFullscreenPeek(a.fullscreenHandleEdge, x, y, winW) {
 		a.setFullscreenChromePeek(cs, false)
 	}
 }
 
-func (a *app) handleFullscreenChromePointerDown(cs *controllerSession, y float32) {
+func (a *app) handleFullscreenChromePointerDown(cs *controllerSession, x, y, winW float32) {
 	if a == nil || cs == nil || !a.fullscreenChromeHidden || !a.fullscreenChromePeek {
 		return
 	}
-	if y > fullscreenChromeHideThresholdPx {
+	if isOutsideFullscreenPeek(a.fullscreenHandleEdge, x, y, winW) {
 		a.setFullscreenChromePeek(cs, false)
+	}
+}
+
+func fullscreenHandleChevronIcon(edge uint8) icons.Name {
+	switch edge {
+	case uibridge.FullscreenHandleEdgeLeft:
+		return icons.ChevronRight
+	case uibridge.FullscreenHandleEdgeRight:
+		return icons.ChevronLeft
+	default:
+		return icons.ChevronDown
 	}
 }
 
 func (a *app) render12TFullscreenGrabHandle(c *ui.Context, p palette, cs *controllerSession) {
-	ui.Column(c).Absolute().Top(0).Left(0).Right(0).AlignItems(ui.Center).PassThrough().Children(func() {
+	winW, winH := c.Size()
+	x, y, w, h := uibridge.FullscreenHandleRect(a.fullscreenHandleEdge, a.fullscreenHandlePosValue(), winW, winH)
+	dragging := a.fullscreenHandleDragging && a.fullscreenHandleDragMoved
+	if dragging {
+		x = a.fullscreenHandleDragX
+		y = a.fullscreenHandleDragY
+	}
+	cursor := ui.CursorGrab
+	if a.fullscreenHandleDragging {
+		cursor = ui.CursorGrabbing
+	}
+
+	ui.Box(c).Absolute().Fill().PassThrough().Children(func() {
+		// Compact UU-style pull tab dockable to Top, Left, or Right (never Bottom).
+		// Drag to reposition along Top/Left/Right; click to open floating controls (L-068: no Tooltip).
 		btn := ui.ButtonBase(c).
 			Key("12t-fs-chrome-handle").
 			Label(tr("Show top bar")).
-			Width(108).
-			Height(20).
-			Radius(10).
-			Gap(4).
+			Absolute().
+			Left(x).
+			Top(y).
+			Width(w).
+			Height(h).
+			Radius(7).
+			Cursor(cursor).
 			AlignItems(ui.Center).
 			Justify(ui.Center)
-		bg := p.Surface
-		border := p.Border
-		fg := p.Text
-		if btn.Hovered() || btn.Pressed() {
+		bg := p.SurfaceSubtle
+		border := p.BorderStrong
+		fg := p.TextMuted
+		if btn.Hovered() || btn.Pressed() || dragging {
 			bg = p.Accent
 			border = p.AccentBorder
 			fg = p.AccentText
 		}
 		btn.Background(bg).Border(1, border).Children(func() {
-			ui.Icon(c, icons.SVG(icons.ChevronDown)).Size(12, 12).TextColor(fg)
-			ui.Text(c, tr("Show top bar")).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
+			ui.Icon(c, icons.SVG(fullscreenHandleChevronIcon(a.fullscreenHandleEdge))).Size(11, 11).TextColor(fg)
 		})
-		if btn.Clicked() || btn.Hovered() {
+		dx, dy, held := btn.Dragged()
+		wasDragged := false
+		if held {
+			a.dragFullscreenHandle(cs, dx, dy, winW, winH)
+		} else if a.fullscreenHandleDragging {
+			wasDragged = a.endFullscreenHandleDrag(cs, winW, winH, btn.PressCanceled())
+		}
+		if btn.Clicked() && !wasDragged {
 			a.setFullscreenChromePeek(cs, true)
 		}
+	})
+}
+
+func (a *app) render12TFullscreenFloatingCapsule(c *ui.Context, p palette, cs *controllerSession, stageStatus sessionStageStatus) {
+	if a.fullscreenHandleEdge == uibridge.FullscreenHandleEdgeLeft || a.fullscreenHandleEdge == uibridge.FullscreenHandleEdgeRight {
+		a.render12TFullscreenSideCapsule(c, p, cs, stageStatus, a.fullscreenHandleEdge)
+		return
+	}
+	tabs := a.buildSessionTabsState()
+	shadowCol := ui.RGBA(24, 16, 36, 0.20)
+	if p.Dark {
+		shadowCol = ui.RGBA(0, 0, 0, 0.52)
+	}
+	ui.Column(c).Absolute().Top(6).Left(0).Right(0).AlignItems(ui.Center).PassThrough().Children(func() {
+		ui.Row(c).
+			Key("12t-fs-floating-capsule").
+			Height(34).
+			Padding(0, 8).
+			Gap(5).
+			AlignItems(ui.Center).
+			Radius(10).
+			Background(p.TopBarBG).
+			Border(1, p.BorderStrong).
+			Shadow(0, 8, 22, 0, shadowCol).
+			Children(func() {
+				if len(tabs.Items) > 1 {
+					ui.ScrollHorizontal(c).Shrink(1).MinWidth(0).MaxWidth(320).Height(26).Scrollbars(false).Children(func() {
+						ui.Row(c).Gap(4).AlignItems(ui.Center).Height(26).Children(func() {
+							for _, tab := range tabs.Items {
+								a.render12TSessionTabPill(c, p, tab)
+							}
+						})
+					})
+					ui.Box(c).Width(1).Height(16).Background(p.Border).Shrink(0)
+				} else if cs != nil {
+					title := strings.TrimSpace(cs.targetName)
+					if title == "" {
+						title = tr("Remote session")
+					}
+					dotColor := p.Success
+					if !cs.mediaConnected.Load() {
+						dotColor = p.Accent
+					}
+					ui.Row(c).Gap(5).Padding(0, 4, 0, 2).AlignItems(ui.Center).Shrink(0).Children(func() {
+						ui.Box(c).Width(6).Height(6).Radius(3).Background(dotColor).Shrink(0)
+						ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(p.Text).SingleLine().TruncateMiddle().MaxWidth(112)
+					})
+				}
+				a.render12TSessionControls(c, p, cs, stageStatus, true)
+			})
+	})
+}
+
+func sessionSideMenuButton(
+	c *ui.Context,
+	p palette,
+	icon *ui.SVG,
+	visibleLabel string,
+	accessibleLabel string,
+	trailing *ui.SVG,
+	active bool,
+	danger bool,
+	disabled bool,
+	onClick func(),
+) ui.Element {
+	translated := tr(visibleLabel)
+	a11yLabel := translated
+	if strings.TrimSpace(accessibleLabel) != "" {
+		a11yLabel = tr(accessibleLabel)
+	}
+	btn := ui.ButtonBase(c).
+		Label(a11yLabel).
+		WidthPercent(100).
+		Height(28).
+		Padding(0, 9).
+		Radius(7).
+		Gap(7).
+		AlignItems(ui.Center).
+		Shrink(0).
+		Disabled(disabled)
+	bg := p.FlatButtonBG
+	border := p.Border
+	fg := p.Text
+	if active {
+		bg = p.Accent
+		border = p.AccentBorder
+		fg = p.AccentText
+	}
+	if danger {
+		bg = p.DangerSoft
+		border = p.DangerBorder
+		fg = p.Danger
+	}
+	if !disabled {
+		if btn.Pressed() {
+			bg = p.SurfacePressed
+		} else if btn.Hovered() && !active && !danger {
+			bg = p.FlatButtonHoverBG
+		}
+	}
+	btn.Background(bg).Border(1, border).Children(func() {
+		if icon != nil {
+			ui.Icon(c, icon).Size(13, 13).TextColor(fg).Shrink(0)
+		}
+		if translated != "" {
+			ui.Text(c, translated).FontSize(12).FontWeight(500).TextColor(fg).SingleLine().TruncateMiddle().Grow(1)
+		}
+		if trailing != nil {
+			ui.Icon(c, trailing).Size(11, 11).TextColor(fg).Shrink(0)
+		}
+	})
+	if btn.Clicked() && !disabled && onClick != nil {
+		onClick()
+	}
+	return btn
+}
+
+func (a *app) render12TFullscreenSideCapsule(c *ui.Context, p palette, cs *controllerSession, stageStatus sessionStageStatus, edge uint8) {
+	_, winH := c.Size()
+	const estHeight float32 = 348
+	topY := uibridge.FullscreenSideCapsuleTop(a.fullscreenHandlePosValue(), winH, estHeight)
+	shadowCol := ui.RGBA(24, 16, 36, 0.20)
+	if p.Dark {
+		shadowCol = ui.RGBA(0, 0, 0, 0.52)
+	}
+	tabs := a.buildSessionTabsState()
+	sideArrow := icons.SVG(icons.ChevronRight)
+	collapseIcon := icons.ChevronLeft
+	if edge == uibridge.FullscreenHandleEdgeRight {
+		sideArrow = icons.SVG(icons.ChevronLeft)
+		collapseIcon = icons.ChevronRight
+	}
+
+	dock := ui.Column(c).
+		Key("12t-fs-side-capsule").
+		Absolute().
+		Top(topY).
+		Width(fullscreenChromeSidePanelWidthPx).
+		Padding(10, 10).
+		Gap(6).
+		Radius(12).
+		Background(p.TopBarBG).
+		Border(1, p.BorderStrong).
+		Shadow(0, 10, 26, 0, shadowCol)
+	if edge == uibridge.FullscreenHandleEdgeLeft {
+		dock.Left(6)
+	} else {
+		dock.Right(6)
+	}
+	dock.Children(func() {
+		scPrefs, filesTip, diagTip, disconnectTip := a.cachedToolbarShortcuts(cs)
+
+		// Header: status dot + device name + collapse button
+		ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+			dotColor := p.Success
+			title := tr("Remote session")
+			if cs != nil {
+				if !cs.mediaConnected.Load() {
+					dotColor = p.Accent
+				}
+				if t := strings.TrimSpace(cs.targetName); t != "" {
+					title = t
+				}
+			}
+			ui.Box(c).Width(7).Height(7).Radius(3.5).Background(dotColor).Shrink(0)
+			ui.Text(c, title).FontSize(12).FontWeight(650).TextColor(p.Text).SingleLine().TruncateMiddle().Grow(1)
+			sessionCompactPillButton(
+				c, p, icons.SVG(collapseIcon), "", "Collapse", false, false, false, false,
+				func() {
+					if cs != nil {
+						cs.closeAllSessionPopovers()
+					}
+					a.setFullscreenChromePeek(cs, false)
+				},
+			).Tooltip(tr("Collapse"))
+		})
+
+		if len(tabs.Items) > 1 {
+			ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
+				for _, tab := range tabs.Items {
+					tabID := tab.ID
+					sessionSideMenuButton(c, p, icons.SVG(icons.Monitor), tab.Title, tab.Title, nil, tab.Active, false, false, func() {
+						a.activateSessionTab(tabID)
+					})
+				}
+			})
+		}
+
+		if cs != nil && !cs.isNonDesktopMode() {
+			access := cs.permissionSnapshot()
+			filesReady := cs.filesChannelReady()
+			sysOn := cs.audioSystemOn.Load()
+			micOn := cs.audioMicOn.Load()
+
+			diagLabel := "Diagnostics"
+			if !stageStatus.Visible {
+				if meta := compactSessionMeta(cs); meta != "" {
+					diagLabel = meta
+				}
+			}
+			sessionSideMenuButton(
+				c, p, activitySVG, diagLabel, "Diagnostics / PIN", nil, cs.diagnosticsOpen.Load(), false, false,
+				func() {
+					cs.closeAllSessionPopovers()
+					cs.diagnosticsOpen.Store(!cs.diagnosticsOpen.Load())
+				},
+			).Tooltip(diagTip)
+
+			ui.Box(c).WidthPercent(100).Height(1).Background(p.Border).Shrink(0)
+
+			displayBtn := sessionSideMenuButton(
+				c, p, monitorSVG, "Display", "Display settings", sideArrow, cs.displayPopoverOpen, false, false,
+				func() {
+					next := !cs.displayPopoverOpen
+					cs.closeAllSessionPopovers()
+					cs.displayPopoverOpen = next
+				},
+			).Tooltip(tr("Display settings"))
+			ui.PopoverBase(c, displayBtn, &cs.displayPopoverOpen, func(panel ui.Element) {
+				styleSessionPopoverPanelForEdge(p, panel, displayBtn, edge)
+				cs.renderDisplayPopoverContent(c, p)
+			})
+
+			actionsBtn := sessionSideMenuButton(
+				c, p, slidersSVG, "Controls", "Control actions", sideArrow, cs.actionsPopoverOpen, false, false,
+				func() {
+					next := !cs.actionsPopoverOpen
+					cs.closeAllSessionPopovers()
+					cs.actionsPopoverOpen = next
+				},
+			).Tooltip(tr("Control actions"))
+			ui.PopoverBase(c, actionsBtn, &cs.actionsPopoverOpen, func(panel ui.Element) {
+				styleSessionPopoverPanelForEdge(p, panel, actionsBtn, edge)
+				cs.renderActionsPopoverContent(c, p, access, scPrefs)
+			})
+
+			audioIcon := volumeSVG
+			if !sysOn && !micOn {
+				audioIcon = icons.SVG(icons.VolumeOff)
+			}
+			soundBtn := sessionSideMenuButton(
+				c, p, audioIcon, "Sound", "Audio settings", sideArrow, cs.audioPopoverOpen, false, false,
+				func() {
+					next := !cs.audioPopoverOpen
+					cs.closeAllSessionPopovers()
+					cs.audioPopoverOpen = next
+				},
+			).Tooltip(tr("Audio settings"))
+			ui.PopoverBase(c, soundBtn, &cs.audioPopoverOpen, func(panel ui.Element) {
+				styleSessionPopoverPanelForEdge(p, panel, soundBtn, edge)
+				cs.renderAudioPopoverContent(c, p, access, scPrefs, sysOn, micOn)
+			})
+
+			filesLabel := "Files"
+			if cs.fileMgr != nil {
+				if active := cs.fileMgr.activeTaskCount(); active > 0 {
+					filesLabel = fmt.Sprintf("%s (%d)", tr("Files"), active)
+				}
+			}
+			sessionSideMenuButton(
+				c, p, fileUploadSVG, filesLabel, "File Transfer", nil, cs.isFileManagerOpen(), false, !filesReady || !access.Files,
+				func() {
+					cs.closeAllSessionPopovers()
+					cs.toggleFileManager()
+				},
+			).Tooltip(filesTip)
+
+			ui.Box(c).WidthPercent(100).Height(1).Background(p.Border).Shrink(0)
+
+			sessionSideMenuButton(
+				c, p, icons.SVG(icons.ChevronDown), "Pin top bar", "Pin top bar", nil, false, false, false,
+				func() {
+					a.setFullscreenChromeHidden(cs, false)
+				},
+			).Tooltip(tr("Pin top bar"))
+
+			sessionSideMenuButton(
+				c, p, icons.SVG(icons.Maximize), "Exit fullscreen", "Exit fullscreen", nil, false, false, false,
+				func() {
+					cs.executeSessionShortcut(shortcutToggleFullscreen)
+				},
+			).Tooltip(fullscreenToggleTooltip(scPrefs, true))
+		}
+
+		sessionSideMenuButton(
+			c, p, icons.SVG(icons.Power), "Disconnect", "Disconnect", nil, false, true, false,
+			func() {
+				if cs != nil {
+					cs.closeAllSessionPopovers()
+				}
+				a.closeSession()
+			},
+		).Tooltip(disconnectTip)
 	})
 }
 

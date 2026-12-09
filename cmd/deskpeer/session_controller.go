@@ -152,6 +152,7 @@ type controllerSession struct {
 	toolbarCache               sessionToolbarCache
 	uiStateVersion             atomic.Uint64
 	remoteSystemActions        map[string]bool
+	lockOnDisconnect           atomic.Bool
 	remoteVideoTrack           *webrtc.TrackRemote
 	videoReceiver              *webrtc.RTPReceiver
 	lastPLI                    atomic.Int64
@@ -386,6 +387,7 @@ func (cs *controllerSession) bindChannels() {
 	cs.channels.Control.OnOpen(func() {
 		if !cs.isNonDesktopMode() {
 			cs.sendAudioState()
+			cs.syncLockOnDisconnectControl()
 		}
 	})
 	cs.channels.AudioSystem.OnMessage(func(msg webrtc.DataChannelMessage) {
@@ -1025,9 +1027,15 @@ func (a *app) sessionView(c *ui.Context) {
 		a.registerSessionWindowShortcuts(c, cs)
 		ui.Column(c).Fill().Background(p.WindowBG).Children(func() {
 			if !chromeHidden {
-				a.render12TSessionTabBar(c, p)
-				a.renderSessionTopBar(c, p, cs, stageStatus)
-				ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.Border)
+				if cs != nil && cs.isAgentMode() {
+					a.render12TSessionTabBar(c, p, nil)
+					a.renderSessionTopBar(c, p, cs, stageStatus)
+					ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.Border)
+				} else {
+					a.render12TSessionTabBar(c, p, func() {
+						a.render12TSessionControls(c, p, cs, stageStatus, false)
+					})
+				}
 				if cs != nil && !cs.ended.Load() && !stageStatus.Visible {
 					if _, warning := cs.activeRemoteWarning(); warning != "" {
 						ui.Row(c).WidthPercent(100).Shrink(0).Padding(7, 12).Gap(8).AlignItems(ui.Center).Background(p.WarningSoft).Children(func() {
@@ -1069,11 +1077,7 @@ func (a *app) sessionView(c *ui.Context) {
 		})
 		if chromeHidden {
 			if chromePeek {
-				ui.Column(c).Absolute().Top(0).Left(0).Right(0).Background(p.WindowBG).Children(func() {
-					a.render12TSessionTabBar(c, p)
-					a.renderSessionTopBar(c, p, cs, stageStatus)
-					ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.Border)
-				})
+				a.render12TFullscreenFloatingCapsule(c, p, cs, stageStatus)
 			} else {
 				a.render12TFullscreenGrabHandle(c, p, cs)
 			}
@@ -1486,9 +1490,11 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		}
 	}
 	if ev.Kind == ui.InputPointerMove && cs.app != nil {
-		cs.app.handleFullscreenChromePointerMove(cs, ev.Y, cs.hasHeldButton())
+		winW, _ := c.Size()
+		cs.app.handleFullscreenChromePointerMove(cs, ev.X, ev.Y, winW, cs.hasHeldButton())
 	} else if ev.Kind == ui.InputPointerDown && cs.app != nil {
-		cs.app.handleFullscreenChromePointerDown(cs, ev.Y)
+		winW, _ := c.Size()
+		cs.app.handleFullscreenChromePointerDown(cs, ev.X, ev.Y, winW)
 	}
 	if !cs.inputChannelOpen() || cs.bitmap == nil {
 		return false

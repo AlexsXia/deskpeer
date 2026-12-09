@@ -264,6 +264,9 @@ func (s *Store) initialize(ctx context.Context, path string) error {
 	if err := s.ensureDeviceMetadataColumns(ctx); err != nil {
 		return err
 	}
+	if err := s.ensureExternalDeviceTables(ctx); err != nil {
+		return err
+	}
 	if err := s.ensureDeviceCodeColumn(ctx); err != nil {
 		return err
 	}
@@ -884,7 +887,7 @@ func (s *Store) DeviceCodeExists(ctx context.Context, code string) (bool, error)
 	var marker int
 	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM devices WHERE device_code = ? LIMIT 1`, code).Scan(&marker)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return s.shareDeviceCodeExists(ctx, code)
 	}
 	if err != nil {
 		return false, err

@@ -18,6 +18,10 @@ func RenderApprovalModal(c *ui.Context, tok styles.Tokens, st uibridge.HostState
 	if !st.ApprovalOpen {
 		return
 	}
+	if st.ApprovalIsGrant {
+		renderDeviceGrantApprovalModal(c, tok, st, act, reduceMotion)
+		return
+	}
 	isAgent := st.ApprovalAgentCLI()
 	isShell := st.ApprovalShell()
 	isFiles := st.ApprovalFiles()
