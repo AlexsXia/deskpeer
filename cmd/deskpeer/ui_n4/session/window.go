@@ -283,47 +283,49 @@ func renderDiagnosticsDrawer(c *ui.Context, tok styles.Tokens, d uibridge.Sessio
 	drawer := ui.Column(c).Width(368).HeightPercent(100).Shrink(0)
 	motion.ApplyDrawerTransition(drawer, "session-diag-drawer", reduceMotion).Children(func() {
 		kit.HeroCard(c, tok, 18, 18, 12, func() {
-			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
 				ui.Text(c, act.Translate("Live diagnostics")).FontSize(styles.TextMD).FontWeight(700).TextColor(tok.ColorTextPrimary).Grow(1)
 				kit.StatusPill(c, tok, d.PathLabel, styles.ToneSuccess, true)
 				kit.IconKeycap(c, tok, icons.Close, act.Translate("Close"), 26, true, false, reduceMotion, act.ToggleDiagnostics)
 			})
-
-			// 2x2 KPI Ceramic Wells with odometer digit rolling
-			ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-				metricWell(c, tok, "RTT", fmt.Sprintf("%.1f ms", d.RTTMs), styles.ToneSuccess, reduceMotion)
-				metricWell(c, tok, "FPS", fmt.Sprintf("%.0f fps", d.FPS), styles.ToneNeutral, reduceMotion)
-			})
-			ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-				metricWell(c, tok, act.Translate("Loss"), fmt.Sprintf("%.2f%%", d.PacketLoss), styles.ToneNeutral, reduceMotion)
-				metricWell(c, tok, act.Translate("Bitrate"), fmt.Sprintf("%.1f Mbps", d.BitrateMbps), styles.ToneAccent, reduceMotion)
-			})
-
-			kit.Groove(c, tok, 12, 12, 8, styles.RadiusMD, func() {
-				ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, act.Translate("RTT jitter trend")).FontSize(styles.TextXS).FontWeight(700).TextColor(tok.ColorTextSecondary).Grow(1)
-					ui.Text(c, "60s").FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
+			ui.Scroll(c).Grow(1).WidthPercent(100).MinHeight(0).Children(func() {
+				ui.Column(c).WidthPercent(100).Gap(12).Children(func() {
+					ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
+						metricWell(c, tok, "RTT", fmt.Sprintf("%.1f ms", d.RTTMs), styles.ToneSuccess, reduceMotion)
+						metricWell(c, tok, "FPS", fmt.Sprintf("%.0f fps", d.FPS), styles.ToneNeutral, reduceMotion)
+					})
+					ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
+						metricWell(c, tok, act.Translate("Loss"), fmt.Sprintf("%.2f%%", d.PacketLoss), styles.ToneNeutral, reduceMotion)
+						metricWell(c, tok, act.Translate("Bitrate"), fmt.Sprintf("%.1f Mbps", d.BitrateMbps), styles.ToneAccent, reduceMotion)
+					})
+					kit.Groove(c, tok, 12, 12, 8, styles.RadiusMD, func() {
+						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, act.Translate("RTT jitter trend")).FontSize(styles.TextXS).FontWeight(700).TextColor(tok.ColorTextSecondary).Grow(1)
+							ui.Text(c, "60s").FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
+						})
+						kit.SparklineBars(c, tok, d.RTTHistory, 56)
+					})
+					kit.Groove(c, tok, 10, 12, 6, styles.RadiusMD, func() {
+						diagLine(c, tok, act.Translate("Codec"), d.CodecLabel)
+						diagLine(c, tok, act.Translate("Resolution"), d.Resolution)
+						if d.ScaleLabel != "" {
+							diagLine(c, tok, act.Translate("Display scale"), d.ScaleLabel)
+						}
+						diagLine(c, tok, act.Translate("Decoder"), d.DecodeMode)
+					})
+					if d.ClarityHint != "" {
+						hintWrap := ui.Column(c).WidthPercent(100)
+						motion.ApplyCollapseTransition(hintWrap, "n4-diag-clarity-hint", reduceMotion).Children(func() {
+							kit.Groove(c, tok, 10, 12, 4, styles.RadiusMD, func() {
+								ui.Text(c, act.Translate("Clarity hint")).FontSize(styles.TextXS).FontWeight(700).TextColor(styles.ResolveTone(tok, styles.ToneWarning).FG)
+								ui.Text(c, d.ClarityHint).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).LineHeight(1.4)
+							})
+						})
+					}
 				})
-				kit.SparklineBars(c, tok, d.RTTHistory, 56)
 			})
-
-			kit.Groove(c, tok, 10, 12, 6, styles.RadiusMD, func() {
-				diagLine(c, tok, act.Translate("Codec"), d.CodecLabel)
-				diagLine(c, tok, act.Translate("Resolution"), d.Resolution)
-				if d.ScaleLabel != "" {
-					diagLine(c, tok, act.Translate("Display scale"), d.ScaleLabel)
-				}
-				diagLine(c, tok, act.Translate("Decoder"), d.DecodeMode)
-			})
-			if d.ClarityHint != "" {
-				kit.Groove(c, tok, 10, 12, 4, styles.RadiusMD, func() {
-					ui.Text(c, act.Translate("Clarity hint")).FontSize(styles.TextXS).FontWeight(700).TextColor(styles.ResolveTone(tok, styles.ToneWarning).FG)
-					ui.Text(c, d.ClarityHint).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).LineHeight(1.4)
-				})
-			}
-
-			ui.Box(c).Grow(1)
 			kit.PrimaryButton(c, tok, act.Translate("Copy diagnostics"), kit.ButtonOpts{
+				Key:          "n4-diag-copy-btn",
 				Icon:         icons.Copy,
 				Height:       36,
 				FullWidth:    true,

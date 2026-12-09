@@ -453,6 +453,7 @@ func (cs *controllerSession) diagnosticsDrawer(c *ui.Context, p palette) {
 				})
 			})
 
+			c.Key("12t-diag-copy-btn")
 			primaryButton(c, p, "Copy diagnostics", copySVG, false, func() {
 				cs.copyDiagnosticsReport()
 			}).WidthPercent(100).Height(34)

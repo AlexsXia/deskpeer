@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/session"
@@ -110,6 +111,7 @@ func TestSessionDiagnosticsCopyReportMatchesBetween12TAndN4(t *testing.T) {
 			},
 			bitmap:           ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 2560, 1440))),
 			clipboardBackend: backend,
+			displayPanelFn:   func() capture.DisplayPanelInfo { return capture.DisplayPanelInfo{} },
 			telemetry: session.TelemetrySnapshot{
 				RTTMs:           12.1,
 				JitterMs:        1.19,
