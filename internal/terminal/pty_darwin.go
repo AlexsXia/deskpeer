@@ -28,35 +28,47 @@ func Start(opts Options) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open /dev/ptmx: %w", err)
 	}
-	if err := unix.SetNonblock(masterFD, true); err != nil {
-		_ = unix.Close(masterFD)
-		return nil, fmt.Errorf("set /dev/ptmx non-blocking: %w", err)
-	}
-	master := os.NewFile(uintptr(masterFD), "/dev/ptmx")
 
 	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(masterFD), unix.TIOCPTYGRANT, 0); errno != 0 {
-		_ = master.Close()
+		_ = unix.Close(masterFD)
 		return nil, fmt.Errorf("grant pty: %w", errno)
 	}
 	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(masterFD), unix.TIOCPTYUNLK, 0); errno != 0 {
-		_ = master.Close()
+		_ = unix.Close(masterFD)
 		return nil, fmt.Errorf("unlock pty: %w", errno)
 	}
 	var nameBuf [128]byte
 	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(masterFD), unix.TIOCPTYGNAME, uintptr(unsafe.Pointer(&nameBuf[0]))); errno != 0 {
-		_ = master.Close()
+		_ = unix.Close(masterFD)
 		return nil, fmt.Errorf("resolve pty name: %w", errno)
 	}
 	slaveName := string(bytes.TrimRight(nameBuf[:], "\x00"))
 	slaveFD, err := unix.Open(slaveName, unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		_ = master.Close()
+		_ = unix.Close(masterFD)
 		return nil, fmt.Errorf("open %s: %w", slaveName, err)
 	}
 	slave := os.NewFile(uintptr(slaveFD), slaveName)
 
+	// Enable non-blocking mode and register with Go's netpoller only after
+	// TIOCPTYGRANT/TIOCPTYUNLK and slave open have completed so kqueue never
+	// observes an unlinked /dev/ptmx descriptor.
+	if err := unix.SetNonblock(masterFD, true); err != nil {
+		_ = slave.Close()
+		_ = unix.Close(masterFD)
+		return nil, fmt.Errorf("set /dev/ptmx non-blocking: %w", err)
+	}
+	master := os.NewFile(uintptr(masterFD), "/dev/ptmx")
+
 	ws := &unix.Winsize{Row: uint16(rows), Col: uint16(cols)}
 	_ = unix.IoctlSetWinsize(masterFD, unix.TIOCSWINSZ, ws)
+
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		_ = slave.Close()
+		_ = master.Close()
+		return nil, fmt.Errorf("create pty read pipe: %w", err)
+	}
 
 	cmd := exec.Command(target, args...)
 	cmd.Dir = dir
@@ -71,15 +83,36 @@ func Start(opts Options) (*Session, error) {
 	}
 
 	if err := cmd.Start(); err != nil {
+		_ = pr.Close()
+		_ = pw.Close()
 		_ = slave.Close()
 		_ = master.Close()
 		return nil, fmt.Errorf("start %s: %w", target, err)
 	}
 	_ = slave.Close()
 
+	// Eagerly pump master into an OS pipe so short-lived processes never hit
+	// XNU's 600ms ptsclose()/ttywait() timeout and lose buffered output before
+	// the caller invokes Session.Read().
+	go func() {
+		defer pw.Close()
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := master.Read(buf)
+			if n > 0 {
+				if _, werr := pw.Write(buf[:n]); werr != nil {
+					return
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
 	sess := &Session{
 		shell:  target,
-		reader: master,
+		reader: pr,
 		writer: master,
 		cmd:    cmd,
 	}
@@ -101,21 +134,21 @@ func (s *Session) Resize(cols, rows int) error {
 	cols, rows = protocol.ClampTerminalSize(cols, rows)
 	ws := &unix.Winsize{Row: uint16(rows), Col: uint16(cols)}
 	s.mu.Lock()
-	if s.closed || s.reader == nil {
+	if s.closed || s.writer == nil {
 		s.mu.Unlock()
 		return os.ErrClosed
 	}
-	master := s.reader
+	master := s.writer
 	s.mu.Unlock()
 
 	rawConn, err := master.SyscallConn()
 	if err != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.closed || s.reader == nil {
+		if s.closed || s.writer == nil {
 			return os.ErrClosed
 		}
-		return unix.IoctlSetWinsize(int(s.reader.Fd()), unix.TIOCSWINSZ, ws)
+		return unix.IoctlSetWinsize(int(s.writer.Fd()), unix.TIOCSWINSZ, ws)
 	}
 	var ioctlErr error
 	if cerr := rawConn.Control(func(fd uintptr) {

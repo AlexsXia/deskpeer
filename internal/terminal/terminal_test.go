@@ -231,6 +231,46 @@ func TestPTYDirectCommandNeverFallsBackToShell(t *testing.T) {
 	}
 }
 
+func TestPTYDirectCommandRetainsShortLivedOutputBeforeFirstRead(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("Unix PTY short-lived output retention test runs on linux and darwin")
+	}
+	sess, err := Start(Options{
+		Command:              "/usr/bin/printf",
+		Args:                 []string{"%s\n", "short-lived-pty-payload"},
+		DisableShellFallback: true,
+		Cols:                 80,
+		Rows:                 24,
+	})
+	if err != nil {
+		t.Fatalf("Start direct command failed: %v", err)
+	}
+	defer sess.Close()
+
+	// Wait until the child has exited before the first Read(), verifying that
+	// buffered output is retained rather than lost to XNU ptsclose()/ttywait().
+	code, werr := sess.Wait()
+	if werr != nil || code != 0 {
+		t.Fatalf("Wait() = (%d, %v), want (0, nil)", code, werr)
+	}
+	time.Sleep(25 * time.Millisecond)
+
+	var out strings.Builder
+	buf := make([]byte, 1024)
+	for {
+		n, rerr := sess.Read(buf)
+		if n > 0 {
+			out.Write(buf[:n])
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	if !strings.Contains(out.String(), "short-lived-pty-payload") {
+		t.Fatalf("short-lived PTY output lost after child exit before first Read(): got %q", out.String())
+	}
+}
+
 func TestVTScreenAltScreen1049PreservesMainAndScrollback(t *testing.T) {
 	scr := NewScreen(40, 6)
 	for i := 1; i <= 8; i++ {
