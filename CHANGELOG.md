@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.3
+
+### 中文
+
+- **修复**：优化双显卡笔记本高分屏 120 FPS 硬编通路并消除冗余整帧内存拷贝，彻底解决 2K 120 FPS 掉帧不稳、偶发 0 FPS 卡顿以及操作跟手延迟的问题，同时保留高清文字画质与流畅硬件编解码。
+- **修复**：修复手机控制 Windows 锁屏或熄屏时持续无画面的问题，自动唤醒熄屏显示并等待安全桌面恢复，避免误触发编码器切换导致卡死。
+- **修复**：修复安卓远控在 Windows 锁屏输入密码后输入法候选栏滞留导致点击重复上屏的问题，并在软键盘栏新增「直输/密码」快捷切换模式。
+- **修复**：修复 Windows 托盘点击退出 DeskPeer 后后台被控服务或残留进程未退干净、手机仍可继续发起远程控制的问题，并在安装系统服务时提供「仅退出界面」与「完全退出并停止后台服务」选项。
+
+### English
+
+- **Fixed**: Streamlined dual-GPU high-refresh hardware encoding and eliminated redundant per-frame copies, fixing 2K 120 FPS frame drops, 0 FPS stalls, and input lag while keeping crisp 4:4:4 text.
+- **Fixed**: Resolved blank video when controlling a locked or display-off Windows PC from mobile by actively waking the display during recovery and deferring premature codec fallbacks.
+- **Fixed**: Fixed Android IME candidate suggestions lingering after lock-screen password entry (which caused duplicate characters on tap) and added a quick Direct/Password toggle in the keyboard bar.
+- **Fixed**: Fixed Windows tray quit leaving the background remote-control service or orphaned host process running so remote connections could still start after exiting DeskPeer.
+
 ## 0.1.2
 
 ### 中文

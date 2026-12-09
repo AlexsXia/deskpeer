@@ -2449,6 +2449,14 @@ struct DeskPeerCoreVerify {
                 RemoteSessionPolicy.resolveSelectedMonitor(monitors: display2Primary, currentSelected: 0, reportedMonitorId: 1) == MonitorSelectionResult(selectedId: 0, shouldRequestSelect: false),
                 "explicit display 1 selection preserved"
             )
+            expect(
+                RemoteSessionPolicy.shouldDeferCodecStallWatchdog(transientDesktopWarningActive: true),
+                "codec stall watchdog defers during transient desktop unavailable warning"
+            )
+            expect(
+                !RemoteSessionPolicy.shouldDeferCodecStallWatchdog(transientDesktopWarningActive: false),
+                "codec stall watchdog fires normally without transient desktop warning"
+            )
         }
 
         // Headless CLI terminal wire protocol & VT100/ANSI screen buffer

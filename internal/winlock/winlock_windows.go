@@ -767,6 +767,54 @@ func UninstallServiceElevated(serviceExe string) error {
 	return runElevatedCommand(serviceExe, "uninstall")
 }
 
+// StopService attempts to stop DeskPeerService directly without elevation (for
+// example when DeskPeer itself is already elevated or SCM grants access).
+func StopService() error {
+	handle, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return err
+	}
+	m := &mgr.Mgr{Handle: handle}
+	defer m.Disconnect()
+
+	sHandle, err := windows.OpenService(
+		m.Handle,
+		windows.StringToUTF16Ptr(ServiceName),
+		windows.SERVICE_STOP|windows.SERVICE_QUERY_STATUS,
+	)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+			return nil
+		}
+		return err
+	}
+	service := &mgr.Service{Name: ServiceName, Handle: sHandle}
+	defer service.Close()
+
+	st, qErr := service.Query()
+	if qErr == nil && st.State == svc.Stopped {
+		return nil
+	}
+	if _, ctlErr := service.Control(svc.Stop); ctlErr != nil && !errors.Is(ctlErr, windows.ERROR_SERVICE_NOT_ACTIVE) {
+		return ctlErr
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, err := service.Query()
+		if err == nil && cur.State == svc.Stopped {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return errors.New("timed out waiting for DeskPeer service to stop")
+}
+
+// StopServiceElevated stops DeskPeerService using UAC elevation without
+// uninstalling the service.
+func StopServiceElevated(serviceExe string) error {
+	return runElevatedCommand(serviceExe, "stop")
+}
+
 func InstallVDDElevated(serviceExe, _ string) error {
 	// Always let the elevated deskpeer-service binary resolve its own sibling
 	// vdd\ directory rather than forwarding an untrusted command-line path.

@@ -83,7 +83,7 @@ func (a *app) confirmFirstCloseBehavior(minimizeToTray bool) {
 		return
 	}
 	a.setCloseBehavior(1)
-	a.beginQuit()
+	a.quitCompletely()
 }
 
 func (a *app) handleWindowClose(e *mygo.CloseEvent) {
@@ -99,6 +99,11 @@ func (a *app) handleWindowClose(e *mygo.CloseEvent) {
 		return
 	}
 	if !a.closeToTray {
+		if a.isBackgroundServiceRunning() {
+			e.PreventDefault()
+			a.quitCompletely()
+			return
+		}
 		a.beginQuit()
 		return
 	}
@@ -315,11 +320,20 @@ func (a *app) trayMenu() *mygo.Menu {
 			mygo.Separator(),
 		)
 	}
-	items = append(items,
-		&mygo.MenuItem{Label: tr("Open DeskPeer"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showMainWindow() }},
-		mygo.Separator(),
-		&mygo.MenuItem{Label: tr("Quit DeskPeer"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quitFromTray() }},
-	)
+	if a.isBackgroundServiceRunning() {
+		items = append(items,
+			&mygo.MenuItem{Label: tr("Open DeskPeer"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showMainWindow() }},
+			mygo.Separator(),
+			&mygo.MenuItem{Label: tr("Exit UI only (keep background service)"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quitUIFromTray() }},
+			&mygo.MenuItem{Label: tr("Quit DeskPeer (stop background service)"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quitFromTray() }},
+		)
+	} else {
+		items = append(items,
+			&mygo.MenuItem{Label: tr("Open DeskPeer"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showMainWindow() }},
+			mygo.Separator(),
+			&mygo.MenuItem{Label: tr("Quit DeskPeer"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quitFromTray() }},
+		)
+	}
 	return mygo.NewMenu(items)
 }
 
@@ -340,6 +354,52 @@ func (a *app) showMainWindow() {
 	}
 }
 
+func (a *app) isBackgroundServiceRunning() bool {
+	if a == nil {
+		return false
+	}
+	return isWindowsServiceRunningFn(a) || isWindowsServiceProcessRunningFn(a)
+}
+
+var runQuitServiceStopFn = func(a *app) {
+	go a.stopBackgroundServiceAndQuit()
+}
+
+func (a *app) stopBackgroundServiceAndQuit() {
+	err := stopWindowsServiceFn(a)
+	if err != nil {
+		a.winServiceStopBusy.Store(false)
+		a.update(func() {
+			a.showMainWindow()
+			a.showToast(tr("Could not stop background service; remote control remains active."), badgeDanger)
+		})
+		return
+	}
+	if a.updateFn != nil || a.win != nil {
+		a.update(a.beginQuit)
+		return
+	}
+	a.beginQuit()
+}
+
+func (a *app) quitCompletely() {
+	if a == nil {
+		return
+	}
+	if !a.isBackgroundServiceRunning() {
+		a.beginQuit()
+		return
+	}
+	if !a.winServiceStopBusy.CompareAndSwap(false, true) {
+		return
+	}
+	runQuitServiceStopFn(a)
+}
+
+func (a *app) quitUIFromTray() {
+	a.beginQuit()
+}
+
 func (a *app) beginQuit() {
 	a.quitting.Store(true)
 	a.destroyTray()
@@ -356,7 +416,7 @@ func (a *app) quitApplication() {
 }
 
 func (a *app) quitFromTray() {
-	a.beginQuit()
+	a.quitCompletely()
 }
 
 func (a *app) destroyTray() {

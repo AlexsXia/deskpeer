@@ -228,6 +228,7 @@ type app struct {
 	unlockCredErr          string
 	winServiceStatus       winlock.ServiceStatus
 	winServiceBusy         bool
+	winServiceStopBusy     atomic.Bool
 	winServiceReconciling  atomic.Bool
 	winServiceSyncOpMu     sync.Mutex
 	winServiceSyncMu       sync.Mutex

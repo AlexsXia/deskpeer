@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -234,13 +235,91 @@ func (a *app) newManagedAgentCommandWithReplaceMode(executable, baseURL string, 
 }
 
 var (
-	isWindowsServiceRunningFn  = func(a *app) bool { return a.isWindowsServiceRunning() }
-	syncWindowsServiceConfigFn func(a *app, baseURL string, shareOnly bool) error
+	isWindowsServiceRunningFn        = func(a *app) bool { return a.isWindowsServiceRunning() }
+	stopWindowsServiceFn             = func(a *app) error { return a.stopWindowsService() }
+	syncWindowsServiceConfigFn       func(a *app, baseURL string, shareOnly bool) error
 	windowsServiceConfigNeedsAccountSyncFn = windowsServiceConfigNeedsAccountSync
 	windowsServiceReconcileRetryDelay      = 4 * time.Second
 	managedAgentRespawnDelay               = 2 * time.Second
 	managedAgentRespawnFn                  func(a *app, mode string)
+	verifyOrphanManagedAgentProcessFn      = verifyOrphanManagedAgentProcess
+	orphanProcessAliveFn                   = orphanProcessAlive
+	terminateOrphanManagedAgentProcessFn   = terminateOrphanManagedAgentProcess
 )
+
+type orphanAgentLockMeta struct {
+	PID      int    `json:"pid"`
+	Exe      string `json:"exe,omitempty"`
+	IsSystem bool   `json:"is_system,omitempty"`
+}
+
+func managedAgentInstanceLockPath() string {
+	idPath := managedAgentIdentityPath()
+	base := filepath.Base(idPath)
+	if base == "agent-identity.json" || base == "managed-agent-identity.json" {
+		return filepath.Join(filepath.Dir(idPath), "deskpeer-agent.lock")
+	}
+	return idPath + ".lock"
+}
+
+func readOrphanAgentLockMeta(lockPath string) orphanAgentLockMeta {
+	if data, err := os.ReadFile(lockPath + ".meta"); err == nil {
+		var meta orphanAgentLockMeta
+		if json.Unmarshal(data, &meta) == nil && meta.PID > 0 {
+			return meta
+		}
+	}
+	raw, err := os.ReadFile(lockPath)
+	if err != nil {
+		return orphanAgentLockMeta{}
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || pid <= 0 {
+		return orphanAgentLockMeta{}
+	}
+	return orphanAgentLockMeta{PID: pid}
+}
+
+func writeOrphanAgentYieldNotice(lockPath string, targetPID int) {
+	if lockPath == "" || targetPID <= 0 {
+		return
+	}
+	payload, err := json.Marshal(struct {
+		TargetPID int   `json:"target_pid"`
+		TSMs      int64 `json:"ts_ms"`
+	}{
+		TargetPID: targetPID,
+		TSMs:      time.Now().UnixMilli(),
+	})
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(lockPath+".yield", payload, 0o600)
+}
+
+func stopOrphanedManagedAgentLockHolder(skipPID int) {
+	lockPath := managedAgentInstanceLockPath()
+	meta := readOrphanAgentLockMeta(lockPath)
+	if meta.PID <= 0 || meta.PID == os.Getpid() || meta.PID == skipPID || meta.IsSystem {
+		return
+	}
+	if !verifyOrphanManagedAgentProcessFn(meta.PID, meta.Exe) {
+		return
+	}
+	writeOrphanAgentYieldNotice(lockPath, meta.PID)
+	defer func() { _ = os.Remove(lockPath + ".yield") }()
+
+	deadline := time.Now().Add(400 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if !orphanProcessAliveFn(meta.PID) {
+			return
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if err := terminateOrphanManagedAgentProcessFn(meta.PID); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		log.Printf("stop orphaned managed agent pid=%d: %v", meta.PID, err)
+	}
+}
 
 func callSyncWindowsServiceConfig(a *app, baseURL string, shareOnly bool) error {
 	if syncWindowsServiceConfigFn != nil {
@@ -671,14 +750,19 @@ func (a *app) stopManagedAgent() {
 	_ = hostsession.ClearApproval(hostsession.ApprovalStatePath())
 	_ = hostsession.ClearApprovalCommand(hostsession.ApprovalCommandPath())
 	_ = os.Remove(managedAgentGuestCodePath())
+	skipPID := 0
+	if cmd != nil && cmd.Process != nil {
+		skipPID = cmd.Process.Pid
+	}
 	if guard != nil {
 		guard.Terminate(cmd, done)
-		return
-	}
-	if cmd != nil && cmd.Process != nil {
+	} else if cmd != nil && cmd.Process != nil {
 		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			log.Printf("stop managed agent: %v", err)
 		}
+	}
+	if !isWindowsServiceRunningFn(a) {
+		stopOrphanedManagedAgentLockHolder(skipPID)
 	}
 }
 

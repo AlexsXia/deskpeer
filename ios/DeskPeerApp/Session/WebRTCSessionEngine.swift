@@ -2071,9 +2071,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         scheduleVideoWatchdogOnMain(codec: activeVideoCodec, generation: withStateLock { activeVideoGeneration })
     }
 
-    private func scheduleVideoWatchdogOnMain(codec: VideoCodec, generation: UInt64) {
+    private func scheduleVideoWatchdogOnMain(codec: VideoCodec, generation: UInt64, delayOverrideSec: TimeInterval? = nil) {
         guard canArmVideoWatchdogOnMain(), codec == activeVideoCodec else { return }
-        let delaySec = VideoCodecNegotiation.firstFrameWatchdogSeconds(for: codec)
+        let delaySec = delayOverrideSec ?? VideoCodecNegotiation.firstFrameWatchdogSeconds(for: codec)
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.isClosed(),
                   self.activeVideoCodec == codec,
@@ -2083,6 +2083,12 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 return
             }
             self.videoWatchdog = nil
+            if RemoteSessionPolicy.shouldDeferCodecStallWatchdog(
+                transientDesktopWarningActive: L10n.matches(self.state.warning, RemoteSessionPolicy.desktopUnavailableWarningKey)
+            ) {
+                self.scheduleVideoWatchdogOnMain(codec: codec, generation: generation, delayOverrideSec: 4.0)
+                return
+            }
             guard let target = VideoCodecNegotiation.nextFallback(active: codec, negotiated: self.state.negotiatedVideoCodecs) else {
                 if self.watchdogRetryCount == 0 {
                     self.watchdogRetryCount += 1

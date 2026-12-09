@@ -32,6 +32,7 @@ class RemoteImeEditText(context: Context) : EditText(context) {
 
     private val imeState = ImeConnectionState()
     private var modifiersLatched = false
+    private var directInput = false
 
     init {
         isFocusable = true
@@ -41,30 +42,48 @@ class RemoteImeEditText(context: Context) : EditText(context) {
         alpha = 0f
         isCursorVisible = false
         setPadding(0, 0, 0, 0)
-        inputType = RemoteImeInputPolicy.inputType(modifiersLatched = false)
+        inputType = RemoteImeInputPolicy.inputType(modifiersLatched = false, directInput = false)
+        imeOptions = RemoteImeInputPolicy.imeOptions(modifiersLatched = false, directInput = false)
     }
 
     /**
-     * Switches the IME to a non-composing Latin layout while modifier chips are
-     * latched so the next key arrives as a raw character the bridge can turn into
-     * a shortcut; restores the normal layout (Pinyin etc.) once released.
+     * Updates whether the IME runs in candidate-free direct mode (latched
+     * modifiers or Direct/password toggle) vs normal Pinyin composition.
      */
-    fun setModifiersLatched(latched: Boolean) {
-        if (modifiersLatched == latched) return
-        modifiersLatched = latched
+    fun setInputModes(modifiersLatched: Boolean, directInput: Boolean) {
+        if (this.modifiersLatched == modifiersLatched && this.directInput == directInput) return
+        val wasRaw = RemoteImeInputPolicy.isRawKeyMode(this.modifiersLatched, this.directInput)
+        this.modifiersLatched = modifiersLatched
+        this.directInput = directInput
+        val nowRaw = RemoteImeInputPolicy.isRawKeyMode(modifiersLatched, directInput)
+        if (wasRaw == nowRaw) return
         imeState.reset()
+        editableText?.clear()
+        imeOptions = RemoteImeInputPolicy.imeOptions(modifiersLatched, directInput)
         // TextView.setInputType restarts the active InputConnection itself.
-        inputType = RemoteImeInputPolicy.inputType(latched)
+        inputType = RemoteImeInputPolicy.inputType(modifiersLatched, directInput)
+    }
+
+    private fun clearEditableAndSyncIme(restartInput: Boolean) {
+        editableText?.clear()
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+        imm.updateSelection(this, 0, 0, -1, -1)
+        if (restartInput) {
+            imm.restartInput(this)
+        }
     }
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
         val base = super.onCreateInputConnection(outAttrs) ?: return null
-        outAttrs.inputType = RemoteImeInputPolicy.inputType(modifiersLatched)
-        outAttrs.imeOptions =
-            EditorInfo.IME_FLAG_NO_EXTRACT_UI or
-                EditorInfo.IME_FLAG_NO_FULLSCREEN or
-                EditorInfo.IME_ACTION_NONE
+        outAttrs.inputType = RemoteImeInputPolicy.inputType(modifiersLatched, directInput)
+        outAttrs.imeOptions = RemoteImeInputPolicy.imeOptions(modifiersLatched, directInput)
         return object : InputConnectionWrapper(base, true) {
+            override fun setComposingRegion(start: Int, end: Int): Boolean {
+                // Keep flushed text cleared so IMEs cannot re-open candidates over
+                // already-transmitted password characters.
+                return true
+            }
+
             override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
                 val shortcut = imeState.onSetComposingText(text, hasActiveModifiers())
                 if (shortcut != null) {
@@ -72,7 +91,9 @@ class RemoteImeEditText(context: Context) : EditText(context) {
                     // because many IMEs never commit a lone composing character.
                     onLiveAction(shortcut)
                     super.setComposingText("", 1)
-                    return super.finishComposingText()
+                    val ok = super.finishComposingText()
+                    clearEditableAndSyncIme(restartInput = true)
+                    return ok
                 }
                 return super.setComposingText(text, newCursorPosition)
             }
@@ -82,17 +103,25 @@ class RemoteImeEditText(context: Context) : EditText(context) {
                 if (action.textToSend != null || action.shortcutKey != null || action.sendEnter) {
                     onLiveAction(action)
                 }
-                // Replace the active composing span cleanly with empty text without triggering restartInput.
-                return super.commitText("", 1)
+                // Replace active composing span cleanly and keep editable empty so
+                // predictive bars cannot linger over already-sent characters.
+                val ok = super.commitText("", 1)
+                clearEditableAndSyncIme(restartInput = false)
+                return ok
             }
 
             override fun finishComposingText(): Boolean {
                 val action = imeState.onFinishComposingText(hasActiveModifiers())
+                val restartIme = RemoteImeInputPolicy.shouldRestartImeAfterFinish(action)
                 if (action != null && (action.textToSend != null || action.shortcutKey != null || action.sendEnter)) {
                     onLiveAction(action)
                     super.setComposingText("", 1)
                 }
-                return super.finishComposingText()
+                val ok = super.finishComposingText()
+                if (restartIme) {
+                    clearEditableAndSyncIme(restartInput = true)
+                }
+                return ok
             }
 
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
@@ -132,7 +161,8 @@ class RemoteImeEditText(context: Context) : EditText(context) {
                     onSpecialKey("enter")
                     return true
                 }
-                return super.performEditorAction(editorAction)
+                finishComposingText()
+                return true
             }
         }
     }
@@ -181,6 +211,7 @@ fun SystemImeHost(
     onSpecialKey: (String) -> Unit,
     modifier: Modifier = Modifier,
     modifiersLatched: Boolean = false,
+    directInput: Boolean = false,
 ) {
     val latestHasMods by rememberUpdatedState(hasActiveModifiers)
     val latestOnLiveAction by rememberUpdatedState(onLiveAction)
@@ -201,6 +232,7 @@ fun SystemImeHost(
                 this.hasActiveModifiers = { latestHasMods() }
                 this.onLiveAction = { latestOnLiveAction(it) }
                 this.onSpecialKey = { latestOnSpecialKey(it) }
+                setInputModes(modifiersLatched, directInput)
                 showSystemIme()
             }
         },
@@ -209,7 +241,7 @@ fun SystemImeHost(
             view.hasActiveModifiers = { latestHasMods() }
             view.onLiveAction = { latestOnLiveAction(it) }
             view.onSpecialKey = { latestOnSpecialKey(it) }
-            view.setModifiersLatched(modifiersLatched)
+            view.setInputModes(modifiersLatched, directInput)
         },
     )
 }

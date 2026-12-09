@@ -10,7 +10,10 @@ import (
 )
 
 const (
-	videoIVFFrameQueueCap         = 8
+	// 24 frames (~200 ms at 120 fps, ~400 ms at 60 fps) absorbs 2K/4K 120fps
+	// software/4:4:4 burst decode jitter without tripping a spurious P-frame
+	// drop -> waitingForKeyframe -> 3-PLI FFmpeg restart (1 FPS freeze loop).
+	videoIVFFrameQueueCap         = 24
 	videoKeyframeRetryPLIInterval = 1050 * time.Millisecond
 	videoWatchdogTickInterval     = 250 * time.Millisecond
 )

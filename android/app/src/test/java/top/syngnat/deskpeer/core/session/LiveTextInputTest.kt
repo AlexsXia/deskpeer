@@ -154,10 +154,24 @@ class LiveTextInputTest {
 
     @Test fun imeInputTypeDisablesCompositionWhileModifiersLatched() {
         val latched = RemoteImeInputPolicy.inputType(modifiersLatched = true)
+        val direct = RemoteImeInputPolicy.inputType(modifiersLatched = false, directInput = true)
         val normal = RemoteImeInputPolicy.inputType(modifiersLatched = false)
         assertEquals(android.text.InputType.TYPE_CLASS_TEXT, normal)
         assertEquals(android.text.InputType.TYPE_CLASS_TEXT, latched and android.text.InputType.TYPE_MASK_CLASS)
         assertTrue(latched and android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD != 0)
         assertTrue(latched and android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0)
+        assertEquals(latched, direct)
+
+        val directOpts = RemoteImeInputPolicy.imeOptions(modifiersLatched = false, directInput = true)
+        assertTrue(directOpts and android.view.inputmethod.EditorInfo.IME_FLAG_FORCE_ASCII != 0)
+        assertTrue(directOpts and android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0)
+
+        assertTrue(
+            RemoteImeInputPolicy.shouldRestartImeAfterFinish(
+                LiveInputAction(nextText = "", textToSend = "mima"),
+            ),
+        )
+        assertFalse(RemoteImeInputPolicy.shouldRestartImeAfterFinish(null))
+        assertFalse(RemoteImeInputPolicy.shouldRestartImeAfterFinish(LiveInputAction(nextText = "")))
     }
 }

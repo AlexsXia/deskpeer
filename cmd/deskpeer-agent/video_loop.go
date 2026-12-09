@@ -5,8 +5,35 @@ import (
 	"errors"
 	"time"
 
+	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/protocol"
 )
+
+var wakeDisplayForCaptureFn = capture.WakeDisplay
+
+func shouldWakeDisplayOnTransientRetry(attempt int) bool {
+	return attempt == 1 || attempt%3 == 0
+}
+
+type staticFirstFrameWakeTracker struct {
+	emptySince time.Time
+	lastWakeAt time.Time
+}
+
+func (w *staticFirstFrameWakeTracker) observeEmpty(now time.Time) bool {
+	if w.emptySince.IsZero() {
+		w.emptySince = now
+		return false
+	}
+	if now.Sub(w.emptySince) < 250*time.Millisecond {
+		return false
+	}
+	if !w.lastWakeAt.IsZero() && now.Sub(w.lastWakeAt) < 1500*time.Millisecond {
+		return false
+	}
+	w.lastWakeAt = now
+	return true
+}
 
 const transientDesktopUnavailableMessage = "Remote desktop video is temporarily unavailable while capture reconfigures. Waiting to resume..."
 
@@ -67,6 +94,9 @@ func (s *liveSession) videoLoop(ctx context.Context) {
 				transientSince = time.Now()
 			}
 			transientAttempts++
+			if shouldWakeDisplayOnTransientRetry(transientAttempts) {
+				go wakeDisplayForCaptureFn()
+			}
 			if !transientWarned && time.Since(transientSince) >= 3*time.Second {
 				transientWarned = true
 				code, msg := transientCaptureWarningError()

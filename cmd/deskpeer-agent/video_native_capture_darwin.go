@@ -14,8 +14,7 @@ import (
 type sckNativeCaptureSource struct {
 	entry       *cachedDarwinStream
 	chroma444   bool
-	slots       [2][]byte
-	slotIdx     int
+	slotPool    cpuFrameSlotPool
 	lockMonitor darwinLockMonitor
 }
 
@@ -27,38 +26,45 @@ func (s *sckNativeCaptureSource) ReadSurface(ctx context.Context, timeoutMs uint
 	if s.lockMonitor.changed(now) {
 		return nil, fmt.Errorf("%w: macOS screen lock state changed", errVideoCaptureTransient)
 	}
-	buf := s.slots[s.slotIdx]
+	buf, releaseSlot := s.slotPool.acquire()
 	got, err := s.entry.stream.ReadFrame(buf, int(timeoutMs))
 	if err != nil {
+		if releaseSlot != nil {
+			releaseSlot()
+		}
 		if darwinNativeScreenLockedFn() {
 			return nil, fmt.Errorf("%w: %v", errVideoCaptureTransient, err)
 		}
 		return nil, err
 	}
 	if !got {
+		if releaseSlot != nil {
+			releaseSlot()
+		}
 		return nil, nil
 	}
-	s.slotIdx ^= 1
 	w, h := s.entry.width, s.entry.height
 	pts := time.Duration(now.UnixNano())
 	if s.chroma444 {
 		return &media.CPUFrameSurface{
-			Width:    w,
-			Height:   h,
-			PixelFmt: media.PixelFormatBGRA,
-			PTS:      pts,
-			Planes:   [][]byte{buf},
-			Strides:  []int{w * 4},
+			Width:     w,
+			Height:    h,
+			PixelFmt:  media.PixelFormatBGRA,
+			PTS:       pts,
+			Planes:    [][]byte{buf},
+			Strides:   []int{w * 4},
+			ReleaseFn: releaseSlot,
 		}, nil
 	}
 	yBytes := w * h
 	return &media.CPUFrameSurface{
-		Width:    w,
-		Height:   h,
-		PixelFmt: media.PixelFormatNV12,
-		PTS:      pts,
-		Planes:   [][]byte{buf[:yBytes], buf[yBytes:]},
-		Strides:  []int{w, w},
+		Width:     w,
+		Height:    h,
+		PixelFmt:  media.PixelFormatNV12,
+		PTS:       pts,
+		Planes:    [][]byte{buf[:yBytes], buf[yBytes:]},
+		Strides:   []int{w, w},
+		ReleaseFn: releaseSlot,
 	}, nil
 }
 
@@ -90,8 +96,7 @@ type lockedDarwinNativeCaptureSource struct {
 	stream      darwinLockedFrameStream
 	width       int
 	height      int
-	slots       [2][]byte
-	slotIdx     int
+	slotPool    cpuFrameSlotPool
 	lockMonitor darwinLockMonitor
 	isLockedFn  func() bool
 }
@@ -104,22 +109,28 @@ func (s *lockedDarwinNativeCaptureSource) ReadSurface(ctx context.Context, timeo
 	if s.lockStateChanged(now) {
 		return nil, fmt.Errorf("%w: macOS screen lock state changed", errVideoCaptureTransient)
 	}
-	buf := s.slots[s.slotIdx]
+	buf, releaseSlot := s.slotPool.acquire()
 	got, err := s.stream.ReadFrame(buf, int(timeoutMs))
 	if err != nil {
+		if releaseSlot != nil {
+			releaseSlot()
+		}
 		return nil, fmt.Errorf("%w: %v", errVideoCaptureTransient, err)
 	}
 	if !got {
+		if releaseSlot != nil {
+			releaseSlot()
+		}
 		return nil, nil
 	}
-	s.slotIdx ^= 1
 	return &media.CPUFrameSurface{
-		Width:    s.width,
-		Height:   s.height,
-		PixelFmt: media.PixelFormatBGRA,
-		PTS:      time.Duration(now.UnixNano()),
-		Planes:   [][]byte{buf},
-		Strides:  []int{s.width * 4},
+		Width:     s.width,
+		Height:    s.height,
+		PixelFmt:  media.PixelFormatBGRA,
+		PTS:       time.Duration(now.UnixNano()),
+		Planes:    [][]byte{buf},
+		Strides:   []int{s.width * 4},
+		ReleaseFn: releaseSlot,
 	}, nil
 }
 
@@ -156,10 +167,10 @@ func openNativeVideoCaptureSource(ctx context.Context, monitor capture.Monitor, 
 			return nil, fmt.Errorf("%w: macOS locked-screen capture returned empty frame", errVideoCaptureTransient)
 		}
 		return &lockedDarwinNativeCaptureSource{
-			stream: stream,
-			width:  sw,
-			height: sh,
-			slots:  [2][]byte{make([]byte, frameSize), make([]byte, frameSize)},
+			stream:   stream,
+			width:    sw,
+			height:   sh,
+			slotPool: newCPUFrameSlotPool(3, frameSize),
 			lockMonitor: darwinLockMonitor{
 				lastCheck: time.Now(),
 				locked:    true,
@@ -186,7 +197,7 @@ func openNativeVideoCaptureSource(ctx context.Context, monitor capture.Monitor, 
 	return &sckNativeCaptureSource{
 		entry:     entry,
 		chroma444: chroma444,
-		slots:     [2][]byte{make([]byte, frameSize), make([]byte, frameSize)},
+		slotPool:  newCPUFrameSlotPool(3, frameSize),
 		lockMonitor: darwinLockMonitor{
 			lastCheck: time.Now(),
 			locked:    false,

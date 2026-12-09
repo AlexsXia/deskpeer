@@ -32,6 +32,7 @@ type D3D11CaptureOptions struct {
 	Bounds       image.Rectangle // Optional DesktopCoordinates to match specific monitor
 	OutputWidth  int             // Optional scaled output width (0 = native monitor width)
 	OutputHeight int             // Optional scaled output height (0 = native monitor height)
+	FPS          int             // Optional target FPS for D3D11 video processor (0 = 60)
 	HideCursor   bool
 	Chroma444    bool
 }
@@ -67,6 +68,7 @@ type D3D11CaptureStream struct {
 
 	hideCursor bool
 	chroma444  bool
+	fps        int
 	hasFrame   bool
 	metaBuf    []byte
 	pointerBuf []byte
@@ -168,6 +170,7 @@ func StartD3D11CaptureStreamWithOptions(opts D3D11CaptureOptions) (*D3D11Capture
 		Format:     outFmt,
 		hideCursor: opts.HideCursor,
 		chroma444:  opts.Chroma444,
+		fps:        opts.FPS,
 		reqCh:      make(chan *d3d11ReadReq),
 		probeCh:    make(chan *d3d11BlackProbeReq),
 		closeCh:    make(chan struct{}),
@@ -411,7 +414,7 @@ func (s *D3D11CaptureStream) initCOMOnWorker(opts D3D11CaptureOptions) error {
 		}
 	}
 	if len(entries) == 0 {
-		return fmt.Errorf("%w: no attached DXGI output %d", ErrNativeUnavailable, opts.DisplayIndex)
+		return fmt.Errorf("%w: no attached DXGI output %d", ErrScreenLocked, opts.DisplayIndex)
 	}
 
 	picked := matchD3D11OutputIndex(candidateBounds, opts.Bounds, opts.DisplayIndex)
@@ -439,7 +442,7 @@ func (s *D3D11CaptureStream) initCOMOnWorker(opts D3D11CaptureOptions) error {
 	var dupl *comObject
 	hr, _, _ = syscall.SyscallN(output1.vtbl[22], uintptr(unsafe.Pointer(output1)), uintptr(unsafe.Pointer(device)), uintptr(unsafe.Pointer(&dupl)))
 	if !hresultOK(hr) || dupl == nil {
-		if uint32(hr) == winErrAccessDenied || uint32(hr) == dxgiErrAccessLost {
+		if isTransientD3D11CaptureHRESULT("DuplicateOutput", uint32(hr)) {
 			return fmt.Errorf("%w: DuplicateOutput failed: 0x%08x", ErrScreenLocked, uint32(hr))
 		}
 		return fmt.Errorf("%w: DuplicateOutput failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
@@ -473,11 +476,12 @@ func (s *D3D11CaptureStream) initVideoProcessorOnWorker() error {
 	}
 	s.videoCtx = vCtx
 
+	vpFPS := d3d11VideoProcessorFPS(s.fps)
 	content := d3d11VideoProcessorContentDesc{
-		InputFrameRate:  d3d11Rational{Numerator: 60, Denominator: 1},
+		InputFrameRate:  d3d11Rational{Numerator: vpFPS, Denominator: 1},
 		InputWidth:      uint32(s.srcWidth),
 		InputHeight:     uint32(s.srcHeight),
-		OutputFrameRate: d3d11Rational{Numerator: 60, Denominator: 1},
+		OutputFrameRate: d3d11Rational{Numerator: vpFPS, Denominator: 1},
 		OutputWidth:     uint32(s.Width),
 		OutputHeight:    uint32(s.Height),
 		Usage:           1, // D3D11_VIDEO_USAGE_OPTIMAL_SPEED
@@ -569,7 +573,7 @@ func (s *D3D11CaptureStream) captureFrameOnWorker(timeoutMs uint32) (FrameSurfac
 	}
 	if !hresultOK(hr) {
 		code := uint32(hr)
-		if code == dxgiErrAccessLost || code == dxgiErrSessionDisconnected || code == dxgiErrNotAvailable || code == winErrAccessDenied {
+		if isTransientD3D11CaptureHRESULT("AcquireNextFrame", code) {
 			return nil, fmt.Errorf("%w: AcquireNextFrame: 0x%08x", ErrScreenLocked, code)
 		}
 		return nil, fmt.Errorf("AcquireNextFrame failed: 0x%08x", code)

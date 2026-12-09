@@ -229,6 +229,7 @@
     <string name="keyboard_inline_placeholder">Type to send live to PC…</string>
     <string name="keyboard_inline_more">More keys</string>
     <string name="keyboard_inline_enter">Send Enter</string>
+    <string name="keyboard_inline_direct">Direct / Password</string>
     <string name="keyboard_inline_hide">Hide keyboard</string>
 
     <string name="monitors_title">Choose a display</string>

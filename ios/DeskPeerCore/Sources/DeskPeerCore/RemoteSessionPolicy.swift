@@ -51,6 +51,10 @@ public enum RemoteSessionPolicy {
         return baseFatalRemoteErrorCodes.contains(code)
     }
 
+    public static func shouldDeferCodecStallWatchdog(transientDesktopWarningActive: Bool) -> Bool {
+        transientDesktopWarningActive
+    }
+
     public static func localizedRemoteError(code: String?, message: String?) -> String {
         if isTransientDesktopUnavailableError(code: code, message: message) {
             return desktopUnavailableWarningText

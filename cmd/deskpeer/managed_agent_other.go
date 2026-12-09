@@ -7,6 +7,8 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -147,3 +149,76 @@ func killManagedCmdProcess(cmd *exec.Cmd) {
 }
 
 func shouldStageManagedAgent() bool { return false }
+
+func verifyOrphanManagedAgentProcess(pid int, expectedExe string) bool {
+	if !orphanProcessAlive(pid) {
+		return false
+	}
+	out, err := exec.Command("ps", "-p", strconvItoa(pid), "-o", "command=").Output()
+	if err != nil {
+		return false
+	}
+	cmdLine := strings.TrimSpace(string(out))
+	if cmdLine == "" {
+		return false
+	}
+	if expected := strings.TrimSpace(expectedExe); expected != "" {
+		if strings.Contains(cmdLine, expected) || strings.Contains(cmdLine, filepath.Base(expected)) {
+			return true
+		}
+	}
+	return strings.Contains(cmdLine, "deskpeer-agent")
+}
+
+func strconvItoa(v int) string {
+	if v == 0 {
+		return "0"
+	}
+	neg := v < 0
+	if neg {
+		v = -v
+	}
+	var buf [20]byte
+	i := len(buf)
+	for v > 0 {
+		i--
+		buf[i] = byte('0' + v%10)
+		v /= 10
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return string(buf[i:])
+}
+
+func orphanProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+func terminateOrphanManagedAgentProcess(pid int) error {
+	if pid <= 0 {
+		return nil
+	}
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			return nil
+		}
+		return err
+	}
+	deadline := time.Now().Add(400 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if !orphanProcessAlive(pid) {
+			return nil
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	return nil
+}

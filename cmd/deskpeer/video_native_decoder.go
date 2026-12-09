@@ -107,55 +107,44 @@ func runNativeVideoDecoder(ctx context.Context, cs *controllerSession, track *we
 	defer decodeCancel()
 
 	var decodedFrames atomic.Int64
-	var decodeErrors int
+	worker := newNativeDecodeWorker(nativeDecodeWorkerConfig{
+		dec:           dec,
+		nativeOnly:    nativeOnly,
+		decodedFrames: &decodedFrames,
+		requestPLI:    func() { cs.requestVideoKeyframe(track) },
+		onStartupBlock: func() {
+			cs.markNativeDecodeBlocked(codec)
+		},
+		cancelIngest: decodeCancel,
+		onSurface: func(surf media.DecodedSurface) {
+			sw, sh := surf.Size()
+			if sw <= 0 || sh <= 0 {
+				sw, sh = width, height
+			}
+			df := &decodedVideoFrame{nativeSurface: surf, onRecycle: surf.Release, sourceWidth: sw, sourceHeight: sh}
+			if cs.nativePresenterUnavailable() {
+				okPop := populateFrameFromDecodedSurface(df, surf)
+				df.nativeSurface, df.onRecycle = nil, nil
+				surf.Release()
+				if !okPop {
+					return
+				}
+			}
+			cs.queueVideoFrame(df)
+		},
+	})
+	worker.Start(decodeCtx)
+	defer worker.Close()
+
 	ingestErr := cs.runVideoRTPIngestStream(
 		decodeCtx, decodeCancel, cs.wrapRTPReaderWithFEC(track), track.SetReadDeadline,
 		func() { cs.requestVideoKeyframe(track) }, codec, true, &decodedFrames,
-		func(au VideoAccessUnit) error {
-			surfaces, decErr := dec.Decode(decodeCtx, au.Data, au.PTS, au.IsKeyframe)
-			if au.Release != nil {
-				au.Release()
-			}
-			if decErr != nil {
-				if decodedFrames.Load() == 0 {
-					cs.markNativeDecodeBlocked(codec)
-					if nativeOnly {
-						return decErr
-					}
-					return errNativeStartupFallback
-				}
-				decodeErrors++
-				_ = dec.Reset()
-				cs.requestVideoKeyframe(track)
-				if decodeErrors >= 4 {
-					return decErr
-				}
-				return nil
-			}
-			decodeErrors = 0
-			for _, surf := range surfaces {
-				if surf == nil {
-					continue
-				}
-				decodedFrames.Add(1)
-				sw, sh := surf.Size()
-				if sw <= 0 || sh <= 0 {
-					sw, sh = width, height
-				}
-				df := &decodedVideoFrame{nativeSurface: surf, onRecycle: surf.Release, sourceWidth: sw, sourceHeight: sh}
-				if cs.nativePresenterUnavailable() {
-					okPop := populateFrameFromDecodedSurface(df, surf)
-					df.nativeSurface, df.onRecycle = nil, nil
-					surf.Release()
-					if !okPop {
-						continue
-					}
-				}
-				cs.queueVideoFrame(df)
-			}
-			return nil
-		},
+		worker.Enqueue,
 	)
+	worker.Close()
+	if wErr := worker.FatalErr(); wErr != nil {
+		ingestErr = wErr
+	}
 	if errors.Is(ingestErr, errNativeStartupFallback) && !nativeOnly {
 		return false, nil
 	}
@@ -168,6 +157,298 @@ func runNativeVideoDecoder(ctx context.Context, cs *controllerSession, track *we
 		return true, nil
 	}
 	return true, ingestErr
+}
+
+const (
+	nativeDecodeQueueCap     = 16
+	nativeDecodeMaxConsecErr = 4
+)
+
+type nativeDecodeWorkerConfig struct {
+	dec            media.VideoDecoder
+	nativeOnly     bool
+	decodedFrames  *atomic.Int64
+	requestPLI     func()
+	onStartupBlock func()
+	cancelIngest   context.CancelFunc
+	onSurface      func(media.DecodedSurface)
+}
+
+// nativeDecodeWorker decouples blocking hardware dec.Decode calls from the RTP
+// ingest/FEC/reorder select loop and gates post-Reset error recovery on the
+// next keyframe so trailing P-frames after a single packet-loss decode error
+// cannot trigger a false 4-error cascade into software fallback.
+type nativeDecodeWorker struct {
+	cfg              nativeDecodeWorkerConfig
+	mu               sync.Mutex
+	queue            []VideoAccessUnit
+	notifyCh         chan struct{}
+	closed           bool
+	started          bool
+	needKeyframeSync atomic.Bool
+
+	errMu    sync.Mutex
+	fatalErr error
+	doneCh   chan struct{}
+}
+
+func newNativeDecodeWorker(cfg nativeDecodeWorkerConfig) *nativeDecodeWorker {
+	if cfg.decodedFrames == nil {
+		cfg.decodedFrames = new(atomic.Int64)
+	}
+	return &nativeDecodeWorker{
+		cfg:      cfg,
+		queue:    make([]VideoAccessUnit, 0, nativeDecodeQueueCap),
+		notifyCh: make(chan struct{}, 1),
+		doneCh:   make(chan struct{}),
+	}
+}
+
+func (w *nativeDecodeWorker) Start(ctx context.Context) {
+	w.mu.Lock()
+	if w.started {
+		w.mu.Unlock()
+		return
+	}
+	w.started = true
+	w.mu.Unlock()
+	go w.run(ctx)
+}
+
+func (w *nativeDecodeWorker) Close() {
+	w.mu.Lock()
+	wasStarted := w.started
+	if !w.closed {
+		w.closed = true
+		w.signalLocked()
+	}
+	w.mu.Unlock()
+	if w.cfg.cancelIngest != nil {
+		w.cfg.cancelIngest()
+	}
+	if wasStarted {
+		<-w.doneCh
+	} else {
+		w.drainQueue()
+	}
+}
+
+func (w *nativeDecodeWorker) FatalErr() error {
+	w.errMu.Lock()
+	defer w.errMu.Unlock()
+	return w.fatalErr
+}
+
+func (w *nativeDecodeWorker) fail(err error) {
+	if err == nil {
+		return
+	}
+	w.errMu.Lock()
+	if w.fatalErr == nil {
+		w.fatalErr = err
+	}
+	w.errMu.Unlock()
+	if w.cfg.cancelIngest != nil {
+		w.cfg.cancelIngest()
+	}
+}
+
+func (w *nativeDecodeWorker) signalLocked() {
+	select {
+	case w.notifyCh <- struct{}{}:
+	default:
+	}
+}
+
+func (w *nativeDecodeWorker) drainQueue() {
+	w.mu.Lock()
+	for i := range w.queue {
+		if w.queue[i].Release != nil {
+			w.queue[i].Release()
+		}
+		w.queue[i] = VideoAccessUnit{}
+	}
+	w.queue = w.queue[:0]
+	w.mu.Unlock()
+}
+
+func (w *nativeDecodeWorker) dropQueuedUntilKeyframeLocked() {
+	for i, queued := range w.queue {
+		if queued.IsKeyframe {
+			if i > 0 {
+				copy(w.queue, w.queue[i:])
+				for j := len(w.queue) - i; j < len(w.queue); j++ {
+					w.queue[j] = VideoAccessUnit{}
+				}
+				w.queue = w.queue[:len(w.queue)-i]
+			}
+			return
+		}
+		if queued.Release != nil {
+			queued.Release()
+		}
+		w.queue[i] = VideoAccessUnit{}
+	}
+	w.queue = w.queue[:0]
+}
+
+// Enqueue hands an assembled access unit to the decode worker without blocking
+// on dec.Decode. On queue overflow or post-Reset keyframe sync, non-keyframes
+// return errRecoverableFrameDrop so the RTP assembler resets to waitingForKeyframe.
+func (w *nativeDecodeWorker) Enqueue(au VideoAccessUnit) error {
+	if err := w.FatalErr(); err != nil {
+		if au.Release != nil {
+			au.Release()
+		}
+		return err
+	}
+	if w.needKeyframeSync.Load() {
+		if !au.IsKeyframe {
+			if au.Release != nil {
+				au.Release()
+			}
+			return errRecoverableFrameDrop
+		}
+		w.needKeyframeSync.Store(false)
+	}
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		if au.Release != nil {
+			au.Release()
+		}
+		return context.Canceled
+	}
+	if len(w.queue) >= nativeDecodeQueueCap {
+		if !au.IsKeyframe {
+			w.mu.Unlock()
+			if au.Release != nil {
+				au.Release()
+			}
+			return errRecoverableFrameDrop
+		}
+		for i := range w.queue {
+			if w.queue[i].Release != nil {
+				w.queue[i].Release()
+			}
+			w.queue[i] = VideoAccessUnit{}
+		}
+		w.queue = append(w.queue[:0], au)
+		w.signalLocked()
+		w.mu.Unlock()
+		return nil
+	}
+	w.queue = append(w.queue, au)
+	w.signalLocked()
+	w.mu.Unlock()
+	return nil
+}
+
+func (w *nativeDecodeWorker) popNext(ctx context.Context) (VideoAccessUnit, bool) {
+	for {
+		w.mu.Lock()
+		if len(w.queue) > 0 {
+			au := w.queue[0]
+			copy(w.queue, w.queue[1:])
+			w.queue[len(w.queue)-1] = VideoAccessUnit{}
+			w.queue = w.queue[:len(w.queue)-1]
+			w.mu.Unlock()
+			return au, true
+		}
+		if w.closed {
+			w.mu.Unlock()
+			return VideoAccessUnit{}, false
+		}
+		w.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return VideoAccessUnit{}, false
+		case <-w.notifyCh:
+		}
+	}
+}
+
+func (w *nativeDecodeWorker) run(ctx context.Context) {
+	defer close(w.doneCh)
+	defer w.drainQueue()
+
+	awaitingKeyframe := false
+	consecErrors := 0
+	for {
+		au, ok := w.popNext(ctx)
+		if !ok {
+			return
+		}
+		if awaitingKeyframe {
+			if !au.IsKeyframe {
+				if au.Release != nil {
+					au.Release()
+				}
+				continue
+			}
+			awaitingKeyframe = false
+		}
+		surfaces, decErr := w.cfg.dec.Decode(ctx, au.Data, au.PTS, au.IsKeyframe)
+		if au.Release != nil {
+			au.Release()
+		}
+		if ctx.Err() != nil {
+			for _, surf := range surfaces {
+				if surf != nil {
+					surf.Release()
+				}
+			}
+			return
+		}
+		if decErr != nil {
+			for _, surf := range surfaces {
+				if surf != nil {
+					surf.Release()
+				}
+			}
+			if w.cfg.decodedFrames.Load() == 0 {
+				if w.cfg.onStartupBlock != nil {
+					w.cfg.onStartupBlock()
+				}
+				if w.cfg.nativeOnly {
+					w.fail(decErr)
+				} else {
+					w.fail(errNativeStartupFallback)
+				}
+				return
+			}
+			consecErrors++
+			_ = w.cfg.dec.Reset()
+			w.mu.Lock()
+			w.dropQueuedUntilKeyframeLocked()
+			hasQueuedKey := len(w.queue) > 0 && w.queue[0].IsKeyframe
+			w.mu.Unlock()
+			awaitingKeyframe = true
+			if !hasQueuedKey {
+				w.needKeyframeSync.Store(true)
+			}
+			if w.cfg.requestPLI != nil {
+				w.cfg.requestPLI()
+			}
+			if consecErrors >= nativeDecodeMaxConsecErr {
+				w.fail(decErr)
+				return
+			}
+			continue
+		}
+		for _, surf := range surfaces {
+			if surf == nil {
+				continue
+			}
+			w.cfg.decodedFrames.Add(1)
+			consecErrors = 0
+			if w.cfg.onSurface != nil {
+				w.cfg.onSurface(surf)
+			} else {
+				surf.Release()
+			}
+		}
+	}
 }
 
 const (

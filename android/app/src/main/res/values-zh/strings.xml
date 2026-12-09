@@ -229,6 +229,7 @@
     <string name="keyboard_inline_placeholder">输入文字实时发送到电脑…</string>
     <string name="keyboard_inline_more">更多按键</string>
     <string name="keyboard_inline_enter">发送回车</string>
+    <string name="keyboard_inline_direct">直输/密码</string>
     <string name="keyboard_inline_hide">收起键盘</string>
 
     <string name="monitors_title">选择显示器</string>
