@@ -80,6 +80,12 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 					ui.Text(c, dev.Name).FontSize(styles.TextLG).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine().TruncateMiddle()
 					if dev.IsLocal {
 						kit.StatusPill(c, tok, act.Translate("This PC"), styles.ToneAccent, false)
+					} else if dev.IsExternal {
+						extLbl := act.Translate("External")
+						if dev.GrantMode == "trusted" {
+							extLbl = act.Translate("External · Direct")
+						}
+						kit.StatusPill(c, tok, extLbl, styles.ToneNeutral, false)
 					} else if dev.IsWoLRelay {
 						kit.StatusPill(c, tok, act.Translate("WoL Gateway"), styles.ToneAccent, false)
 					} else if dev.Group != "" {

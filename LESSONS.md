@@ -815,3 +815,11 @@
 - **证据**：2026-12-09 用户 `v0.1.1` 实测反馈与回归测试 `TestRTPStreamPacerP2P3xAndTransportQueueCapacity`、`TestRTPStreamPacerP2PDualRateNormal3xLargeKeyframe2x`、`TestWritePooledFrameWithBlockHookInterleavesPerBlockFECAndKeyframeRS`、`TestRequestKeyframeTriggersFastNativeForceIDRWithRateLimit`、`TestVideoFECReceiverLargeJumpLateArrivalMarkerAndFrameID`。
 - **Seen**：1×（2026-12-09）
 - **正确做法**：凡调优公网抖动/弱网策略（pacing、FEC、PLI/ForceIDR）必须同时在 120fps 零丢包 P2P 与弱网两种极端工况下核对发包率、队列深度与冷却节拍，避免为救弱网拖垮正常 P2P 高帧率体验。
+
+### L-081 12T 自定义弹窗必须使用 `ui.DialogBase`，禁止在 `ui.Modal` 内部再套自定义背景卡片（避免双层白框）
+
+- **规则**：MyGo 的 `ui.Modal(c, &open, fn)` 自带默认白色弹窗外壳（背景、内边距、圆角、阴影）。凡需要自定义宽度、背景色、边框与阴影的 12T 模态弹窗，一律使用 `ui.DialogBase(c, &open, func(backdrop, panel ui.Element) { ... })` 直接样式化 `panel`（N4 则使用 `kit.ModalOverlay`），禁止在 `ui.Modal` 回调里再包一层带 `Background`/`Border`/`Radius`/`Shadow` 的 `ui.Column`。
+- **原因**：`addExternalDeviceModal` 与 `onboardingGuideModal` 使用 `ui.Modal` 并内嵌自绘卡片容器，导致渲染出「白底大框套白底小框」的双层多余外壳。
+- **证据**：2026-12-09 用户实机截图反馈 `添加外部设备弹窗后面怎么还有个多余的弹窗`；修复见 `cmd/deskpeer/external_devices_view.go` 与 `cmd/deskpeer/onboarding_view.go`。
+- **Seen**：1×（2026-12-09）
+- **正确做法**：新建 12T 模态框时直接参照 `confirmDeleteDeviceModal` 使用 `ui.DialogBase` 配置 `backdrop` 与 `panel`，并离屏渲染截图核验弹窗边缘无双层外壳。

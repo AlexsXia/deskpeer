@@ -14,6 +14,17 @@ type Actions struct {
 	ConfirmCloseBehavior func(minimizeToTray bool)
 	DismissClosePrompt   func()
 	FocusSessions        func()
+	OpenOnboarding       func()
+	DismissOnboarding    func()
+	OpenAddExternal      func()
+	CloseAddExternal     func()
+	SetAddExternalCode   func(string)
+	SetAddExternalAlias  func(string)
+	SetAddExternalPIN    func(string)
+	SetAddExternalShowPIN func(bool)
+	SubmitAddExternal    func()
+	RequestPostGuestAdd  func()
+	DismissPostGuestPrompt func()
 
 	// Auth (D06)
 	SetAuthMode            func(AuthTab)
@@ -127,6 +138,39 @@ func (a *Actions) fillGlobalDefaults() {
 	}
 	if a.FocusSessions == nil {
 		a.FocusSessions = func() {}
+	}
+	if a.OpenOnboarding == nil {
+		a.OpenOnboarding = func() {}
+	}
+	if a.DismissOnboarding == nil {
+		a.DismissOnboarding = func() {}
+	}
+	if a.OpenAddExternal == nil {
+		a.OpenAddExternal = func() {}
+	}
+	if a.CloseAddExternal == nil {
+		a.CloseAddExternal = func() {}
+	}
+	if a.SetAddExternalCode == nil {
+		a.SetAddExternalCode = func(string) {}
+	}
+	if a.SetAddExternalAlias == nil {
+		a.SetAddExternalAlias = func(string) {}
+	}
+	if a.SetAddExternalPIN == nil {
+		a.SetAddExternalPIN = func(string) {}
+	}
+	if a.SetAddExternalShowPIN == nil {
+		a.SetAddExternalShowPIN = func(bool) {}
+	}
+	if a.SubmitAddExternal == nil {
+		a.SubmitAddExternal = func() {}
+	}
+	if a.RequestPostGuestAdd == nil {
+		a.RequestPostGuestAdd = func() {}
+	}
+	if a.DismissPostGuestPrompt == nil {
+		a.DismissPostGuestPrompt = func() {}
 	}
 }
 

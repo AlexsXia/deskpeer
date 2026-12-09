@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/audio"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/ui/desktop/icons"
@@ -199,12 +200,17 @@ func sessionCompactPillButton(
 	btn := ui.ButtonBase(c).
 		Label(a11yLabel).
 		Height(26).
-		PaddingX(8).
 		Radius(7).
 		Gap(5).
 		AlignItems(ui.Center).
+		Justify(ui.Center).
 		Shrink(0).
 		Disabled(disabled)
+	if translated == "" && !chevron {
+		btn.Width(26)
+	} else {
+		btn.PaddingX(8)
+	}
 	bg := p.FlatButtonBG
 	border := p.Border
 	fg := p.Text
@@ -255,13 +261,26 @@ func shortcutHintLabel(prefs ShortcutPrefs, actionID string) string {
 }
 
 func styleSessionPopoverPanel(p palette, panel ui.Element, anchor ui.Element) {
+	styleSessionPopoverPanelForEdge(p, panel, anchor, uibridge.FullscreenHandleEdgeTop)
+}
+
+func styleSessionPopoverPanelForEdge(p palette, panel ui.Element, anchor ui.Element, edge uint8) {
 	shadowCol := ui.RGBA(40, 24, 58, 0.16)
 	if p.Dark {
 		shadowCol = ui.RGBA(0, 0, 0, 0.52)
 	}
-	panel.AttachTo(anchor, ui.AnchorBottomEnd, ui.AnchorTopEnd).
-		Margin(6, 0, 0, 0).
-		Radius(12).
+	switch edge {
+	case uibridge.FullscreenHandleEdgeLeft:
+		panel.AttachTo(anchor, ui.AnchorTopRight, ui.AnchorTopLeft).
+			Margin(0, 0, 0, 8)
+	case uibridge.FullscreenHandleEdgeRight:
+		panel.AttachTo(anchor, ui.AnchorTopLeft, ui.AnchorTopRight).
+			Margin(0, 8, 0, 0)
+	default:
+		panel.AttachTo(anchor, ui.AnchorBottomEnd, ui.AnchorTopEnd).
+			Margin(6, 0, 0, 0)
+	}
+	panel.Radius(12).
 		Background(p.CardBG).
 		Border(1, p.Border).
 		Shadow(0, 12, 32, 0, shadowCol)
@@ -753,8 +772,201 @@ func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palett
 					cs.toggleSwapCmdCtrl,
 				)
 			}
+			if cs.app != nil && cs.app.canRequestAddGuestSession(cs) {
+				addLbl := "Add to My devices"
+				if cs.app.grantRequestBusy {
+					addLbl = "Waiting for host…"
+				}
+				primaryButton(c, p, addLbl, icons.SVG(icons.Plus), cs.app.grantRequestBusy, func() {
+					tok := ""
+					if cs.guestClient != nil {
+						tok = cs.guestClient.AccessToken()
+					}
+					cs.closeAllSessionPopovers()
+					cs.app.requestAddExternalGrant(cs.targetID, cs.targetName, tok, cs.showSessionToast)
+				}).WidthPercent(100).Height(32)
+				ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+			}
+			lockSub := "Lock the remote screen automatically when this session disconnects."
+			if !access.Keyboard {
+				lockSub = "Permission off"
+			}
+			sessionPopoverToggleRow(
+				c, p, "Auto-lock on disconnect", lockSub,
+				"",
+				cs.lockOnDisconnect.Load(), !access.Keyboard,
+				cs.toggleLockOnDisconnect,
+			)
 		})
 	})
+}
+
+func (a *app) render12TSessionControls(c *ui.Context, p palette, cs *controllerSession, stageStatus sessionStageStatus, inFloatingCapsule bool) {
+	scPrefs, filesTip, diagTip, disconnectTip := a.cachedToolbarShortcuts(cs)
+	if cs != nil {
+		access := cs.permissionSnapshot()
+		switch {
+		case cs.isShellMode():
+			pillBadge(c, p, tr("Remote Shell"), badgeAccent)
+			if tel, _, _ := cs.telemetrySnapshot(); tel.RTTMs > 0 {
+				pillBadge(c, p, fmt.Sprintf("%.0f ms", tel.RTTMs), badgeSuccess)
+			}
+		case cs.isFilesMode():
+			pillBadge(c, p, tr("File Transfer"), badgeAccent)
+			if tel, _, _ := cs.telemetrySnapshot(); tel.RTTMs > 0 {
+				pathLbl := tr("P2P Direct")
+				if cs.forceRelay || tel.RelayActive {
+					pathLbl = tr("TURN Relay")
+				}
+				rawPillBadge(c, p, fmt.Sprintf("● %.0f ms · %s", tel.RTTMs, pathLbl), badgeSuccess)
+			}
+			isFS := sessionWindowFullscreen(a, cs)
+			fsLabel := "Fullscreen"
+			if isFS {
+				fsLabel = "Exit fullscreen"
+			}
+			sessionCompactPillButton(
+				c, p, icons.SVG(icons.Maximize), "", fsLabel, false, isFS, false, false,
+				func() {
+					cs.executeSessionShortcut(shortcutToggleFullscreen)
+				},
+			).Tooltip(fullscreenToggleTooltip(scPrefs, isFS))
+		case !cs.isNonDesktopMode():
+			filesReady := cs.filesChannelReady()
+			sysOn := cs.audioSystemOn.Load()
+			micOn := cs.audioMicOn.Load()
+
+			if !access.Mouse && !access.Keyboard {
+				pillBadge(c, p, "View only", badgeNeutral)
+			}
+
+			// Merged Telemetry + Diagnostics trigger: shows live resolution/FPS/path
+			// when streaming and opens the live diagnostics drawer on click.
+			diagLabel := "Diagnostics"
+			if !stageStatus.Visible {
+				if meta := compactSessionMeta(cs); meta != "" {
+					diagLabel = meta
+				}
+			} else if inFloatingCapsule {
+				diagLabel = ""
+			}
+			sessionCompactPillButton(
+				c, p, activitySVG, diagLabel, "Diagnostics / PIN", false, cs.diagnosticsOpen.Load(), false, false,
+				func() {
+					cs.closeAllSessionPopovers()
+					cs.diagnosticsOpen.Store(!cs.diagnosticsOpen.Load())
+				},
+			).Tooltip(diagTip)
+
+			ui.Box(c).Width(1).Height(15).Background(p.Border).Shrink(0)
+
+			displayBtn := sessionCompactPillButton(
+				c, p, monitorSVG, "Display", "Display settings", true, cs.displayPopoverOpen, false, false,
+				func() {
+					next := !cs.displayPopoverOpen
+					cs.closeAllSessionPopovers()
+					cs.displayPopoverOpen = next
+				},
+			).Tooltip(tr("Display settings"))
+			ui.PopoverBase(c, displayBtn, &cs.displayPopoverOpen, func(panel ui.Element) {
+				styleSessionPopoverPanel(p, panel, displayBtn)
+				cs.renderDisplayPopoverContent(c, p)
+			})
+
+			actionsBtn := sessionCompactPillButton(
+				c, p, slidersSVG, "Controls", "Control actions", true, cs.actionsPopoverOpen, false, false,
+				func() {
+					next := !cs.actionsPopoverOpen
+					cs.closeAllSessionPopovers()
+					cs.actionsPopoverOpen = next
+				},
+			).Tooltip(tr("Control actions"))
+			ui.PopoverBase(c, actionsBtn, &cs.actionsPopoverOpen, func(panel ui.Element) {
+				styleSessionPopoverPanel(p, panel, actionsBtn)
+				cs.renderActionsPopoverContent(c, p, access, scPrefs)
+			})
+
+			audioIcon := volumeSVG
+			if !sysOn && !micOn {
+				audioIcon = icons.SVG(icons.VolumeOff)
+			}
+			soundBtn := sessionCompactPillButton(
+				c, p, audioIcon, "", "Audio settings", false, cs.audioPopoverOpen, false, false,
+				func() {
+					next := !cs.audioPopoverOpen
+					cs.closeAllSessionPopovers()
+					cs.audioPopoverOpen = next
+				},
+			).Tooltip(tr("Audio settings"))
+			ui.PopoverBase(c, soundBtn, &cs.audioPopoverOpen, func(panel ui.Element) {
+				styleSessionPopoverPanel(p, panel, soundBtn)
+				cs.renderAudioPopoverContent(c, p, access, scPrefs, sysOn, micOn)
+			})
+
+			filesLabel := ""
+			if cs.fileMgr != nil {
+				if active := cs.fileMgr.activeTaskCount(); active > 0 {
+					filesLabel = fmt.Sprintf("%d", active)
+				}
+			}
+			sessionCompactPillButton(
+				c, p, fileUploadSVG, filesLabel, "File Transfer", false, cs.isFileManagerOpen(), false, !filesReady || !access.Files,
+				func() {
+					cs.closeAllSessionPopovers()
+					cs.toggleFileManager()
+				},
+			).Tooltip(filesTip)
+
+			ui.Box(c).Width(1).Height(15).Background(p.Border).Shrink(0)
+
+			isFS := sessionWindowFullscreen(a, cs)
+			if isFS {
+				if a.fullscreenChromeHidden {
+					sessionCompactPillButton(
+						c, p, icons.SVG(icons.ChevronDown), "", "Pin top bar", false, false, false, false,
+						func() {
+							a.setFullscreenChromeHidden(cs, false)
+						},
+					).Tooltip(tr("Pin top bar"))
+				} else {
+					sessionCompactPillButton(
+						c, p, icons.SVG(icons.ChevronUp), "", "Hide top bar", false, false, false, false,
+						func() {
+							a.setFullscreenChromeHidden(cs, true)
+						},
+					).Tooltip(tr("Hide top bar"))
+				}
+			}
+			fsLabel := "Fullscreen"
+			if isFS {
+				fsLabel = "Exit fullscreen"
+			}
+			sessionCompactPillButton(
+				c, p, icons.SVG(icons.Maximize), "", fsLabel, false, isFS, false, false,
+				func() {
+					cs.executeSessionShortcut(shortcutToggleFullscreen)
+				},
+			).Tooltip(fullscreenToggleTooltip(scPrefs, isFS))
+		}
+	}
+	sessionCompactPillButton(
+		c, p, nil, "Disconnect", "Disconnect", false, false, true, false,
+		func() {
+			if cs != nil {
+				cs.closeAllSessionPopovers()
+			}
+			a.closeSession()
+		},
+	).Tooltip(disconnectTip)
+	if inFloatingCapsule && cs != nil && a.fullscreenChromeHidden {
+		sessionCompactPillButton(
+			c, p, icons.SVG(icons.ChevronUp), "", "Collapse", false, false, false, false,
+			func() {
+				cs.closeAllSessionPopovers()
+				a.setFullscreenChromePeek(cs, false)
+			},
+		).Tooltip(tr("Collapse"))
+	}
 }
 
 func (a *app) renderSessionTopBar(c *ui.Context, p palette, cs *controllerSession, stageStatus sessionStageStatus) {
@@ -775,146 +987,14 @@ func (a *app) renderSessionTopBar(c *ui.Context, p palette, cs *controllerSessio
 				}
 				ui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(p.Text).SingleLine().TruncateMiddle().MaxWidth(180)
 			})
-			if cs != nil {
-				access := cs.permissionSnapshot()
-				if cs.isAgentMode() {
-					pillBadge(c, p, tr("Agent CLI"), badgeAccent)
-					if tel, _, _ := cs.telemetrySnapshot(); tel.RTTMs > 0 {
-						pillBadge(c, p, fmt.Sprintf("%.0f ms", tel.RTTMs), badgeSuccess)
-					}
-				} else if cs.isShellMode() {
-					pillBadge(c, p, tr("Remote Shell"), badgeAccent)
-					if tel, _, _ := cs.telemetrySnapshot(); tel.RTTMs > 0 {
-						pillBadge(c, p, fmt.Sprintf("%.0f ms", tel.RTTMs), badgeSuccess)
-					}
-				} else if cs.isFilesMode() {
-					pillBadge(c, p, tr("File Transfer"), badgeAccent)
-					if tel, _, _ := cs.telemetrySnapshot(); tel.RTTMs > 0 {
-						pathLbl := tr("P2P Direct")
-						if cs.forceRelay || tel.RelayActive {
-							pathLbl = tr("TURN Relay")
-						}
-						rawPillBadge(c, p, fmt.Sprintf("● %.0f ms · %s", tel.RTTMs, pathLbl), badgeSuccess)
-					}
-				} else if !access.Mouse && !access.Keyboard {
-					pillBadge(c, p, "View only", badgeNeutral)
-				} else if !stageStatus.Visible {
-					if meta := compactSessionMeta(cs); meta != "" {
-						ui.Box(c).Padding(2, 7).Radius(999).Background(p.SurfaceSubtle).Shrink(0).Children(func() {
-							ui.Text(c, meta).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
-						})
-					}
+			if cs != nil && cs.isAgentMode() {
+				pillBadge(c, p, tr("Agent CLI"), badgeAccent)
+				if tel, _, _ := cs.telemetrySnapshot(); tel.RTTMs > 0 {
+					pillBadge(c, p, fmt.Sprintf("%.0f ms", tel.RTTMs), badgeSuccess)
 				}
 			}
 			ui.Box(c).Grow(1).HeightPercent(100).DragWindow()
-			scPrefs, filesTip, diagTip, disconnectTip := a.cachedToolbarShortcuts(cs)
-			if cs != nil && !cs.isNonDesktopMode() {
-				access := cs.permissionSnapshot()
-				filesReady := cs.filesChannelReady()
-				sysOn := cs.audioSystemOn.Load()
-				micOn := cs.audioMicOn.Load()
-
-				displayBtn := sessionCompactPillButton(
-					c, p, monitorSVG, "Display", "Display settings", true, cs.displayPopoverOpen, false, false,
-					func() {
-						next := !cs.displayPopoverOpen
-						cs.closeAllSessionPopovers()
-						cs.displayPopoverOpen = next
-					},
-				).Tooltip(tr("Display settings"))
-				ui.PopoverBase(c, displayBtn, &cs.displayPopoverOpen, func(panel ui.Element) {
-					styleSessionPopoverPanel(p, panel, displayBtn)
-					cs.renderDisplayPopoverContent(c, p)
-				})
-
-				soundBtn := sessionCompactPillButton(
-					c, p, volumeSVG, "Sound", "Audio settings", true, cs.audioPopoverOpen || sysOn || micOn, false, false,
-					func() {
-						next := !cs.audioPopoverOpen
-						cs.closeAllSessionPopovers()
-						cs.audioPopoverOpen = next
-					},
-				).Tooltip(tr("Audio settings"))
-				ui.PopoverBase(c, soundBtn, &cs.audioPopoverOpen, func(panel ui.Element) {
-					styleSessionPopoverPanel(p, panel, soundBtn)
-					cs.renderAudioPopoverContent(c, p, access, scPrefs, sysOn, micOn)
-				})
-
-				actionsBtn := sessionCompactPillButton(
-					c, p, slidersSVG, "Controls", "Control actions", true, cs.actionsPopoverOpen, false, false,
-					func() {
-						next := !cs.actionsPopoverOpen
-						cs.closeAllSessionPopovers()
-						cs.actionsPopoverOpen = next
-					},
-				).Tooltip(tr("Control actions"))
-				ui.PopoverBase(c, actionsBtn, &cs.actionsPopoverOpen, func(panel ui.Element) {
-					styleSessionPopoverPanel(p, panel, actionsBtn)
-					cs.renderActionsPopoverContent(c, p, access, scPrefs)
-				})
-
-				sessionCompactPillButton(
-					c, p, fileUploadSVG, "Files", "File Transfer", false, cs.isFileManagerOpen(), false, !filesReady || !access.Files,
-					func() {
-						cs.closeAllSessionPopovers()
-						cs.toggleFileManager()
-					},
-				).Tooltip(filesTip)
-
-				sessionCompactPillButton(
-					c, p, activitySVG, "Diagnostics", "Diagnostics / PIN", false, cs.diagnosticsOpen.Load(), false, false,
-					func() {
-						cs.closeAllSessionPopovers()
-						cs.diagnosticsOpen.Store(!cs.diagnosticsOpen.Load())
-					},
-				).Tooltip(diagTip)
-				isFS := sessionWindowFullscreen(a, cs)
-				if isFS {
-					if a.fullscreenChromeHidden {
-						sessionCompactPillButton(
-							c, p, icons.SVG(icons.ChevronDown), "Pin top bar", "Pin top bar", false, true, false, false,
-							func() {
-								a.setFullscreenChromeHidden(cs, false)
-							},
-						).Tooltip(tr("Pin top bar"))
-					} else {
-						sessionCompactPillButton(
-							c, p, icons.SVG(icons.ChevronUp), "Hide top bar", "Hide top bar", false, false, false, false,
-							func() {
-								a.setFullscreenChromeHidden(cs, true)
-							},
-						).Tooltip(tr("Hide top bar"))
-					}
-				}
-				fsLabel := "Fullscreen"
-				if isFS {
-					fsLabel = "Exit fullscreen"
-				}
-				sessionCompactPillButton(
-					c, p, icons.SVG(icons.Maximize), "", fsLabel, false, isFS, false, false,
-					func() {
-						cs.executeSessionShortcut(shortcutToggleFullscreen)
-					},
-				).Tooltip(fullscreenToggleTooltip(scPrefs, isFS))
-			}
-			if cs != nil && cs.isFilesMode() {
-				isFS := sessionWindowFullscreen(a, cs)
-				sessionCompactPillButton(
-					c, p, icons.SVG(icons.Maximize), "", "Fullscreen", false, isFS, false, false,
-					func() {
-						cs.executeSessionShortcut(shortcutToggleFullscreen)
-					},
-				).Tooltip(fullscreenToggleTooltip(scPrefs, isFS))
-			}
-			sessionCompactPillButton(
-				c, p, nil, "Disconnect", "Disconnect", false, false, true, false,
-				func() {
-					if cs != nil {
-						cs.closeAllSessionPopovers()
-					}
-					a.closeSession()
-				},
-			).Tooltip(disconnectTip)
+			a.render12TSessionControls(c, p, cs, stageStatus, false)
 		})
 }
 

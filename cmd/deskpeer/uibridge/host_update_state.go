@@ -31,6 +31,8 @@ type HostState struct {
 	ApprovalIsAgentCLI  bool
 	ApprovalIsShell     bool
 	ApprovalIsFiles     bool
+	ApprovalIsGrant     bool
+	ApprovalNote        string
 	ApprovalSubmitting  bool
 	ApprovalError       string
 	ApprovalExpiresSec  int
@@ -63,9 +65,12 @@ type HostActions struct {
 	Disconnect          func()
 	ToggleApprovalPerm  func(key string, on bool)
 	SetApprovalTrust    func(bool)
-	ApproveFull         func()
-	ApproveViewOnly     func()
-	RejectApproval      func()
+	ApproveFull          func()
+	ApproveViewOnly      func()
+	RejectApproval       func()
+	ApproveGrantTrusted  func()
+	ApproveGrantApproval func()
+	RejectGrant          func()
 }
 
 func (a HostActions) safe() HostActions {
@@ -105,6 +110,15 @@ func (a HostActions) safe() HostActions {
 	}
 	if out.RejectApproval == nil {
 		out.RejectApproval = func() {}
+	}
+	if out.ApproveGrantTrusted == nil {
+		out.ApproveGrantTrusted = func() {}
+	}
+	if out.ApproveGrantApproval == nil {
+		out.ApproveGrantApproval = func() {}
+	}
+	if out.RejectGrant == nil {
+		out.RejectGrant = func() {}
 	}
 	return out
 }

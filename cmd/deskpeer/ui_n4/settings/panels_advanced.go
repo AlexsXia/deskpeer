@@ -150,11 +150,6 @@ func renderSecurityPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 			act.Translate("Permit devices outside your account to connect using this PC's permanent code + PIN."),
 			s.UnattendedAllowExternal, !s.UnattendedEnabled, reduceMotion, act.Settings.SetUnattendedExternal,
 		)
-		kit.ToggleRow(c, tok,
-			act.Translate("Auto-lock screen on disconnect"),
-			act.Translate("Immediately lock the local OS session when a remote controller disconnects."),
-			s.AutoLockOnDisconnect, false, reduceMotion, act.Settings.SetAutoLockOnDisconnect,
-		)
 		curtainDesc := act.Translate("Blank local monitors automatically during unattended sessions (Ctrl+Alt+P to exit).")
 		if s.PrivacyCurtainUsesVDD {
 			curtainDesc = act.Translate("Uses DeskPeer Virtual Display Driver to disconnect physical monitors while streaming (requires System Service; Ctrl+Alt+P to exit).")
@@ -180,6 +175,7 @@ func renderSecurityPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 		)
 	})
 
+	renderIncomingGrantsCard(c, tok, s, act, reduceMotion)
 	renderAgentCLICard(c, tok, s, act, reduceMotion)
 	renderRemoteShellCard(c, tok, s, act, reduceMotion)
 

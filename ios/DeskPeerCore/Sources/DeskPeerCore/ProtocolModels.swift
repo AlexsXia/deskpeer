@@ -50,6 +50,7 @@ public enum Wire {
     public static let controlFilesMode = "files.mode"
     public static let controlFileProgress = "file.progress"
     public static let controlMouseLock = "mouse_lock"
+    public static let controlLockOnDisconnect = "session.lock_on_disconnect"
     public static let errorCodeAgentCLI = "agent_cli_failed"
     public static let errorCodeFileTransfer = "file_transfer_failed"
 

@@ -49,12 +49,6 @@ func (a *app) opticalCorridor(c *ui.Context, p palette, width float32) {
 	_, hasSelected := selectedRemoteDevice(remote, a.selected)
 
 	ui.Column(c).Width(width).HeightPercent(100).Shrink(0).Padding(10, 0).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Padding(0, 8).Children(func() {
-			ui.Box(c).Padding(2, 8).Radius(6).Background(p.CardBG).Border(1, p.Border).Children(func() {
-				ui.Text(c, "OPTICAL LINK").FontSize(9).FontWeight(700).LetterSpacing(0.8).TextColor(p.TextMuted)
-			})
-		})
-
 		// Center Flush Edge-to-Edge Optical Canvas
 		canvasBox := ui.Box(c).WidthPercent(100).Grow(1).MinHeight(180)
 		canvasBox.Draw(func(painter *ui.Painter, rect ui.Rect) {

@@ -11,16 +11,16 @@ import (
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
-func renderSessionTabBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {
+func renderSessionTabBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool, right func()) {
 	bar := c.TitleBar()
 	h := max(bar.Height, float32(40))
-	padLeft := max(bar.Left+10, float32(14))
-	padRight := max(bar.Right+10, float32(14))
+	padLeft := max(bar.Left+10, float32(12))
+	padRight := max(bar.Right+10, float32(12))
 
 	ui.Column(c).WidthPercent(100).Shrink(0).Background(tok.ColorCanvasBG).Children(func() {
 		ui.Row(c).WidthPercent(100).Height(h).Padding(0, padRight, 0, padLeft).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.ScrollHorizontal(c).Shrink(1).MinWidth(0).Height(32).Scrollbars(false).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Height(32).Children(func() {
+			ui.ScrollHorizontal(c).Shrink(1).MinWidth(0).Height(30).Scrollbars(false).Children(func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Height(30).Children(func() {
 					for _, tab := range st.Tabs.Items {
 						renderN4SessionTabPill(c, tok, tab, act, reduceMotion)
 					}
@@ -30,7 +30,11 @@ func renderSessionTabBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionSt
 			kit.IconKeycap(c, tok, icons.Plus, act.Translate("New tab"), 28, false, false, reduceMotion, act.Tabs.NewTab).
 				Tooltip(act.Translate("Open another remote session"))
 
-			ui.Box(c).Grow(1).MinWidth(24).HeightPercent(100).DragWindow()
+			ui.Box(c).Grow(1).MinWidth(16).HeightPercent(100).DragWindow()
+
+			if right != nil {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(right)
+			}
 		})
 		ui.Box(c).WidthPercent(100).Height(1).Background(tok.ColorDivider)
 	})
@@ -50,11 +54,11 @@ func renderN4SessionTabPill(c *ui.Context, tok styles.Tokens, tab uibridge.Sessi
 
 	pill := ui.Row(c).
 		Key("n4-session-tab-"+tabID).
-		Height(30).
-		MinWidth(120).
-		MaxWidth(216).
-		Padding(0, 6, 0, 10).
-		Gap(6).
+		Height(28).
+		MinWidth(104).
+		MaxWidth(196).
+		Padding(0, 6, 0, 9).
+		Gap(5).
 		AlignItems(ui.Center).
 		Radius(styles.RadiusSM).
 		Border(1, border).

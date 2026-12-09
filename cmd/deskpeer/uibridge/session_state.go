@@ -79,13 +79,21 @@ type SessionState struct {
 	ClipboardSync           bool
 	SwapCmdCtrlVisible      bool
 	SwapCmdCtrl             bool
+	LockOnDisconnect        bool
+	CanAddGuestDevice       bool
+	AddGuestBusy            bool
 	PrivacyCurtain          bool
 	PrivacyAvail            bool
 	Monitors                []MonitorOption
 	OpenPopover             string // "", "display", "audio", "actions"
-	Fullscreen              bool
-	FullscreenChromeHidden  bool
-	FullscreenChromePeek    bool
+	Fullscreen                 bool
+	FullscreenChromeHidden     bool
+	FullscreenChromePeek       bool
+	FullscreenHandleEdge       uint8
+	FullscreenHandlePos        float32
+	FullscreenHandleDragging   bool
+	FullscreenHandleDragX      float32
+	FullscreenHandleDragY      float32
 	Diagnostics             SessionDiagnosticsState
 	FileTransfer            FileTransferCardState
 	Files                   FileManagerState
@@ -127,6 +135,8 @@ type SessionActions struct {
 	ToggleMic                    func(bool)
 	ToggleClipboardSync          func(bool)
 	ToggleSwapCmdCtrl            func(bool)
+	ToggleLockOnDisconnect       func(bool)
+	RequestAddGuestDevice        func()
 	TogglePrivacy                func(bool)
 	ToggleRelativeMouse          func(bool)
 	ToggleGamepad                func(bool)
@@ -141,6 +151,8 @@ type SessionActions struct {
 	ToggleFullscreen             func()
 	ToggleFullscreenChromeHidden func()
 	SetFullscreenChromePeek      func(bool)
+	DragFullscreenHandle         func(dx, dy, winW, winH float32)
+	EndFullscreenHandleDrag      func(winW, winH float32, canceled bool) bool
 	ReconnectTURN                func()
 	Disconnect                   func()
 	Files                        FileManagerActions
@@ -230,6 +242,12 @@ func (a SessionActions) Safe() SessionActions {
 	if out.ToggleSwapCmdCtrl == nil {
 		out.ToggleSwapCmdCtrl = func(bool) {}
 	}
+	if out.ToggleLockOnDisconnect == nil {
+		out.ToggleLockOnDisconnect = func(bool) {}
+	}
+	if out.RequestAddGuestDevice == nil {
+		out.RequestAddGuestDevice = func() {}
+	}
 	if out.TogglePrivacy == nil {
 		out.TogglePrivacy = func(bool) {}
 	}
@@ -271,6 +289,12 @@ func (a SessionActions) Safe() SessionActions {
 	}
 	if out.SetFullscreenChromePeek == nil {
 		out.SetFullscreenChromePeek = func(bool) {}
+	}
+	if out.DragFullscreenHandle == nil {
+		out.DragFullscreenHandle = func(float32, float32, float32, float32) {}
+	}
+	if out.EndFullscreenHandleDrag == nil {
+		out.EndFullscreenHandleDrag = func(float32, float32, bool) bool { return false }
 	}
 	if out.ReconnectTURN == nil {
 		out.ReconnectTURN = func() {}

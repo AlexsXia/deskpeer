@@ -94,6 +94,7 @@ func (s State) IsFiles() bool {
 
 type ApprovalState struct {
 	Version               int                  `json:"version"`
+	RequestKind           string               `json:"request_kind,omitempty"`
 	SessionID             string               `json:"session_id,omitempty"`
 	SessionKind           string               `json:"session_kind,omitempty"`
 	ControllerID          string               `json:"controller_id,omitempty"`
@@ -103,9 +104,14 @@ type ApprovalState struct {
 	ControllerFingerprint string               `json:"controller_fingerprint,omitempty"`
 	TransportHint         string               `json:"transport_hint,omitempty"`
 	TargetID              string               `json:"target_id,omitempty"`
+	Note                  string               `json:"note,omitempty"`
 	Permissions           protocol.Permissions `json:"permissions,omitempty"`
 	RequestedAt           int64                `json:"requested_at,omitempty"`
 	ExpiresAt             int64                `json:"expires_at,omitempty"`
+}
+
+func (s ApprovalState) IsDeviceGrant() bool {
+	return strings.EqualFold(strings.TrimSpace(s.RequestKind), "device_grant")
 }
 
 func (s ApprovalState) Live(now time.Time) bool {
@@ -147,6 +153,7 @@ type ApprovalCommand struct {
 	Action          string               `json:"action"`
 	Permissions     protocol.Permissions `json:"permissions,omitempty"`
 	TrustController bool                 `json:"trust_controller,omitempty"`
+	GrantMode       string               `json:"grant_mode,omitempty"`
 	RequestedAt     int64                `json:"requested_at"`
 }
 
@@ -572,6 +579,28 @@ func RequestApprovalDecisionFull(path, sessionID, action string, permissions pro
 		Permissions:     normalized,
 		TrustController: trustController,
 		RequestedAt:     time.Now().UTC().Unix(),
+	}
+	return writeJSON(path, ".host-approval-command-*.tmp", command)
+}
+
+func RequestGrantDecision(path, requestID, action, grantMode string) error {
+	if path == "" {
+		return errors.New("host approval command path is required")
+	}
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" {
+		return errors.New("grant request id is required")
+	}
+	action = strings.TrimSpace(action)
+	if action != ActionAllow && action != ActionReject {
+		return errors.New("host approval action must be allow or reject")
+	}
+	command := ApprovalCommand{
+		Version:     Version,
+		SessionID:   requestID,
+		Action:      action,
+		GrantMode:   strings.TrimSpace(grantMode),
+		RequestedAt: time.Now().UTC().Unix(),
 	}
 	return writeJSON(path, ".host-approval-command-*.tmp", command)
 }

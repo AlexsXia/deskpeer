@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/clipboard"
+	"syngnat.top/deskpeer/internal/ui/desktop/icons"
 )
 
 const (
@@ -44,27 +45,33 @@ func (a *app) signInWorkspace(c *ui.Context, p palette) {
 						deskpeerMark(c, p, 34)
 						ui.Column(c).Gap(1).Children(func() {
 							ui.Text(c, "DeskPeer").FontSize(16).FontWeight(700).TextColor(p.Text)
-							ui.Text(c, "ZERO-TRUST ENCLAVE · 12T").FontSize(9.5).FontWeight(700).LetterSpacing(1.1).TextColor(p.Accent)
+							tText(c, "Remote Desktop · P2P Direct").FontSize(10.5).FontWeight(650).TextColor(p.Accent)
 						})
 					})
 
 					ui.Box(c).Height(6)
-					tText(c, "Your desktop.").FontSize(26).FontWeight(700).TextColor(p.Text)
-					tText(c, "Direct, encrypted access to the computers you trust.").FontSize(12.5).LineHeight(1.5).TextColor(p.TextMuted)
+					tText(c, "Control any computer in seconds.").FontSize(24).FontWeight(700).LineHeight(1.25).TextColor(p.Text)
+					tText(c, "Sign in to sync your own computers, or use a 9-digit remote code without creating an account.").FontSize(12).LineHeight(1.5).TextColor(p.TextMuted)
 
-					miniOpticalBridge(c, p, 54, "End-to-end encrypted optical peer corridor")
+					elevatedCard(c, p, 12, 14, 8, func() {
+						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+							onboardingStepBadge(c, p, "1", true)
+							tText(c, "Control your own computers").FontSize(12).FontWeight(700).TextColor(p.Text)
+						})
+						tText(c, "Sign in with the same account on multiple PCs for one-click connection & unattended access.").FontSize(11).LineHeight(1.45).TextColor(p.TextMuted)
+					})
 
-					elevatedCard(c, p, 12, 14, 7, func() {
-						tText(c, "P2P when the network allows it").FontSize(11.5).FontWeight(650).TextColor(p.Text)
-						tText(c, "TURN relay as a private fallback").FontSize(11).TextColor(p.TextMuted)
-						tText(c, "Your session stays end-to-end encrypted").FontSize(11).TextColor(p.Success)
+					elevatedCard(c, p, 12, 14, 8, func() {
+						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+							onboardingStepBadge(c, p, "2", false)
+							tText(c, "One-time remote assistance").FontSize(12).FontWeight(700).TextColor(p.Text)
+						})
+						tText(c, "No account needed — enter a partner's 9-digit Remote code to connect immediately.").FontSize(11).LineHeight(1.45).TextColor(p.TextMuted)
 					})
 
 					ui.Box(c).Grow(1)
 					ui.Row(c).Gap(8).Children(func() {
-						secondaryButton(c, p, "Remote code", linkSVG, false, func() {
-							a.selectNav(navQuickConnect)
-						}).Height(32)
+						secondaryButton(c, p, "Quick start guide", icons.SVG(icons.Help), false, a.openOnboardingGuide).Height(32)
 						if runtime.GOOS == "darwin" {
 							secondaryButton(c, p, "macOS permissions", shieldSVG, false, func() {
 								a.showMacPermissions = true
@@ -158,30 +165,57 @@ func (a *app) signInWorkspace(c *ui.Context, p palette) {
 						}
 					})
 
-					// Editable Signaling Endpoint URL & Live Ping
+					// Prominent Guest Remote-Code Shortcut Card (visible at all window widths)
 					elevatedCard(c, p, 12, 16, 8, func() {
-						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-							tText(c, "Signaling Server").FontSize(11.5).FontWeight(650).TextColor(p.Text)
-							ui.Box(c).Grow(1)
-							if a.signalOnline && a.signalRTTMs > 0 {
-								pillBadge(c, p, formatSignalRTTBadge(a.signalRTTMs, a.signalEdgePOP), badgeSuccess)
-							} else {
-								pillBadge(c, p, "Offline", badgeNeutral)
-							}
+						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(10).Children(func() {
+							iconWell(c, p, linkSVG, 34, true)
+							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+								tText(c, "Just need a quick connection?").FontSize(12.5).FontWeight(700).TextColor(p.Text)
+								tText(c, "Connect or share this PC with a 9-digit Remote code — no login required.").FontSize(11).LineHeight(1.35).TextColor(p.TextMuted)
+							})
+							secondaryButton(c, p, "Remote code", arrowRightSVG, false, func() {
+								a.selectNav(navQuickConnect)
+							}).Height(32).Shrink(0)
 						})
-						tText(c, "Leave blank to use the default server; enter a custom https:// URL to override.").FontSize(10).TextColor(p.TextMuted)
-						ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-							textInputField(c, p, &a.serverURLInput, textInputOptions{
-								Label:       "Signaling Server",
-								Placeholder: "Leave blank for default server",
-								Icon:        serverSVG,
-								Height:      32,
-								OnSubmit:    func() { a.applyServerURL(a.serverURLInput) },
-							}).Grow(1)
-							secondaryButton(c, p, "Test RTT", refreshSVG, false, func() {
-								a.applyServerURL(a.serverURLInput)
-							}).Height(32)
+					})
+
+					// Collapsible Advanced Signaling Server Card (collapsed by default for beginners)
+					elevatedCard(c, p, 10, 14, 8, func() {
+						toggle := ui.ButtonBase(c).Label(tr("Custom signaling server")).WidthPercent(100).Radius(6).Padding(2, 2).AlignItems(ui.Center)
+						toggle.Children(func() {
+							ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+								tText(c, "Advanced: Custom signaling server").FontSize(11).FontWeight(600).TextColor(p.TextMuted)
+								ui.Box(c).Grow(1)
+								if a.signalOnline && a.signalRTTMs > 0 {
+									pillBadge(c, p, formatSignalRTTBadge(a.signalRTTMs, a.signalEdgePOP), badgeSuccess)
+								} else {
+									pillBadge(c, p, "Offline", badgeNeutral)
+								}
+								chev := icons.ChevronDown
+								if a.loginAdvancedOpen {
+									chev = icons.ChevronUp
+								}
+								ui.Icon(c, icons.SVG(chev)).Size(13, 13).TextColor(p.TextMuted)
+							})
 						})
+						if toggle.Clicked() {
+							a.loginAdvancedOpen = !a.loginAdvancedOpen
+						}
+						if a.loginAdvancedOpen {
+							tText(c, "Leave blank to use the default server; enter a custom https:// URL to override.").FontSize(10).TextColor(p.TextMuted)
+							ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+								textInputField(c, p, &a.serverURLInput, textInputOptions{
+									Label:       "Signaling Server",
+									Placeholder: "Leave blank for default server",
+									Icon:        serverSVG,
+									Height:      32,
+									OnSubmit:    func() { a.applyServerURL(a.serverURLInput) },
+								}).Grow(1)
+								secondaryButton(c, p, "Test RTT", refreshSVG, false, func() {
+									a.applyServerURL(a.serverURLInput)
+								}).Height(32)
+							})
+						}
 					})
 				})
 			})

@@ -645,14 +645,7 @@ func remoteCodeStrip(c *ui.Context, a *app, p palette) {
 }
 
 func deviceEmptyCard(c *ui.Context, a *app, p palette) {
-	elevatedCard(c, p, 24, 20, 10, func() {
-		ui.Column(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-			iconWell(c, p, monitorSVG, 40, true)
-			tText(c, "No remote devices yet").FontSize(14).FontWeight(650).TextColor(p.Text)
-			tText(c, "Install DeskPeer and sign in with the same account on another computer to control it from here in one click.").FontSize(11).LineHeight(1.45).TextColor(p.TextMuted)
-			secondaryButton(c, p, "Refresh devices", refreshSVG, a.busy, a.refreshDevices)
-		})
-	})
+	onboardingEmptyDevicesView(c, a, p)
 }
 
 func filteredEmptyCard(c *ui.Context, a *app, p palette) {

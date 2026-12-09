@@ -31,6 +31,11 @@ type n4SessionCacheKey struct {
 	fullscreen             bool
 	fullscreenChromeHidden bool
 	fullscreenChromePeek   bool
+	fullscreenHandleEdge   uint8
+	fullscreenHandlePos    int32
+	fullscreenHandleDrag   bool
+	fullscreenHandleDragX  int32
+	fullscreenHandleDragY  int32
 	locale                 string
 	connected              bool
 	diagOpen               bool
@@ -42,6 +47,7 @@ type n4SessionCacheKey struct {
 	chroma444              bool
 	sharpText444           bool
 	swapCmdCtrl            bool
+	lockOnDisconnect       bool
 	renderedFPS            int32
 	hasMeasuredFPS         bool
 	status                 string
@@ -157,6 +163,11 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		fullscreen:             isFS,
 		fullscreenChromeHidden: fsHidden,
 		fullscreenChromePeek:   fsPeek,
+		fullscreenHandleEdge:   a.fullscreenHandleEdge,
+		fullscreenHandlePos:    int32(a.fullscreenHandlePosValue() * 1000),
+		fullscreenHandleDrag:   a.fullscreenHandleDragging && a.fullscreenHandleDragMoved,
+		fullscreenHandleDragX:  int32(a.fullscreenHandleDragX),
+		fullscreenHandleDragY:  int32(a.fullscreenHandleDragY),
 		locale:                 appLocale(),
 		connected:              cs.mediaConnected.Load(),
 		diagOpen:               diagOpen,
@@ -168,6 +179,7 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		chroma444:              cs.videoChroma444Active.Load(),
 		sharpText444:           cs.sharpText444,
 		swapCmdCtrl:            cs.swapCmdCtrl,
+		lockOnDisconnect:       cs.lockOnDisconnect.Load(),
 		renderedFPS:            cs.renderedFPS.Load(),
 		hasMeasuredFPS:         cs.hasMeasuredFPS.Load(),
 		status:                 cs.status,
@@ -391,6 +403,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.ClipboardSync = access.Clipboard && cs.clipboardSyncEnabled.Load()
 	st.SwapCmdCtrlVisible = runtime.GOOS == "darwin" || strings.EqualFold(cs.targetPlatform, "darwin") || cs.swapCmdCtrl
 	st.SwapCmdCtrl = cs.swapCmdCtrl
+	st.LockOnDisconnect = cs.lockOnDisconnect.Load()
 	st.RelativeMouseLocked = cs.isRelativeMouseLocked()
 	st.GamepadPassthrough = cs.isGamepadPassthroughEnabled()
 	st.DirectDisplayActive = cs.directDisplayActive()
@@ -461,6 +474,11 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	}
 	st.Fullscreen = sessionWindowFullscreen(a, cs)
 	st.FullscreenChromeHidden, st.FullscreenChromePeek = a.fullscreenChromeEffectiveState(cs, stage.Visible, st.Fullscreen)
+	st.FullscreenHandleEdge = a.fullscreenHandleEdge
+	st.FullscreenHandlePos = a.fullscreenHandlePosValue()
+	st.FullscreenHandleDragging = a.fullscreenHandleDragging && a.fullscreenHandleDragMoved
+	st.FullscreenHandleDragX = a.fullscreenHandleDragX
+	st.FullscreenHandleDragY = a.fullscreenHandleDragY
 
 	diagOpen := cs.diagnosticsOpen.Load()
 	if diagOpen || st.Terminal.IsShellSession || st.Agent.Active || st.Files.Standalone {
@@ -517,6 +535,8 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 
 	st.ToastText = cs.sessionToastText
 	st.ToastTone = mapBadgeTone(cs.sessionToastTone)
+	st.CanAddGuestDevice = a.canRequestAddGuestSession(cs)
+	st.AddGuestBusy = a.grantRequestBusy
 	st.Tabs = a.buildSessionTabsState()
 	st.EndOverlay = buildSessionEndOverlayState(cs)
 	return st
@@ -682,6 +702,21 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 				cs.toggleSwapCmdCtrl()
 			}
 		},
+		ToggleLockOnDisconnect: func(on bool) {
+			if cs != nil {
+				cs.setLockOnDisconnect(on)
+			}
+		},
+		RequestAddGuestDevice: func() {
+			if cs != nil && a.canRequestAddGuestSession(cs) {
+				tok := ""
+				if cs.guestClient != nil {
+					tok = cs.guestClient.AccessToken()
+				}
+				cs.closeAllSessionPopovers()
+				a.requestAddExternalGrant(cs.targetID, cs.targetName, tok, cs.showSessionToast)
+			}
+		},
 		ToggleRelativeMouse: func(on bool) {
 			if cs != nil {
 				cs.setRelativeMouseLocked(on)
@@ -763,6 +798,12 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 		},
 		SetFullscreenChromePeek: func(peek bool) {
 			a.setFullscreenChromePeek(cs, peek)
+		},
+		DragFullscreenHandle: func(dx, dy, winW, winH float32) {
+			a.dragFullscreenHandle(cs, dx, dy, winW, winH)
+		},
+		EndFullscreenHandleDrag: func(winW, winH float32, canceled bool) bool {
+			return a.endFullscreenHandleDrag(cs, winW, winH, canceled)
 		},
 		ReconnectTURN: a.reconnectSessionViaTURN,
 		Disconnect:    a.closeSession,

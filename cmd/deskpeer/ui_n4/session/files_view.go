@@ -1,8 +1,6 @@
 package session
 
 import (
-	"fmt"
-
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
@@ -11,38 +9,6 @@ import (
 	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
-
-func renderFilesTopBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {
-	ui.Row(c).WidthPercent(100).Height(44).Padding(0, 14, 0, 14).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).DragWindow().Children(func() {
-			mark := ui.Column(c).Width(28).Height(28).Radius(styles.RadiusXS).Center()
-			styles.ApplySurface(mark, tok, styles.SurfacePrimary, false, false).Children(func() {
-				ui.Image(c, icons.BrandGinkgoSVG(tok.Dark)).Size(18, 18).Fit(ui.Contain)
-			})
-			ui.Column(c).Gap(1).Children(func() {
-				ui.Text(c, st.DeviceName).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
-				ui.Text(c, act.Translate("File Transfer")).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine()
-			})
-		})
-
-		kit.StatusPill(c, tok, act.Translate("File Transfer"), styles.ToneAccent, st.Files.Ready)
-		if st.Diagnostics.RTTMs > 0 {
-			pathLbl := st.Diagnostics.PathLabel
-			if pathLbl == "" {
-				pathLbl = "P2P"
-			}
-			kit.StatusPill(c, tok, fmt.Sprintf("%.0f ms · %s", st.Diagnostics.RTTMs, pathLbl), styles.ToneSuccess, true)
-		}
-
-		ui.Box(c).Grow(1).HeightPercent(100).DragWindow()
-
-		kit.IconKeycap(c, tok, icons.Maximize, act.Translate("Fullscreen"), 30, false, false, reduceMotion, act.ToggleFullscreen)
-		kit.DangerButton(c, tok, act.Translate("Disconnect"), true, kit.ButtonOpts{
-			Height:       30,
-			ReduceMotion: reduceMotion,
-		}, act.Disconnect)
-	})
-}
 
 // renderFileManagerStage draws the side-by-side dual-pane file explorer
 // (Local left, Remote right) plus the collapsible bottom Transfer Queue bar.

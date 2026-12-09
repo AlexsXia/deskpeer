@@ -109,3 +109,21 @@ func TestControlSystemActionAndPermissionsRoundTrip(t *testing.T) {
 		t.Fatalf("decoded legacy permissions = %#v", legacyPerm)
 	}
 }
+
+func TestControlLockOnDisconnectRoundTrip(t *testing.T) {
+	on := true
+	raw, err := json.Marshal(ControlMessage{
+		Type:    ControlLockOnDisconnect,
+		Enabled: &on,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got ControlMessage
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Type != ControlLockOnDisconnect || got.Enabled == nil || !*got.Enabled {
+		t.Fatalf("decoded lock_on_disconnect = %#v", got)
+	}
+}

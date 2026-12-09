@@ -129,6 +129,9 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 			LastSeenLabel:      lastSeen,
 			Preview:            preview,
 			ActiveSessionCount: a.sessionCountForDevice(d.ID),
+			IsExternal:         d.IsExternal(),
+			GrantMode:          d.GrantMode,
+			GrantID:            d.GrantID,
 		})
 	}
 
@@ -221,7 +224,18 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 		HostHealth:      a.buildN4HostHealthState(),
 		Update:          a.buildN4UpdateState(),
 		MacInstall:          a.buildN4MacInstallState(),
-		ClosePromptOpen:     a.closePromptOpen,
+		OnboardingOpen:      a.onboardingOpen,
+		AddExternal: uibridge.AddExternalModalState{
+			Open:      a.addExternalModalOpen,
+			Code:      a.addExternalCode,
+			Alias:     a.addExternalAlias,
+			PIN:       a.addExternalPIN,
+			ShowPIN:   a.addExternalShowPIN,
+			Busy:      a.addExternalBusy,
+			ErrorText: a.addExternalErr,
+		},
+		PostGuestPrompt: a.buildPostGuestPromptState(),
+		ClosePromptOpen: a.closePromptOpen,
 		ActiveSessionsCount: a.totalSessionCount(),
 
 		Busy:       a.busy,
@@ -389,6 +403,21 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 		ConfirmCloseBehavior: a.confirmFirstCloseBehavior,
 		FocusSessions:        a.focusSessionWindow,
 		DismissClosePrompt:   func() { a.closePromptOpen = false },
+		OpenOnboarding:       a.openOnboardingGuide,
+		DismissOnboarding:    a.dismissOnboardingGuide,
+		OpenAddExternal:      a.openAddExternalModal,
+		CloseAddExternal:     a.closeAddExternalModal,
+		SetAddExternalCode:   func(v string) { a.addExternalCode = v; a.addExternalErr = "" },
+		SetAddExternalAlias:  func(v string) { a.addExternalAlias = v },
+		SetAddExternalPIN:    func(v string) { a.addExternalPIN = v; a.addExternalErr = "" },
+		SetAddExternalShowPIN: func(v bool) { a.addExternalShowPIN = v },
+		SubmitAddExternal:    a.submitAddExternalDevice,
+		RequestPostGuestAdd: func() {
+			if a.postGuestPrompt != nil {
+				a.requestAddExternalGrant(a.postGuestPrompt.TargetID, a.postGuestPrompt.TargetName, a.postGuestPrompt.GuestToken, nil)
+			}
+		},
+		DismissPostGuestPrompt: a.dismissPostGuestPrompt,
 
 		// Auth (D06)
 		SetAuthMode: func(mode uibridge.AuthTab) {

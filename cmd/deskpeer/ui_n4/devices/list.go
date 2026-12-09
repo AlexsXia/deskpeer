@@ -62,7 +62,9 @@ func renderListView(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act 
 									ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 										ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 											ui.Text(c, d.Name).FontSize(styles.TextBase).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine().TruncateMiddle()
-											if d.IsWoLRelay {
+											if d.IsExternal {
+												kit.StatusPill(c, tok, act.Translate("External"), styles.ToneNeutral, false)
+											} else if d.IsWoLRelay {
 												kit.StatusPill(c, tok, act.Translate("WoL Gateway"), styles.ToneAccent, false)
 											} else if d.Group != "" {
 												kit.StatusPill(c, tok, d.Group, styles.ToneNeutral, false)

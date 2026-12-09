@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/ui/desktop/icons"
 )
 
 func (a *app) devicesView(c *ui.Context, p palette) {
@@ -16,6 +17,7 @@ func (a *app) devicesView(c *ui.Context, p palette) {
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 		a.hostSessionBanner(c, p)
 		a.localHostHealthBanner(c, p)
+		a.postGuestAddBanner(c, p)
 
 		ui.Row(c).Grow(1).WidthPercent(100).MinHeight(0).Children(func() {
 			switch a.activeNav {
@@ -41,6 +43,7 @@ func (a *app) guestView(c *ui.Context, p palette) {
 		windowTitleBar(c, a, p, workspaceNavLabel(true, a.activeNav), nil)
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 		a.hostSessionBanner(c, p)
+		a.postGuestAddBanner(c, p)
 
 		ui.Row(c).Grow(1).WidthPercent(100).MinHeight(0).Children(func() {
 			switch a.activeNav {
@@ -110,11 +113,11 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 		}
 	}
 
-	leftWidth := float32(316)
-	corridorWidth := float32(156)
+	leftWidth := float32(304)
+	corridorWidth := float32(64)
 	if w, _ := c.Size(); w > 0 && w < 1140 {
-		leftWidth = 286
-		corridorWidth = 132
+		leftWidth = 276
+		corridorWidth = 48
 	}
 
 	// Reset hover when not hovering left column
@@ -133,7 +136,7 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 				ui.Column(c).WidthPercent(100).Padding(8, 10).Gap(6).Children(func() {
 					ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
 						ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Accent)
-						tText(c, "Managed Fleet").FontSize(11).FontWeight(700).TextColor(p.Text)
+						tText(c, "Remote Devices").FontSize(11.5).FontWeight(700).TextColor(p.Text)
 						ui.Box(c).Grow(1)
 						ui.Text(c, trf("%d online / %d", onlineCount, len(allRemote))).FontSize(10).FontWeight(600).TextColor(p.TextMuted)
 					})
@@ -149,6 +152,7 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 						headerIconButton(c, p, sortSVG, sortBtnLabel, func() {
 							a.deviceSortByName = !a.deviceSortByName
 						})
+						headerIconButton(c, p, icons.SVG(icons.Plus), "Add external device", a.openAddExternalModal)
 					})
 
 					ui.Row(c).WidthPercent(100).Gap(4).AlignItems(ui.Center).Children(func() {
@@ -181,6 +185,9 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 								a.expandedDeviceID = ""
 								a.unattendedPassword = ""
 								a.sessionAuthErr = ""
+							}
+							if row.DoubleClicked() {
+								a.connectWorkbenchDevice(d)
 							}
 						}
 					})
@@ -215,14 +222,14 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 				ui.Box(c).Height(8)
 			}
 			if !hasSelected {
-				ui.Column(c).Fill().Center().Children(func() {
-					ui.Column(c).WidthPercent(100).MaxWidth(420).Children(func() {
-						if len(allRemote) == 0 {
-							deviceEmptyCard(c, a, p)
-						} else {
+				ui.Column(c).Fill().Center().Padding(12).Children(func() {
+					if len(allRemote) == 0 {
+						deviceEmptyCard(c, a, p)
+					} else {
+						ui.Column(c).WidthPercent(100).MaxWidth(420).Children(func() {
 							filteredEmptyCard(c, a, p)
-						}
-					})
+						})
+					}
 				})
 				return
 			}
@@ -249,6 +256,13 @@ func (a *app) workbenchMobileStage(c *ui.Context, p palette, device client.Devic
 				ui.Column(c).Gap(1).MinWidth(0).Shrink(1).Children(func() {
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, device.Name).FontSize(13.5).FontWeight(700).TextColor(p.Text).SingleLine().TruncateMiddle()
+						if device.IsExternal() {
+							extLbl := "External · Ask"
+							if device.IsTrustedExternal() {
+								extLbl = "External · Direct"
+							}
+							pillBadge(c, p, extLbl, badgeNeutral)
+						}
 						if strings.TrimSpace(device.GroupName) != "" {
 							rawPillBadge(c, p, strings.TrimSpace(device.GroupName), badgeAccent)
 						}
@@ -295,6 +309,9 @@ func workbenchDeviceCard(c *ui.Context, p palette, device client.Device, selecte
 		Height(56).
 		Padding(0, 10, 0, 0).
 		AlignItems(ui.Center)
+	if device.Online && isRemoteControllableDevice(device) {
+		row.Tooltip(tr("Double-click to connect"))
+	}
 	if selected {
 		bg = p.AccentSoft
 		barColor = p.Accent
@@ -322,6 +339,11 @@ func workbenchDeviceCard(c *ui.Context, p palette, device client.Device, selecte
 						if device.Favorite {
 							ui.Text(c, "★").FontSize(10.5).TextColor(p.Accent)
 						}
+						if device.IsExternal() {
+							ui.Box(c).Padding(1, 5).Radius(4).Background(p.NeutralBadgeBG).Border(1, p.NeutralBadgeBorder).Children(func() {
+								tText(c, "External").FontSize(8.5).FontWeight(700).TextColor(p.TextMuted)
+							})
+						}
 						if isWoLRelayDevice(device) {
 							ui.Box(c).Padding(1, 5).Radius(4).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).Children(func() {
 								tText(c, "WoL Gateway").FontSize(8.5).FontWeight(700).TextColor(p.Accent)
@@ -330,9 +352,9 @@ func workbenchDeviceCard(c *ui.Context, p palette, device client.Device, selecte
 							ui.Box(c).Padding(1, 5).Radius(4).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).Children(func() {
 								tText(c, "Active").FontSize(8.5).FontWeight(700).TextColor(p.Accent)
 							})
-						} else if hovered {
+						} else if hovered && device.Online && isRemoteControllableDevice(device) {
 							ui.Box(c).Padding(1, 5).Radius(4).Background(p.AmethystSoft).Border(1, p.AmethystBorder).Children(func() {
-								tText(c, "Standby").FontSize(8.5).FontWeight(700).TextColor(p.Amethyst)
+								tText(c, "Double-click").FontSize(8.5).FontWeight(700).TextColor(p.Amethyst)
 							})
 						}
 						ui.Box(c).Grow(1)
@@ -415,6 +437,13 @@ func (a *app) workbenchTargetStage(c *ui.Context, p palette, device client.Devic
 				ui.Column(c).Gap(1).MinWidth(0).Shrink(1).Children(func() {
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, device.Name).FontSize(13.5).FontWeight(700).TextColor(p.Text).SingleLine().TruncateMiddle()
+						if device.IsExternal() {
+							extLbl := "External · Ask"
+							if device.IsTrustedExternal() {
+								extLbl = "External · Direct"
+							}
+							pillBadge(c, p, extLbl, badgeNeutral)
+						}
 						if strings.TrimSpace(device.GroupName) != "" {
 							rawPillBadge(c, p, strings.TrimSpace(device.GroupName), badgeAccent)
 						}
@@ -495,29 +524,52 @@ func (a *app) workbenchTargetStage(c *ui.Context, p palette, device client.Devic
 					ui.Text(c, fmt.Sprintf("60 FPS · RTT %s · %s", rttStr, codecBadge)).FontSize(10).FontWeight(600).TextColor(p.Success)
 				})
 
-				// Center Screen Canvas
+				// Center Screen Canvas (click preview or centered CTA to connect immediately)
 				if hasPreview {
-					ui.Box(c).WidthPercent(100).Grow(1).Clip().Background(p.StageBG).Children(func() {
+					canvasClick := ui.ButtonBase(c).Label(tr("Click to connect")).WidthPercent(100).Grow(1).Clip().Background(p.StageBG)
+					canvasClick.Children(func() {
 						ui.Image(c, preview.Bitmap).
 							Fill().
 							Fit(ui.Cover).
 							Role(ui.RoleImage).
 							Label(tr("Last remote screen captured on this controller."))
+						if device.Online && !live {
+							pillBG := ui.RGBA(18, 15, 24, 0.78)
+							if canvasClick.Hovered() {
+								pillBG = p.Accent
+							}
+							ui.Column(c).Absolute().Bottom(14).Left(0).Right(0).AlignItems(ui.Center).Children(func() {
+								ui.Row(c).Padding(7, 16).Radius(999).Gap(7).AlignItems(ui.Center).
+									Background(pillBG).
+									Border(1, ui.RGBA(255, 255, 255, 0.22)).
+									Children(func() {
+										ui.Icon(c, playSVG).Size(12, 12).TextColor(p.OverlayText)
+										tText(c, "Click preview to connect").FontSize(11.5).FontWeight(700).TextColor(p.OverlayText)
+									})
+							})
+						}
 					})
+					if canvasClick.Clicked() {
+						a.connectWorkbenchDevice(device)
+					}
 				} else {
 					ui.Column(c).WidthPercent(100).Grow(1).Padding(20).Center().Gap(10).Children(func() {
 						iconWell(c, p, monitorSVG, 44, device.Online)
 						ui.Text(c, device.Name+" · "+devicePlatformLabel(device.Platform)).FontSize(14).FontWeight(700).TextColor(p.OverlayText)
-						ui.Text(c, "Ed25519 "+device.Fingerprint()+" · DTLS-SRTP E2EE").FontSize(11).TextColor(p.Success)
-						tText(c, "No recent frame · Ready to capture on connect").FontSize(11).TextColor(ui.RGBA(246, 239, 250, 0.62))
+						tText(c, "First connection will save a preview snapshot here.").FontSize(11).TextColor(ui.RGBA(246, 239, 250, 0.68))
+						if device.Online {
+							primaryButton(c, p, a.legacyConnectCTALabel(), playSVG, a.busy, func() {
+								a.connectWorkbenchDevice(device)
+							}).Width(workbenchDockActionWidth()).Height(36).PaddingX(10)
+						}
 					})
 				}
 
 				// Bottom Viewport Meta Strip
-				ui.Row(c).WidthPercent(100).Height(24).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(ui.RGBA(12, 10, 15, 0.88)).Children(func() {
-					tText(c, "Scale: Fit window · E2EE").FontSize(9.5).TextColor(ui.RGBA(246, 239, 250, 0.62))
+				ui.Row(c).WidthPercent(100).Height(26).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(ui.RGBA(12, 10, 15, 0.88)).Children(func() {
+					tText(c, "Tip: double-click a device or click Connect below to start").FontSize(10).TextColor(ui.RGBA(246, 239, 250, 0.78))
 					ui.Box(c).Grow(1)
-					tText(c, "Keyboard: Direct · Mouse: Absolute").FontSize(9.5).TextColor(ui.RGBA(246, 239, 250, 0.62))
+					tText(c, "End-to-end encrypted").FontSize(10).FontWeight(600).TextColor(ui.RGBA(110, 231, 183, 0.95))
 				})
 			})
 

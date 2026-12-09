@@ -19,6 +19,14 @@ const (
 )
 
 const (
+	AccessScopeOwned    = "owned"
+	AccessScopeExternal = "external"
+
+	GrantModeApproval = "approval"
+	GrantModeTrusted  = "trusted"
+)
+
+const (
 	SessionKindDesktop = "desktop"
 	SessionKindAgent   = "agent"
 	SessionKindShell   = "shell"
@@ -100,6 +108,9 @@ const (
 	TypeSessionEnd        Type = "session.end"
 	TypeWoLRequest        Type = "wol.request"
 	TypeWoLResult         Type = "wol.result"
+	TypeGrantRequest      Type = "grant.request"
+	TypeGrantDecision     Type = "grant.decision"
+	TypeGrantResult       Type = "grant.result"
 	TypePing              Type = "ping"
 	TypePong              Type = "pong"
 	TypeError             Type = "error"
@@ -121,6 +132,9 @@ var validTypes = map[Type]struct{}{
 	TypeSessionEnd:        {},
 	TypeWoLRequest:        {},
 	TypeWoLResult:         {},
+	TypeGrantRequest:      {},
+	TypeGrantDecision:     {},
+	TypeGrantResult:       {},
 	TypePing:              {},
 	TypePong:              {},
 	TypeError:             {},
@@ -272,8 +286,45 @@ type SessionRequestPayload struct {
 	ControllerName       string                  `json:"controller_name,omitempty"`
 	ControllerOS         string                  `json:"controller_os,omitempty"`
 	ControllerEmail      string                  `json:"controller_email,omitempty"`
+	ControllerUserID     string                  `json:"controller_user_id,omitempty"`
 	ControllerPublicKey  string                  `json:"controller_public_key,omitempty"`
+	ExternalGrant        bool                    `json:"external_grant,omitempty"`
 	InitialCwd           string                  `json:"initial_cwd,omitempty"`
+}
+
+// GrantRequestPayload is pushed by the signaling server to an online host when a
+// signed-in controller asks to add this host to their long-term device list.
+type GrantRequestPayload struct {
+	RequestID          string `json:"request_id"`
+	ControllerUserID   string `json:"controller_user_id"`
+	ControllerEmail    string `json:"controller_email,omitempty"`
+	ControllerDeviceID string `json:"controller_device_id,omitempty"`
+	ControllerName     string `json:"controller_name,omitempty"`
+	ControllerOS       string `json:"controller_os,omitempty"`
+	Note               string `json:"note,omitempty"`
+	ExpiresAt          int64  `json:"expires_at"`
+}
+
+// GrantDecisionPayload is sent by the host Agent back to the server after the
+// host user approves or declines an incoming long-term device grant request.
+type GrantDecisionPayload struct {
+	RequestID string `json:"request_id"`
+	Allowed   bool   `json:"allowed"`
+	GrantMode string `json:"grant_mode,omitempty"` // "approval" or "trusted"
+	Reason    string `json:"reason,omitempty"`
+}
+
+// GrantResultPayload is pushed by the server back to the requesting controller
+// once the host approves, declines, or times out a grant request.
+type GrantResultPayload struct {
+	RequestID        string `json:"request_id"`
+	TargetDeviceID   string `json:"target_device_id"`
+	TargetName       string `json:"target_name,omitempty"`
+	TargetDeviceCode string `json:"target_device_code,omitempty"`
+	Allowed          bool   `json:"allowed"`
+	GrantMode        string `json:"grant_mode,omitempty"`
+	GrantID          string `json:"grant_id,omitempty"`
+	Reason           string `json:"reason,omitempty"`
 }
 
 type SessionAcceptPayload struct {

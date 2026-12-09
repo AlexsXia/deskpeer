@@ -243,6 +243,21 @@ type app struct {
 	macInstallPromptOpen   bool
 	macInstallBusy         bool
 	macInstallError        string
+	onboardingOpen         bool
+	workbenchOptionsOpen   bool
+	loginAdvancedOpen      bool
+	addExternalModalOpen   bool
+	addExternalCode        string
+	addExternalAlias       string
+	addExternalPIN         string
+	addExternalShowPIN     bool
+	addExternalBusy        bool
+	addExternalErr         string
+	grantRequestBusy       bool
+	postGuestPrompt        *postGuestAddPrompt
+	incomingGrants         []client.DeviceGrantInfo
+	incomingGrantsBusy     bool
+	incomingGrantsLoaded   bool
 	toastText              string
 	toastTone              badgeTone
 	toastSeq               uint64
@@ -258,8 +273,18 @@ type app struct {
 	sessionWinFocused      atomic.Bool
 	sessionClosePromptOpen bool
 	sessionCloseConfirmed  bool
-	fullscreenChromeHidden bool
-	fullscreenChromePeek   bool
+	fullscreenChromeHidden    bool
+	fullscreenChromePeek      bool
+	fullscreenChromeWasFS     bool
+	fullscreenChromePinned    bool
+	fullscreenHandleEdge      uint8
+	fullscreenHandlePosInit   bool
+	fullscreenHandlePos       float32
+	fullscreenHandleDragging  bool
+	fullscreenHandleDragMoved bool
+	fullscreenHandleDragDist  float32
+	fullscreenHandleDragX     float32
+	fullscreenHandleDragY     float32
 	tabStripScroll         ui.ScrollState
 	peerCapsMu             sync.RWMutex
 	peerCaps               map[string][]string
@@ -376,6 +401,7 @@ func main() {
 		app.loadAppearancePreference()
 		setLanguageByIndex(app.languageIdx)
 		app.loadClosePreference()
+		app.onboardingOpen = !app.localPrefs.OnboardingDismissed
 		app.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:                "DeskPeer",
 			StateKey:             "deskpeer-main",
@@ -453,6 +479,8 @@ func (a *app) view(c *ui.Context) {
 		a.closeBehaviorPromptModal(c, p)
 		a.hostHealthGuideModal(c, p)
 		a.macInstallPromptModal(c, p)
+		a.onboardingGuideModal(c, p)
+		a.addExternalDeviceModal(c, p)
 		a.updateDrawerView(c, p)
 		a.toastOverlay(c, p)
 	})

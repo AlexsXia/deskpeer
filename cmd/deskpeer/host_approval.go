@@ -72,6 +72,10 @@ func (a *app) hostApprovalModal(c *ui.Context, p palette) {
 	if !a.hostApprovalOpen {
 		return
 	}
+	if a.hostApproval.IsDeviceGrant() {
+		a.hostDeviceGrantModal(c, p)
+		return
+	}
 	submitting := a.hostApprovalSubmitting
 	isAgent := a.hostApproval.IsAgentCLI()
 	isShell := a.hostApproval.IsShell()
