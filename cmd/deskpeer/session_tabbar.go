@@ -136,6 +136,7 @@ func (a *app) render12TSessionTabBar(c *ui.Context, p palette, right func()) {
 				if addBtn.Hovered() {
 					addBtn.Background(p.FlatButtonHoverBG)
 				}
+				apply12TCompactButtonMotion(c, addBtn, false)
 				addBtn.Children(func() {
 					ui.Icon(c, plusSVG).Size(13, 13).TextColor(p.Text)
 				})
@@ -180,7 +181,7 @@ func (a *app) render12TSessionTabPill(c *ui.Context, p palette, tab uibridge.Ses
 		kindIcon = icons.SVG(icons.Folder)
 	}
 
-	ui.Row(c).
+	pill := ui.Row(c).
 		Key("12t-session-tab-"+tabID).
 		Height(26).
 		MinWidth(104).
@@ -191,8 +192,14 @@ func (a *app) render12TSessionTabPill(c *ui.Context, p palette, tab uibridge.Ses
 		Radius(7).
 		Background(bg).
 		Border(1, border).
-		Shrink(0).
-		Children(func() {
+		Shrink(0)
+	apply12TMatchedItemZ(pill, tab.Active)
+	apply12TSurfaceMotion(c, pill)
+	pill.Children(func() {
+		if tab.Active {
+			render12TMatchedThumb(c, "12t-session-tab-active", 7, p.CardBG, p.AccentBorder, true)
+		}
+		ui.Row(c).Fill().Gap(6).AlignItems(ui.Center).ZIndex(1).Children(func() {
 			selectBtn := ui.ButtonBase(c).
 				Label(tab.Title).
 				Grow(1).
@@ -237,6 +244,7 @@ func (a *app) render12TSessionTabPill(c *ui.Context, p palette, tab uibridge.Ses
 				if audioBtn.Hovered() {
 					audioBtn.Background(p.FlatButtonHoverBG)
 				}
+				apply12TCompactButtonMotion(c, audioBtn, false)
 				audioBtn.Children(func() {
 					ui.Icon(c, audioIcon).Size(11, 11).TextColor(audioColor)
 				})
@@ -256,6 +264,7 @@ func (a *app) render12TSessionTabPill(c *ui.Context, p palette, tab uibridge.Ses
 			if closeBtn.Hovered() {
 				closeBtn.Background(p.DangerSoft)
 			}
+			apply12TCompactButtonMotion(c, closeBtn, false)
 			closeBtn.Children(func() {
 				fgClose := p.TextMuted
 				if closeBtn.Hovered() {
@@ -267,6 +276,7 @@ func (a *app) render12TSessionTabPill(c *ui.Context, p palette, tab uibridge.Ses
 				a.closeSessionTab(tabID)
 			}
 		})
+	})
 }
 
 func (a *app) render12TTabEndOverlay(c *ui.Context, p palette, cs *controllerSession) {
@@ -274,9 +284,12 @@ func (a *app) render12TTabEndOverlay(c *ui.Context, p palette, cs *controllerSes
 	if !ov.Visible {
 		return
 	}
-	ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Center().Background(p.OverlayBG).Children(func() {
-		ui.Column(c).Width(420).MaxWidthPercent(90).Padding(22).Gap(12).Radius(14).
-			Background(p.CardBG).Border(1, p.BorderStrong).Children(func() {
+	backdrop := ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Center().Background(p.OverlayBG)
+	backdrop.Children(func() {
+		card := ui.Column(c).Width(420).MaxWidthPercent(90).Padding(22).Gap(12).Radius(14).
+			Background(p.CardBG).Border(1, p.BorderStrong)
+		apply12TDialogMotion(c, "tab-end:"+cs.id, backdrop, card)
+		card.Children(func() {
 			ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, alertSVG).Size(18, 18).TextColor(p.Danger)
 				ui.Text(c, ov.Title).FontSize(14).FontWeight(650).TextColor(p.Text).Grow(1).SingleLine()
@@ -304,9 +317,12 @@ func (a *app) render12TCloseAllTabsModal(c *ui.Context, p palette) {
 		return
 	}
 	count := len(a.activeSessionList())
-	ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Center().Background(p.OverlayBG).Children(func() {
-		ui.Column(c).Width(390).MaxWidthPercent(90).Padding(20).Gap(14).Radius(14).
-			Background(p.CardBG).Border(1, p.BorderStrong).Children(func() {
+	backdrop := ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Center().Background(p.OverlayBG)
+	backdrop.Children(func() {
+		card := ui.Column(c).Width(390).MaxWidthPercent(90).Padding(20).Gap(14).Radius(14).
+			Background(p.CardBG).Border(1, p.BorderStrong)
+		apply12TDialogMotion(c, "close-all-tabs", backdrop, card)
+		card.Children(func() {
 			ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, alertSVG).Size(18, 18).TextColor(p.Warning)
 				ui.Text(c, tr("Close all active sessions?")).FontSize(14).FontWeight(650).TextColor(p.Text).Grow(1)

@@ -30,6 +30,7 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/securemsg"
 	"syngnat.top/deskpeer/internal/session"
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
 
 type heldKey struct {
@@ -1038,14 +1039,17 @@ func (a *app) sessionView(c *ui.Context) {
 				}
 				if cs != nil && !cs.ended.Load() && !stageStatus.Visible {
 					if _, warning := cs.activeRemoteWarning(); warning != "" {
-						ui.Row(c).WidthPercent(100).Shrink(0).Padding(7, 12).Gap(8).AlignItems(ui.Center).Background(p.WarningSoft).Children(func() {
-							ui.Icon(c, alertSVG).Size(15, 15).TextColor(p.Warning)
-							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-								ui.Text(c, warning).FontSize(11.5).LineHeight(1.35).TextColor(p.Warning)
+						warnWrap := ui.Column(c).WidthPercent(100).Shrink(0)
+						motion.ApplyCollapseTransition(warnWrap, "12t-remote-warn", reduceMotion12T(c)).Children(func() {
+							ui.Row(c).WidthPercent(100).Shrink(0).Padding(7, 12).Gap(8).AlignItems(ui.Center).Background(p.WarningSoft).Children(func() {
+								ui.Icon(c, alertSVG).Size(15, 15).TextColor(p.Warning)
+								ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+									ui.Text(c, warning).FontSize(11.5).LineHeight(1.35).TextColor(p.Warning)
+								})
+								sessionToolButton(c, p, "Dismiss", false, false, false, cs.dismissRemoteWarning).Height(24)
 							})
-							sessionToolButton(c, p, "Dismiss", false, false, false, cs.dismissRemoteWarning).Height(24)
+							ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.WarningBorder)
 						})
-						ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.WarningBorder)
 					}
 				}
 			}
@@ -1084,8 +1088,9 @@ func (a *app) sessionView(c *ui.Context) {
 		}
 		if cs != nil && strings.TrimSpace(cs.sessionToastText) != "" {
 			bg, fg, border := badgeColors(p, cs.sessionToastTone)
-			ui.Column(c).Absolute().Bottom(18).Left(0).Right(0).AlignItems(ui.Center).Children(func() {
-				ui.Row(c).Background(bg).Border(1, border).Radius(999).Padding(7, 14).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Absolute().Bottom(18).Left(0).Right(0).AlignItems(ui.Center).PassThrough().Children(func() {
+				toast := ui.Row(c).Background(bg).Border(1, border).Radius(999).Padding(7, 14).Gap(8).AlignItems(ui.Center).PassThrough()
+				motion.ApplyToastTransition(toast, "12t-sess-toast:"+cs.sessionToastText, reduceMotion12T(c)).Children(func() {
 					ui.Box(c).Width(7).Height(7).Radius(3.5).Background(fg)
 					ui.Text(c, cs.sessionToastText).FontSize(11.5).FontWeight(600).TextColor(fg)
 				})

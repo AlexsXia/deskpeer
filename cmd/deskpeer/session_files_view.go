@@ -7,6 +7,7 @@ import (
 
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/ui/desktop/icons"
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
 
 func (cs *controllerSession) renderLegacyFileManagerStage(c *ui.Context, p palette) {
@@ -475,17 +476,20 @@ func (cs *controllerSession) renderLegacyFileQueueBar(c *ui.Context, p palette, 
 			})
 
 			if fm.QueueExpanded {
-				ui.Scroll(c).WidthPercent(100).MaxHeight(168).Children(func() {
-					ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
-						if len(fm.Tasks) == 0 {
-							ui.Row(c).WidthPercent(100).Padding(10).Center().Children(func() {
-								tText(c, "No file transfers yet. Select items and click Upload or Download.").FontSize(11.5).TextColor(p.TextMuted)
-							})
-							return
-						}
-						for _, t := range fm.Tasks {
-							cs.renderLegacyFileQueueTaskRow(c, p, t)
-						}
+				queueWrap := ui.Column(c).WidthPercent(100)
+				motion.ApplyCollapseTransition(queueWrap, "12t-files-queue", reduceMotion12T(c)).Children(func() {
+					ui.Scroll(c).WidthPercent(100).MaxHeight(168).Children(func() {
+						ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+							if len(fm.Tasks) == 0 {
+								ui.Row(c).WidthPercent(100).Padding(10).Center().Children(func() {
+									tText(c, "No file transfers yet. Select items and click Upload or Download.").FontSize(11.5).TextColor(p.TextMuted)
+								})
+								return
+							}
+							for _, t := range fm.Tasks {
+								cs.renderLegacyFileQueueTaskRow(c, p, t)
+							}
+						})
 					})
 				})
 			}

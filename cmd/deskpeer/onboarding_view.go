@@ -93,6 +93,7 @@ func (a *app) onboardingGuideModal(c *ui.Context, p palette) {
 	open := true
 	modal := ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(10, 8, 14, 0.56))
+		apply12TDialogMotion(c, "onboarding-guide", backdrop, panel)
 		panel.
 			Width(636).
 			MaxWidthPercent(94).

@@ -11,6 +11,7 @@ import (
 	"syngnat.top/deskpeer/internal/audio"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/ui/desktop/icons"
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
 
 type sessionToolbarCache struct {
@@ -232,6 +233,11 @@ func sessionCompactPillButton(
 		}
 	}
 	btn.Background(bg).Border(1, border)
+	if translated == "" {
+		apply12TCompactButtonMotion(c, btn, disabled)
+	} else {
+		apply12TButtonMotion(c, btn, disabled)
+	}
 	btn.Children(func() {
 		if icon != nil {
 			ui.Icon(c, icon).Size(13, 13).TextColor(fg)
@@ -260,11 +266,11 @@ func shortcutHintLabel(prefs ShortcutPrefs, actionID string) string {
 	return formatShortcutDisplay(binding, runtime.GOOS)
 }
 
-func styleSessionPopoverPanel(p palette, panel ui.Element, anchor ui.Element) {
-	styleSessionPopoverPanelForEdge(p, panel, anchor, uibridge.FullscreenHandleEdgeTop)
+func styleSessionPopoverPanel(c *ui.Context, p palette, panel ui.Element, anchor ui.Element, key string) {
+	styleSessionPopoverPanelForEdge(c, p, panel, anchor, uibridge.FullscreenHandleEdgeTop, key)
 }
 
-func styleSessionPopoverPanelForEdge(p palette, panel ui.Element, anchor ui.Element, edge uint8) {
+func styleSessionPopoverPanelForEdge(c *ui.Context, p palette, panel ui.Element, anchor ui.Element, edge uint8, key string) {
 	shadowCol := ui.RGBA(40, 24, 58, 0.16)
 	if p.Dark {
 		shadowCol = ui.RGBA(0, 0, 0, 0.52)
@@ -284,6 +290,7 @@ func styleSessionPopoverPanelForEdge(p palette, panel ui.Element, anchor ui.Elem
 		Background(p.CardBG).
 		Border(1, p.Border).
 		Shadow(0, 12, 32, 0, shadowCol)
+	motion.ApplyPopoverTransition(panel, "12t-session-pop:"+key, reduceMotion12T(c))
 }
 
 func sessionPopoverActionRow(c *ui.Context, p palette, icon *ui.SVG, title, subtitle, shortcutHint string, disabled bool, onClick func()) {
@@ -302,6 +309,7 @@ func sessionPopoverActionRow(c *ui.Context, p palette, icon *ui.SVG, title, subt
 			btn.Background(p.FlatButtonHoverBG)
 		}
 	}
+	apply12TButtonMotion(c, btn, disabled)
 	titleColor := p.Text
 	iconColor := p.TextMuted
 	if disabled {
@@ -351,6 +359,7 @@ func sessionPopoverToggleRow(c *ui.Context, p palette, title, subtitle, shortcut
 			btn.Background(p.FlatButtonHoverBG)
 		}
 	}
+	apply12TButtonMotion(c, btn, disabled)
 	titleColor := p.Text
 	if disabled {
 		titleColor = p.TextMuted
@@ -395,6 +404,7 @@ func sessionChoiceBar(c *ui.Context, p palette, labels []string, selectedIdx int
 	if tooltip != "" {
 		row.Tooltip(tooltip)
 	}
+	groupKey := "12t-choice:" + tooltip + ":" + strings.Join(labels, "|")
 	row.Children(func() {
 		for idx, rawLabel := range labels {
 			i := idx
@@ -413,23 +423,25 @@ func sessionChoiceBar(c *ui.Context, p palette, labels []string, selectedIdx int
 				Padding(0, 6).
 				Radius(6).
 				Center()
-			bg := ui.Color{}
 			fg := p.TextMuted
 			if active {
-				bg = p.Accent
 				fg = p.AccentText
 			} else if btn.Pressed() {
-				bg = p.SurfacePressed
+				btn.Background(p.SurfacePressed)
 				fg = p.Text
 			} else if btn.Hovered() {
-				bg = p.FlatButtonHoverBG
+				btn.Background(p.FlatButtonHoverBG)
 				fg = p.Text
 			}
-			if bg != (ui.Color{}) {
-				btn.Background(bg)
-			}
+			apply12TMatchedItemZ(btn, active)
+			apply12TButtonMotion(c, btn, false)
 			btn.Children(func() {
-				ui.Text(c, lbl).FontSize(11).FontWeight(600).TextColor(fg).SingleLine()
+				if active {
+					render12TMatchedThumb(c, groupKey, 6, p.Accent, p.AccentBorder, false)
+				}
+				ui.Row(c).AlignItems(ui.Center).ZIndex(1).Children(func() {
+					ui.Text(c, lbl).FontSize(11).FontWeight(600).TextColor(fg).SingleLine()
+				})
 			})
 			if btn.Clicked() && onSelect != nil {
 				onSelect(i)
@@ -464,6 +476,7 @@ func sessionCardToggleRow(c *ui.Context, p palette, title, subtitle string, on, 
 			btn.Background(p.FlatButtonHoverBG)
 		}
 	}
+	apply12TButtonMotion(c, btn, disabled)
 	titleColor := p.Text
 	if disabled {
 		titleColor = p.TextMuted
@@ -869,7 +882,7 @@ func (a *app) render12TSessionControls(c *ui.Context, p palette, cs *controllerS
 				},
 			).Tooltip(tr("Display settings"))
 			ui.PopoverBase(c, displayBtn, &cs.displayPopoverOpen, func(panel ui.Element) {
-				styleSessionPopoverPanel(p, panel, displayBtn)
+				styleSessionPopoverPanel(c, p, panel, displayBtn, "display")
 				cs.renderDisplayPopoverContent(c, p)
 			})
 
@@ -882,7 +895,7 @@ func (a *app) render12TSessionControls(c *ui.Context, p palette, cs *controllerS
 				},
 			).Tooltip(tr("Control actions"))
 			ui.PopoverBase(c, actionsBtn, &cs.actionsPopoverOpen, func(panel ui.Element) {
-				styleSessionPopoverPanel(p, panel, actionsBtn)
+				styleSessionPopoverPanel(c, p, panel, actionsBtn, "actions")
 				cs.renderActionsPopoverContent(c, p, access, scPrefs)
 			})
 
@@ -899,7 +912,7 @@ func (a *app) render12TSessionControls(c *ui.Context, p palette, cs *controllerS
 				},
 			).Tooltip(tr("Audio settings"))
 			ui.PopoverBase(c, soundBtn, &cs.audioPopoverOpen, func(panel ui.Element) {
-				styleSessionPopoverPanel(p, panel, soundBtn)
+				styleSessionPopoverPanel(c, p, panel, soundBtn, "audio")
 				cs.renderAudioPopoverContent(c, p, access, scPrefs, sysOn, micOn)
 			})
 

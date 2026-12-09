@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/ui/desktop/icons"
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
 
 func signalingDisplayHost(baseURL string) string {
@@ -117,7 +118,7 @@ func (a *app) bottomTelemetryBar(c *ui.Context, p palette) {
 					dot = p.Success
 				}
 				ui.Box(c).Width(5).Height(5).Radius(3).Background(dot)
-				ui.Text(c, trf("%d devices (%d online)", totalCnt, onlineCnt)).FontSize(10).TextColor(p.TextMuted)
+				motion.ApplyNumericTransition(ui.Text(c, trf("%d devices (%d online)", totalCnt, onlineCnt)).FontSize(10).TextColor(p.TextMuted), reduceMotion12T(c))
 			})
 			ui.Box(c).Width(1).Height(11).Background(p.Border)
 		}
@@ -128,6 +129,6 @@ func (a *app) bottomTelemetryBar(c *ui.Context, p palette) {
 			transportTag = tr("TURN Manual")
 			transportFG = p.Warning
 		}
-		ui.Text(c, transportTag).FontSize(10).FontWeight(600).TextColor(transportFG).Shrink(0)
+		motion.ApplyTextSwap(ui.Text(c, transportTag).FontSize(10).FontWeight(600).TextColor(transportFG).Shrink(0), reduceMotion12T(c))
 	})
 }

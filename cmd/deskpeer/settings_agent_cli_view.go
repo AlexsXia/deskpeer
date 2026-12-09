@@ -6,34 +6,19 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
 
 func renderLegacyTogglePill(c *ui.Context, p palette, on, disabled bool) {
-	pillBG := p.Border
-	pillBorder := p.ControlBorder
-	dotAlign := ui.Start
-	knob := p.CardBG
-	if p.Dark {
-		knob = p.TextMuted
-	}
-	if on && !disabled {
-		pillBG = p.Accent
-		pillBorder = p.AccentBorder
-		dotAlign = ui.End
-		knob = p.AccentText
-	} else if on {
-		dotAlign = ui.End
-	}
-	ui.Row(c).Width(38).Height(22).Radius(999).Padding(2).Background(pillBG).Border(1, pillBorder).AlignItems(ui.Center).Justify(dotAlign).Shrink(0).Children(func() {
-		ui.Box(c).Width(16).Height(16).Radius(8).Background(knob)
-	})
+	render12TAnimatedTogglePill(c, p, on, disabled)
 }
 
 func compactToggleSwitch(c *ui.Context, p palette, label string, on, disabled bool, onToggle func(bool)) ui.Element {
-	btn := ui.ButtonBase(c).Label(tr(label)).Width(38).Height(22).Radius(999).Center().Disabled(disabled).Shrink(0)
+	btn := ui.ButtonBase(c).Label(tr(label)).Width(40).Height(22).Radius(999).Center().Disabled(disabled).Shrink(0)
 	if disabled {
 		btn.Opacity(0.55)
 	}
+	apply12TCompactButtonMotion(c, btn, disabled)
 	btn.Children(func() {
 		renderLegacyTogglePill(c, p, on, disabled)
 	})
@@ -54,10 +39,13 @@ func compactToggleRowDisabled(c *ui.Context, p palette, title, subtitle string, 
 		Disabled(disabled)
 	if *on && !disabled {
 		btn.Background(p.AccentSoft).Border(1, p.AccentSoftBorder)
+	} else if !disabled && btn.Hovered() {
+		btn.Background(p.SurfaceHover)
 	}
 	if disabled {
 		btn.Opacity(0.55)
 	}
+	apply12TButtonMotion(c, btn, disabled)
 	titleCol := p.Text
 	if disabled {
 		titleCol = p.TextMuted
@@ -212,7 +200,10 @@ func (a *app) renderLegacyAgentCLIRow(c *ui.Context, p palette, s uibridge.Agent
 			})
 		})
 		if editing {
-			a.renderLegacyAgentConfigEditor(c, p, s, item, act)
+			editWrap := ui.Column(c).WidthPercent(100)
+			motion.ApplyCollapseTransition(editWrap, "12t-agent-cli-edit-"+item.ID, reduceMotion12T(c)).Children(func() {
+				a.renderLegacyAgentConfigEditor(c, p, s, item, act)
+			})
 		}
 	})
 }

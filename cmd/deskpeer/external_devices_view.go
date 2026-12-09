@@ -56,6 +56,7 @@ func (a *app) addExternalDeviceModal(c *ui.Context, p palette) {
 	open := true
 	modal := ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(10, 8, 14, 0.56))
+		apply12TDialogMotion(c, "add-external-device", backdrop, panel)
 		panel.
 			Width(476).
 			MaxWidthPercent(94).

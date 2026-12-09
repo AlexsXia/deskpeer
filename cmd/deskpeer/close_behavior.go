@@ -126,6 +126,7 @@ func (a *app) closeBehaviorPromptModal(c *ui.Context, p palette) {
 	open := true
 	modal := ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(10, 8, 14, 0.56))
+		apply12TDialogMotion(c, "close-behavior", backdrop, panel)
 		panel.
 			Width(420).
 			MaxWidthPercent(92).
@@ -182,7 +183,9 @@ func closeChoiceCard(c *ui.Context, p palette, titleKey, subtitleKey string, rec
 	} else if btn.Hovered() {
 		bg = p.FlatButtonHoverBG
 	}
-	btn.Background(bg).Border(1, border).Children(func() {
+	btn.Background(bg).Border(1, border)
+	apply12TButtonMotion(c, btn, false)
+	btn.Children(func() {
 		ui.Column(c).WidthPercent(100).Gap(3).Children(func() {
 			titleColor := p.Text
 			if recommended {

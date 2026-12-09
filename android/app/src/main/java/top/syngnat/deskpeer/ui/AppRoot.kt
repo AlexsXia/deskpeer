@@ -46,6 +46,7 @@ import top.syngnat.deskpeer.ui.components.DeskPeerBottomBar
 import top.syngnat.deskpeer.ui.n4.kit.N4BottomBar
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
+import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.n4.screens.N4GuestCodeScreen
 import top.syngnat.deskpeer.ui.n4.screens.N4HomeScreen
 import top.syngnat.deskpeer.ui.n4.screens.N4SessionScreen
@@ -145,6 +146,7 @@ private fun AppNavigation(
     val showBottomBar = shouldShowBottomBar(currentRoute)
     val rootUiState by viewModel.uiState.collectAsStateWithLifecycle()
     val useN4 = rootUiState.accountPreferences.themePreset.equals("n4", ignoreCase = true)
+    val reducedMotion = rememberN4ReducedMotion()
 
     LaunchedEffect(showBottomBar) {
         onBottomBarVisibleChanged(showBottomBar)
@@ -170,13 +172,15 @@ private fun AppNavigation(
             navController = navController,
             startDestination = startDestination,
             enterTransition = {
-                if (useN4) {
-                    fadeIn(tween(N4MotionTokensGen.POP_IN_MS)) + slideInVertically(N4Motion.softSpring()) { it / 28 }
+                if (reducedMotion) {
+                    fadeIn(tween(N4MotionTokensGen.REDUCED_FADE_MS))
                 } else {
-                    fadeIn(tween(150))
+                    fadeIn(tween(N4MotionTokensGen.POP_IN_MS)) + slideInVertically(N4Motion.softSpring()) { it / 28 }
                 }
             },
-            exitTransition = { fadeOut(tween(N4MotionTokensGen.POP_OUT_MS)) },
+            exitTransition = {
+                fadeOut(tween(if (reducedMotion) N4MotionTokensGen.REDUCED_FADE_MS else N4MotionTokensGen.POP_OUT_MS))
+            },
             modifier = Modifier.fillMaxWidth().weight(1f),
         ) {
             composable(ROUTE_WELCOME) {

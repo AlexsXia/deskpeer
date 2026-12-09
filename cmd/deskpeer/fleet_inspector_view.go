@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
 
 const (
@@ -97,50 +98,53 @@ func (a *app) renderFleetInspectorMACSection(c *ui.Context, p palette, device cl
 				a.setFleetInspectorMACMode(mode, device)
 			}
 
-			if a.fleetInspectorMACMode == fleetMACModeManual {
-				textInputField(c, p, &a.fleetInspectorMAC, textInputOptions{
-					Label:       "Wake-on-LAN MAC",
-					Placeholder: "AA:BB:CC:DD:EE:FF",
-					Height:      34,
-					OnSubmit: func() {
-						a.saveDeviceMetadata(device.ID)
-					},
-				})
-				return
-			}
-
-			// Auto-detect mode
-			if len(device.MACCandidates) > 0 {
-				if len(device.MACCandidates) > 1 {
-					tText(c, "Select a detected network adapter").FontSize(11).TextColor(p.TextMuted)
+			macBody := ui.Column(c).WidthPercent(100).Gap(6)
+			motion.ApplyContentSwap(macBody, fmt.Sprintf("12t-mac-mode-%d", a.fleetInspectorMACMode), reduceMotion12T(c)).Children(func() {
+				if a.fleetInspectorMACMode == fleetMACModeManual {
+					textInputField(c, p, &a.fleetInspectorMAC, textInputOptions{
+						Label:       "Wake-on-LAN MAC",
+						Placeholder: "AA:BB:CC:DD:EE:FF",
+						Height:      34,
+						OnSubmit: func() {
+							a.saveDeviceMetadata(device.ID)
+						},
+					})
+					return
 				}
-				ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
-					for _, cand := range device.MACCandidates {
-						mc := cand
-						selected := strings.EqualFold(strings.TrimSpace(a.fleetInspectorMAC), strings.TrimSpace(mc.MAC))
-						a.renderFleetMACCandidateRow(c, p, mc, selected)
+
+				// Auto-detect mode
+				if len(device.MACCandidates) > 0 {
+					if len(device.MACCandidates) > 1 {
+						tText(c, "Select a detected network adapter").FontSize(11).TextColor(p.TextMuted)
+					}
+					ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+						for _, cand := range device.MACCandidates {
+							mc := cand
+							selected := strings.EqualFold(strings.TrimSpace(a.fleetInspectorMAC), strings.TrimSpace(mc.MAC))
+							a.renderFleetMACCandidateRow(c, p, mc, selected)
+						}
+					})
+					return
+				}
+
+				// No multi-MAC list reported yet (older agent/server or device not yet synced).
+				savedMAC := strings.TrimSpace(a.fleetInspectorMAC)
+				if savedMAC == "" {
+					savedMAC = strings.TrimSpace(device.MACAddress)
+				}
+				ui.Column(c).WidthPercent(100).Padding(9, 10).Gap(3).Radius(8).Background(p.CardBG).Border(1, p.Border).Children(func() {
+					if savedMAC != "" {
+						ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, savedMAC).FontSize(12).FontWeight(650).TextColor(p.Text).SingleLine()
+							ui.Box(c).Grow(1)
+							pillBadge(c, p, tr("Auto-detected"), badgeAccent)
+						})
+						tText(c, "Switch to Manual input to enter a MAC address").FontSize(11).TextColor(p.TextMuted)
+					} else {
+						tText(c, "Waiting for device to report MAC address").FontSize(12).FontWeight(550).TextColor(p.Text)
+						tText(c, "Switch to Manual input to enter a MAC address").FontSize(11).TextColor(p.TextMuted)
 					}
 				})
-				return
-			}
-
-			// No multi-MAC list reported yet (older agent/server or device not yet synced).
-			savedMAC := strings.TrimSpace(a.fleetInspectorMAC)
-			if savedMAC == "" {
-				savedMAC = strings.TrimSpace(device.MACAddress)
-			}
-			ui.Column(c).WidthPercent(100).Padding(9, 10).Gap(3).Radius(8).Background(p.CardBG).Border(1, p.Border).Children(func() {
-				if savedMAC != "" {
-					ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, savedMAC).FontSize(12).FontWeight(650).TextColor(p.Text).SingleLine()
-						ui.Box(c).Grow(1)
-						pillBadge(c, p, tr("Auto-detected"), badgeAccent)
-					})
-					tText(c, "Switch to Manual input to enter a MAC address").FontSize(11).TextColor(p.TextMuted)
-				} else {
-					tText(c, "Waiting for device to report MAC address").FontSize(12).FontWeight(550).TextColor(p.Text)
-					tText(c, "Switch to Manual input to enter a MAC address").FontSize(11).TextColor(p.TextMuted)
-				}
 			})
 		})
 	})
@@ -168,6 +172,7 @@ func (a *app) renderFleetMACCandidateRow(c *ui.Context, p palette, mc client.Dev
 	if !selected && btn.Hovered() {
 		btn.Background(p.SurfaceHover)
 	}
+	apply12TButtonMotion(c, btn, false)
 	btn.Children(func() {
 		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
 			dotBG := p.WindowBG
