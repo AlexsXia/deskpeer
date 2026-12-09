@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,10 +21,80 @@ import (
 )
 
 var (
-	errNativePipelineFallback      = errors.New("native media pipeline fallback required")
-	probeNativeVideoEncoderFn      = media.ProbeNativeEncoder
-	openNativeVideoCaptureSourceFn = openNativeVideoCaptureSource
+	errNativePipelineFallback       = errors.New("native media pipeline fallback required")
+	probeNativeVideoEncoderFn       = media.ProbeNativeEncoder
+	openNativeVideoCaptureSourceFn  = openNativeVideoCaptureSource
+	newNativeVideoEncoderFn         = media.NewVideoEncoder
+	nativeMidStreamWatchdogInterval = 500 * time.Millisecond
+	sessionLockedCheckFn            = winlock.IsSessionLocked
+	screenLockedCheckFn             = media.IsScreenLocked
 )
+
+func isTransientNativePipelineError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errVideoCaptureTransient) ||
+		errors.Is(err, media.ErrScreenLocked) ||
+		errors.Is(err, capture.ErrDXGIAccessLost) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"0x887a0005", // DXGI_ERROR_DEVICE_REMOVED
+		"0x887a0006", // DXGI_ERROR_DEVICE_HUNG
+		"0x887a0007", // DXGI_ERROR_DEVICE_RESET
+		"0x887a0022", // DXGI_ERROR_NOT_CURRENTLY_AVAILABLE
+		"0x887a0026", // DXGI_ERROR_ACCESS_LOST
+		"0x887a0028", // DXGI_ERROR_SESSION_DISCONNECTED
+		"0x80070005", // E_ACCESSDENIED (secure desktop)
+		"0xc00d6d76", // MF_E_DXGI_DEVICE_RESET
+		"access is denied",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+type cpuFrameSlot struct {
+	buf   []byte
+	inUse atomic.Bool
+}
+
+// cpuFrameSlotPool provides a race-free ring of CPU frame buffers for
+// 2-stage capture/encode pipelining so capture never overwrites an in-flight
+// buffer still held by the encoder.
+type cpuFrameSlotPool struct {
+	slots []cpuFrameSlot
+	size  int
+	next  int
+}
+
+func newCPUFrameSlotPool(count, frameSize int) cpuFrameSlotPool {
+	if count < 1 {
+		count = 3
+	}
+	slots := make([]cpuFrameSlot, count)
+	for i := range slots {
+		slots[i].buf = make([]byte, frameSize)
+	}
+	return cpuFrameSlotPool{slots: slots, size: frameSize}
+}
+
+func (p *cpuFrameSlotPool) acquire() ([]byte, func()) {
+	n := len(p.slots)
+	for i := 0; i < n; i++ {
+		idx := (p.next + i) % n
+		slot := &p.slots[idx]
+		if slot.inUse.CompareAndSwap(false, true) {
+			p.next = (idx + 1) % n
+			return slot.buf, func() { slot.inUse.Store(false) }
+		}
+	}
+	return make([]byte, p.size), nil
+}
 
 type nativeVideoCaptureSource interface {
 	ReadSurface(ctx context.Context, timeoutMs uint32) (media.FrameSurface, error)
@@ -101,10 +173,13 @@ func (s *liveSession) runNativeMediaVideoRun(
 		if errors.Is(err, errVideoCaptureTransient) {
 			return err
 		}
+		if isTransientNativePipelineError(err) || sessionLockedCheckFn() || screenLockedCheckFn() {
+			return fmt.Errorf("%w: %v", errVideoCaptureTransient, err)
+		}
 		return fmt.Errorf("%w: %v", errNativePipelineFallback, err)
 	}
 	intraRefresh := s.desiredNativeIntraRefreshFrames(fps)
-	enc, err := media.NewVideoEncoder(media.EncoderConfig{
+	enc, err := newNativeVideoEncoderFn(media.EncoderConfig{
 		Codec:              mediaCodec,
 		Width:              width,
 		Height:             height,
@@ -119,9 +194,18 @@ func (s *liveSession) runNativeMediaVideoRun(
 	if err != nil {
 		cancel()
 		_ = src.Close()
+		if isTransientNativePipelineError(err) || sessionLockedCheckFn() || screenLockedCheckFn() {
+			return fmt.Errorf("%w: %v", errVideoCaptureTransient, err)
+		}
 		return fmt.Errorf("%w: %v", errNativePipelineFallback, err)
 	}
 	defer enc.Close()
+
+	if prefEnc, ok := enc.(interface{ PreferredCPUFormat() media.PixelFormat }); ok {
+		if setter, ok := src.(interface{ SetPreferBGRA444(bool) }); ok {
+			setter.SetPreferBGRA444(prefEnc.PreferredCPUFormat() == media.PixelFormatBGRA)
+		}
+	}
 
 	captureBackend := src.Backend()
 	s.setActiveCaptureBackend(captureBackend)
@@ -149,6 +233,7 @@ func (s *liveSession) runNativeMediaVideoRun(
 
 	var firstFrameSeen atomic.Bool
 	var firstFrameTimedOut atomic.Bool
+	var midStreamStalled atomic.Bool
 	var lastFrameAt atomic.Int64
 	firstFrameTimeout := videoFirstFrameTimeoutForBackend(codec, captureBackend)
 	firstFrameTimer := time.AfterFunc(firstFrameTimeout, func() {
@@ -157,6 +242,40 @@ func (s *liveSession) runNativeMediaVideoRun(
 			cancel()
 		}
 	})
+
+	watchdogDone := make(chan struct{})
+	go func() {
+		defer close(watchdogDone)
+		interval := nativeMidStreamWatchdogInterval
+		if interval <= 0 {
+			interval = 500 * time.Millisecond
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-procCtx.Done():
+				return
+			case now := <-ticker.C:
+				if !firstFrameSeen.Load() {
+					continue
+				}
+				last := lastFrameAt.Load()
+				if last <= 0 {
+					continue
+				}
+				if stall := now.Sub(time.Unix(0, last)); stall >= videoMidStreamStallTimeout {
+					if midStreamStalled.CompareAndSwap(false, true) {
+						if s.agent != nil && s.agent.log != nil {
+							s.agent.log.Warn("native video pipeline stalled mid-stream; restarting", "codec", codec, "backend", enc.Backend(), "capture", captureBackend, "stall", stall)
+						}
+						cancel()
+					}
+					return
+				}
+			}
+		}
+	}()
 
 	pool := s.ensureVideoPacketPool()
 	qCap := rtpSendQueueCapacity(relay, relayCapKbps)
@@ -188,6 +307,7 @@ func (s *liveSession) runNativeMediaVideoRun(
 		}
 		<-workerDone
 		<-pacerDone
+		<-watchdogDone
 	}
 
 	classifyExit := func(runErr error) error {
@@ -195,20 +315,26 @@ func (s *liveSession) runNativeMediaVideoRun(
 		if ctx.Err() != nil {
 			return nil
 		}
-		if errors.Is(runErr, errVideoCaptureTransient) || errors.Is(runErr, media.ErrScreenLocked) || errors.Is(runErr, capture.ErrDXGIAccessLost) {
+		if midStreamStalled.Load() {
+			return fmt.Errorf("%w: native %s pipeline stalled mid-stream", errVideoCaptureTransient, codec)
+		}
+		if isTransientNativePipelineError(runErr) {
 			return fmt.Errorf("%w: %v", errVideoCaptureTransient, runErr)
 		}
 		if errors.Is(runErr, media.ErrNativeUnavailable) {
+			if sessionLockedCheckFn() || screenLockedCheckFn() {
+				return fmt.Errorf("%w: %v", errVideoCaptureTransient, runErr)
+			}
 			if !firstFrameSeen.Load() {
 				s.disableNativeEncoder.Store(true)
 			}
 			return fmt.Errorf("%w: %v", errNativePipelineFallback, runErr)
 		}
 		if !firstFrameSeen.Load() {
+			if sessionLockedCheckFn() || screenLockedCheckFn() {
+				return fmt.Errorf("%w: native %s capture locked before first frame: %v", errVideoCaptureTransient, codec, runErr)
+			}
 			if firstFrameTimedOut.Load() {
-				if winlock.IsSessionLocked() || media.IsScreenLocked() {
-					return fmt.Errorf("%w: native %s capture locked before first frame", errVideoCaptureTransient, codec)
-				}
 				return fmt.Errorf("%w: native %s encoder timed out before first frame", errNativePipelineFallback, codec)
 			}
 			s.disableNativeEncoder.Store(true)
@@ -262,6 +388,58 @@ func (s *liveSession) runNativeMediaVideoRun(
 	}
 }
 
+type nativeFrameMailbox struct {
+	mu      sync.Mutex
+	pending media.FrameSurface
+	closed  bool
+	notify  chan struct{}
+}
+
+func newNativeFrameMailbox() *nativeFrameMailbox {
+	return &nativeFrameMailbox{notify: make(chan struct{}, 1)}
+}
+
+func (m *nativeFrameMailbox) put(surf media.FrameSurface) {
+	if surf == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		surf.Release()
+		return
+	}
+	old := m.pending
+	m.pending = surf
+	select {
+	case m.notify <- struct{}{}:
+	default:
+	}
+	m.mu.Unlock()
+	if old != nil {
+		old.Release()
+	}
+}
+
+func (m *nativeFrameMailbox) take() media.FrameSurface {
+	m.mu.Lock()
+	surf := m.pending
+	m.pending = nil
+	m.mu.Unlock()
+	return surf
+}
+
+func (m *nativeFrameMailbox) close() {
+	m.mu.Lock()
+	m.closed = true
+	old := m.pending
+	m.pending = nil
+	m.mu.Unlock()
+	if old != nil {
+		old.Release()
+	}
+}
+
 func (s *liveSession) runNativeEncodeLoop(
 	ctx context.Context,
 	src nativeVideoCaptureSource,
@@ -278,9 +456,78 @@ func (s *liveSession) runNativeEncodeLoop(
 ) error {
 	pacer := newRawFramePacerForRefresh(rawPipeKeepaliveInterval("", fps), refreshHz, fps)
 	maxTimeoutMs := pacer.maxReadTimeoutMs(40)
+	decimateCapture := refreshHz > 0 && fps > 0 && refreshHz > fps
+	capMinInterval := pacer.interval * 3 / 4
+
+	capCtx, capCancel := context.WithCancel(ctx)
+	mailbox := newNativeFrameMailbox()
+	capErrCh := make(chan error, 1)
+	capDone := make(chan struct{})
+	go func() {
+		defer close(capDone)
+		var nextCapAt time.Time
+		var wakeTracker staticFirstFrameWakeTracker
+		for capCtx.Err() == nil {
+			if decimateCapture && !nextCapAt.IsZero() {
+				if wait := time.Until(nextCapAt); wait > 0 && !sleepContext(capCtx, wait) {
+					return
+				}
+			}
+			surf, rerr := src.ReadSurface(capCtx, uint32(maxTimeoutMs))
+			if rerr != nil {
+				if capCtx.Err() != nil {
+					if surf != nil {
+						surf.Release()
+					}
+					return
+				}
+				if errors.Is(rerr, media.ErrNativeUnavailable) {
+					s.disableNativeCapture.Store(true)
+				}
+				select {
+				case capErrCh <- rerr:
+				default:
+				}
+				return
+			}
+			if surf != nil {
+				if decimateCapture {
+					nextCapAt = time.Now().Add(capMinInterval)
+				}
+				mailbox.put(surf)
+			} else if !firstFrameSeen.Load() && wakeTracker.observeEmpty(time.Now()) {
+				go wakeDisplayForCaptureFn()
+			}
+		}
+	}()
+
 	var pendingSurf, lastSurf media.FrameSurface
 	var lastCurtainSampleAt time.Time
+	var switchedToCPU bool
+	waitTimer := time.NewTimer(time.Hour)
+	if !waitTimer.Stop() {
+		select {
+		case <-waitTimer.C:
+		default:
+		}
+	}
+	resetWaitTimer := func(d time.Duration) {
+		if d < 500*time.Microsecond {
+			d = 500 * time.Microsecond
+		}
+		if !waitTimer.Stop() {
+			select {
+			case <-waitTimer.C:
+			default:
+			}
+		}
+		waitTimer.Reset(d)
+	}
 	defer func() {
+		waitTimer.Stop()
+		capCancel()
+		mailbox.close()
+		<-capDone
 		if pendingSurf != nil {
 			pendingSurf.Release()
 		}
@@ -290,30 +537,64 @@ func (s *liveSession) runNativeEncodeLoop(
 	}()
 
 	for ctx.Err() == nil {
-		if pendingSurf != nil {
-			if wait := pacer.waitUntilReady(time.Now()); wait > 0 && !sleepContext(ctx, wait) {
-				return nil
+		select {
+		case rerr := <-capErrCh:
+			return rerr
+		default:
+		}
+		if fresh := mailbox.take(); fresh != nil {
+			if pendingSurf != nil {
+				pendingSurf.Release()
 			}
-		} else {
-			if wait := pacer.waitUntilReady(time.Now()); wait > 0 && !sleepContext(ctx, wait) {
-				return nil
-			}
-			timeoutMs := uint32(pacer.readTimeoutMs(time.Now(), maxTimeoutMs))
-			surf, rerr := src.ReadSurface(ctx, timeoutMs)
-			if rerr != nil {
-				if errors.Is(rerr, media.ErrNativeUnavailable) {
-					s.disableNativeCapture.Store(true)
-				}
-				return rerr
-			}
-			if surf != nil {
-				pendingSurf = surf
-			}
+			pendingSurf = fresh
 		}
 
 		emitNow := time.Now()
-		if !pacer.shouldEmit(emitNow, pendingSurf != nil) {
-			continue
+		if pendingSurf != nil {
+			if !pacer.shouldEmit(emitNow, true) {
+				if wait := pacer.waitUntilReady(emitNow); wait > 0 {
+					resetWaitTimer(wait)
+					select {
+					case <-ctx.Done():
+						return nil
+					case rerr := <-capErrCh:
+						return rerr
+					case <-mailbox.notify:
+					case <-waitTimer.C:
+					}
+					continue
+				}
+			}
+		} else {
+			if lastSurf == nil {
+				select {
+				case <-ctx.Done():
+					return nil
+				case rerr := <-capErrCh:
+					return rerr
+				case <-mailbox.notify:
+				}
+				continue
+			}
+			if !pacer.shouldEmit(emitNow, false) {
+				deadline := pacer.repeatDeadline()
+				if pacer.lastWasRepeat {
+					slack := min(time.Millisecond, pacer.interval/8)
+					deadline = pacer.nextTick.Add(-slack)
+				}
+				if wait := deadline.Sub(emitNow); wait > 0 {
+					resetWaitTimer(wait)
+					select {
+					case <-ctx.Done():
+						return nil
+					case rerr := <-capErrCh:
+						return rerr
+					case <-mailbox.notify:
+					case <-waitTimer.C:
+					}
+					continue
+				}
+			}
 		}
 
 		isRepeat := pendingSurf == nil
@@ -331,6 +612,12 @@ func (s *liveSession) runNativeEncodeLoop(
 			continue
 		}
 
+		if switchedToCPU && encodeSurf.NativeHandle() != 0 {
+			lastSurf.Release()
+			lastSurf = nil
+			continue
+		}
+
 		s.observeNativeCurtainFrame(ctx, src, encodeSurf, emitNow, &lastCurtainSampleAt)
 
 		pkt, eerr := enc.Encode(ctx, encodeSurf)
@@ -340,6 +627,10 @@ func (s *liveSession) runNativeEncodeLoop(
 			}
 			if !firstFrameSeen.Load() && encodeSurf.NativeHandle() != 0 {
 				if switcher, ok := src.(interface{ SwitchToCPU() bool }); ok && switcher.SwitchToCPU() {
+					switchedToCPU = true
+					if stale := mailbox.take(); stale != nil {
+						stale.Release()
+					}
 					lastSurf.Release()
 					lastSurf = nil
 					continue

@@ -307,6 +307,8 @@ type VideoAccessUnit struct {
 }
 
 func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context.CancelFunc, track *webrtc.TrackRemote, codec protocol.VideoCodec, width, height, outWidth, outHeight int, chroma444 bool, hardwareDevice string, generation uint64, done chan struct{}) {
+	endTimer := beginVideoHighResTimer()
+	defer endTimer()
 	runCtx, runCancel := context.WithCancel(ctx)
 	unblockCleanup := func() {}
 	defer func() {
@@ -1710,6 +1712,11 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 		err = onAccessUnit(au)
 		if err != nil {
 			au.Release()
+			if errors.Is(err, errRecoverableFrameDrop) {
+				seenKeyframe = false
+				droppedRecoverable = true
+				return errRecoverableFrameDrop
+			}
 			sinkErr = err
 			return err
 		}
@@ -2541,6 +2548,12 @@ func (cs *controllerSession) commitPendingVideoFrame() bool {
 	if frame == nil {
 		return false
 	}
+	// Signal frameConsumed as soon as pending is drained so videoDisplayLoop
+	// can stage the next queued frame concurrently while we upload/draw the
+	// current frame (e.g. 14.75 MB 2K RGBA on macOS), allowing drawVideoStage's
+	// trailing hasPendingVideoFrame() check to keep 100/120 Hz VSync cadence
+	// without ever spinning AnimationFrame on idle frames (L-073).
+	cs.videoPresent.signalFrameConsumed()
 	nativePresented := nativePresent != nil && nativePresent(frame)
 	if nativePresented {
 		srcW, srcH := frameSourceDimensions(frame)
@@ -2595,7 +2608,6 @@ func (cs *controllerSession) commitPendingVideoFrame() bool {
 		}
 		log.Printf("session %s first video frame after %s", cs.id, time.Since(cs.startedAt))
 	})
-	cs.videoPresent.signalFrameConsumed()
 	return true
 }
 

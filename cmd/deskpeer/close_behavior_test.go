@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -694,6 +696,14 @@ func (f *fakeTray) simulateLeftClick() {
 }
 
 func TestWindowsTrayRightClickQuitPopsUpOnceAndQuitsImmediately(t *testing.T) {
+	origSvc := isWindowsServiceRunningFn
+	origProc := isWindowsServiceProcessRunningFn
+	isWindowsServiceRunningFn = func(*app) bool { return false }
+	isWindowsServiceProcessRunningFn = func(*app) bool { return false }
+	t.Cleanup(func() {
+		isWindowsServiceRunningFn = origSvc
+		isWindowsServiceProcessRunningFn = origProc
+	})
 	stubTestLocale(t, "zh")
 	quitCalls := 0
 	destroyOverlayCalls := 0
@@ -786,5 +796,144 @@ func TestLinuxTraySetsMenuUpFront(t *testing.T) {
 	}
 	if len(tray.onClick) != 0 || len(tray.onRight) != 0 {
 		t.Fatalf("expected Linux tray not to register OnClick/OnRightClick, got click=%d right=%d", len(tray.onClick), len(tray.onRight))
+	}
+}
+
+func TestWindowsTrayQuitWithRunningServiceStopsServiceAndHandlesCancel(t *testing.T) {
+	origSvc := isWindowsServiceRunningFn
+	origProc := isWindowsServiceProcessRunningFn
+	origStop := stopWindowsServiceFn
+	origRunStop := runQuitServiceStopFn
+	t.Cleanup(func() {
+		isWindowsServiceRunningFn = origSvc
+		isWindowsServiceProcessRunningFn = origProc
+		stopWindowsServiceFn = origStop
+		runQuitServiceStopFn = origRunStop
+	})
+	stubTestLocale(t, "zh")
+
+	svcRunning := true
+	isWindowsServiceRunningFn = func(*app) bool { return svcRunning }
+	isWindowsServiceProcessRunningFn = func(*app) bool { return false }
+	runQuitServiceStopFn = func(a *app) { a.stopBackgroundServiceAndQuit() }
+
+	// 1. If UAC/stop fails, GUI must remain open with an actionable warning rather
+	// than closing while background remote control is still active.
+	stopCalls := 0
+	stopWindowsServiceFn = func(*app) error {
+		stopCalls++
+		return errors.New("canceled by user")
+	}
+	quitCalls := 0
+	trayCancel := newFakeTray(tr("Quit DeskPeer (stop background service)"))
+	aCancel := &app{
+		closeBehaviorChosen:  true,
+		closeToTray:          true,
+		tray:                 trayCancel,
+		quitAppFn:            func() { quitCalls++ },
+		destroyHostOverlayFn: func() {},
+	}
+	aCancel.mainWinHidden.Store(true)
+	aCancel.configureTray(trayCancel, "windows")
+	trayCancel.simulateWindowsRightClick()
+
+	if stopCalls != 1 {
+		t.Fatalf("stopWindowsServiceFn calls = %d, want 1", stopCalls)
+	}
+	if quitCalls != 0 || aCancel.quitting.Load() {
+		t.Fatalf("app must NOT quit when stopping background service fails (quit=%d quitting=%v)", quitCalls, aCancel.quitting.Load())
+	}
+	if aCancel.toastTone != badgeDanger || aCancel.toastText == "" {
+		t.Fatalf("expected danger warning toast after stop failure, got (%q, %v)", aCancel.toastText, aCancel.toastTone)
+	}
+
+	// 2. When stopping service succeeds, app proceeds to quit cleanly.
+	stopWindowsServiceFn = func(*app) error {
+		stopCalls++
+		svcRunning = false
+		return nil
+	}
+	trayCancel.nextChoice = tr("Quit DeskPeer (stop background service)")
+	trayCancel.simulateWindowsRightClick()
+	if stopCalls != 2 || quitCalls != 1 || !aCancel.quitting.Load() {
+		t.Fatalf("expected clean quit after service stop: stopCalls=%d quitCalls=%d quitting=%v", stopCalls, quitCalls, aCancel.quitting.Load())
+	}
+
+	// 3. Explicit "Exit UI only (keep background service)" skips stopping service.
+	svcRunning = true
+	quitUI := 0
+	trayUIOnly := newFakeTray(tr("Exit UI only (keep background service)"))
+	aUIOnly := &app{
+		closeBehaviorChosen:  true,
+		closeToTray:          true,
+		tray:                 trayUIOnly,
+		quitAppFn:            func() { quitUI++ },
+		destroyHostOverlayFn: func() {},
+	}
+	aUIOnly.configureTray(trayUIOnly, "windows")
+	trayUIOnly.simulateWindowsRightClick()
+	if stopCalls != 2 || quitUI != 1 || !aUIOnly.quitting.Load() {
+		t.Fatalf("Exit UI only should quit UI without stopping service: stopCalls=%d quitUI=%d quitting=%v", stopCalls, quitUI, aUIOnly.quitting.Load())
+	}
+}
+
+func TestStopManagedAgentTerminatesOrphanUserAgentViaLockMetaAndIgnoresSystemLock(t *testing.T) {
+	origSvc := isWindowsServiceRunningFn
+	origVerify := verifyOrphanManagedAgentProcessFn
+	t.Cleanup(func() {
+		isWindowsServiceRunningFn = origSvc
+		verifyOrphanManagedAgentProcessFn = origVerify
+	})
+	isWindowsServiceRunningFn = func(*app) bool { return false }
+
+	dir := t.TempDir()
+	idPath := filepath.Join(dir, "managed-agent-identity.json")
+	lockPath := filepath.Join(dir, "deskpeer-agent.lock")
+	t.Setenv("DESKPEER_MANAGED_AGENT_IDENTITY_PATH", idPath)
+	t.Setenv("DESKPEER_MANAGED_AGENT_GUEST_CODE_PATH", filepath.Join(dir, "managed-guest-code.json"))
+	t.Setenv("DESKPEER_HOST_SESSION_PATH", filepath.Join(dir, "host-session.json"))
+	t.Setenv("DESKPEER_HOST_APPROVAL_PATH", filepath.Join(dir, "host-approval.json"))
+	t.Setenv("DESKPEER_HOST_APPROVAL_COMMAND_PATH", filepath.Join(dir, "host-approval-cmd.json"))
+
+	// Spawn a detached helper process simulating an untracked local user agent.
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperManagedAgentLifecycleProcess$")
+	cmd.Env = append(os.Environ(), "DESKPEER_TEST_MANAGED_MODE=sleep")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start orphan helper: %v", err)
+	}
+	doneWait := make(chan error, 1)
+	go func() { doneWait <- cmd.Wait() }()
+	t.Cleanup(func() {
+		if testProcessAlive(cmd.Process.Pid) {
+			_ = cmd.Process.Kill()
+		}
+	})
+
+	verifyOrphanManagedAgentProcessFn = func(pid int, _ string) bool {
+		return pid == cmd.Process.Pid
+	}
+
+	// 1. If meta marks is_system=true, user cleanup MUST NOT terminate it.
+	sysMeta, _ := json.Marshal(orphanAgentLockMeta{PID: cmd.Process.Pid, Exe: os.Args[0], IsSystem: true})
+	if err := os.WriteFile(lockPath+".meta", sysMeta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := &app{}
+	a.stopManagedAgentAndWait()
+	if !testProcessAlive(cmd.Process.Pid) {
+		t.Fatal("user-mode cleanup must NEVER terminate an is_system lock holder")
+	}
+
+	// 2. When meta marks a non-system user agent (is_system=false) even with
+	// a.managed.cmd == nil, stopManagedAgentAndWait MUST terminate it cleanly.
+	userMeta, _ := json.Marshal(orphanAgentLockMeta{PID: cmd.Process.Pid, Exe: os.Args[0], IsSystem: false})
+	if err := os.WriteFile(lockPath+".meta", userMeta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.stopManagedAgentAndWait()
+	select {
+	case <-doneWait:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected orphaned user-mode lock holder pid=%d to exit on stopManagedAgentAndWait", cmd.Process.Pid)
 	}
 }

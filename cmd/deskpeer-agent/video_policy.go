@@ -353,6 +353,16 @@ func effectiveChroma444WithRelayCap(settings protocol.VideoSettings, codec proto
 }
 
 func vpxQualityParams(encoder string, bitrate int) (qmin, qmax int) {
+	return vpxQualityParamsForFPS(encoder, bitrate, 60)
+}
+
+// vpxQualityParamsForFPS tunes libvpx/libvpx-vp9 QP bounds. At high refresh
+// rates (>= 90 fps), per-frame bit budgets are half of 60 fps; keeping qmax at
+// 32 on 2K/4K 120fps VP9 4:4:4 prevents CBR from shedding bits during motion
+// (measured 159 Mbps burst at 24 Mbps target -> saturates pacer & drops to 1fps).
+// Raising qmax to 48 at >= 90 fps keeps static/normal text at qmin=6 while
+// letting motion stay within CBR and boosting 2K 120fps 4:4:4 encode speed +57%.
+func vpxQualityParamsForFPS(encoder string, bitrate, fps int) (qmin, qmax int) {
 	if encoder == "libvpx" {
 		switch {
 		case bitrate >= 24_000_000:
@@ -367,14 +377,18 @@ func vpxQualityParams(encoder string, bitrate int) (qmin, qmax int) {
 	}
 	switch {
 	case bitrate >= 24_000_000:
-		return 6, 32
+		qmin, qmax = 6, 32
 	case bitrate >= 12_000_000:
-		return 8, 34
+		qmin, qmax = 8, 34
 	case bitrate <= narrowTurnEncoderBitrateCeiling:
-		return 10, 60
+		qmin, qmax = 10, 60
 	default:
-		return 8, 38
+		qmin, qmax = 8, 38
 	}
+	if fps >= 90 && qmax < 48 {
+		qmax = 48
+	}
+	return qmin, qmax
 }
 
 func vpxOvershootParamsForEncoder(encoder string, bitrate int) (undershootPct, overshootPct int) {
@@ -603,7 +617,7 @@ func videoEncoderArgsWithDimensions(codec protocol.VideoCodec, encoder string, w
 	switch encoder {
 	case "libvpx-vp9":
 		strictCBR = true
-		qmin, qmax := vpxQualityParams(encoder, bitrate)
+		qmin, qmax := vpxQualityParamsForFPS(encoder, bitrate, fps)
 		undershoot, overshoot := vpxOvershootParamsForEncoder(encoder, bitrate)
 		profile := "0"
 		pixFmt := "yuv420p"

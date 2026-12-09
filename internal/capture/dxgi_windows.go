@@ -402,7 +402,7 @@ func selectDXGIAdapterAndOutput(monitor Monitor) (*comObject, *comObject, image.
 		}
 	}
 	if len(candidates) == 0 {
-		return nil, nil, image.Rectangle{}, errors.New("no attached DXGI outputs found across adapters")
+		return nil, nil, image.Rectangle{}, fmt.Errorf("%w: no attached DXGI outputs found across adapters", ErrDXGIAccessLost)
 	}
 
 	picked := matchDXGIOutputIndex(candidates, monitor)

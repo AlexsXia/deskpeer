@@ -136,15 +136,46 @@ class ImeConnectionState {
 
 object RemoteImeInputPolicy {
     /**
-     * While modifiers are latched, ask the IME for a non-composing, suggestion-free
-     * Latin layout so the next key is committed as a raw character (shortcut).
+     * Returns true when predictive/Pinyin candidate composition should be
+     * disabled so every key goes straight through (e.g. modifiers latched or
+     * direct/password input mode).
      */
-    fun inputType(modifiersLatched: Boolean): Int =
-        if (modifiersLatched) {
+    fun isRawKeyMode(modifiersLatched: Boolean, directInput: Boolean = false): Boolean =
+        modifiersLatched || directInput
+
+    /**
+     * Returns whether finishing composition flushed uncommitted composing text
+     * asynchronously, requiring an IME restart so leftover candidate words do not
+     * stay visible above the keyboard and double-commit on tap.
+     */
+    fun shouldRestartImeAfterFinish(flushedAction: LiveInputAction?): Boolean =
+        flushedAction != null &&
+            (flushedAction.textToSend != null || flushedAction.shortcutKey != null || flushedAction.sendEnter)
+
+    /**
+     * Selects a candidate-free ASCII password/no-suggestions layout when raw key
+     * mode is active (modifiers latched or Direct mode); restores the user's
+     * normal Pinyin/system IME otherwise.
+     */
+    fun inputType(modifiersLatched: Boolean, directInput: Boolean = false): Int =
+        if (isRawKeyMode(modifiersLatched, directInput)) {
             android.text.InputType.TYPE_CLASS_TEXT or
                 android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
                 android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         } else {
             android.text.InputType.TYPE_CLASS_TEXT
         }
+
+    fun imeOptions(modifiersLatched: Boolean, directInput: Boolean = false): Int {
+        var opts =
+            android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+                android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN or
+                android.view.inputmethod.EditorInfo.IME_ACTION_NONE
+        if (isRawKeyMode(modifiersLatched, directInput)) {
+            opts = opts or
+                android.view.inputmethod.EditorInfo.IME_FLAG_FORCE_ASCII or
+                android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
+        return opts
+    }
 }

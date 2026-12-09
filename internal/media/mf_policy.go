@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -432,4 +433,216 @@ func IsSurfaceMostlyBlack(surf FrameSurface) (bool, bool) {
 	default:
 		return false, false
 	}
+}
+
+const (
+	mfAsyncPollYieldSpins       = 8
+	mfAsyncPollSleep            = 500 * time.Microsecond
+	mfAsyncNeedInputOutputGrace = time.Millisecond
+	d3d11DecodedPoolSize        = 8
+
+	dxgiVendorIDNVIDIA     uint32 = 0x10DE
+	dxgiAdapterFlagSoft    uint32 = 2 // DXGI_ADAPTER_FLAG_SOFTWARE
+	nvencBufFmtNV12Policy  uint32 = 0x00000001
+	nvencBufFmtARGBPolicy  uint32 = 0x01000000
+	nvencBufFmtAYUVPolicy  uint32 = 0x04000000
+)
+
+type dxgiAdapterInfo struct {
+	VendorID             uint32
+	DedicatedVideoMemory uint64
+	Flags                uint32
+}
+
+// selectNVENCDXGIAdapterIndex chooses the best hardware NVIDIA DXGI adapter on
+// multi-GPU / Optimus systems (e.g. Intel/AMD iGPU on Adapter 0 + NVIDIA RTX
+// dGPU on Adapter 1), ignoring software adapters and preferring the highest
+// dedicated VRAM when multiple NVIDIA GPUs exist.
+func selectNVENCDXGIAdapterIndex(adapters []dxgiAdapterInfo) int {
+	bestIdx := -1
+	var bestVRAM uint64
+	for i, a := range adapters {
+		if a.Flags&dxgiAdapterFlagSoft != 0 {
+			continue
+		}
+		if a.VendorID != dxgiVendorIDNVIDIA {
+			continue
+		}
+		if bestIdx < 0 || a.DedicatedVideoMemory > bestVRAM {
+			bestIdx = i
+			bestVRAM = a.DedicatedVideoMemory
+		}
+	}
+	return bestIdx
+}
+
+// nvencBufferFormatCandidates returns the ordered NVENC DirectX input buffer
+// formats to try during session initialization. For 4:4:4 it tries AYUV first
+// (matching D3D11CaptureStream's VideoProcessorBlt output) and falls back to
+// ARGB (BGRA8) when a GPU/driver only advertises RGB 4:4:4 input.
+func nvencBufferFormatCandidates(chroma444 bool) []uint32 {
+	return nvencBufferFormatCandidatesForSession(chroma444, false)
+}
+
+// nvencBufferFormatCandidatesForSession chooses NVENC buffer format order:
+// when preferBGRA is true on 4:4:4 (cross-adapter Optimus CPU upload from DXGI),
+// try ARGB (DXGI_FORMAT_B8G8R8A8_UNORM) first so NVENC performs RGB->YUV444
+// in hardware with zero CPU color conversion.
+func nvencBufferFormatCandidatesForSession(chroma444, preferBGRA bool) []uint32 {
+	if !chroma444 {
+		return []uint32{nvencBufFmtNV12Policy}
+	}
+	if preferBGRA {
+		return []uint32{nvencBufFmtARGBPolicy, nvencBufFmtAYUVPolicy}
+	}
+	return []uint32{nvencBufFmtAYUVPolicy, nvencBufFmtARGBPolicy}
+}
+
+// nvencRegisterBufferFormat validates that an incoming FrameSurface format is
+// compatible with the NVENC session's initialized BufferFormat.
+func nvencRegisterBufferFormat(sessionBufFmt uint32, pf PixelFormat) (uint32, bool) {
+	switch sessionBufFmt {
+	case nvencBufFmtARGBPolicy:
+		if pf == PixelFormatBGRA {
+			return nvencBufFmtARGBPolicy, true
+		}
+	case nvencBufFmtAYUVPolicy:
+		if pf == PixelFormatAYUV {
+			return nvencBufFmtAYUVPolicy, true
+		}
+	case nvencBufFmtNV12Policy:
+		if pf == PixelFormatNV12 {
+			return nvencBufFmtNV12Policy, true
+		}
+	}
+	return 0, false
+}
+
+// nvencPreferredCPUFormat maps an initialized NVENC BufferFormat to the CPU
+// PixelFormat expected on fallback upload paths.
+func nvencPreferredCPUFormat(sessionBufFmt uint32) PixelFormat {
+	switch sessionBufFmt {
+	case nvencBufFmtARGBPolicy:
+		return PixelFormatBGRA
+	case nvencBufFmtAYUVPolicy:
+		return PixelFormatAYUV
+	default:
+		return PixelFormatNV12
+	}
+}
+
+// mfAsyncPollBackoff returns the sleep interval for polling an async Media
+// Foundation MFT. It yields briefly first so sub-millisecond hardware decode
+// completions return immediately without waiting on an OS timer tick, then
+// sleeps 500us (paired with timeBeginPeriod(1) on Windows) to avoid busy spin.
+func mfAsyncPollBackoff(iter int) time.Duration {
+	if iter < mfAsyncPollYieldSpins {
+		return 0
+	}
+	return mfAsyncPollSleep
+}
+
+// d3d11VideoProcessorFPS normalizes the target stream FPS for
+// D3D11_VIDEO_PROCESSOR_CONTENT_DESC instead of hardcoding 60fps.
+func d3d11VideoProcessorFPS(fps int) uint32 {
+	if fps <= 0 {
+		return 60
+	}
+	if fps > 240 {
+		return 240
+	}
+	return uint32(fps)
+}
+
+// isTransientD3D11CaptureHRESULT reports whether a DXGI DuplicateOutput or
+// AcquireNextFrame HRESULT represents a transient lock-screen, secure-desktop,
+// or powered-off display state (ErrScreenLocked) rather than permanent hardware
+// unavailability.
+func isTransientD3D11CaptureHRESULT(op string, hr uint32) bool {
+	switch hr {
+	case 0x80070005, // E_ACCESSDENIED (Winlogon / secure desktop)
+		0x887A0022, // DXGI_ERROR_NOT_CURRENTLY_AVAILABLE (display off / unavailable)
+		0x887A0026, // DXGI_ERROR_ACCESS_LOST (desktop switch)
+		0x887A0028: // DXGI_ERROR_SESSION_DISCONNECTED
+		return true
+	case 0x887A0001: // DXGI_ERROR_INVALID_CALL during desktop switch before ACCESS_LOST
+		return op == "AcquireNextFrame"
+	default:
+		return false
+	}
+}
+
+type decodedPoolSlot[T any] struct {
+	item  T
+	inUse atomic.Bool
+}
+
+// decodedSlotPool manages a fixed-size ring of reusable GPU textures (or test
+// resources) keyed by dimensions and format. Callers retain their own reference
+// while a slot is checked out so Clear/Close is safe even with surfaces in flight.
+type decodedSlotPool[T any] struct {
+	slots []decodedPoolSlot[T]
+	w     uint32
+	h     uint32
+	fmt   uint32
+	next  int
+}
+
+func (p *decodedSlotPool[T]) ensure(w, h, fmt uint32, size int, alloc func() (T, error), release func(T)) error {
+	if size <= 0 || w == 0 || h == 0 {
+		return nil
+	}
+	if len(p.slots) == size && p.w == w && p.h == h && p.fmt == fmt {
+		return nil
+	}
+	p.clear(release)
+	slots := make([]decodedPoolSlot[T], size)
+	for i := range slots {
+		item, err := alloc()
+		if err != nil {
+			for j := 0; j < i; j++ {
+				if release != nil {
+					release(slots[j].item)
+				}
+			}
+			return err
+		}
+		slots[i].item = item
+	}
+	p.slots = slots
+	p.w = w
+	p.h = h
+	p.fmt = fmt
+	p.next = 0
+	return nil
+}
+
+func (p *decodedSlotPool[T]) acquire() (T, func(), bool) {
+	var zero T
+	n := len(p.slots)
+	if n == 0 {
+		return zero, nil, false
+	}
+	for i := 0; i < n; i++ {
+		idx := (p.next + i) % n
+		slot := &p.slots[idx]
+		if slot.inUse.CompareAndSwap(false, true) {
+			p.next = (idx + 1) % n
+			return slot.item, func() { slot.inUse.Store(false) }, true
+		}
+	}
+	return zero, nil, false
+}
+
+func (p *decodedSlotPool[T]) clear(release func(T)) {
+	for i := range p.slots {
+		if release != nil {
+			release(p.slots[i].item)
+		}
+	}
+	p.slots = nil
+	p.w = 0
+	p.h = 0
+	p.fmt = 0
+	p.next = 0
 }

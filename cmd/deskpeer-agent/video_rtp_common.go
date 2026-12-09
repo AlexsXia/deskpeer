@@ -1052,7 +1052,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			if err == nil {
 				err = waitErr
 			}
-			isTransient := errors.Is(err, capture.ErrDXGIAccessLost) || errors.Is(waitErr, capture.ErrDXGIAccessLost) || isTransientCaptureStderr(stderrText)
+			isTransient := errors.Is(err, errVideoCaptureTransient) || errors.Is(err, capture.ErrDXGIAccessLost) || errors.Is(waitErr, capture.ErrDXGIAccessLost) || isTransientNativePipelineError(err) || isTransientCaptureStderr(stderrText)
 			if firstFrameTimedOut.Load() {
 				sessionLocked := winlock.IsSessionLocked()
 				if isTransient || sessionLocked {

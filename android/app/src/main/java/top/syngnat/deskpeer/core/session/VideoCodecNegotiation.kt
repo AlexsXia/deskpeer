@@ -392,3 +392,11 @@ fun isRemoteIceCandidateAllowed(candidate: String, forceTurn: Boolean): Boolean 
     val isRelay = candidate.lowercase().contains(" typ relay")
     return if (forceTurn) true else !isRelay
 }
+
+/**
+ * Returns true when the host explicitly reported transient desktop/capture
+ * unavailability (e.g. Windows lock screen, display waking from sleep, or UAC
+ * transition), so the client codec watchdog waits instead of switching codecs.
+ */
+fun shouldDeferCodecStallWatchdog(transientDesktopWarningActive: Boolean): Boolean =
+    transientDesktopWarningActive

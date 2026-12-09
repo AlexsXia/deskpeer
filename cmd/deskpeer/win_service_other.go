@@ -34,3 +34,5 @@ func (a *app) syncWindowsServiceConfigIfRunning() {}
 func (a *app) enableWindowsService() {}
 
 func (a *app) uninstallWindowsService() {}
+
+func (a *app) stopWindowsService() error { return nil }

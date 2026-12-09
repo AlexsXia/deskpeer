@@ -703,3 +703,139 @@ func TestD3D11AcquireFrameClassificationOutputBoundsAndBlackSampling(t *testing.
 		t.Fatalf("IsSurfaceMostlyBlack(brightNV12) = (%v, %v), want (false, true)", isBlack, ok)
 	}
 }
+
+func TestMFAsyncBackoffVideoProcessorFPSAndDecodedSlotPool(t *testing.T) {
+	// Async MFT polling must yield immediately for fast HW completions before
+	// sleeping 500us, and keep need-input grace <= 1ms for 120fps (8.33ms budget).
+	for i := 0; i < mfAsyncPollYieldSpins; i++ {
+		if got := mfAsyncPollBackoff(i); got != 0 {
+			t.Fatalf("mfAsyncPollBackoff(%d) = %v, want 0 (yield)", i, got)
+		}
+	}
+	if got := mfAsyncPollBackoff(mfAsyncPollYieldSpins); got != mfAsyncPollSleep || got > time.Millisecond {
+		t.Fatalf("mfAsyncPollBackoff(%d) = %v, want %v (<=1ms)", mfAsyncPollYieldSpins, got, mfAsyncPollSleep)
+	}
+	if mfAsyncNeedInputOutputGrace <= 0 || mfAsyncNeedInputOutputGrace > time.Millisecond {
+		t.Fatalf("mfAsyncNeedInputOutputGrace = %v, want (0, 1ms]", mfAsyncNeedInputOutputGrace)
+	}
+
+	// D3D11 VideoProcessor FPS normalization must preserve 120/144fps instead of hardcoding 60.
+	if got := d3d11VideoProcessorFPS(0); got != 60 {
+		t.Fatalf("d3d11VideoProcessorFPS(0) = %d, want 60", got)
+	}
+	if got := d3d11VideoProcessorFPS(120); got != 120 {
+		t.Fatalf("d3d11VideoProcessorFPS(120) = %d, want 120", got)
+	}
+	if got := d3d11VideoProcessorFPS(144); got != 144 {
+		t.Fatalf("d3d11VideoProcessorFPS(144) = %d, want 144", got)
+	}
+	if got := d3d11VideoProcessorFPS(500); got != 240 {
+		t.Fatalf("d3d11VideoProcessorFPS(500) = %d, want 240", got)
+	}
+
+	// Decoded surface texture pool must reuse slots without reallocating on steady
+	// frames, fall back cleanly when exhausted, and release old textures on resize.
+	var pool decodedSlotPool[int]
+	nextID := 0
+	var released []int
+	alloc := func() (int, error) {
+		nextID++
+		return nextID, nil
+	}
+	release := func(id int) {
+		released = append(released, id)
+	}
+
+	if err := pool.ensure(1920, 1080, 1, 3, alloc, release); err != nil {
+		t.Fatalf("ensure(1920x1080) err = %v", err)
+	}
+	if nextID != 3 {
+		t.Fatalf("initial alloc count = %d, want 3", nextID)
+	}
+	// Repeating ensure with unchanged dimensions/format must not reallocate.
+	if err := pool.ensure(1920, 1080, 1, 3, alloc, release); err != nil {
+		t.Fatalf("repeat ensure err = %v", err)
+	}
+	if nextID != 3 || len(released) != 0 {
+		t.Fatalf("repeat ensure alloc=%d released=%d, want (3, 0)", nextID, len(released))
+	}
+
+	id1, rel1, ok := pool.acquire()
+	if !ok || id1 != 1 {
+		t.Fatalf("acquire #1 = (%d, %v), want (1, true)", id1, ok)
+	}
+	id2, rel2, ok := pool.acquire()
+	if !ok || id2 != 2 {
+		t.Fatalf("acquire #2 = (%d, %v), want (2, true)", id2, ok)
+	}
+	id3, rel3, ok := pool.acquire()
+	if !ok || id3 != 3 {
+		t.Fatalf("acquire #3 = (%d, %v), want (3, true)", id3, ok)
+	}
+	if _, _, ok := pool.acquire(); ok {
+		t.Fatal("expected acquire #4 to report exhausted (false)")
+	}
+
+	// Releasing slot 2 makes it immediately reusable with zero new allocations.
+	rel2()
+	idReuse, relReuse, ok := pool.acquire()
+	if !ok || idReuse != 2 {
+		t.Fatalf("reuse acquire = (%d, %v), want (2, true)", idReuse, ok)
+	}
+	if nextID != 3 {
+		t.Fatalf("alloc count after reuse = %d, want 3", nextID)
+	}
+
+	// Resize releases all 3 old pool slots and allocates 3 new ones; releasing an
+	// already-checked-out old slot afterwards must remain safe.
+	if err := pool.ensure(2560, 1440, 1, 3, alloc, release); err != nil {
+		t.Fatalf("resize ensure err = %v", err)
+	}
+	if len(released) != 3 || nextID != 6 {
+		t.Fatalf("after resize released=%d alloc=%d, want (3, 6)", len(released), nextID)
+	}
+	rel1()
+	rel3()
+	relReuse()
+
+	pool.clear(release)
+	if len(released) != 6 {
+		t.Fatalf("after clear released=%d, want 6", len(released))
+	}
+}
+
+func TestNVENCBufferFormatPolicyAndCompatibility(t *testing.T) {
+	// Zero-copy 4:4:4 tries AYUV first (matching D3D11CaptureStream) then ARGB.
+	sameGPU := nvencBufferFormatCandidatesForSession(true, false)
+	if len(sameGPU) != 2 || sameGPU[0] != nvencBufFmtAYUVPolicy || sameGPU[1] != nvencBufFmtARGBPolicy {
+		t.Fatalf("same-GPU 4:4:4 candidates = %#x, want [AYUV ARGB]", sameGPU)
+	}
+	// Optimus cross-adapter 4:4:4 prefers ARGB (DXGI BGRA) first to skip CPU YUV math.
+	optimus := nvencBufferFormatCandidatesForSession(true, true)
+	if len(optimus) != 2 || optimus[0] != nvencBufFmtARGBPolicy || optimus[1] != nvencBufFmtAYUVPolicy {
+		t.Fatalf("optimus 4:4:4 candidates = %#x, want [ARGB AYUV]", optimus)
+	}
+	// 4:2:0 always picks NV12 regardless of preferBGRA.
+	nv12 := nvencBufferFormatCandidatesForSession(false, true)
+	if len(nv12) != 1 || nv12[0] != nvencBufFmtNV12Policy {
+		t.Fatalf("4:2:0 candidates = %#x, want [NV12]", nv12)
+	}
+
+	// Register validation rejects mismatched input formats rather than feeding
+	// AYUV to an ARGB session or BGRA to an AYUV session.
+	if fmtCode, ok := nvencRegisterBufferFormat(nvencBufFmtARGBPolicy, PixelFormatBGRA); !ok || fmtCode != nvencBufFmtARGBPolicy {
+		t.Fatalf("ARGB+BGRA = (0x%x, %v), want (0x%x, true)", fmtCode, ok, nvencBufFmtARGBPolicy)
+	}
+	if _, ok := nvencRegisterBufferFormat(nvencBufFmtARGBPolicy, PixelFormatAYUV); ok {
+		t.Fatal("expected ARGB session to reject AYUV input surface")
+	}
+	if _, ok := nvencRegisterBufferFormat(nvencBufFmtAYUVPolicy, PixelFormatBGRA); ok {
+		t.Fatal("expected AYUV session to reject BGRA input surface")
+	}
+	if pf := nvencPreferredCPUFormat(nvencBufFmtARGBPolicy); pf != PixelFormatBGRA {
+		t.Fatalf("nvencPreferredCPUFormat(ARGB) = %v, want BGRA", pf)
+	}
+	if pf := nvencPreferredCPUFormat(nvencBufFmtAYUVPolicy); pf != PixelFormatAYUV {
+		t.Fatalf("nvencPreferredCPUFormat(AYUV) = %v, want AYUV", pf)
+	}
+}

@@ -14,14 +14,15 @@ import (
 )
 
 type d3d11DecodedSurface struct {
-	mu     sync.Mutex
-	tex    *comObject // Dedicated ArraySize=1 ID3D11Texture2D copied from decoder DPB subresource
-	device *comObject
-	devCtx *comObject
-	width  int
-	height int
-	format PixelFormat
-	pts    time.Duration
+	mu        sync.Mutex
+	tex       *comObject // Dedicated ArraySize=1 ID3D11Texture2D copied from decoder DPB subresource
+	onRelease func()
+	device    *comObject
+	devCtx    *comObject
+	width     int
+	height    int
+	format    PixelFormat
+	pts       time.Duration
 }
 
 func (s *d3d11DecodedSurface) Size() (int, int)         { return s.width, s.height }
@@ -126,13 +127,21 @@ func (s *d3d11DecodedSurface) Release() {
 		return
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	comRelease(s.tex)
+	tex := s.tex
+	onRelease := s.onRelease
+	devCtx := s.devCtx
+	device := s.device
 	s.tex = nil
-	comRelease(s.devCtx)
+	s.onRelease = nil
 	s.devCtx = nil
-	comRelease(s.device)
 	s.device = nil
+	s.mu.Unlock()
+	comRelease(tex)
+	if onRelease != nil {
+		onRelease()
+	}
+	comRelease(devCtx)
+	comRelease(device)
 }
 
 type d3d11VADecoder struct {
@@ -147,6 +156,7 @@ type d3d11VADecoder struct {
 	outFmt       PixelFormat
 	outAllocated bool
 	outBufSize   uint32
+	outPool      decodedSlotPool[*comObject]
 	closed       bool
 }
 
@@ -520,9 +530,10 @@ func (d *d3d11VADecoder) extractTextureSurface(sample *comObject, pts time.Durat
 		return nil
 	}
 
-	// Copy the single decoded slice into a dedicated ArraySize=1 texture so the
-	// DPB texture-array slot returns to the decoder pool immediately and callers
-	// (presenter + CPUPlanes) always see subresource 0.
+	// Copy the single decoded slice into a pooled ArraySize=1 texture so the
+	// DPB texture-array slot returns to the decoder pool immediately, callers
+	// (presenter + CPUPlanes) always see subresource 0, and 120fps 4:4:4 decode
+	// avoids per-frame 8MB VRAM CreateTexture2D/Release churn.
 	copyDesc := d3d11Texture2DDesc{
 		Width:      desc.Width,
 		Height:     desc.Height,
@@ -533,9 +544,23 @@ func (d *d3d11VADecoder) extractTextureSurface(sample *comObject, pts time.Durat
 		Usage:      d3d11UsageDefault,
 		BindFlags:  d3d11BindShaderRes,
 	}
-	ownedTex, err := createD3D11Texture2D(d.device, &copyDesc)
-	if err != nil {
-		return nil
+	var ownedTex *comObject
+	var onRelease func()
+	if err := d.outPool.ensure(desc.Width, desc.Height, desc.Format, d3d11DecodedPoolSize, func() (*comObject, error) {
+		return createD3D11Texture2D(d.device, &copyDesc)
+	}, comRelease); err == nil {
+		if pooledTex, rel, ok := d.outPool.acquire(); ok && pooledTex != nil {
+			comAddRef(pooledTex)
+			ownedTex = pooledTex
+			onRelease = rel
+		}
+	}
+	if ownedTex == nil {
+		var err error
+		ownedTex, err = createD3D11Texture2D(d.device, &copyDesc)
+		if err != nil {
+			return nil
+		}
 	}
 	_, _, _ = syscall.SyscallN(
 		d.devCtx.vtbl[46],
@@ -548,13 +573,14 @@ func (d *d3d11VADecoder) extractTextureSurface(sample *comObject, pts time.Durat
 	comAddRef(d.device)
 	comAddRef(d.devCtx)
 	return &d3d11DecodedSurface{
-		tex:    ownedTex,
-		device: d.device,
-		devCtx: d.devCtx,
-		width:  int(desc.Width),
-		height: int(desc.Height),
-		format: d.outFmt,
-		pts:    pts,
+		tex:       ownedTex,
+		onRelease: onRelease,
+		device:    d.device,
+		devCtx:    d.devCtx,
+		width:     int(desc.Width),
+		height:    int(desc.Height),
+		format:    d.outFmt,
+		pts:       pts,
 	}
 }
 
@@ -584,6 +610,7 @@ func (d *d3d11VADecoder) Close() error {
 		return nil
 	}
 	d.closed = true
+	d.outPool.clear(comRelease)
 	d.asyncDrv.Close()
 	comRelease(d.mft)
 	d.mft = nil

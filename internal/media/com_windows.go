@@ -31,10 +31,11 @@ const (
 	dxgiFormatNV12           uint32 = 103
 	dxgiFormatAYUV           uint32 = 100
 
+	dxgiErrInvalidCall         uint32 = 0x887A0001
+	dxgiErrNotAvailable        uint32 = 0x887A0022
 	dxgiErrWaitTimeout         uint32 = 0x887A0027
 	dxgiErrAccessLost          uint32 = 0x887A0026
 	dxgiErrSessionDisconnected uint32 = 0x887A0028
-	dxgiErrNotAvailable        uint32 = 0x887A002A
 	winErrAccessDenied         uint32 = 0x80070005
 
 	dxgiOutDuplPointerMonochrome  uint32 = 1
@@ -113,6 +114,20 @@ type d3d11Rect struct {
 type d3d11Point struct {
 	X int32
 	Y int32
+}
+
+type dxgiAdapterDesc1 struct {
+	Description           [128]uint16
+	VendorID              uint32
+	DeviceID              uint32
+	SubSysID              uint32
+	Revision              uint32
+	DedicatedVideoMemory  uintptr
+	DedicatedSystemMemory uintptr
+	SharedSystemMemory    uintptr
+	AdapterLuidLow        uint32
+	AdapterLuidHigh       int32
+	Flags                 uint32
 }
 
 func hresultOK(hr uintptr) bool {
@@ -223,6 +238,57 @@ func acquireOrCreateD3D11Device(deviceHandle uintptr) (*comObject, *comObject, e
 	return createD3D11Device(nil)
 }
 
+// createNVIDIAD3D11Device enumerates DXGI adapters via IDXGIFactory1::EnumAdapters1
+// and creates a D3D11 device on the hardware NVIDIA adapter (VendorID 0x10DE).
+// This allows NVENC probing and encoding to succeed on Optimus dual-GPU laptops
+// where Adapter 0 is the Intel/AMD integrated GPU.
+func createNVIDIAD3D11Device() (*comObject, *comObject, error) {
+	if err := procCreateDXGIFactory1.Find(); err != nil {
+		return nil, nil, fmt.Errorf("%w: dxgi.dll unavailable: %v", ErrNativeUnavailable, err)
+	}
+	var factory *comObject
+	hr, _, _ := procCreateDXGIFactory1.Call(uintptr(unsafe.Pointer(&iidIDXGIFactory1)), uintptr(unsafe.Pointer(&factory)))
+	if !hresultOK(hr) || factory == nil {
+		return nil, nil, fmt.Errorf("%w: CreateDXGIFactory1 failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
+	}
+	defer comRelease(factory)
+
+	var adapters []*comObject
+	var infos []dxgiAdapterInfo
+	defer func() {
+		for _, a := range adapters {
+			comRelease(a)
+		}
+	}()
+
+	for idx := uint32(0); idx < 16; idx++ {
+		var adapter *comObject
+		// IDXGIFactory1::EnumAdapters1 is slot 12.
+		hr, _, _ = syscall.SyscallN(factory.vtbl[12], uintptr(unsafe.Pointer(factory)), uintptr(idx), uintptr(unsafe.Pointer(&adapter)))
+		if !hresultOK(hr) || adapter == nil {
+			break
+		}
+		var desc dxgiAdapterDesc1
+		// IDXGIAdapter1::GetDesc1 is slot 10.
+		dhr, _, _ := syscall.SyscallN(adapter.vtbl[10], uintptr(unsafe.Pointer(adapter)), uintptr(unsafe.Pointer(&desc)))
+		if !hresultOK(dhr) {
+			comRelease(adapter)
+			continue
+		}
+		adapters = append(adapters, adapter)
+		infos = append(infos, dxgiAdapterInfo{
+			VendorID:             desc.VendorID,
+			DedicatedVideoMemory: uint64(desc.DedicatedVideoMemory),
+			Flags:                desc.Flags,
+		})
+	}
+	picked := selectNVENCDXGIAdapterIndex(infos)
+	if picked < 0 || picked >= len(adapters) {
+		return nil, nil, fmt.Errorf("%w: no hardware NVIDIA DXGI adapter found", ErrNativeUnavailable)
+	}
+	return createD3D11Device(adapters[picked])
+}
+
 func flushD3D11Context(devCtx *comObject) {
 	if devCtx != nil && devCtx.vtbl != nil {
 		// ID3D11DeviceContext::Flush is slot 111.
@@ -266,6 +332,10 @@ func (u *d3d11CPUUploader) ensureTextures(device *comObject, w, h int, dxgiFmt u
 	}
 	u.Close()
 	ring := make([]*comObject, 0, needRing)
+	bindFlags := d3d11BindShaderRes
+	if dxgiFmt == dxgiFormatAYUV {
+		bindFlags = 0
+	}
 	desc := d3d11Texture2DDesc{
 		Width:      uint32(w),
 		Height:     uint32(h),
@@ -274,7 +344,7 @@ func (u *d3d11CPUUploader) ensureTextures(device *comObject, w, h int, dxgiFmt u
 		Format:     dxgiFmt,
 		SampleDesc: dxgiSampleDesc{Count: 1},
 		Usage:      d3d11UsageDefault,
-		BindFlags:  d3d11BindShaderRes,
+		BindFlags:  bindFlags,
 	}
 	for i := 0; i < needRing; i++ {
 		tex, err := createD3D11Texture2D(device, &desc)
@@ -382,19 +452,27 @@ func (u *d3d11CPUUploader) Upload(device, devCtx *comObject, frame FrameSurface)
 		return nil, fmt.Errorf("frame plane stride %d < row bytes %d", strides[0], rowBytes)
 	}
 	total := rowBytes * h
-	if cap(u.scratch) < total {
-		u.scratch = make([]byte, total)
+	if len(planes[0]) < strides[0]*(h-1)+rowBytes {
+		return nil, fmt.Errorf("frame plane truncated")
 	}
-	buf := u.scratch[:total]
-	for row := 0; row < h; row++ {
-		srcOff := row * strides[0]
-		if srcOff+rowBytes > len(planes[0]) {
-			return nil, fmt.Errorf("frame plane truncated")
+	// Fast path: tightly-packed BGRA/AYUV uploads straight from caller plane
+	// into D3D11 UpdateSubresource without copying 14+ MB per frame via scratch.
+	var uploadPtr unsafe.Pointer
+	if strides[0] == rowBytes {
+		uploadPtr = unsafe.Pointer(&planes[0][0])
+	} else {
+		if cap(u.scratch) < total {
+			u.scratch = make([]byte, total)
 		}
-		copy(buf[row*rowBytes:(row+1)*rowBytes], planes[0][srcOff:srcOff+rowBytes])
+		buf := u.scratch[:total]
+		for row := 0; row < h; row++ {
+			srcOff := row * strides[0]
+			copy(buf[row*rowBytes:(row+1)*rowBytes], planes[0][srcOff:srcOff+rowBytes])
+		}
+		uploadPtr = unsafe.Pointer(&buf[0])
 	}
 	// ID3D11DeviceContext::UpdateSubresource is slot 48.
-	_, _, _ = syscall.SyscallN(devCtx.vtbl[48], uintptr(unsafe.Pointer(devCtx)), uintptr(unsafe.Pointer(targetTex)), 0, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(rowBytes), 0)
+	_, _, _ = syscall.SyscallN(devCtx.vtbl[48], uintptr(unsafe.Pointer(devCtx)), uintptr(unsafe.Pointer(targetTex)), 0, 0, uintptr(uploadPtr), uintptr(rowBytes), 0)
 	flushD3D11Context(devCtx)
 	return targetTex, nil
 }

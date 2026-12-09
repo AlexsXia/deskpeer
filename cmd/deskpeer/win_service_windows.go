@@ -396,3 +396,32 @@ func (a *app) uninstallWindowsService() {
 		})
 	}()
 }
+
+func (a *app) stopWindowsService() error {
+	if !winlock.IsServiceRunning() {
+		return nil
+	}
+	if err := winlock.StopService(); err == nil {
+		if !winlock.IsServiceRunning() {
+			return nil
+		}
+	}
+	serviceExe, err := windowsServiceExecutable()
+	if err != nil {
+		return err
+	}
+	if err := winlock.StopServiceElevated(serviceExe); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if !winlock.IsServiceRunning() {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if winlock.IsServiceRunning() {
+		return errors.New("DeskPeer System Service is still running")
+	}
+	return nil
+}

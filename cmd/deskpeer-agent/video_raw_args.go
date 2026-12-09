@@ -63,6 +63,9 @@ func videoRawStdinArgsWithRelayCap(
 		"-hide_banner", "-loglevel", "warning", "-nostats",
 		"-probesize", "32", "-analyzeduration", "0",
 	}
+	if shouldUseRawEncoderFilterThreads(inputPixelFormat, srcWidth, srcHeight, width, height, fps, chroma444) {
+		args = append(args, "-filter_threads", strconv.Itoa(min(4, encoderThreads())))
+	}
 	if isVAAPIEncoder(encoder) {
 		args = append(args, "-vaapi_device", vaapiRenderDevice())
 	}
@@ -77,6 +80,20 @@ func videoRawStdinArgsWithRelayCap(
 		"-fps_mode", "passthrough",
 	)
 	return append(args, videoEncoderArgsWithDimensions(codec, encoder, width, bitrate, fps, chroma444)...)
+}
+
+// shouldUseRawEncoderFilterThreads enables multi-threaded swscale in FFmpeg
+// when converting raw BGRA capture frames for 4:4:4, cross-resolution scaling,
+// or high-refresh (>= 90 fps 1080p+) pipelines where single-threaded swscale
+// bottlenecks 2K/4K 120fps encoding.
+func shouldUseRawEncoderFilterThreads(inputPixelFormat string, srcWidth, srcHeight, width, height, fps int, chroma444 bool) bool {
+	if inputPixelFormat != "bgra" {
+		return false
+	}
+	if chroma444 || srcWidth != width || srcHeight != height {
+		return true
+	}
+	return int64(width)*int64(height)*int64(max(fps, 1)) >= 1920*1080*90
 }
 
 func videoY4MStdinArgs(

@@ -248,6 +248,7 @@ func pumpDXGIFramesWithSeed(ctx context.Context, stream dxgiWarmStream, width, h
 
 	pendingSlot := -1
 	seededPending := len(seedFrame) == stream.FrameSize()
+	var wakeTracker staticFirstFrameWakeTracker
 	for ctx.Err() == nil {
 		if pendingSlot >= 0 {
 			if wait := pacer.waitUntilReady(time.Now()); wait > 0 {
@@ -302,6 +303,8 @@ func pumpDXGIFramesWithSeed(ctx context.Context, stream dxgiWarmStream, width, h
 					pacer.markEmittedRepeat(time.Now())
 				}
 				continue
+			} else if pendingSlot < 0 && !pacer.hasFrame && wakeTracker.observeEmpty(time.Now()) {
+				go wakeDisplayForCaptureFn()
 			}
 		}
 		emitNow := time.Now()

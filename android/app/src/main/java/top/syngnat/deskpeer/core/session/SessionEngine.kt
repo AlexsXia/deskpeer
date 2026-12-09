@@ -2993,6 +2993,10 @@ class SessionEngine(
             }
             videoWatchdog = null
             if (fallbackRequestedGeneration == generation) return@Runnable
+            if (shouldDeferCodecStallWatchdog(transientDesktopWarningActive.get())) {
+                scheduleVideoWatchdog(codec, generation, delayMs = 4_000L)
+                return@Runnable
+            }
             val target = nextVideoCodecFallback(codec, stateFlow.value.negotiatedVideoCodecs)
             if (target == null) {
                 if (watchdogRetryCount == 0) {

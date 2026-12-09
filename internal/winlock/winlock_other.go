@@ -76,6 +76,14 @@ func UninstallServiceElevated(serviceExe string) error {
 	return ErrUnsupported
 }
 
+func StopService() error {
+	return ErrUnsupported
+}
+
+func StopServiceElevated(serviceExe string) error {
+	return ErrUnsupported
+}
+
 func InstallVDDElevated(serviceExe, vddDir string) error {
 	return ErrUnsupported
 }

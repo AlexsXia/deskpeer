@@ -38,35 +38,70 @@ type nvencEncoder struct {
 	encConfig    nvEncConfig
 	regCache     map[uintptr]nvencRegEntry
 	roiMap       []int8
-	frameIdx     uint32
-	forceIDR     atomic.Bool
-	intraPeriod  atomic.Int32
-	closed       bool
+	frameIdx             uint32
+	forceIDR             atomic.Bool
+	intraPeriod          atomic.Int32
+	foreignCaptureDevice bool
+	closed               bool
 }
 
 func newNVENCEncoder(cfg EncoderConfig) (VideoEncoder, error) {
 	if err := procNVEncCreateInst.Find(); err != nil {
 		return nil, fmt.Errorf("%w: nvEncodeAPI64.dll unavailable: %v", ErrNativeUnavailable, err)
 	}
-	device, devCtx, err := acquireOrCreateD3D11Device(cfg.DeviceHandle)
-	if err != nil {
-		return nil, err
+
+	tryWithDevice := func(device, devCtx *comObject, foreignCapture bool) (*nvencEncoder, error) {
+		e := &nvencEncoder{
+			cfg:                  cfg,
+			device:               device,
+			devCtx:               devCtx,
+			uploader:             d3d11CPUUploader{ringSize: 1},
+			regCache:             make(map[uintptr]nvencRegEntry),
+			foreignCaptureDevice: foreignCapture,
+		}
+		e.intraPeriod.Store(int32(cfg.IntraRefreshFrames))
+		if err := e.initSession(); err != nil {
+			e.Close()
+			return nil, err
+		}
+		return e, nil
 	}
 
-	e := &nvencEncoder{
-		cfg:      cfg,
-		device:   device,
-		devCtx:   devCtx,
-		uploader: d3d11CPUUploader{ringSize: 1},
-		regCache: make(map[uintptr]nvencRegEntry),
+	// 1. When capture supplied a D3D11 device handle, try zero-copy on that
+	// device first (succeeds directly on dGPU / MUX-switched desktops & laptops).
+	var firstErr error
+	if cfg.DeviceHandle != 0 {
+		device, devCtx, err := acquireOrCreateD3D11Device(cfg.DeviceHandle)
+		if err == nil {
+			enc, initErr := tryWithDevice(device, devCtx, false)
+			if initErr == nil {
+				return enc, nil
+			}
+			firstErr = initErr
+		} else {
+			firstErr = err
+		}
 	}
-	e.intraPeriod.Store(int32(cfg.IntraRefreshFrames))
 
-	if err := e.initSession(); err != nil {
-		e.Close()
-		return nil, err
+	// 2. On Optimus dual-GPU laptops (Adapter 0 = Intel/AMD iGPU, Adapter 1 =
+	// NVIDIA RTX) or during device-less probing (DeviceHandle == 0), locate the
+	// hardware NVIDIA DXGI adapter explicitly instead of failing on Adapter 0.
+	nvDev, nvCtx, nvErr := createNVIDIAD3D11Device()
+	if nvErr == nil {
+		enc, initErr := tryWithDevice(nvDev, nvCtx, cfg.DeviceHandle != 0)
+		if initErr == nil {
+			return enc, nil
+		}
+		firstErr = initErr
+	} else if firstErr == nil {
+		// Fallback to default adapter if DXGI adapter enumeration failed.
+		device, devCtx, err := acquireOrCreateD3D11Device(0)
+		if err != nil {
+			return nil, nvErr
+		}
+		return tryWithDevice(device, devCtx, false)
 	}
-	return e, nil
+	return nil, firstErr
 }
 
 func (e *nvencEncoder) initSession() error {
@@ -89,7 +124,7 @@ func (e *nvencEncoder) initSession() error {
 		return fmt.Errorf("%w: NvEncOpenEncodeSessionEx failed: %d", ErrNativeUnavailable, uint32(st))
 	}
 
-	codecGUID, profileGUID, bufFmt := e.selectCodecAndProfile()
+	codecGUID, profileGUID, _ := e.selectCodecAndProfile()
 	presetCfg := nvEncPresetConfig{
 		Version:   nvEncStructVersionFlagged(e.apiVer, 4),
 		PresetCfg: nvEncConfig{Version: nvEncStructVersionFlagged(e.apiVer, 8)},
@@ -123,27 +158,35 @@ func (e *nvencEncoder) initSession() error {
 	}
 	e.applyCodecSpecificConfig()
 
-	e.initParams = nvEncInitializeParams{
-		Version:         nvEncStructVersionFlagged(e.apiVer, 6),
-		EncodeGUID:      codecGUID,
-		PresetGUID:      nvEncPresetP1,
-		EncodeWidth:     uint32(e.cfg.Width),
-		EncodeHeight:    uint32(e.cfg.Height),
-		DarWidth:        uint32(e.cfg.Width),
-		DarHeight:       uint32(e.cfg.Height),
-		FrameRateNum:    uint32(e.cfg.FPS),
-		FrameRateDen:    1,
-		EnablePTD:       1,
-		EncodeConfig:    &e.encConfig,
-		MaxEncodeWidth:  uint32(e.cfg.Width),
-		MaxEncodeHeight: uint32(e.cfg.Height),
-		TuningInfo:      nvEncTuningUltraLowLat,
-		BufferFormat:    bufFmt,
+	var initStatus uint32
+	initialized := false
+	for _, bufFmt := range nvencBufferFormatCandidatesForSession(e.cfg.Chroma444 && e.cfg.Codec != CodecAV1, e.foreignCaptureDevice) {
+		e.initParams = nvEncInitializeParams{
+			Version:         nvEncStructVersionFlagged(e.apiVer, 6),
+			EncodeGUID:      codecGUID,
+			PresetGUID:      nvEncPresetP1,
+			EncodeWidth:     uint32(e.cfg.Width),
+			EncodeHeight:    uint32(e.cfg.Height),
+			DarWidth:        uint32(e.cfg.Width),
+			DarHeight:       uint32(e.cfg.Height),
+			FrameRateNum:    uint32(e.cfg.FPS),
+			FrameRateDen:    1,
+			EnablePTD:       1,
+			EncodeConfig:    &e.encConfig,
+			MaxEncodeWidth:  uint32(e.cfg.Width),
+			MaxEncodeHeight: uint32(e.cfg.Height),
+			TuningInfo:      nvEncTuningUltraLowLat,
+			BufferFormat:    bufFmt,
+		}
+		st, _, _ = syscall.SyscallN(e.fns.NvEncInitializeEncoder, e.encoder, uintptr(unsafe.Pointer(&e.initParams)))
+		initStatus = uint32(st)
+		if initStatus == nvEncSuccess {
+			initialized = true
+			break
+		}
 	}
-
-	st, _, _ = syscall.SyscallN(e.fns.NvEncInitializeEncoder, e.encoder, uintptr(unsafe.Pointer(&e.initParams)))
-	if uint32(st) != nvEncSuccess {
-		return fmt.Errorf("%w: NvEncInitializeEncoder failed: %d", ErrNativeUnavailable, uint32(st))
+	if !initialized {
+		return fmt.Errorf("%w: NvEncInitializeEncoder failed: %d", ErrNativeUnavailable, initStatus)
 	}
 
 	bsBuf := nvEncCreateBitstreamBuffer{
@@ -221,6 +264,15 @@ func (e *nvencEncoder) applyCodecSpecificConfig() {
 
 func (e *nvencEncoder) Backend() string { return "nvenc-d3d11" }
 
+// PreferredCPUFormat returns the CPU pixel format matching the initialized
+// NVENC BufferFormat so cross-adapter CPU handoff avoids unnecessary conversion.
+func (e *nvencEncoder) PreferredCPUFormat() PixelFormat {
+	e.mu.Lock()
+	bufFmt := e.initParams.BufferFormat
+	e.mu.Unlock()
+	return nvencPreferredCPUFormat(bufFmt)
+}
+
 func (e *nvencEncoder) SetBitrate(bps int64) error {
 	if bps <= 0 {
 		return fmt.Errorf("invalid bitrate %d", bps)
@@ -295,6 +347,9 @@ func (e *nvencEncoder) Encode(ctx context.Context, frame FrameSurface) (EncodedP
 	}
 
 	texPtr := frame.NativeHandle()
+	if texPtr != 0 && e.foreignCaptureDevice {
+		return EncodedPacket{}, fmt.Errorf("cross-adapter D3D11 capture surface requires CPU handoff to NVIDIA adapter")
+	}
 	if texPtr == 0 {
 		uploaded, err := e.uploadCPUFrameLocked(frame)
 		if err != nil {
@@ -383,13 +438,9 @@ func (e *nvencEncoder) Encode(ctx context.Context, frame FrameSurface) (EncodedP
 }
 
 func (e *nvencEncoder) registerTextureLocked(texPtr uintptr, pf PixelFormat) (uintptr, uint32, error) {
-	bufFmt := e.initParams.BufferFormat
-	if pf == PixelFormatBGRA {
-		bufFmt = nvEncBufferFormatARGB
-	} else if pf == PixelFormatAYUV {
-		bufFmt = nvEncBufferFormatAYUV
-	} else if pf == PixelFormatNV12 {
-		bufFmt = nvEncBufferFormatNV12
+	bufFmt, ok := nvencRegisterBufferFormat(e.initParams.BufferFormat, pf)
+	if !ok {
+		return 0, 0, fmt.Errorf("NVENC surface format %s incompatible with session buffer format 0x%x", pf, e.initParams.BufferFormat)
 	}
 	if entry, ok := e.regCache[texPtr]; ok {
 		return entry.reg, bufFmt, nil
