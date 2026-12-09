@@ -26,7 +26,7 @@ const serviceName = "DeskPeerService"
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: deskpeer-service check|install|uninstall|status|run|vdd-install|vdd-uninstall|vdd-status [--agent <path> --config <path>]")
+		fmt.Fprintln(os.Stderr, "usage: deskpeer-service check|install|uninstall|stop|status|run|vdd-install|vdd-uninstall|vdd-status [--agent <path> --config <path>]")
 		os.Exit(2)
 	}
 	var err error
@@ -35,6 +35,8 @@ func main() {
 		err = installService(os.Args[2:])
 	case "uninstall":
 		err = uninstallService()
+	case "stop":
+		err = stopService()
 	case "status":
 		err = serviceStatus()
 	case "check":
@@ -130,15 +132,7 @@ func installService(args []string) error {
 	defer manager.Disconnect()
 
 	if existing, openErr := manager.OpenService(serviceName); openErr == nil {
-		_, _ = existing.Control(svc.Stop)
-		stopDeadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(stopDeadline) {
-			status, qErr := existing.Query()
-			if qErr == nil && status.State == svc.Stopped {
-				break
-			}
-			time.Sleep(250 * time.Millisecond)
-		}
+		stopExistingService(existing, 10*time.Second)
 		_ = existing.Delete()
 		_ = existing.Close()
 		deleteDeadline := time.Now().Add(5 * time.Second)
@@ -193,6 +187,44 @@ func ensureSharedServiceDataDir(ownerSID string) {
 	healSharedServiceDataDir(nil, ownerSID)
 }
 
+func stopExistingService(service *mgr.Service, timeout time.Duration) {
+	if service == nil {
+		return
+	}
+	_, _ = service.Control(svc.Stop)
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		status, err := service.Query()
+		if err == nil && status.State == svc.Stopped {
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+func stopService() error {
+	manager, err := mgr.Connect()
+	if err != nil {
+		return fmt.Errorf("connect service manager (run as administrator): %w", err)
+	}
+	defer manager.Disconnect()
+	service, err := manager.OpenService(serviceName)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+			return nil
+		}
+		return fmt.Errorf("open service: %w", err)
+	}
+	defer service.Close()
+	stopExistingService(service, 15*time.Second)
+	status, qErr := service.Query()
+	if qErr == nil && status.State != svc.Stopped {
+		return fmt.Errorf("DeskPeer service did not stop within timeout (state=%v)", status.State)
+	}
+	fmt.Println("DeskPeer service stopped.")
+	return nil
+}
+
 func uninstallService() error {
 	manager, err := mgr.Connect()
 	if err != nil {
@@ -204,15 +236,7 @@ func uninstallService() error {
 		return fmt.Errorf("open service: %w", err)
 	}
 	defer service.Close()
-	_, _ = service.Control(svc.Stop)
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		status, err := service.Query()
-		if err == nil && status.State == svc.Stopped {
-			break
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
+	stopExistingService(service, 15*time.Second)
 	if err := service.Delete(); err != nil {
 		return fmt.Errorf("delete service: %w", err)
 	}

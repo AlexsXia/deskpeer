@@ -2142,6 +2142,8 @@ final class DeskPeerCoreTests: XCTestCase {
             RemoteSessionPolicy.resolveSelectedMonitor(monitors: display2Primary, currentSelected: 9, reportedMonitorId: 1),
             MonitorSelectionResult(selectedId: 1, shouldRequestSelect: false)
         )
+        XCTAssertTrue(RemoteSessionPolicy.shouldDeferCodecStallWatchdog(transientDesktopWarningActive: true))
+        XCTAssertFalse(RemoteSessionPolicy.shouldDeferCodecStallWatchdog(transientDesktopWarningActive: false))
     }
 
     func testHeadlessTerminalProtocolAndPolicy() throws {

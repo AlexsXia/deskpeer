@@ -483,4 +483,9 @@ class VideoCodecNegotiationTest {
         assertFalse(localFiltered.contains("14.216.58.66"))
         assertTrue(localFiltered.contains("43.139.148.5"))
     }
+
+    @Test fun transientDesktopWarningDefersCodecFallbackWatchdog() {
+        assertTrue(shouldDeferCodecStallWatchdog(transientDesktopWarningActive = true))
+        assertFalse(shouldDeferCodecStallWatchdog(transientDesktopWarningActive = false))
+    }
 }

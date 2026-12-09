@@ -133,6 +133,15 @@ const (
 	_ = uint(64 - unsafe.Offsetof(nvEncLockBitstream{}.PictureType))
 	_ = uint(unsafe.Offsetof(nvEncLockBitstream{}.FrameAvgQP) - 72)
 	_ = uint(72 - unsafe.Offsetof(nvEncLockBitstream{}.FrameAvgQP))
+
+	_ = uint(unsafe.Sizeof(dxgiAdapterDesc1{}) - 312)
+	_ = uint(312 - unsafe.Sizeof(dxgiAdapterDesc1{}))
+	_ = uint(unsafe.Offsetof(dxgiAdapterDesc1{}.VendorID) - 256)
+	_ = uint(256 - unsafe.Offsetof(dxgiAdapterDesc1{}.VendorID))
+	_ = uint(unsafe.Offsetof(dxgiAdapterDesc1{}.DedicatedVideoMemory) - 272)
+	_ = uint(272 - unsafe.Offsetof(dxgiAdapterDesc1{}.DedicatedVideoMemory))
+	_ = uint(unsafe.Offsetof(dxgiAdapterDesc1{}.Flags) - 304)
+	_ = uint(304 - unsafe.Offsetof(dxgiAdapterDesc1{}.Flags))
 )
 
 func TestNVENCABIStructLayouts(t *testing.T) {

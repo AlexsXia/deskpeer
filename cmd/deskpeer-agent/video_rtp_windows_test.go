@@ -211,3 +211,43 @@ func TestDXGIWarmCaptureCacheReusesSeedsAndInvalidates(t *testing.T) {
 		t.Fatalf("invalidate did not close DXGI stream: closed=%d", s1.closed)
 	}
 }
+
+func TestScaleBGRAScaledAndPreferBGRA444Propagation(t *testing.T) {
+	// 1:1 exact BGRA copy preserves pixels.
+	src := []byte{
+		1, 2, 3, 255, 10, 20, 30, 255,
+		40, 50, 60, 255, 70, 80, 90, 255,
+	}
+	same := make([]byte, len(src))
+	scaleBGRAScaled(src, 2, 2, same, 2, 2)
+	for i := range src {
+		if same[i] != src[i] {
+			t.Fatalf("1:1 BGRA byte[%d] = %d, want %d", i, same[i], src[i])
+		}
+	}
+
+	// Parallel 2x upscale (2x2 -> 4x4) fills all pixels cleanly without out-of-bounds.
+	upscaled := make([]byte, 4*4*4)
+	scaleBGRAScaled(src, 2, 2, upscaled, 4, 4)
+	if upscaled[0] != 1 || upscaled[1] != 2 || upscaled[2] != 3 || upscaled[3] != 255 {
+		t.Fatalf("top-left pixel = %v, want [1 2 3 255]", upscaled[:4])
+	}
+	if got := upscaled[len(upscaled)-4:]; got[0] != 70 || got[1] != 80 || got[2] != 90 || got[3] != 255 {
+		t.Fatalf("bottom-right pixel = %v, want [70 80 90 255]", got)
+	}
+
+	// SetPreferBGRA444 propagates to both pending SwitchToCPU and active cpuSrc.
+	capSrc := &d3d11NativeCaptureSource{chroma444: true}
+	cpuSrc := &dxgiScaledNativeSource{chroma444: true}
+	capSrc.SetPreferBGRA444(true)
+	if !capSrc.preferBGRA444.Load() {
+		t.Fatal("expected preferBGRA444 = true")
+	}
+	capSrc.mu.Lock()
+	capSrc.cpuSrc = cpuSrc
+	capSrc.mu.Unlock()
+	capSrc.SetPreferBGRA444(true)
+	if !cpuSrc.preferBGRA444 {
+		t.Fatal("expected SetPreferBGRA444 to propagate to active dxgiScaledNativeSource")
+	}
+}

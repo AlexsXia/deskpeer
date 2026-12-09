@@ -119,13 +119,13 @@ func (s *Session) Close() error {
 	if reader != nil {
 		closeErr = reader.Close()
 	}
+	if hook != nil {
+		hook()
+	}
 	if writer != nil && writer != reader {
 		if err := writer.Close(); err != nil && closeErr == nil {
 			closeErr = err
 		}
-	}
-	if hook != nil {
-		hook()
 	}
 	return closeErr
 }

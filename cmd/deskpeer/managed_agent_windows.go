@@ -7,6 +7,8 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -107,3 +109,63 @@ func (g *managedProcessGuard) Terminate(cmd *exec.Cmd, _ <-chan struct{}) {
 }
 
 func shouldStageManagedAgent() bool { return true }
+
+func queryWindowsProcessImagePath(pid int) (string, error) {
+	if pid <= 0 {
+		return "", errors.New("invalid pid")
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return "", err
+	}
+	defer windows.CloseHandle(h)
+
+	buf := make([]uint16, 1024)
+	size := uint32(len(buf))
+	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &size); err != nil {
+		return "", err
+	}
+	return windows.UTF16ToString(buf[:size]), nil
+}
+
+func verifyOrphanManagedAgentProcess(pid int, expectedExe string) bool {
+	imgPath, err := queryWindowsProcessImagePath(pid)
+	if err != nil || strings.TrimSpace(imgPath) == "" {
+		return false
+	}
+	if expected := strings.TrimSpace(expectedExe); expected != "" {
+		if strings.EqualFold(filepath.Clean(imgPath), filepath.Clean(expected)) {
+			return true
+		}
+	}
+	return strings.EqualFold(filepath.Base(imgPath), "deskpeer-agent.exe")
+}
+
+func orphanProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(h)
+	res, werr := windows.WaitForSingleObject(h, 0)
+	return werr == nil && res == uint32(windows.WAIT_TIMEOUT)
+}
+
+func terminateOrphanManagedAgentProcess(pid int) error {
+	if pid <= 0 {
+		return nil
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	if err := windows.TerminateProcess(h, 1); err != nil {
+		return err
+	}
+	_, _ = windows.WaitForSingleObject(h, 500)
+	return nil
+}

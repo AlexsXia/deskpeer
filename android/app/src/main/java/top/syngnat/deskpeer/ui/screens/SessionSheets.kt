@@ -98,6 +98,7 @@ fun InlineKeyboardBar(
 ) {
     val p = LocalDeskPeerPalette.current
     var activeModifiers by remember { mutableStateOf(setOf<String>()) }
+    var directInput by remember { mutableStateOf(false) }
     val keyboardController = LocalSoftwareKeyboardController.current
 
     fun dispatchLiveAction(action: LiveInputAction) {
@@ -157,6 +158,7 @@ fun InlineKeyboardBar(
         SystemImeHost(
             hasActiveModifiers = { activeModifiers.isNotEmpty() },
             modifiersLatched = activeModifiers.isNotEmpty(),
+            directInput = directInput,
             onLiveAction = ::dispatchLiveAction,
             onSpecialKey = ::sendSpecialOrShortcut,
         )
@@ -176,6 +178,12 @@ fun InlineKeyboardBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                InlineKeyChip(
+                    label = stringResource(R.string.keyboard_inline_direct),
+                    selected = directInput,
+                ) {
+                    directInput = !directInput
+                }
                 modifierChips.forEach { (label, name) ->
                     val selected = name in activeModifiers
                     InlineKeyChip(label = label, selected = selected) {

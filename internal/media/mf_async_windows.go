@@ -5,6 +5,7 @@ package media
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"syscall"
 	"time"
 	"unsafe"
@@ -108,7 +109,7 @@ func (d *mfAsyncDriver) waitNeedInput(ctx context.Context, timeout time.Duration
 		return nil
 	}
 	deadline := time.Now().Add(timeout)
-	for {
+	for polls := 0; ; polls++ {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -119,6 +120,7 @@ func (d *mfAsyncDriver) waitNeedInput(ctx context.Context, timeout time.Duration
 			return err
 		}
 		if ok {
+			polls = 0
 			switch evType {
 			case meTransformNeedInput:
 				return nil
@@ -142,7 +144,11 @@ func (d *mfAsyncDriver) waitNeedInput(ctx context.Context, timeout time.Duration
 		if time.Now().After(deadline) {
 			return fmt.Errorf("async MFT timed out waiting for METransformNeedInput")
 		}
-		time.Sleep(time.Millisecond)
+		if wait := mfAsyncPollBackoff(polls); wait <= 0 {
+			runtime.Gosched()
+		} else {
+			time.Sleep(wait)
+		}
 	}
 }
 
@@ -158,7 +164,7 @@ func (d *mfAsyncDriver) waitHaveOutput(ctx context.Context, timeout time.Duratio
 		return true, nil
 	}
 	deadline := time.Now().Add(timeout)
-	for {
+	for polls := 0; ; polls++ {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
 				return false, err
@@ -169,14 +175,15 @@ func (d *mfAsyncDriver) waitHaveOutput(ctx context.Context, timeout time.Duratio
 			return false, err
 		}
 		if ok {
+			polls = 0
 			switch evType {
 			case meTransformHaveOutput:
 				return true, nil
 			case meTransformNeedInput:
 				d.pendingNeedInput++
 				// Keep polling briefly in case output is queued right behind need-input,
-				// but stop if no output arrives within a short window.
-				if short := time.Now().Add(4 * time.Millisecond); short.Before(deadline) {
+				// but stop promptly so 120fps (8.33ms budget) never stalls 4ms per frame.
+				if short := time.Now().Add(mfAsyncNeedInputOutputGrace); short.Before(deadline) {
 					deadline = short
 				}
 			case meTransformInputStreamChange, meStreamFormatChanged:
@@ -193,7 +200,11 @@ func (d *mfAsyncDriver) waitHaveOutput(ctx context.Context, timeout time.Duratio
 		if time.Now().After(deadline) {
 			return false, nil
 		}
-		time.Sleep(time.Millisecond)
+		if wait := mfAsyncPollBackoff(polls); wait <= 0 {
+			runtime.Gosched()
+		} else {
+			time.Sleep(wait)
+		}
 	}
 }
 
