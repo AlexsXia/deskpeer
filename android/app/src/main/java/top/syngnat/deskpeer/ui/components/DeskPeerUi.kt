@@ -1,9 +1,19 @@
 package top.syngnat.deskpeer.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +48,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,6 +69,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.ui.n4.motion.N4Motion
+import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
+import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @Composable
@@ -147,13 +162,25 @@ fun PaperPanel(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
+    val reduced = rememberN4ReducedMotion()
     val shape = RoundedCornerShape(18.dp)
+    val borderColor by animateColorAsState(
+        targetValue = if (highlighted) p.accentBorder else p.border,
+        animationSpec = N4Motion.feedbackTween(reduced),
+        label = "12t_panel_border",
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (highlighted) p.surfaceAlt else p.surface,
+        animationSpec = N4Motion.feedbackTween(reduced),
+        label = "12t_panel_bg",
+    )
     Surface(
         modifier = modifier
             .clip(shape)
-            .border(1.dp, if (highlighted) p.accentBorder else p.border, shape),
+            .border(1.dp, borderColor, shape)
+            .animateContentSize(N4Motion.softSpring(reduced)),
         shape = shape,
-        color = if (highlighted) p.surfaceAlt else p.surface,
+        color = bgColor,
         contentColor = p.textPrimary,
         shadowElevation = 0.dp,
     ) {
@@ -174,14 +201,38 @@ fun PrimaryActionButton(
     icon: ImageVector? = null,
 ) {
     val p = LocalDeskPeerPalette.current
+    val reduced = rememberN4ReducedMotion()
     val shape = RoundedCornerShape(14.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled && !loading) N4MotionTokensGen.PRESS_SCALE else 1f,
+        animationSpec = N4Motion.snappySpring(reduced),
+        label = "12t_primary_scale",
+    )
+    val bg by animateColorAsState(
+        targetValue = if (enabled) p.accent else p.surfaceAlt,
+        animationSpec = N4Motion.feedbackTween(reduced),
+        label = "12t_primary_bg",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (enabled) p.accentText else p.textMuted,
+        animationSpec = N4Motion.feedbackTween(reduced),
+        label = "12t_primary_fg",
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(shape)
-            .background(if (enabled) p.accent else p.surfaceAlt)
+            .background(bg)
             .clickable(
+                interactionSource = interactionSource,
+                indication = null,
                 enabled = enabled && !loading,
                 role = Role.Button,
                 onClick = onClick,
@@ -194,17 +245,17 @@ fun PrimaryActionButton(
         if (loading) {
             CircularProgressIndicator(
                 modifier = Modifier.size(19.dp),
-                color = if (enabled) p.accentText else p.textMuted,
+                color = fg,
                 strokeWidth = 2.dp,
             )
             Spacer(Modifier.size(9.dp))
         } else if (icon != null) {
-            Icon(icon, contentDescription = null, tint = if (enabled) p.accentText else p.textMuted, modifier = Modifier.size(19.dp))
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(19.dp))
             Spacer(Modifier.size(8.dp))
         }
         Text(
             text = text,
-            color = if (enabled) p.accentText else p.textMuted,
+            color = fg,
             fontWeight = FontWeight.SemiBold,
             fontSize = 14.5.sp,
             textAlign = TextAlign.Center,
@@ -223,15 +274,38 @@ fun SecondaryActionButton(
     icon: ImageVector? = null,
 ) {
     val p = LocalDeskPeerPalette.current
+    val reduced = rememberN4ReducedMotion()
     val shape = RoundedCornerShape(14.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) N4MotionTokensGen.PRESS_SCALE else 1f,
+        animationSpec = N4Motion.snappySpring(reduced),
+        label = "12t_secondary_scale",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (enabled) p.textPrimary else p.textMuted,
+        animationSpec = N4Motion.feedbackTween(reduced),
+        label = "12t_secondary_fg",
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(shape)
             .border(1.dp, p.controlBorder.copy(alpha = 0.65f), shape)
             .background(p.surfaceAlt)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -242,7 +316,7 @@ fun SecondaryActionButton(
         }
         Text(
             text = text,
-            color = if (enabled) p.textPrimary else p.textMuted,
+            color = fg,
             fontWeight = FontWeight.Medium,
             fontSize = 14.sp,
             textAlign = TextAlign.Center,
@@ -305,14 +379,20 @@ fun DeskPeerTextField(
 
 @Composable
 fun FieldError(text: String?) {
-    if (text.isNullOrBlank()) return
     val p = LocalDeskPeerPalette.current
-    Text(
-        text = text,
-        color = p.danger,
-        style = MaterialTheme.typography.bodyMedium,
-        modifier = Modifier.padding(top = 6.dp, start = 4.dp),
-    )
+    val reduced = rememberN4ReducedMotion()
+    AnimatedVisibility(
+        visible = !text.isNullOrBlank(),
+        enter = fadeIn(N4Motion.feedbackTween(reduced)) + expandVertically(N4Motion.softSpring(reduced)),
+        exit = fadeOut(N4Motion.feedbackTween(reduced)) + shrinkVertically(N4Motion.feedbackTween(reduced)),
+    ) {
+        Text(
+            text = text.orEmpty(),
+            color = p.danger,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(top = 6.dp, start = 4.dp),
+        )
+    }
 }
 
 @Composable
@@ -352,11 +432,17 @@ fun StatusPill(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
+    val reduced = rememberN4ReducedMotion()
+    val animColor by animateColorAsState(
+        targetValue = color,
+        animationSpec = N4Motion.feedbackTween(reduced),
+        label = "12t_status_pill_color",
+    )
     Row(
         modifier = modifier
             .clip(CircleShape)
-            .background(color.copy(alpha = 0.14f))
-            .border(1.dp, color.copy(alpha = 0.35f), CircleShape)
+            .background(animColor.copy(alpha = 0.14f))
+            .border(1.dp, animColor.copy(alpha = 0.35f), CircleShape)
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -365,11 +451,11 @@ fun StatusPill(
             Modifier
                 .size(6.dp)
                 .clip(CircleShape)
-                .background(color),
+                .background(animColor),
         )
         Text(
             text = text,
-            color = color,
+            color = animColor,
             style = MaterialTheme.typography.labelMedium,
             maxLines = 1,
             softWrap = false,

@@ -219,7 +219,7 @@ private struct RootContentView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .animation(useN4 ? N4Motion.soft(reduced: reducedMotion) : nil, value: selectedTab)
+                    .animation(N4Motion.soft(reduced: reducedMotion), value: selectedTab)
 
                     if useN4 {
                         N4BottomBar(selectedTab: $selectedTab, isLoggedIn: vm.user != nil)
@@ -244,8 +244,10 @@ private struct RootContentView: View {
                     .padding(.horizontal, 16)
                     .padding(.bottom, vm.activeSessionEngine == nil ? 74 : 24)
                     .allowsHitTesting(false)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .animation(N4Motion.snappy(reduced: reducedMotion), value: vm.toastMessage)
         .environment(\.deskPeerPalette, p)
         .environment(\.n4Palette, n4)
         .environment(\.locale, L10n.locale)
@@ -272,6 +274,8 @@ private struct RootContentView: View {
 
 private struct DeskPeerBottomBar: View {
     @Environment(\.deskPeerPalette) private var p
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    @Namespace private var tabNamespace
     @Binding var selectedTab: AppTab
     let isLoggedIn: Bool
 
@@ -298,12 +302,20 @@ private struct DeskPeerBottomBar: View {
     private func bottomItem(title: String, icon: String, tab: AppTab) -> some View {
         let selected = (selectedTab == tab)
         return Button {
-            selectedTab = tab
+            withAnimation(N4Motion.snappy(reduced: reducedMotion)) {
+                selectedTab = tab
+            }
         } label: {
             VStack(spacing: 3) {
-                Capsule()
-                    .fill(selected ? p.accent : Color.clear)
-                    .frame(width: 20, height: 3)
+                ZStack {
+                    Color.clear.frame(width: 24, height: 3)
+                    if selected {
+                        Capsule()
+                            .fill(p.accent)
+                            .frame(width: 24, height: 3)
+                            .matchedGeometryEffect(id: "12tNavIndicator", in: tabNamespace)
+                    }
+                }
                 Image(systemName: icon)
                     .font(.system(size: 18, weight: selected ? .semibold : .regular))
                 Text(title)
@@ -314,8 +326,9 @@ private struct DeskPeerBottomBar: View {
             .frame(maxWidth: .infinity, minHeight: 46)
             .padding(.vertical, 4)
             .contentShape(Rectangle())
+            .animation(N4Motion.feedback(reduced: reducedMotion), value: selected)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(Tactile12TButtonStyle())
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

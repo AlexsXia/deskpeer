@@ -9,6 +9,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/ui/desktop/icons"
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
 
 func (a *app) devicesView(c *ui.Context, p palette) {
@@ -19,7 +20,8 @@ func (a *app) devicesView(c *ui.Context, p palette) {
 		a.localHostHealthBanner(c, p)
 		a.postGuestAddBanner(c, p)
 
-		ui.Row(c).Grow(1).WidthPercent(100).MinHeight(0).Children(func() {
+		stage := ui.Row(c).Grow(1).WidthPercent(100).MinHeight(0)
+		motion.ApplyPageTransition(stage, a.activeNav, reduceMotion12T(c)).Children(func() {
 			switch a.activeNav {
 			case navFleet:
 				a.fleetMatrixView(c, p)
@@ -45,7 +47,8 @@ func (a *app) guestView(c *ui.Context, p palette) {
 		a.hostSessionBanner(c, p)
 		a.postGuestAddBanner(c, p)
 
-		ui.Row(c).Grow(1).WidthPercent(100).MinHeight(0).Children(func() {
+		stage := ui.Row(c).Grow(1).WidthPercent(100).MinHeight(0)
+		motion.ApplyPageTransition(stage, a.activeNav, reduceMotion12T(c)).Children(func() {
 			switch a.activeNav {
 			case navQuickConnect:
 				a.quickConnectView(c, p)
@@ -321,12 +324,17 @@ func workbenchDeviceCard(c *ui.Context, p palette, device client.Device, selecte
 		hovered = true
 	}
 	row.Background(bg)
+	apply12TButtonMotion(c, row, false)
 
 	row.Children(func() {
 		ui.Column(c).Fill().Children(func() {
 			ui.Row(c).WidthPercent(100).Grow(1).AlignItems(ui.Center).Children(func() {
-				// 3px Left Active/Hover Indicator Bar
-				ui.Box(c).Width(3).HeightPercent(100).Background(barColor).Shrink(0)
+				// 3px Left Active/Hover Indicator Bar (matched-geometry spring glide on selection)
+				if selected {
+					render12TMatchedAccentRail(c, "12t-workbench-rail", 3, 0, 0, barColor, true)
+				} else {
+					apply12TSurfaceMotion(c, ui.Box(c).Width(3).HeightPercent(100).Background(barColor).Shrink(0))
+				}
 				ui.Column(c).Grow(1).MinWidth(0).Padding(0, 2, 0, 9).Gap(3).Children(func() {
 					ui.Row(c).WidthPercent(100).Gap(5).AlignItems(ui.Center).Children(func() {
 						dot := p.TextMuted
@@ -468,12 +476,8 @@ func (a *app) workbenchTargetStage(c *ui.Context, p palette, device client.Devic
 					for idx, lbl := range []string{"Display 1", "All Displays"} {
 						slotIdx := idx
 						activeSlot := a.selectedMonitorIdx == slotIdx
-						slotBG := p.FlatButtonBG
-						slotBorder := p.Border
 						slotFG := p.TextMuted
 						if activeSlot {
-							slotBG = p.Accent
-							slotBorder = p.AccentBorder
 							slotFG = p.AccentText
 						}
 						btn := ui.ButtonBase(c).
@@ -482,10 +486,20 @@ func (a *app) workbenchTargetStage(c *ui.Context, p palette, device client.Devic
 							Padding(0, 10).
 							Radius(6).
 							Center().
-							Background(slotBG).
-							Border(1, slotBorder)
+							Background(p.FlatButtonBG).
+							Border(1, p.Border)
+						if !activeSlot && btn.Hovered() {
+							btn.Background(p.FlatButtonHoverBG)
+						}
+						apply12TMatchedItemZ(btn, activeSlot)
+						apply12TButtonMotion(c, btn, false)
 						btn.Children(func() {
-							ui.Text(c, tr(lbl)).FontSize(10.5).FontWeight(700).TextColor(slotFG)
+							if activeSlot {
+								render12TMatchedThumb(c, "12t-display-slot", 6, p.Accent, p.AccentBorder, true)
+							}
+							ui.Row(c).AlignItems(ui.Center).ZIndex(1).Children(func() {
+								ui.Text(c, tr(lbl)).FontSize(10.5).FontWeight(700).TextColor(slotFG)
+							})
 						})
 						if btn.Clicked() {
 							a.selectedMonitorIdx = slotIdx
@@ -498,7 +512,8 @@ func (a *app) workbenchTargetStage(c *ui.Context, p palette, device client.Devic
 			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 
 			// 2. Full-Height Stage Canvas (Grow(1), Stitch D01 centerpiece)
-			ui.Column(c).WidthPercent(100).Grow(1).MinHeight(220).Background(p.StageBG).Children(func() {
+			canvasWrap := ui.Column(c).WidthPercent(100).Grow(1).MinHeight(220).Background(p.StageBG)
+			motion.ApplyContentSwap(canvasWrap, "12t-stage-dev:"+device.ID, reduceMotion12T(c)).Children(func() {
 				// Top Stream Sub-Header
 				ui.Row(c).WidthPercent(100).Height(26).Padding(0, 12).Gap(6).AlignItems(ui.Center).Background(ui.RGBA(12, 10, 15, 0.88)).Children(func() {
 					subDot := p.TextMuted

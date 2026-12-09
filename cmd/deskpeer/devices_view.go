@@ -51,6 +51,7 @@ func headerIconButton(c *ui.Context, p palette, icon *ui.SVG, label string, onCl
 	} else if btn.Hovered() {
 		btn.Background(p.FlatNavHoverBG)
 	}
+	apply12TCompactButtonMotion(c, btn, false)
 	btn.Children(func() {
 		ui.Icon(c, icon).Size(14, 14).TextColor(p.TextMuted)
 	})
@@ -281,6 +282,7 @@ func fleetMatrixCard(c *ui.Context, a *app, p palette, device client.Device, sel
 		card.Background(p.SurfaceHover)
 		card.Border(1, p.AmethystBorder)
 	}
+	apply12TButtonMotion(c, card, false)
 	card.Children(func() {
 		ui.Column(c).Fill().Gap(10).Children(func() {
 			// Card Header
@@ -371,6 +373,7 @@ func fleetMatrixCard(c *ui.Context, a *app, p palette, device client.Device, sel
 					tText(c, lbl).FontSize(10.5).FontWeight(600).TextColor(p.TextMuted)
 				} else if !device.Online && strings.TrimSpace(device.MACAddress) != "" {
 					wakeBtn := ui.ButtonBase(c).Label(tr("Wake")).Height(26).Padding(0, 9).Radius(6).Background(p.FlatButtonBG).Border(1, p.Border)
+					apply12TButtonMotion(c, wakeBtn, false)
 					wakeBtn.Children(func() {
 						ui.Text(c, tr("Wake")).FontSize(11).FontWeight(650).TextColor(p.Text)
 					})
@@ -407,6 +410,10 @@ func fleetListRow(c *ui.Context, a *app, p palette, device client.Device, select
 		Background(bg).
 		Border(1, border).
 		AlignItems(ui.Center)
+	if !selected && row.Hovered() {
+		row.Background(p.SurfaceHover)
+	}
+	apply12TButtonMotion(c, row, false)
 	row.Children(func() {
 		ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Children(func() {
 			iconWell(c, p, deviceIcon(device.Platform), 28, selected)
@@ -486,6 +493,7 @@ func (a *app) fleetInspectorPanel(c *ui.Context, p palette, device client.Device
 					favLabel = "★"
 				}
 				favBtn := ui.ButtonBase(c).Label(tr("Favorite")).Width(28).Height(28).Radius(7).Center().Background(p.FlatButtonBG).Border(1, p.Border)
+				apply12TCompactButtonMotion(c, favBtn, false)
 				favBtn.Children(func() {
 					ui.Text(c, favLabel).FontSize(14).TextColor(p.Accent)
 				})
@@ -734,6 +742,7 @@ func deviceMoreButton(c *ui.Context, a *app, p palette, device client.Device) {
 	} else if btn.Hovered() {
 		btn.Background(p.FlatNavHoverBG)
 	}
+	apply12TCompactButtonMotion(c, btn, false)
 	btn.Children(func() {
 		ui.Icon(c, moreSVG).Size(15, 15).TextColor(p.TextMuted)
 	})
@@ -767,6 +776,7 @@ func (a *app) confirmDeleteDeviceModal(c *ui.Context, p palette) {
 	}
 	modal := ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(10, 8, 14, 0.56))
+		apply12TDialogMotion(c, "delete-device", backdrop, panel)
 		panel.
 			Width(400).
 			MaxWidthPercent(92).

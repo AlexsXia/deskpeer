@@ -835,3 +835,11 @@
 - **证据**：2026-12-09 用户实机截图反馈 `添加外部设备弹窗后面怎么还有个多余的弹窗`；修复见 `cmd/deskpeer/external_devices_view.go` 与 `cmd/deskpeer/onboarding_view.go`。
 - **Seen**：1×（2026-12-09）
 - **正确做法**：新建 12T 模态框时直接参照 `confirmDeleteDeviceModal` 使用 `ui.DialogBase` 配置 `backdrop` 与 `panel`，并离屏渲染截图核验弹窗边缘无双层外壳。
+
+### L-083 MyGo `Absolute()` 共享几何滑块（`ApplyMatchedThumb`）会后绘覆盖普通流前景文案，必须显式分层 `ZIndex`
+
+- **规则**：在 MyGo 容器内使用 `Absolute().Left(0).Top(0).Right(0).Bottom(0)` 叠加共享几何选中背景滑块（`motion.ApplyMatchedThumb`）时，必须同时满足三项约束：（1）滑块本身带稳定 `Key` 与默认 `ZIndex(0)`；（2）同级前景图标、文字、徽标与光标必须包在显式 `.ZIndex(1)` 容器内，确保前景绘于绝对定位滑块之上；（3）选中项自身设 `ZIndex(1)`、未选中兄弟项设 `ZIndex(2)`，防止滑块跨项滑移瞬间遮盖邻近未选中项文字。同时必须配 `tt.Image()` 像素级单测断言激活态控件区域内存在真实前景文字像素而非纯色色块。
+- **原因**：MyGo 绘制阶段会按绝对定位/层级将 `Absolute()` 子节点画在未设 `ZIndex` 的普通流兄弟节点之上；仅把 `render12TMatchedThumb` 放在 `Children` 首位而不给前景包裹 `.ZIndex(1)`，在 DOM 树校验（`tt.HasText`）中文字依然存在，但真实渲染画面里整个激活按钮（顶栏 Tab、分段控件、显示器切换按钮、设置侧栏选中项）会被纯色背景滑块完全盖住变“空白按钮”。
+- **证据**：2026-12-09 用户 `mygo dev` 实机 12T 截图反馈顶栏「工作台」「设置」、工作台「主屏 1」「远程桌面」「P2P」以及设置侧栏「视频与通道」选中项全部变成纯色块看不到文字；对照 `internal/ui/desktop/kit/actions.go:285-312` 与 `kit/shell.go:136-163`（均显式设 `seg.ZIndex(1/2)` + 前景 `ui.Row(...).ZIndex(1)`）确认成因，配套像素级回归测试 `Test12TMatchedThumbButtonsRenderVisibleForegroundText`。
+- **Seen**：1×（2026-12-09）
+- **正确做法**：统一通过 `apply12TMatchedItemZ(el, active)` + `render12TMatchedThumb(...)` + 前景 `.ZIndex(1)` 容器封装所有共享几何滑块控件，凡新增或改动 `Absolute()` 背景装饰层均用 `tt.Image()` 校验前景对比像素可见。

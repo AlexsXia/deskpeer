@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 	"syngnat.top/deskpeer/internal/updatecache"
 )
 
@@ -267,7 +268,8 @@ func (a *app) renderLegacyUpdateProxySection(c *ui.Context, p palette) {
 		}
 
 		if st.mode == 2 {
-			ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
+			manualWrap := ui.Column(c).WidthPercent(100).Gap(8)
+			motion.ApplyCollapseTransition(manualWrap, "12t-update-proxy-manual", reduceMotion12T(c)).Children(func() {
 				ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
 					schemeIdx := st.scheme
 					if craftedSegmented(c, p, &schemeIdx, tr("Proxy protocol"), "HTTP", "HTTPS", "SOCKS5") {

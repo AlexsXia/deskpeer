@@ -138,6 +138,8 @@ import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.RemoteGestureLayer
 import top.syngnat.deskpeer.ui.components.SecondaryActionButton
 import top.syngnat.deskpeer.ui.components.SessionViewportState
+import top.syngnat.deskpeer.ui.n4.motion.N4Motion
+import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.components.TextureViewRenderer
 import top.syngnat.deskpeer.ui.components.VirtualMouseButtonPad
 import top.syngnat.deskpeer.ui.components.VirtualMouseCursor
@@ -536,10 +538,11 @@ fun SessionScreen(
                 }
             }
 
+            val reducedMotion = rememberN4ReducedMotion()
             AnimatedVisibility(
                 visible = controlsVisible,
-                enter = fadeIn() + slideInVertically { -it / 2 },
-                exit = fadeOut() + slideOutVertically { -it / 2 },
+                enter = fadeIn(N4Motion.hudSlideTween(reducedMotion)) + slideInVertically(N4Motion.hudSlideTween(reducedMotion)) { -it / 2 },
+                exit = fadeOut(N4Motion.hudSlideTween(reducedMotion)) + slideOutVertically(N4Motion.hudSlideTween(reducedMotion)) { -it / 2 },
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
                 SessionTopHud(viewModel = viewModel, onDisconnect = onExit)
@@ -547,8 +550,8 @@ fun SessionScreen(
 
             AnimatedVisibility(
                 visible = controlsVisible,
-                enter = fadeIn() + slideInVertically { it / 2 },
-                exit = fadeOut() + slideOutVertically { it / 2 },
+                enter = fadeIn(N4Motion.hudSlideTween(reducedMotion)) + slideInVertically(N4Motion.hudSlideTween(reducedMotion)) { it / 2 },
+                exit = fadeOut(N4Motion.hudSlideTween(reducedMotion)) + slideOutVertically(N4Motion.hudSlideTween(reducedMotion)) { it / 2 },
                 modifier = Modifier.align(Alignment.BottomCenter),
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -868,19 +871,21 @@ private fun SessionFloatingDock(
         insetBottomPx = insetBottomPx,
         marginPx = marginPx,
     )
+    val reduced = rememberN4ReducedMotion()
     val isDragging = dragOffset != null
     val animX by animateFloatAsState(
         targetValue = (dragOffset ?: snappedTarget).xPx,
-        animationSpec = if (isDragging) snap() else spring(),
+        animationSpec = if (isDragging) snap() else N4Motion.dockSnapSpring(reduced),
         label = "floatingDockX",
     )
     val animY by animateFloatAsState(
         targetValue = (dragOffset ?: snappedTarget).yPx,
-        animationSpec = if (isDragging) snap() else spring(),
+        animationSpec = if (isDragging) snap() else N4Motion.dockSnapSpring(reduced),
         label = "floatingDockY",
     )
     val dockAlpha by animateFloatAsState(
         targetValue = if (dimmed && !isDragging) 0.78f else 1f,
+        animationSpec = N4Motion.feedbackTween(reduced),
         label = "floatingDockAlpha",
     )
 

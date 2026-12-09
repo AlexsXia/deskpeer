@@ -26,8 +26,20 @@ struct BrandLockup: View {
     }
 }
 
+struct Tactile12TButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reducedMotion ? N4MotionTokensGen.pressScale : 1.0)
+            .opacity(configuration.isPressed ? 0.92 : 1.0)
+            .animation(N4Motion.snappy(reduced: reducedMotion), value: configuration.isPressed)
+    }
+}
+
 struct PaperPanel<Content: View>: View {
     @Environment(\.deskPeerPalette) private var p
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
     var highlighted: Bool = false
     var padding: CGFloat = 18
     @ViewBuilder var content: () -> Content
@@ -43,11 +55,13 @@ struct PaperPanel<Content: View>: View {
         .foregroundStyle(p.textPrimary)
         .clipShape(shape)
         .overlay(shape.stroke(highlighted ? p.accentBorder : p.border, lineWidth: 1))
+        .animation(N4Motion.feedback(reduced: reducedMotion), value: highlighted)
     }
 }
 
 struct PrimaryActionButton: View {
     @Environment(\.deskPeerPalette) private var p
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
     let title: String
     var icon: String? = nil
     var loading: Bool = false
@@ -77,14 +91,16 @@ struct PrimaryActionButton: View {
             .background(active ? p.accent : p.surfaceAlt)
             .foregroundStyle(active ? p.accentText : p.textMuted)
             .clipShape(shape)
+            .animation(N4Motion.feedback(reduced: reducedMotion), value: active)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(Tactile12TButtonStyle())
         .disabled(disabled || loading)
     }
 }
 
 struct SecondaryActionButton: View {
     @Environment(\.deskPeerPalette) private var p
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
     let title: String
     var icon: String? = nil
     var disabled: Bool = false
@@ -110,13 +126,15 @@ struct SecondaryActionButton: View {
             .background(p.surfaceAlt)
             .clipShape(shape)
             .overlay(shape.stroke(p.controlBorder.opacity(0.65), lineWidth: 1))
+            .animation(N4Motion.feedback(reduced: reducedMotion), value: disabled)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(Tactile12TButtonStyle())
         .disabled(disabled)
     }
 }
 
 struct StatusPill: View {
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
     let text: String
     let color: Color
 
@@ -136,6 +154,7 @@ struct StatusPill: View {
         .background(color.opacity(0.14))
         .clipShape(Capsule())
         .overlay(Capsule().stroke(color.opacity(0.35), lineWidth: 1))
+        .animation(N4Motion.feedback(reduced: reducedMotion), value: text)
     }
 }
 
@@ -153,6 +172,7 @@ struct SectionLabel: View {
 
 struct OptionPillChip: View {
     @Environment(\.deskPeerPalette) private var p
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
     let label: String
     let selected: Bool
     var filledAccent: Bool = true
@@ -160,7 +180,11 @@ struct OptionPillChip: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            withAnimation(N4Motion.snappy(reduced: reducedMotion)) {
+                action()
+            }
+        } label: {
             Text(label)
                 .font(.caption.weight(.semibold))
                 .lineLimit(1)
@@ -185,14 +209,16 @@ struct OptionPillChip: View {
                     )
                 )
                 .opacity(disabled ? 0.45 : 1.0)
+                .animation(N4Motion.feedback(reduced: reducedMotion), value: selected)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(Tactile12TButtonStyle())
         .disabled(disabled)
     }
 }
 
 struct DeskPeerFieldBox<Content: View>: View {
     @Environment(\.deskPeerPalette) private var p
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
     let label: String
     var error: String? = nil
     @ViewBuilder var content: () -> Content
@@ -217,8 +243,10 @@ struct DeskPeerFieldBox<Content: View>: View {
                     .font(.caption)
                     .foregroundStyle(p.danger)
                     .padding(.leading, 4)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+        .animation(N4Motion.feedback(reduced: reducedMotion), value: error)
     }
 }
 

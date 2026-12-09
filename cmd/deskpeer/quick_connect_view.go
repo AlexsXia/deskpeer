@@ -10,6 +10,7 @@ import (
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/guestcode"
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 	"syngnat.top/deskpeer/internal/unattended"
 )
 
@@ -334,7 +335,9 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 										boxBorder = p.AccentSoftBorder
 										textFG = p.Text
 									}
-									ui.Column(c).Label(fmt.Sprintf("Remote code segment %d", g+1)).Grow(1).Height(shareCodeWellHeight).Radius(10).Background(recessedBG).Border(1, boxBorder).Padding(8, 10).Center().Gap(2).Children(func() {
+									segBox := ui.Column(c).Label(fmt.Sprintf("Remote code segment %d", g+1)).Grow(1).Height(shareCodeWellHeight).Radius(10).Background(recessedBG).Border(1, boxBorder).Padding(8, 10).Center().Gap(2)
+									apply12TSurfaceMotion(c, segBox)
+									segBox.Children(func() {
 										ui.Text(c, seg).FontSize(shareCodeFontSize).FontWeight(700).LetterSpacing(shareCodeLetterSpacing).TextColor(textFG)
 										ui.Text(c, fmt.Sprintf("SEG-%d", g+1)).FontSize(8.5).TextColor(p.TextMuted)
 									})
@@ -347,9 +350,10 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 									codeInputHint = "Enter their permanent device code (not a 10-min guest code)"
 								}
 								ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-									tText(c, codeInputHint).FontSize(10).TextColor(p.TextMuted).SingleLine().TruncateMiddle().Grow(1)
+									motion.ApplyTextSwap(tText(c, codeInputHint).FontSize(10).TextColor(p.TextMuted).SingleLine().TruncateMiddle().Grow(1), reduceMotion12T(c))
 									if len(digits) > 0 {
 										clearBtn := ui.ButtonBase(c).Label(tr("Clear")).Height(20).Padding(0, 7).Radius(6).Background(p.FlatButtonBG).Border(1, p.Border).Shrink(0)
+										apply12TButtonMotion(c, clearBtn, false)
 										clearBtn.Children(func() {
 											ui.Text(c, tr("Clear")).FontSize(9.5).FontWeight(600).TextColor(p.TextMuted)
 										})
@@ -379,7 +383,8 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 							})
 
 							if a.quickConnectMode == 1 {
-								ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
+								pinWrap := ui.Column(c).WidthPercent(100).Gap(4)
+								motion.ApplyCollapseTransition(pinWrap, "12t-qc-pin", reduceMotion12T(c)).Children(func() {
 									tText(c, "Target 6-digit unattended PIN").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
 									tText(c, "Set in the target PC's Security settings. Connects directly without a popup.").FontSize(10).LineHeight(1.3).TextColor(p.TextMuted)
 									passwordInputField(c, p, &a.guestUnattendedPIN, passwordInputOptions{

@@ -14,6 +14,7 @@ import (
 	"syngnat.top/deskpeer/internal/input"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/session"
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
 
 const maxRTTHistoryPoints = 60
@@ -241,6 +242,19 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 	return b.String()
 }
 
+func (cs *controllerSession) copyDiagnosticsReport() bool {
+	if cs == nil {
+		return false
+	}
+	report := cs.diagnosticsMarkdownReport()
+	if err := cs.clipboardBackendOrDefault().Write(clipboard.KindText, []byte(report)); err != nil {
+		cs.showSessionToast(tr("Copy failed"), badgeDanger)
+		return false
+	}
+	cs.showSessionToast(tr("Diagnostics copied to clipboard"), badgeSuccess)
+	return true
+}
+
 // renderScaleSnapshot computes the live physical viewport scale percentage and
 // drawn physical pixel dimensions for the active video frame, accounting for
 // HiDPI / Retina display backing scale factor (DPR).
@@ -352,15 +366,15 @@ func (cs *controllerSession) diagnosticsDrawer(c *ui.Context, p palette) {
 	}
 	fp := client.FormatPublicKeyFingerprint(cs.targetPublicKey)
 
-	ui.Column(c).
+	drawer := ui.Column(c).
 		Width(368).
 		HeightPercent(100).
 		Shrink(0).
 		Background(p.SidebarBG).
 		Border(1, p.Border).
 		Padding(14, 14).
-		Gap(10).
-		Children(func() {
+		Gap(10)
+	motion.ApplyDrawerTransition(drawer, "12t-diag-drawer", reduceMotion12T(c)).Children(func() {
 			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
 				tText(c, "Diagnostics / PIN").FontSize(13).FontWeight(700).TextColor(p.Text)
 				ui.Box(c).Grow(1)
@@ -428,28 +442,29 @@ func (cs *controllerSession) diagnosticsDrawer(c *ui.Context, p palette) {
 						}
 					})
 					if clarityHint != "" {
-						elevatedCard(c, p, 10, 12, 4, func() {
-							tText(c, "Clarity hint").FontSize(10.5).FontWeight(700).TextColor(p.Warning)
-							ui.Text(c, clarityHint).FontSize(11).LineHeight(1.4).TextColor(p.TextMuted)
+						hintWrap := ui.Column(c).WidthPercent(100)
+						motion.ApplyCollapseTransition(hintWrap, "12t-diag-clarity-hint", reduceMotion12T(c)).Children(func() {
+							elevatedCard(c, p, 10, 12, 4, func() {
+								tText(c, "Clarity hint").FontSize(10.5).FontWeight(700).TextColor(p.Warning)
+								ui.Text(c, clarityHint).FontSize(11).LineHeight(1.4).TextColor(p.TextMuted)
+							})
 						})
 					}
 				})
 			})
 
-			primaryButton(c, p, "Export Markdown Diagnostics", copySVG, false, func() {
-				report := cs.diagnosticsMarkdownReport()
-				if err := clipboard.New().Write(clipboard.KindText, []byte(report)); err != nil {
-					cs.showSessionToast(tr("Copy failed"), badgeDanger)
-					return
-				}
-				cs.showSessionToast(tr("Diagnostics copied to clipboard"), badgeSuccess)
+			primaryButton(c, p, "Copy diagnostics", copySVG, false, func() {
+				cs.copyDiagnosticsReport()
 			}).WidthPercent(100).Height(34)
 		})
 }
 
 func diagMetricCard(c *ui.Context, p palette, label, value string, fg ui.Color) {
-	ui.Column(c).Grow(1).Padding(9, 10).Radius(9).Background(p.CardBG).Border(1, p.Border).Gap(2).Children(func() {
+	rm := reduceMotion12T(c)
+	card := ui.Column(c).Grow(1).Padding(9, 10).Radius(9).Background(p.CardBG).Border(1, p.Border).Gap(2)
+	motion.ApplySurfaceTransition(card, rm)
+	card.Children(func() {
 		ui.Text(c, label).FontSize(10).TextColor(p.TextMuted)
-		ui.Text(c, value).FontSize(14).FontWeight(700).TextColor(fg)
+		motion.ApplyNumericTransition(ui.Text(c, value).FontSize(14).FontWeight(700).TextColor(fg), rm)
 	})
 }

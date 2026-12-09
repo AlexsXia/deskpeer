@@ -17,6 +17,7 @@ import (
 	"syngnat.top/deskpeer/internal/privacycurtain"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/terminal"
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
@@ -243,14 +244,14 @@ func (a *app) hostSessionBanner(c *ui.Context, p palette) {
 	isShell := a.hostSession.IsShell()
 	isFiles := a.hostSession.IsFiles()
 	nonDesktop := isAgent || isShell || isFiles
-	ui.Row(c).
+	banner := ui.Row(c).
 		WidthPercent(100).
 		Padding(7, 18).
 		Gap(10).
 		AlignItems(ui.Center).
 		Background(p.DangerSoft).
-		Border(1, p.DangerBorder).
-		Children(func() {
+		Border(1, p.DangerBorder)
+	motion.ApplyCollapseTransition(banner, "12t-host-session-banner", reduceMotion12T(c)).Children(func() {
 			ui.Box(c).Width(8).Height(8).Radius(4).Background(p.Danger).Shrink(0)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 				bannerTitle := tr("Remote session active")

@@ -11,7 +11,6 @@ import (
 	uin4 "syngnat.top/deskpeer/cmd/deskpeer/ui_n4"
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/audio"
-	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
@@ -770,15 +769,7 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 		},
 		CopyDiagnostics: func() {
 			if cs != nil {
-				tel, _, br := cs.telemetrySnapshot()
-				lossPct := 0.0
-				if total := float64(tel.PacketsReceived) + float64(tel.PacketsLost); total > 0 {
-					lossPct = float64(tel.PacketsLost) * 100.0 / total
-				}
-				summary := fmt.Sprintf("Device=%s RTT=%.1fms Jitter=%.2fms Loss=%.2f%% Bitrate=%.2fMbps Codec=%s",
-					cs.targetName, tel.RTTMs, tel.JitterMs, lossPct, br, cs.activeVideoCodecLabel())
-				_ = clipboard.New().Write(clipboard.KindText, []byte(summary))
-				cs.showSessionToast(tr("Diagnostics copied"), badgeSuccess)
+				cs.copyDiagnosticsReport()
 			}
 		},
 		ToggleFullscreen: func() {

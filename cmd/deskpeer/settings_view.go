@@ -11,6 +11,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/autostart"
 	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
 
 const (
@@ -233,7 +234,7 @@ func (a *app) settingsAccountNodeCard(c *ui.Context, p palette, fp string) {
 func settingsNavItem(c *ui.Context, p palette, icon *ui.SVG, label, metaText string, metaTone badgeTone, active bool, onClick func()) ui.Element {
 	translated := tr(label)
 	hc := c.Preferences().HighContrast
-	_ = c.Preferences().ReduceMotion // Flat background/indicator swap without scale motion respects reduced motion.
+	rm := reduceMotion12T(c)
 
 	btn := ui.ButtonBase(c).
 		Label(translated).
@@ -244,22 +245,13 @@ func settingsNavItem(c *ui.Context, p palette, icon *ui.SVG, label, metaText str
 		AlignItems(ui.Center).
 		Gap(8)
 
-	barColor := ui.Transparent
 	iconColor := p.TextMuted
 	textColor := p.TextMuted
-	weight := 500
 
 	if active {
-		btn.Background(p.FlatNavActiveBG)
-		border := p.AccentSoftBorder
-		if hc {
-			border = p.ControlBorder
-		}
-		btn.Border(1, border)
-		barColor = p.Accent
+		btn.Border(1, ui.Transparent)
 		iconColor = p.AccentOnSurface
 		textColor = p.Text
-		weight = 600
 	} else {
 		btn.Border(1, ui.Transparent)
 		if btn.Pressed() {
@@ -270,23 +262,39 @@ func settingsNavItem(c *ui.Context, p palette, icon *ui.SVG, label, metaText str
 			textColor = p.Text
 		}
 	}
+	apply12TMatchedItemZ(btn, active)
+	apply12TButtonMotion(c, btn, false)
 
 	btn.Children(func() {
-		ui.Box(c).Width(3).Height(18).Radius(2).Background(barColor).Shrink(0)
-		if icon != nil {
-			ui.Icon(c, icon).Size(15, 15).TextColor(iconColor).Shrink(0)
-		}
-		ui.Text(c, translated).FontSize(12).FontWeight(weight).TextColor(textColor).Grow(1).MinWidth(0).SingleLine()
-		if metaText != "" {
-			metaBG, metaFG, metaBorder := badgeColors(p, metaTone)
-			pill := ui.Box(c).Padding(2, 6).Radius(999).Background(metaBG).Shrink(0)
+		if active {
+			bdr := p.AccentSoftBorder
 			if hc {
-				pill.Border(1, metaBorder)
+				bdr = p.ControlBorder
 			}
-			pill.Children(func() {
-				ui.Text(c, metaText).FontSize(9.5).FontWeight(650).TextColor(metaFG).SingleLine()
-			})
+			render12TMatchedThumb(c, "12t-settings-nav-bg", 8, p.FlatNavActiveBG, bdr, true)
 		}
+		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).ZIndex(1).Children(func() {
+			if active {
+				render12TMatchedAccentRail(c, "12t-settings-nav-bar", 3, 18, 2, p.Accent, false)
+			} else {
+				ui.Box(c).Width(3).Height(18).Radius(2).Background(ui.Transparent).Shrink(0)
+			}
+			if icon != nil {
+				ui.Icon(c, icon).Size(15, 15).TextColor(iconColor).Shrink(0)
+			}
+			ui.Text(c, translated).FontSize(12).FontWeight(600).TextColor(textColor).Grow(1).MinWidth(0).SingleLine()
+			if metaText != "" {
+				metaBG, metaFG, metaBorder := badgeColors(p, metaTone)
+				pill := ui.Box(c).Padding(2, 6).Radius(999).Background(metaBG).Shrink(0)
+				if hc {
+					pill.Border(1, metaBorder)
+				}
+				motion.ApplySurfaceTransition(pill, rm)
+				pill.Children(func() {
+					ui.Text(c, metaText).FontSize(9.5).FontWeight(650).TextColor(metaFG).SingleLine()
+				})
+			}
+		})
 	})
 
 	if btn.Clicked() && onClick != nil {
@@ -299,11 +307,12 @@ func (a *app) settingsDetailPane(c *ui.Context, p palette, cat int, autoBitrateM
 	meta := settingsCategoryInfo(cat)
 
 	ui.Column(c).Grow(1).HeightPercent(100).MinWidth(0).Background(p.WindowBG).Children(func() {
+		rm := reduceMotion12T(c)
 		// Pinned Category Header
 		ui.Row(c).WidthPercent(100).MaxWidth(860).Padding(16, 24, 14, 24).AlignItems(ui.Center).Gap(10).Shrink(0).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				tText(c, meta.title).FontSize(18).FontWeight(700).TextColor(p.Text)
-				tText(c, meta.subtitle).FontSize(11.5).TextColor(p.TextMuted)
+				motion.ApplyTextSwap(tText(c, meta.title).FontSize(18).FontWeight(700).TextColor(p.Text), rm)
+				motion.ApplyTextSwap(tText(c, meta.subtitle).FontSize(11.5).TextColor(p.TextMuted), rm)
 			})
 			if cat != settingsCatMacPermissions {
 				ui.Row(c).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -330,7 +339,8 @@ func (a *app) settingsDetailPane(c *ui.Context, p palette, cat int, autoBitrateM
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border).Shrink(0)
 
 		// Scrollable Detail Body
-		ui.Scroll(c).Key(cat).Grow(1).WidthPercent(100).MinHeight(0).Children(func() {
+		bodyScroll := ui.Scroll(c).Grow(1).WidthPercent(100).MinHeight(0)
+		motion.ApplyPageTransition(bodyScroll, fmt.Sprintf("12t-settings-cat-%d", cat), rm).Children(func() {
 			ui.Column(c).WidthPercent(100).MaxWidth(860).Padding(18, 24, 28, 24).Gap(14).Children(func() {
 				switch cat {
 				case settingsCatMedia:

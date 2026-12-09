@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
 
 func (a *app) updateBadge(c *ui.Context, p palette) ui.Element {
@@ -32,6 +33,7 @@ func (a *app) updateDrawerView(c *ui.Context, p palette) {
 	}
 	modal := ui.DialogBase(c, &a.updates.open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(10, 8, 14, 0.45))
+		apply12TDrawerBackdropMotion(backdrop, "updates")
 		panel.
 			WidthPercent(100).
 			HeightPercent(100).
@@ -57,6 +59,7 @@ func (a *app) macInstallPromptModal(c *ui.Context, p palette) {
 	errText := strings.TrimSpace(a.macInstallError)
 	modal := ui.DialogBase(c, &a.macInstallPromptOpen, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(10, 8, 14, 0.58))
+		apply12TDialogMotion(c, "mac-install", backdrop, panel)
 		panel.
 			Width(500).
 			MaxWidthPercent(94).
@@ -92,6 +95,7 @@ func (a *app) macInstallPromptModal(c *ui.Context, p palette) {
 					if !busy && closeBtn.Hovered() {
 						closeBtn.Background(p.SurfaceHover)
 					}
+					apply12TCompactButtonMotion(c, closeBtn, busy)
 					closeBtn.Children(func() {
 						ui.Icon(c, closeSVG).Size(13, 13).TextColor(p.TextMuted)
 					})
@@ -142,7 +146,7 @@ func (a *app) macInstallPromptModal(c *ui.Context, p palette) {
 }
 
 func (a *app) updateDrawerPanel(c *ui.Context, p palette) {
-	ui.Column(c).
+	drawer := ui.Column(c).
 		Width(520).
 		MaxWidthPercent(96).
 		HeightPercent(100).
@@ -152,8 +156,8 @@ func (a *app) updateDrawerPanel(c *ui.Context, p palette) {
 		Background(p.CardBG).
 		Border(1, p.AccentSoftBorder).
 		Radius(18).
-		Shadow(0, 20, 48, 0, ui.RGBA(0, 0, 0, 0.36)).
-		Children(func() {
+		Shadow(0, 20, 48, 0, ui.RGBA(0, 0, 0, 0.36))
+	motion.ApplyDrawerTransition(drawer, "12t-update-drawer", reduceMotion12T(c)).Children(func() {
 			a.updateDrawerHeader(c, p)
 
 			// Release Channel & Signed Ed25519 Release Key badges
@@ -189,6 +193,7 @@ func (a *app) updateDrawerHeader(c *ui.Context, p palette) {
 		if closeBtn.Hovered() {
 			closeBtn.Background(p.SurfaceHover)
 		}
+		apply12TCompactButtonMotion(c, closeBtn, false)
 		closeBtn.Children(func() {
 			ui.Icon(c, closeSVG).Size(13, 13).TextColor(p.TextMuted)
 		})

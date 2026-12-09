@@ -2,6 +2,8 @@ package main
 
 import (
 	"github.com/egoist/mygo/ui"
+
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
 
 type badgeTone int
@@ -124,15 +126,13 @@ func primaryButton(c *ui.Context, p palette, label string, icon *ui.SVG, disable
 	if !disabled {
 		if btn.Pressed() {
 			bg = p.AccentPressed
-			if !c.Preferences().ReduceMotion {
-				btn.Scale(0.985, 0.985)
-			}
 		} else if btn.Hovered() {
 			bg = p.AccentHover
 		}
 	}
 
 	btn.Background(bg)
+	apply12TButtonMotion(c, btn, disabled)
 	if c.Preferences().HighContrast {
 		btn.Border(1, p.AccentBorder)
 	}
@@ -168,15 +168,13 @@ func secondaryButton(c *ui.Context, p palette, label string, icon *ui.SVG, disab
 	if !disabled {
 		if btn.Pressed() {
 			bg = p.SurfacePressed
-			if !c.Preferences().ReduceMotion {
-				btn.Scale(0.985, 0.985)
-			}
 		} else if btn.Hovered() {
 			bg = p.FlatButtonHoverBG
 		}
 	}
 
 	btn.Background(bg)
+	apply12TButtonMotion(c, btn, disabled)
 	border := p.Border
 	if c.Preferences().HighContrast {
 		border = p.ControlBorder
@@ -206,6 +204,7 @@ func toolbarButton(c *ui.Context, p palette, label string, onClick func()) ui.El
 		btn.Background(p.FlatNavHoverBG)
 		fg = p.Text
 	}
+	apply12TButtonMotion(c, btn, false)
 	btn.Children(func() {
 		ui.Text(c, translated).FontSize(12).FontWeight(500).TextColor(fg)
 	})
@@ -229,6 +228,7 @@ func toolbarIconButton(c *ui.Context, p palette, icon *ui.SVG, label string, onC
 		fg = p.Text
 		iconColor = p.Text
 	}
+	apply12TButtonMotion(c, btn, false)
 	btn.Children(func() {
 		ui.Icon(c, icon).Size(15, 15).TextColor(iconColor)
 		ui.Text(c, translated).FontSize(12).FontWeight(500).TextColor(fg)
@@ -289,6 +289,7 @@ func updateBadgeButton(c *ui.Context, p palette, label string, highlight bool, o
 			ui.Text(c, label).FontSize(11.5).FontWeight(500).TextColor(fg)
 		})
 	}
+	apply12TButtonMotion(c, btn, false)
 	if btn.Clicked() && onClick != nil {
 		onClick()
 	}
@@ -319,6 +320,7 @@ func sessionToolButton(c *ui.Context, p palette, label string, active, danger, d
 		}
 	}
 	btn.Background(bg).Border(1, border)
+	apply12TButtonMotion(c, btn, disabled)
 	btn.Children(func() {
 		ui.Text(c, translated).FontSize(11.5).FontWeight(500).TextColor(fg)
 	})
@@ -361,6 +363,7 @@ func pillBadge(c *ui.Context, p palette, text string, tone badgeTone) {
 	if c.Preferences().HighContrast {
 		badge.Border(1, border)
 	}
+	apply12TSurfaceMotion(c, badge)
 	badge.Children(func() {
 		tText(c, text).FontSize(11).FontWeight(600).TextColor(fg)
 	})
@@ -378,6 +381,7 @@ func rawPillBadge(c *ui.Context, p palette, text string, tone badgeTone) {
 	if c.Preferences().HighContrast {
 		badge.Border(1, border)
 	}
+	apply12TSurfaceMotion(c, badge)
 	badge.Children(func() {
 		ui.Text(c, text).FontSize(11).FontWeight(600).TextColor(fg).SingleLine().TruncateMiddle().MaxWidth(120)
 	})
@@ -409,6 +413,7 @@ func ringStatusBadge(c *ui.Context, p palette, text string, positive bool) {
 	if c.Preferences().HighContrast {
 		badge.Border(1, border)
 	}
+	apply12TSurfaceMotion(c, badge)
 	badge.Children(func() {
 		ui.Column(c).Width(10).Height(10).Radius(5).Background(halo).Center().Shrink(0).Children(func() {
 			ui.Box(c).Width(5).Height(5).Radius(3).Background(dot)
@@ -419,18 +424,13 @@ func ringStatusBadge(c *ui.Context, p palette, text string, positive bool) {
 
 func topNavTab(c *ui.Context, p palette, icon *ui.SVG, label, badgeText string, active bool, onClick func()) ui.Element {
 	translated := tr(label)
+	rm := reduceMotion12T(c)
 	tab := ui.ButtonBase(c).Label(translated).Height(32).Padding(0, 11).Radius(8).Gap(6).AlignItems(ui.Center).Shrink(0)
 	iconColor := p.TextMuted
 	textColor := p.TextMuted
-	weight := 500
 	if active {
-		tab.Background(p.FlatNavActiveBG)
-		if c.Preferences().HighContrast {
-			tab.Border(1, p.ControlBorder)
-		}
 		iconColor = p.AccentOnSurface
 		textColor = p.Text
-		weight = 600
 	} else if tab.Pressed() {
 		tab.Background(p.SurfacePressed)
 		textColor = p.Text
@@ -438,23 +438,30 @@ func topNavTab(c *ui.Context, p palette, icon *ui.SVG, label, badgeText string, 
 		tab.Background(p.FlatNavHoverBG)
 		textColor = p.Text
 	}
+	apply12TMatchedItemZ(tab, active)
+	apply12TButtonMotion(c, tab, false)
 
 	tab.Children(func() {
-		if icon != nil {
-			ui.Icon(c, icon).Size(15, 15).TextColor(iconColor)
+		if active {
+			render12TMatchedThumb(c, "12t-top-nav", 8, p.FlatNavActiveBG, p.ControlBorder, c.Preferences().HighContrast)
 		}
-		ui.Text(c, translated).FontSize(12.5).FontWeight(weight).TextColor(textColor)
-		if badgeText != "" {
-			pillBG := p.FlatTrackBG
-			pillFG := p.TextMuted
-			if active {
-				pillBG = p.AccentSoft
-				pillFG = p.AccentOnSurface
+		ui.Row(c).Gap(6).AlignItems(ui.Center).ZIndex(1).Children(func() {
+			if icon != nil {
+				ui.Icon(c, icon).Size(15, 15).TextColor(iconColor)
 			}
-			ui.Box(c).Padding(1, 6).Radius(999).Background(pillBG).Children(func() {
-				ui.Text(c, badgeText).FontSize(10.5).FontWeight(600).TextColor(pillFG)
-			})
-		}
+			ui.Text(c, translated).FontSize(12.5).FontWeight(600).TextColor(textColor)
+			if badgeText != "" {
+				pillBG, pillFG := p.FlatTrackBG, p.TextMuted
+				if active {
+					pillBG, pillFG = p.AccentSoft, p.AccentOnSurface
+				}
+				badge := ui.Box(c).Padding(1, 6).Radius(999).Background(pillBG)
+				motion.ApplySurfaceTransition(badge, rm)
+				badge.Children(func() {
+					motion.ApplyNumericTransition(ui.Text(c, badgeText).FontSize(10.5).FontWeight(600).TextColor(pillFG), rm)
+				})
+			}
+		})
 	})
 	if tab.Clicked() && onClick != nil {
 		onClick()
@@ -502,16 +509,8 @@ func flatSegmented(c *ui.Context, p palette, selected *int, accessibleLabel stri
 				item.Shrink(0)
 			}
 			textColor := p.TextMuted
-			weight := 500
 			if active {
-				item.Background(p.FlatThumbBG)
-				if hc {
-					item.Border(1, p.ControlBorder)
-				} else {
-					item.Border(1, p.Border)
-				}
 				textColor = p.Text
-				weight = 600
 			} else if item.Pressed() {
 				item.Background(p.SurfacePressed)
 				textColor = p.Text
@@ -519,8 +518,19 @@ func flatSegmented(c *ui.Context, p palette, selected *int, accessibleLabel stri
 				item.Background(p.FlatNavHoverBG)
 				textColor = p.Text
 			}
+			apply12TMatchedItemZ(item, active)
+			apply12TButtonMotion(c, item, false)
 			item.Children(func() {
-				ui.Text(c, label).FontSize(12).FontWeight(weight).TextColor(textColor).SingleLine()
+				if active {
+					bdr := p.Border
+					if hc {
+						bdr = p.ControlBorder
+					}
+					render12TMatchedThumb(c, "12t-seg:"+accessibleLabel, 7, p.FlatThumbBG, bdr, true)
+				}
+				ui.Row(c).AlignItems(ui.Center).ZIndex(1).Children(func() {
+					ui.Text(c, label).FontSize(12).FontWeight(600).TextColor(textColor).SingleLine()
+				})
 			})
 			if item.Clicked() && *selected != idx {
 				*selected = idx
@@ -557,6 +567,7 @@ func textInputField(c *ui.Context, p palette, value *string, opts textInputOptio
 		box.Shadow(0, 0, 0, 3, p.AccentGlow)
 	}
 	box.Border(1, border)
+	apply12TSurfaceMotion(c, box)
 
 	box.Children(func() {
 		if opts.Icon != nil {
@@ -645,6 +656,7 @@ func passwordInputField(c *ui.Context, p palette, value *string, opts passwordIn
 		box.Shadow(0, 0, 0, 3, p.AccentGlow)
 	}
 	box.Border(1, border)
+	apply12TSurfaceMotion(c, box)
 
 	box.Children(func() {
 		iconColor := p.TextMuted
@@ -707,6 +719,7 @@ func passwordInputField(c *ui.Context, p palette, value *string, opts passwordIn
 		} else if toggleBtn.Hovered() {
 			toggleBtn.Background(p.FlatNavHoverBG)
 		}
+		apply12TCompactButtonMotion(c, toggleBtn, false)
 		toggleBtn.Children(func() {
 			ui.Icon(c, toggleIcon).Size(15, 15).TextColor(p.TextMuted)
 		})
@@ -738,6 +751,7 @@ func craftedSearchFieldFocus(c *ui.Context, p palette, query *string, label, pla
 		box.Shadow(0, 0, 0, 3, p.AccentGlow)
 	}
 	box.Border(1, border)
+	apply12TSurfaceMotion(c, box)
 
 	box.Children(func() {
 		iconColor := p.TextMuted
@@ -771,6 +785,7 @@ func craftedSearchFieldFocus(c *ui.Context, p palette, query *string, label, pla
 			} else if clearBtn.Hovered() {
 				clearBtn.Background(p.FlatNavHoverBG)
 			}
+			apply12TCompactButtonMotion(c, clearBtn, false)
 			clearBtn.Children(func() {
 				ui.Icon(c, closeSVG).Size(13, 13).TextColor(p.TextMuted)
 			})
@@ -815,9 +830,7 @@ func dangerButton(c *ui.Context, p palette, label string, icon *ui.SVG, disabled
 		Disabled(disabled).
 		Background(p.DangerSoft).
 		Border(1, p.DangerBorder)
-	if !disabled && btn.Pressed() && !c.Preferences().ReduceMotion {
-		btn.Scale(0.985, 0.985)
-	}
+	apply12TButtonMotion(c, btn, disabled)
 	btn.Children(func() {
 		if icon != nil {
 			ui.Icon(c, icon).Size(14, 14).TextColor(p.Danger)
@@ -844,6 +857,7 @@ func filterChip(c *ui.Context, p palette, label string, active bool, onClick fun
 	if btn.Hovered() && !active {
 		btn.Background(p.FlatButtonHoverBG)
 	}
+	apply12TButtonMotion(c, btn, false)
 	btn.Children(func() {
 		ui.Text(c, translated).FontSize(11).FontWeight(600).TextColor(fg).SingleLine()
 	})
@@ -884,7 +898,7 @@ func (a *app) toastOverlay(c *ui.Context, p palette) {
 		ZIndex(40).
 		PassThrough().
 		Children(func() {
-			ui.Row(c).
+			pill := ui.Row(c).
 				MaxWidth(420).
 				Background(bg).
 				Border(1, border).
@@ -893,10 +907,10 @@ func (a *app) toastOverlay(c *ui.Context, p palette) {
 				Gap(8).
 				AlignItems(ui.Center).
 				Shadow(0, 6, 18, 0, p.CardShadow).
-				PassThrough().
-				Children(func() {
-					ui.Box(c).Width(7).Height(7).Radius(4).Background(fg).Shrink(0)
-					ui.Text(c, a.toastText).FontSize(12).FontWeight(600).TextColor(p.Text).SingleLine()
-				})
+				PassThrough()
+			motion.ApplyToastTransition(pill, "12t-toast:"+a.toastText, reduceMotion12T(c)).Children(func() {
+				ui.Box(c).Width(7).Height(7).Radius(4).Background(fg).Shrink(0)
+				ui.Text(c, a.toastText).FontSize(12).FontWeight(600).TextColor(p.Text).SingleLine()
+			})
 		})
 }

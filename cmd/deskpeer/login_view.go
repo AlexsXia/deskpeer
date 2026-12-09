@@ -10,6 +10,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/ui/desktop/icons"
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
 
 const (
@@ -83,10 +84,11 @@ func (a *app) signInWorkspace(c *ui.Context, p palette) {
 		}
 
 		// RIGHT AUTH CARD
+		rm := reduceMotion12T(c)
 		ui.Scroll(c).Grow(1).HeightPercent(100).Children(func() {
 			ui.Column(c).WidthPercent(100).AlignItems(ui.Center).Padding(26, 28).Children(func() {
 				ui.Column(c).WidthPercent(100).MaxWidth(448).Gap(12).Children(func() {
-					elevatedCard(c, p, 22, 24, 13, func() {
+					authCard := elevatedCard(c, p, 22, 24, 13, func() {
 						if craftedSegmentedFull(c, p, &a.authMode, tr("Account access"), "Sign in", "Create account", "Mobile QR Login") {
 							a.err = ""
 							a.qrAuthErr = ""
@@ -102,53 +104,73 @@ func (a *app) signInWorkspace(c *ui.Context, p palette) {
 							if registering {
 								errTitle = "Unable to create account"
 							}
-							errorBanner(c, p, errTitle, a.err)
+							errWrap := ui.Column(c).WidthPercent(100)
+							motion.ApplyCollapseTransition(errWrap, "12t-auth-err", rm).Children(func() {
+								errorBanner(c, p, errTitle, a.err)
+							})
 						}
 
+						bodyKind := "credentials"
 						if qrMode {
-							a.qrLoginTabContent(c, p)
-						} else {
-							tField(c, "Email", func() {
-								textInputField(c, p, &a.email, textInputOptions{
-									Label:       "Email",
-									Placeholder: "you@example.com",
-									Icon:        mailSVG,
-									Height:      39,
-									Autofill:    ui.AutofillUsername,
-									AutoFocus:   true,
-									HasError:    a.err != "",
-									OnSubmit:    a.submitAuth,
-								})
-							})
-
-							tField(c, "Password", func() {
-								passwordInputField(c, p, &a.password, passwordInputOptions{
-									Label:       "Password",
-									Placeholder: "Enter your password",
-									Show:        &a.showPassword,
-									Height:      39,
-									Autofill:    ui.AutofillPassword,
-									HasError:    a.err != "",
-									OnSubmit:    a.submitAuth,
-								})
-							})
-							if registering {
-								tText(c, "At least 6 characters, no spaces.").FontSize(10.5).TextColor(p.TextMuted)
+							bodyKind = "qr"
+						}
+						authBody := ui.Column(c).WidthPercent(100).Gap(13)
+						motion.ApplyContentSwap(authBody, "12t-auth-body:"+bodyKind, rm).Children(func() {
+							if qrMode {
+								a.qrLoginTabContent(c, p)
+								return
 							}
 
-							if registering {
-								tField(c, "Confirm password", func() {
-									passwordInputField(c, p, &a.confirmPassword, passwordInputOptions{
-										Label:       "Confirm password",
-										Placeholder: "Repeat your password",
+							fields := ui.Column(c).WidthPercent(100).Gap(13)
+							motion.ApplyLayoutFollow(fields, rm).Children(func() {
+								tField(c, "Email", func() {
+									textInputField(c, p, &a.email, textInputOptions{
+										Label:       "Email",
+										Placeholder: "you@example.com",
+										Icon:        mailSVG,
+										Height:      39,
+										Autofill:    ui.AutofillUsername,
+										AutoFocus:   true,
+										HasError:    a.err != "",
+										OnSubmit:    a.submitAuth,
+									})
+								})
+
+								tField(c, "Password", func() {
+									passwordInputField(c, p, &a.password, passwordInputOptions{
+										Label:       "Password",
+										Placeholder: "Enter your password",
 										Show:        &a.showPassword,
 										Height:      39,
 										Autofill:    ui.AutofillPassword,
 										HasError:    a.err != "",
-										OnSubmit:    a.signUp,
+										OnSubmit:    a.submitAuth,
 									})
 								})
-							}
+								if registering {
+									hintWrap := ui.Column(c).WidthPercent(100)
+									motion.ApplyCollapseTransition(hintWrap, "12t-auth-pw-hint", rm).Children(func() {
+										tText(c, "At least 6 characters, no spaces.").FontSize(10.5).TextColor(p.TextMuted)
+									})
+								}
+
+								if registering {
+									confirmWrap := ui.Column(c).WidthPercent(100)
+									motion.ApplyCollapseTransition(confirmWrap, "12t-auth-confirm", rm).Children(func() {
+										tField(c, "Confirm password", func() {
+											passwordInputField(c, p, &a.confirmPassword, passwordInputOptions{
+												Label:       "Confirm password",
+												Placeholder: "Repeat your password",
+												Show:        &a.showPassword,
+												Height:      39,
+												Autofill:    ui.AutofillPassword,
+												HasError:    a.err != "",
+												OnSubmit:    a.signUp,
+											})
+										})
+									})
+								}
+							})
 
 							submitLabel := "Sign in"
 							if registering {
@@ -161,61 +183,75 @@ func (a *app) signInWorkspace(c *ui.Context, p palette) {
 									submitLabel = "Signing in…"
 								}
 							}
-							primaryButton(c, p, submitLabel, arrowRightSVG, a.busy, a.submitAuth).WidthPercent(100).Height(40)
-						}
+							ctaWrap := ui.Column(c).WidthPercent(100)
+							motion.ApplyLayoutFollow(ctaWrap, rm).Children(func() {
+								primaryButton(c, p, submitLabel, arrowRightSVG, a.busy, a.submitAuth).WidthPercent(100).Height(40)
+							})
+						})
 					})
+					motion.ApplyHeightFollow(authCard, rm)
 
 					// Prominent Guest Remote-Code Shortcut Card (visible at all window widths)
-					elevatedCard(c, p, 12, 16, 8, func() {
-						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(10).Children(func() {
-							iconWell(c, p, linkSVG, 34, true)
-							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-								tText(c, "Just need a quick connection?").FontSize(12.5).FontWeight(700).TextColor(p.Text)
-								tText(c, "Connect or share this PC with a 9-digit Remote code — no login required.").FontSize(11).LineHeight(1.35).TextColor(p.TextMuted)
+					guestWrap := ui.Column(c).WidthPercent(100)
+					motion.ApplyLayoutFollow(guestWrap, rm).Children(func() {
+						elevatedCard(c, p, 12, 16, 8, func() {
+							ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(10).Children(func() {
+								iconWell(c, p, linkSVG, 34, true)
+								ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+									tText(c, "Just need a quick connection?").FontSize(12.5).FontWeight(700).TextColor(p.Text)
+									tText(c, "Connect or share this PC with a 9-digit Remote code — no login required.").FontSize(11).LineHeight(1.35).TextColor(p.TextMuted)
+								})
+								secondaryButton(c, p, "Remote code", arrowRightSVG, false, func() {
+									a.selectNav(navQuickConnect)
+								}).Height(32).Shrink(0)
 							})
-							secondaryButton(c, p, "Remote code", arrowRightSVG, false, func() {
-								a.selectNav(navQuickConnect)
-							}).Height(32).Shrink(0)
 						})
 					})
 
 					// Collapsible Advanced Signaling Server Card (collapsed by default for beginners)
-					elevatedCard(c, p, 10, 14, 8, func() {
-						toggle := ui.ButtonBase(c).Label(tr("Custom signaling server")).WidthPercent(100).Radius(6).Padding(2, 2).AlignItems(ui.Center)
-						toggle.Children(func() {
-							ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-								tText(c, "Advanced: Custom signaling server").FontSize(11).FontWeight(600).TextColor(p.TextMuted)
-								ui.Box(c).Grow(1)
-								if a.signalOnline && a.signalRTTMs > 0 {
-									pillBadge(c, p, formatSignalRTTBadge(a.signalRTTMs, a.signalEdgePOP), badgeSuccess)
-								} else {
-									pillBadge(c, p, "Offline", badgeNeutral)
-								}
-								chev := icons.ChevronDown
-								if a.loginAdvancedOpen {
-									chev = icons.ChevronUp
-								}
-								ui.Icon(c, icons.SVG(chev)).Size(13, 13).TextColor(p.TextMuted)
+					sigWrap := ui.Column(c).WidthPercent(100)
+					motion.ApplyLayoutFollow(sigWrap, rm).Children(func() {
+						elevatedCard(c, p, 10, 14, 8, func() {
+							toggle := ui.ButtonBase(c).Label(tr("Custom signaling server")).WidthPercent(100).Radius(6).Padding(2, 2).AlignItems(ui.Center)
+							apply12TButtonMotion(c, toggle, false)
+							toggle.Children(func() {
+								ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+									tText(c, "Advanced: Custom signaling server").FontSize(11).FontWeight(600).TextColor(p.TextMuted)
+									ui.Box(c).Grow(1)
+									if a.signalOnline && a.signalRTTMs > 0 {
+										pillBadge(c, p, formatSignalRTTBadge(a.signalRTTMs, a.signalEdgePOP), badgeSuccess)
+									} else {
+										pillBadge(c, p, "Offline", badgeNeutral)
+									}
+									chev := icons.ChevronDown
+									if a.loginAdvancedOpen {
+										chev = icons.ChevronUp
+									}
+									ui.Icon(c, icons.SVG(chev)).Size(13, 13).TextColor(p.TextMuted)
+								})
 							})
+							if toggle.Clicked() {
+								a.loginAdvancedOpen = !a.loginAdvancedOpen
+							}
+							if a.loginAdvancedOpen {
+								advWrap := ui.Column(c).WidthPercent(100).Gap(8)
+								motion.ApplyCollapseTransition(advWrap, "12t-login-adv-sig", rm).Children(func() {
+									tText(c, "Leave blank to use the default server; enter a custom https:// URL to override.").FontSize(10).TextColor(p.TextMuted)
+									ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+										textInputField(c, p, &a.serverURLInput, textInputOptions{
+											Label:       "Signaling Server",
+											Placeholder: "Leave blank for default server",
+											Icon:        serverSVG,
+											Height:      32,
+											OnSubmit:    func() { a.applyServerURL(a.serverURLInput) },
+										}).Grow(1)
+										secondaryButton(c, p, "Test RTT", refreshSVG, false, func() {
+											a.applyServerURL(a.serverURLInput)
+										}).Height(32)
+									})
+								})
+							}
 						})
-						if toggle.Clicked() {
-							a.loginAdvancedOpen = !a.loginAdvancedOpen
-						}
-						if a.loginAdvancedOpen {
-							tText(c, "Leave blank to use the default server; enter a custom https:// URL to override.").FontSize(10).TextColor(p.TextMuted)
-							ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-								textInputField(c, p, &a.serverURLInput, textInputOptions{
-									Label:       "Signaling Server",
-									Placeholder: "Leave blank for default server",
-									Icon:        serverSVG,
-									Height:      32,
-									OnSubmit:    func() { a.applyServerURL(a.serverURLInput) },
-								}).Grow(1)
-								secondaryButton(c, p, "Test RTT", refreshSVG, false, func() {
-									a.applyServerURL(a.serverURLInput)
-								}).Height(32)
-							})
-						}
 					})
 				})
 			})

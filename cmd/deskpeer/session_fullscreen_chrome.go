@@ -514,7 +514,7 @@ func (a *app) render12TFullscreenSideCapsule(c *ui.Context, p palette, cs *contr
 				},
 			).Tooltip(tr("Display settings"))
 			ui.PopoverBase(c, displayBtn, &cs.displayPopoverOpen, func(panel ui.Element) {
-				styleSessionPopoverPanelForEdge(p, panel, displayBtn, edge)
+				styleSessionPopoverPanelForEdge(c, p, panel, displayBtn, edge, "display")
 				cs.renderDisplayPopoverContent(c, p)
 			})
 
@@ -527,7 +527,7 @@ func (a *app) render12TFullscreenSideCapsule(c *ui.Context, p palette, cs *contr
 				},
 			).Tooltip(tr("Control actions"))
 			ui.PopoverBase(c, actionsBtn, &cs.actionsPopoverOpen, func(panel ui.Element) {
-				styleSessionPopoverPanelForEdge(p, panel, actionsBtn, edge)
+				styleSessionPopoverPanelForEdge(c, p, panel, actionsBtn, edge, "actions")
 				cs.renderActionsPopoverContent(c, p, access, scPrefs)
 			})
 
@@ -544,7 +544,7 @@ func (a *app) render12TFullscreenSideCapsule(c *ui.Context, p palette, cs *contr
 				},
 			).Tooltip(tr("Audio settings"))
 			ui.PopoverBase(c, soundBtn, &cs.audioPopoverOpen, func(panel ui.Element) {
-				styleSessionPopoverPanelForEdge(p, panel, soundBtn, edge)
+				styleSessionPopoverPanelForEdge(c, p, panel, soundBtn, edge, "audio")
 				cs.renderAudioPopoverContent(c, p, access, scPrefs, sysOn, micOn)
 			})
 

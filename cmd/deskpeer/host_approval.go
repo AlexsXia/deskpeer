@@ -89,30 +89,31 @@ func (a *app) hostApprovalModal(c *ui.Context, p palette) {
 		dialogLabel = tr("Remote File Transfer request")
 	}
 	ui.Overlay(c, func() {
-		ui.Box(c).
+		backdrop := ui.Box(c).
 			Absolute().Left(0).Top(0).Right(0).Bottom(0).
 			Center().
 			Modal().
-			Background(ui.RGBA(10, 8, 14, 0.62)).
-			Children(func() {
-				ui.Box(c).
-					Role(ui.RoleDialog).
-					Label(dialogLabel).
-					Width(810).
-					MaxWidthPercent(96).
-					Height(540).
-					MaxHeightPercent(92).
-					Background(p.CardBG).
-					Border(1, p.AccentSoftBorder).
-					Radius(22).
-					Shadow(0, 20, 52, 0, ui.RGBA(0, 0, 0, 0.45)).
-					Children(func() {
-						ui.Row(c).WidthPercent(100).HeightPercent(100).Children(func() {
-							approvalBrandPanel(c, p, isAgent, isShell, isFiles)
-							approvalContentPanel(c, a, p, submitting, isAgent, isShell, isFiles)
-						})
-					})
+			Background(ui.RGBA(10, 8, 14, 0.62))
+		backdrop.Children(func() {
+			panel := ui.Box(c).
+				Role(ui.RoleDialog).
+				Label(dialogLabel).
+				Width(810).
+				MaxWidthPercent(96).
+				Height(540).
+				MaxHeightPercent(92).
+				Background(p.CardBG).
+				Border(1, p.AccentSoftBorder).
+				Radius(22).
+				Shadow(0, 20, 52, 0, ui.RGBA(0, 0, 0, 0.45))
+			apply12TDialogMotion(c, "host-approval", backdrop, panel)
+			panel.Children(func() {
+				ui.Row(c).WidthPercent(100).HeightPercent(100).Children(func() {
+					approvalBrandPanel(c, p, isAgent, isShell, isFiles)
+					approvalContentPanel(c, a, p, submitting, isAgent, isShell, isFiles)
+				})
 			})
+		})
 	})
 }
 

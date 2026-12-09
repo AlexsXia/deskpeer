@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
 
 type sessionFileTransferState struct {
@@ -296,7 +298,7 @@ func (cs *controllerSession) renderFileTransferCard(c *ui.Context, p palette) {
 		detailColor = fg
 	}
 
-	ui.Column(c).
+	card := ui.Column(c).
 		Absolute().
 		Bottom(bottomOffset).
 		Right(18).
@@ -307,8 +309,8 @@ func (cs *controllerSession) renderFileTransferCard(c *ui.Context, p palette) {
 		Radius(12).
 		Padding(12, 14).
 		Gap(8).
-		Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.45)).
-		Children(func() {
+		Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.45))
+	motion.ApplyModalTransition(card, "12t-file-transfer-card", reduceMotion12T(c)).Children(func() {
 			ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Width(8).Height(8).Radius(4).Background(fg).Shrink(0)
 				ui.Text(c, title).FontSize(12.5).FontWeight(650).TextColor(p.Text).Grow(1).Shrink(1).MinWidth(0).SingleLine().TruncateMiddle()
