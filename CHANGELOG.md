@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.4
+
+### 中文
+
+- **优化**：为桌面端、Android 与 iOS 三端的 12T 主题全面补齐弹簧过渡与微交互动效，涵盖导航与分段滑块、胶囊开关、弹窗抽屉及实时诊断数字滚动，并完整兼容系统减少动态效果设置。
+- **修复**：统一桌面端 N4 与 12T 主题的诊断报告复制内容与按钮文案，N4 现可一键复制完整诊断报告，同时修复清晰度提示变化时偶发无法点击复制按钮的问题。
+
+### English
+
+- **Improved**: Added fluid spring transitions and tactile micro-interactions to the 12T theme across desktop, Android, and iOS, covering tabs, toggles, drawers, dialogs, and telemetry rolls with Reduce Motion support.
+- **Fixed**: Unified the session diagnostics report copy output and button label across desktop N4 and 12T themes, and fixed an issue where N4 diagnostics drawer clicks could be missed when the clarity hint appeared.
+
 ## 0.1.3
 
 ### 中文
