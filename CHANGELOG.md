@@ -4,14 +4,16 @@
 
 ### 中文
 
+- **新增**：支持主控端与被控端之间直接拖拽文件/文件夹，以及跨端按需复制粘贴文件，并覆盖远控画面、双栏文件管理与受控悬浮窗。
 - **新增**：新增「极简」主题并在桌面端、Android 与 iOS 全面支持浅深配色与账号跨端同步，桌面端同时支持从设备菜单快速发起仅观看模式。
-- **优化**：优化桌面端全屏折叠顶栏为胶囊拉手，在 macOS 硬件直出模式下保持常驻可见，并提升高刷新率显示器 120 FPS 远控帧率稳定性。
+- **优化**：大幅降低远程桌面端到端延迟并提升鼠标跟手性，支持控制 macOS 时同步本地硬件光标，缩短硬件编解码与画面呈帧等待，同时优化全屏胶囊拉手与 120 FPS 帧率稳定性。
 - **修复**：修复 Windows 之间远程控制偶发显示 0 FPS 或画面重绘卡住的问题，并消除后台节能限频与双同步等待导致的 120 FPS 掉帧波动。
 
 ### English
 
+- **New**: Added bidirectional file and folder drag-and-drop plus on-demand cross-device file copy and paste across the remote desktop view, dual-pane file manager, and host overlay.
 - **New**: Added the Minimal theme with light and dark palettes synced across desktop, Android, and iOS, plus quick View-Only session launch from the desktop device menu.
-- **Improved**: Refined the desktop fullscreen pull handle into a floating capsule that stays visible over hardware direct video on macOS, and improved 120 FPS pacing stability on high-refresh displays.
+- **Improved**: Reduced remote control latency and improved mouse responsiveness with synced local cursors on macOS hosts, lower-latency hardware video delivery, refined fullscreen capsule controls, and smoother 120 FPS pacing.
 - **Fixed**: Fixed Windows-to-Windows sessions occasionally showing 0 FPS or stalling redraws, and resolved 120 FPS drops caused by background power throttling and double VSync waits.
 
 ## 0.1.5
