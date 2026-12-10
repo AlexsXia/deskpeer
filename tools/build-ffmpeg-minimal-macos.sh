@@ -8,13 +8,18 @@ fi
 
 arch="$1"
 dest="$2"
+host_arch="${DESKPEER_BUILD_HOST_ARCH:-$(uname -m)}"
 case "$arch" in
   arm64)
     platform_arch="arm64"
+    ffmpeg_arch="aarch64"
+    meson_cpu_family="aarch64"
     libvpx_target="arm64-darwin22-gcc"
     ;;
   amd64)
     platform_arch="x86_64"
+    ffmpeg_arch="x86_64"
+    meson_cpu_family="x86_64"
     libvpx_target="x86_64-darwin22-gcc"
     ;;
   *) echo "unsupported architecture: $arch" >&2; exit 2 ;;
@@ -115,6 +120,13 @@ reset_under_root "$svtav1_build"
 tar -xjf "$svtav1_archive" --strip-components=1 -C "$svtav1_build"
 (
   cd "$svtav1_build"
+  cmake_cross_args=()
+  if [[ "$host_arch" != "$platform_arch" ]]; then
+    cmake_cross_args=(
+      -DCMAKE_SYSTEM_NAME=Darwin
+      -DCMAKE_SYSTEM_PROCESSOR="$platform_arch"
+    )
+  fi
   cmake -S . -B build \
     -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_SHARED_LIBS=OFF \
@@ -124,6 +136,7 @@ tar -xjf "$svtav1_archive" --strip-components=1 -C "$svtav1_build"
     -DCMAKE_OSX_ARCHITECTURES="$platform_arch" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$min_macos" \
     -DCMAKE_INSTALL_PREFIX="$svtav1_prefix" \
+    ${cmake_cross_args[@]+"${cmake_cross_args[@]}"} \
     >configure.log 2>&1 || { tail -n 120 configure.log; exit 1; }
   cmake --build build -j"$jobs" >make.log 2>&1 || { tail -n 160 make.log; exit 1; }
   cmake --install build >install.log 2>&1 || { tail -n 100 install.log; exit 1; }
@@ -133,19 +146,50 @@ reset_under_root "$dav1d_build"
 tar -xjf "$dav1d_archive" --strip-components=1 -C "$dav1d_build"
 (
   cd "$dav1d_build"
-  CC=clang \
-  CFLAGS="-arch $platform_arch -mmacosx-version-min=$min_macos" \
-  LDFLAGS="-arch $platform_arch -mmacosx-version-min=$min_macos" \
-  meson setup build \
-    --prefix="$dav1d_prefix" \
-    --libdir=lib \
-    --default-library=static \
-    --buildtype=release \
-    -Denable_tools=false \
-    -Denable_tests=false \
-    -Denable_examples=false \
-    -Denable_docs=false \
-    >configure.log 2>&1 || { tail -n 120 configure.log; exit 1; }
+  if [[ "$host_arch" != "$platform_arch" ]]; then
+    cat >"$dav1d_build/cross.ini" <<EOF
+[binaries]
+c = 'clang'
+ar = 'ar'
+strip = 'strip'
+pkgconfig = 'pkg-config'
+
+[built-in options]
+c_args = ['-arch', '$platform_arch', '-mmacosx-version-min=$min_macos']
+c_link_args = ['-arch', '$platform_arch', '-mmacosx-version-min=$min_macos']
+
+[host_machine]
+system = 'darwin'
+cpu_family = '$meson_cpu_family'
+cpu = '$platform_arch'
+endian = 'little'
+EOF
+    meson setup build \
+      --cross-file "$dav1d_build/cross.ini" \
+      --prefix="$dav1d_prefix" \
+      --libdir=lib \
+      --default-library=static \
+      --buildtype=release \
+      -Denable_tools=false \
+      -Denable_tests=false \
+      -Denable_examples=false \
+      -Denable_docs=false \
+      >configure.log 2>&1 || { tail -n 120 configure.log; exit 1; }
+  else
+    CC=clang \
+    CFLAGS="-arch $platform_arch -mmacosx-version-min=$min_macos" \
+    LDFLAGS="-arch $platform_arch -mmacosx-version-min=$min_macos" \
+    meson setup build \
+      --prefix="$dav1d_prefix" \
+      --libdir=lib \
+      --default-library=static \
+      --buildtype=release \
+      -Denable_tools=false \
+      -Denable_tests=false \
+      -Denable_examples=false \
+      -Denable_docs=false \
+      >configure.log 2>&1 || { tail -n 120 configure.log; exit 1; }
+  fi
   ninja -C build >make.log 2>&1 || { tail -n 160 make.log; exit 1; }
   ninja -C build install >install.log 2>&1 || { tail -n 100 install.log; exit 1; }
 )
@@ -154,10 +198,21 @@ reset_under_root "$ffmpeg_build"
 tar -xzf "$ffmpeg_archive" --strip-components=1 -C "$ffmpeg_build"
 (
   cd "$ffmpeg_build"
+  ffmpeg_cross_args=()
+  if [[ "$host_arch" != "$platform_arch" ]]; then
+    ffmpeg_cross_args=(
+      --enable-cross-compile
+      --arch="$ffmpeg_arch"
+      --target-os=darwin
+      --cc=clang
+      --cxx=clang++
+    )
+  fi
   PKG_CONFIG_PATH="$libvpx_prefix/lib/pkgconfig:$svtav1_prefix/lib/pkgconfig:$dav1d_prefix/lib/pkgconfig" \
   PKG_CONFIG_LIBDIR="$libvpx_prefix/lib/pkgconfig:$svtav1_prefix/lib/pkgconfig:$dav1d_prefix/lib/pkgconfig" \
   ./configure \
     --prefix="$ffmpeg_build/out" \
+    ${ffmpeg_cross_args[@]+"${ffmpeg_cross_args[@]}"} \
     --disable-everything \
     --disable-doc \
     --disable-debug \
@@ -246,47 +301,69 @@ fi
 for fw in VideoToolbox CoreMedia CoreVideo AVFoundation CoreFoundation; do
   printf '%s\n' "$otool_deps" | grep -Fq "/System/Library/Frameworks/${fw}.framework/"
 done
-"$dest/ffmpeg" -hide_banner -devices | grep -F avfoundation
-"$dest/ffmpeg" -hide_banner -encoders | grep -F libsvtav1
-"$dest/ffmpeg" -hide_banner -encoders | grep -F libvpx-vp9
-"$dest/ffmpeg" -hide_banner -encoders | grep -F 'libvpx VP8'
-"$dest/ffmpeg" -hide_banner -encoders | grep -E ' rawvideo '
-"$dest/ffmpeg" -hide_banner -decoders | grep -E ' libdav1d '
-"$dest/ffmpeg" -hide_banner -decoders | grep -E ' rawvideo '
-"$dest/ffmpeg" -hide_banner -decoders | grep -E ' pcm_f32le '
-"$dest/ffmpeg" -hide_banner -decoders | grep -E ' vp8 '
-"$dest/ffmpeg" -hide_banner -decoders | grep -E ' vp9 '
-"$dest/ffmpeg" -hide_banner -decoders | grep -E ' av1 '
-"$dest/ffmpeg" -hide_banner -hwaccels | grep -Fi videotoolbox
-"$dest/ffmpeg" -hide_banner -h decoder=vp9 | grep -Fi videotoolbox
-"$dest/ffmpeg" -hide_banner -h decoder=av1 | grep -Fi videotoolbox
-"$dest/ffmpeg" -hide_banner -filters | grep -E ' hwdownload '
-"$dest/ffmpeg" -hide_banner -filters | grep -E ' fps '
-"$dest/ffmpeg" -hide_banner -filters | grep -E ' setpts '
-"$dest/ffmpeg" -hide_banner -muxers | grep -E ' ivf '
-"$dest/ffmpeg" -hide_banner -muxers | grep -E ' yuv4mpegpipe '
-"$dest/ffmpeg" -hide_banner -muxers | grep -E ' rawvideo '
-"$dest/ffmpeg" -hide_banner -muxers | grep -E ' s16le '
-"$dest/ffmpeg" -hide_banner -bsfs | grep -Eq '(^|[[:space:]])av1_frame_split($|[[:space:]])'
-"$dest/ffmpeg" -hide_banner -bsfs | grep -Eq '(^|[[:space:]])vp9_superframe_split($|[[:space:]])'
-smoke_ivf="$(mktemp)"
-smoke_y4m="$(mktemp)"
-smoke_nv12="$(mktemp)"
-smoke_rgba="$(mktemp)"
-trap 'rm -f "$smoke_ivf" "$smoke_y4m" "$smoke_nv12" "$smoke_rgba"' EXIT
-"$dest/ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format nv12 -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx -pix_fmt yuv420p -deadline realtime -cpu-used 8 -b:v 1000000 -f ivf "$smoke_ivf"
-dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
-"$dest/ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format nv12 -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx-vp9 -profile:v 0 -pix_fmt yuv420p -deadline realtime -cpu-used 7 -b:v 1000000 -f ivf "$smoke_ivf"
-dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
-"$dest/ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format nv12 -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p" -fps_mode passthrough -c:v libsvtav1 -pix_fmt yuv420p -preset 9 -svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:fps-num=30:fps-denom=1 -b:v 1000000 -f ivf "$smoke_ivf"
-dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
-"$dest/ffmpeg" -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i "$smoke_ivf" -f yuv4mpegpipe -pix_fmt yuv420p "$smoke_y4m"
-head -c 9 "$smoke_y4m" | grep -Fq YUV4MPEG2
-"$dest/ffmpeg" -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i "$smoke_ivf" -vf "scale=320:180:flags=fast_bilinear,format=nv12" -f rawvideo -pix_fmt nv12 "$smoke_nv12"
-test "$(wc -c < "$smoke_nv12")" -eq $((320 * 180 * 3 / 2 * 2))
-"$dest/ffmpeg" -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i "$smoke_ivf" -vf "scale=320:180:flags=bilinear:in_color_matrix=bt709,format=rgba" -f rawvideo -pix_fmt rgba "$smoke_rgba"
-test "$(wc -c < "$smoke_rgba")" -eq $((320 * 180 * 4 * 2))
-rm -f "$smoke_ivf" "$smoke_y4m" "$smoke_nv12" "$smoke_rgba"
+if [[ "$(uname -m)" == "$platform_arch" ]]; then
+  "$dest/ffmpeg" -hide_banner -devices | grep -F avfoundation
+  "$dest/ffmpeg" -hide_banner -encoders | grep -F libsvtav1
+  "$dest/ffmpeg" -hide_banner -encoders | grep -F libvpx-vp9
+  "$dest/ffmpeg" -hide_banner -encoders | grep -F 'libvpx VP8'
+  "$dest/ffmpeg" -hide_banner -encoders | grep -E ' rawvideo '
+  "$dest/ffmpeg" -hide_banner -decoders | grep -E ' libdav1d '
+  "$dest/ffmpeg" -hide_banner -decoders | grep -E ' rawvideo '
+  "$dest/ffmpeg" -hide_banner -decoders | grep -E ' pcm_f32le '
+  "$dest/ffmpeg" -hide_banner -decoders | grep -E ' vp8 '
+  "$dest/ffmpeg" -hide_banner -decoders | grep -E ' vp9 '
+  "$dest/ffmpeg" -hide_banner -decoders | grep -E ' av1 '
+  "$dest/ffmpeg" -hide_banner -hwaccels | grep -Fi videotoolbox
+  "$dest/ffmpeg" -hide_banner -h decoder=vp9 | grep -Fi videotoolbox
+  "$dest/ffmpeg" -hide_banner -h decoder=av1 | grep -Fi videotoolbox
+  "$dest/ffmpeg" -hide_banner -filters | grep -E ' hwdownload '
+  "$dest/ffmpeg" -hide_banner -filters | grep -E ' fps '
+  "$dest/ffmpeg" -hide_banner -filters | grep -E ' setpts '
+  "$dest/ffmpeg" -hide_banner -muxers | grep -E ' ivf '
+  "$dest/ffmpeg" -hide_banner -muxers | grep -E ' yuv4mpegpipe '
+  "$dest/ffmpeg" -hide_banner -muxers | grep -E ' rawvideo '
+  "$dest/ffmpeg" -hide_banner -muxers | grep -E ' s16le '
+  "$dest/ffmpeg" -hide_banner -bsfs | grep -Eq '(^|[[:space:]])av1_frame_split($|[[:space:]])'
+  "$dest/ffmpeg" -hide_banner -bsfs | grep -Eq '(^|[[:space:]])vp9_superframe_split($|[[:space:]])'
+  smoke_ivf="$(mktemp)"
+  smoke_y4m="$(mktemp)"
+  smoke_nv12="$(mktemp)"
+  smoke_rgba="$(mktemp)"
+  trap 'rm -f "$smoke_ivf" "$smoke_y4m" "$smoke_nv12" "$smoke_rgba"' EXIT
+  "$dest/ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format nv12 -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx -pix_fmt yuv420p -deadline realtime -cpu-used 8 -b:v 1000000 -f ivf "$smoke_ivf"
+  dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
+  "$dest/ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format nv12 -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx-vp9 -profile:v 0 -pix_fmt yuv420p -deadline realtime -cpu-used 7 -b:v 1000000 -f ivf "$smoke_ivf"
+  dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
+  "$dest/ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format nv12 -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p" -fps_mode passthrough -c:v libsvtav1 -pix_fmt yuv420p -preset 9 -svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:fps-num=30:fps-denom=1 -b:v 1000000 -f ivf "$smoke_ivf"
+  dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
+  "$dest/ffmpeg" -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i "$smoke_ivf" -f yuv4mpegpipe -pix_fmt yuv420p "$smoke_y4m"
+  head -c 9 "$smoke_y4m" | grep -Fq YUV4MPEG2
+  "$dest/ffmpeg" -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i "$smoke_ivf" -vf "scale=320:180:flags=fast_bilinear,format=nv12" -f rawvideo -pix_fmt nv12 "$smoke_nv12"
+  test "$(wc -c < "$smoke_nv12")" -eq $((320 * 180 * 3 / 2 * 2))
+  "$dest/ffmpeg" -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i "$smoke_ivf" -vf "scale=320:180:flags=bilinear:in_color_matrix=bt709,format=rgba" -f rawvideo -pix_fmt rgba "$smoke_rgba"
+  test "$(wc -c < "$smoke_rgba")" -eq $((320 * 180 * 4 * 2))
+  rm -f "$smoke_ivf" "$smoke_y4m" "$smoke_nv12" "$smoke_rgba"
+else
+  nm_syms="$(nm "$dest/ffmpeg")"
+  for sym in \
+    _ff_avfoundation_demuxer \
+    _ff_libsvtav1_encoder \
+    _ff_libvpx_vp9_encoder \
+    _ff_libvpx_vp8_encoder \
+    _ff_libdav1d_decoder \
+    _ff_av1_videotoolbox_hwaccel \
+    _ff_vp9_videotoolbox_hwaccel \
+    _ff_rawvideo_encoder \
+    _ff_rawvideo_decoder \
+    _ff_rawvideo_muxer \
+    _ff_av1_frame_split_bsf \
+    _ff_vp9_superframe_split_bsf; do
+    printf '%s\n' "$nm_syms" | grep -Fq "$sym" || {
+      echo "cross-compiled FFmpeg missing symbol: $sym" >&2
+      exit 1
+    }
+  done
+fi
 
 echo "macOS $arch FFmpeg runtime ready: $dest"
 shasum -a 256 "$dest/ffmpeg"

@@ -91,6 +91,13 @@ func TestWorkflowGateContracts(t *testing.T) {
 			t.Fatalf(".github/workflows/release.yml missing %q guard for macos-media dependency install (see L-092)", want)
 		}
 	}
+	if strings.Contains(releaseYML, "brew install xcodegen") {
+		t.Fatal(".github/workflows/release.yml must not run bare `brew install xcodegen` on macos-15-intel (see L-092 / L-098)")
+	}
+	ciYML := readRepoFile(t, ".github", "workflows", "ci.yml")
+	if strings.Contains(ciYML, "brew install xcodegen") {
+		t.Fatal(".github/workflows/ci.yml must not run bare `brew install xcodegen` on macos-15-intel (see L-092 / L-098)")
+	}
 }
 
 func TestMinimalFFmpegSVTAV1SmokeContracts(t *testing.T) {
