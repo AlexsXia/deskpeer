@@ -420,7 +420,7 @@ func (cs *controllerSession) drawVideoStage(p *ui.Painter, r ui.Rect) {
 	// turns mouse motion into full display-rate widget tree rebuilds even on
 	// empty VSync ticks. Only schedule a single follow-up tick if a newer
 	// frame arrived concurrently during paint.
-	if cs.hasPendingVideoFrame() {
+	if cs.hasMoreVideoFramesToDraw() {
 		cs.videoDrawActive.Store(true)
 		p.AnimationFrame()
 		return

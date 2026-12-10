@@ -210,6 +210,7 @@ type controllerSession struct {
 	firstFrameOnce             sync.Once
 	renderedFrameCount         atomic.Int64
 	lastRenderedFrameAt        atomic.Int64
+	lastDecodedFrameAt         atomic.Int64 // videoDisplayLoop frame arrival (session_video_stats.go)
 	renderedFPS                atomic.Int32
 	decodedFPS                 atomic.Int32
 	hasMeasuredFPS             atomic.Bool

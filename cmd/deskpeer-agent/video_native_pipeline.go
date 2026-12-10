@@ -395,6 +395,27 @@ type nativeFrameMailbox struct {
 	notify  chan struct{}
 }
 
+// nativeCaptureDecimationPolicy decides whether the native GPU capture thread
+// should sleep between ReadSurface calls. Sleeping for 0.75*interval on
+// 144/165/180 Hz displays targeting 120 fps (6.25 ms + ~1 ms Windows timer
+// wakeup overshoot > 5.56–6.94 ms display VSync) consistently skips every other
+// VSync and collapses effective capture rate to 72–90 fps. Only decimate when
+// refreshHz >= 2*fps, and wake at least one display VSync ahead of the target
+// slot so ReadSurface catches the exact VSync instead of beating against it.
+func nativeCaptureDecimationPolicy(refreshHz, fps int) (decimate bool, minInterval time.Duration) {
+	if refreshHz <= 0 || fps <= 0 || refreshHz < fps*2 {
+		return false, 0
+	}
+	targetInterval := time.Second / time.Duration(fps)
+	displayInterval := time.Second / time.Duration(refreshHz)
+	lead := max(displayInterval, 2*time.Millisecond)
+	minInterval = targetInterval - lead
+	if minInterval < targetInterval/2 {
+		minInterval = targetInterval / 2
+	}
+	return true, minInterval
+}
+
 func newNativeFrameMailbox() *nativeFrameMailbox {
 	return &nativeFrameMailbox{notify: make(chan struct{}, 1)}
 }
@@ -456,8 +477,7 @@ func (s *liveSession) runNativeEncodeLoop(
 ) error {
 	pacer := newRawFramePacerForRefresh(rawPipeKeepaliveInterval("", fps), refreshHz, fps)
 	maxTimeoutMs := pacer.maxReadTimeoutMs(40)
-	decimateCapture := refreshHz > 0 && fps > 0 && refreshHz > fps
-	capMinInterval := pacer.interval * 3 / 4
+	decimateCapture, capMinInterval := nativeCaptureDecimationPolicy(refreshHz, fps)
 
 	capCtx, capCancel := context.WithCancel(ctx)
 	mailbox := newNativeFrameMailbox()
@@ -492,7 +512,12 @@ func (s *liveSession) runNativeEncodeLoop(
 			}
 			if surf != nil {
 				if decimateCapture {
-					nextCapAt = time.Now().Add(capMinInterval)
+					now := time.Now()
+					if nextCapAt.IsZero() || now.Sub(nextCapAt) > 2*capMinInterval {
+						nextCapAt = now.Add(capMinInterval)
+					} else {
+						nextCapAt = nextCapAt.Add(capMinInterval)
+					}
 				}
 				mailbox.put(surf)
 			} else if !firstFrameSeen.Load() && wakeTracker.observeEmpty(time.Now()) {

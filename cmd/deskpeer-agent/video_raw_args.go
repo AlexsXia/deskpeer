@@ -206,6 +206,10 @@ func startRawPipeEncoder(
 		return nil, err
 	}
 	_ = stdinR.Close()
+	// The windowless ffmpeg.exe encoder is "background" to Windows 11 even
+	// while a remote session streams: opt it out of EcoQoS so software
+	// VP9/SVT-AV1 encoding at 90/120 fps is not parked on efficiency cores.
+	_ = mediaexec.MarkRealtimeChild(cmd)
 	pumpDone := make(chan struct{})
 	proc := &rawPipeCaptureProcess{
 		cmd:      cmd,

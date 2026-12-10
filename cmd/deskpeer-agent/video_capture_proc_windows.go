@@ -156,6 +156,7 @@ func startCaptureProcess(ctx context.Context, ffmpegPath string, args []string, 
 	_ = outW.Close()
 	_ = errW.Close()
 	_ = windows.CloseHandle(pi.Thread)
+	_ = mediaexec.MarkRealtimeProcessID(int(pi.ProcessId))
 
 	stderrDone := make(chan struct{})
 	go func() {
@@ -191,6 +192,7 @@ func startExecCaptureProcess(ctx context.Context, ffmpegPath string, args []stri
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	_ = mediaexec.MarkRealtimeChild(cmd)
 	return &execCaptureProcess{cmd: cmd, stdout: stdout, desktop: desktop}, nil
 }
 

@@ -59,23 +59,22 @@ func (cs *controllerSession) telemetryLoop() {
 			// videoDisplayLoop is the single authoritative writer of paired
 			// (decodedFPS, renderedFPS) while frames are flowing, preventing
 			// split-window mismatches (e.g. 83 / 59 fps). Only zero both here
-			// when video has genuinely stalled for >= 2s.
+			// when the stream itself (decoded frames, not the UI presentation)
+			// has genuinely stalled for >= 2s: an occluded/held window keeps
+			// decoding and videoDisplayLoop already reports presented=0 then.
 			fpsChanged := false
 			statusText := ""
-			if cs.firstFrameReady.Load() {
-				lastAt := cs.lastRenderedFrameAt.Load()
-				if lastAt > 0 && now.Sub(time.Unix(0, lastAt)) >= 2*time.Second {
-					prevMeasured := cs.hasMeasuredFPS.Swap(true)
-					prevFPS := cs.renderedFPS.Swap(0)
-					cs.decodedFPS.Store(0)
-					fpsChanged = !prevMeasured || prevFPS != 0
-					cs.mu.Lock()
-					codec := cs.activeVideoCodec
-					width, height := cs.videoSettings.Width, cs.videoSettings.Height
-					cs.mu.Unlock()
-					if codec != protocol.VideoCodecAuto && width > 0 && height > 0 {
-						statusText = fmt.Sprintf("%s stream: 0 fps · %dx%d", strings.ToUpper(string(codec)), width, height)
-					}
+			if cs.videoDecodeStalled(now) {
+				prevMeasured := cs.hasMeasuredFPS.Swap(true)
+				prevFPS := cs.renderedFPS.Swap(0)
+				cs.decodedFPS.Store(0)
+				fpsChanged = !prevMeasured || prevFPS != 0
+				cs.mu.Lock()
+				codec := cs.activeVideoCodec
+				width, height := cs.videoSettings.Width, cs.videoSettings.Height
+				cs.mu.Unlock()
+				if codec != protocol.VideoCodecAuto && width > 0 && height > 0 {
+					statusText = fmt.Sprintf("%s stream: 0 fps · %dx%d", strings.ToUpper(string(codec)), width, height)
 				}
 			}
 			curRoundedRTT := -1
