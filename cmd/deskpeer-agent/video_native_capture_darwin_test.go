@@ -181,3 +181,75 @@ func TestOpenNativeVideoCaptureSourceSupportsLockedScreenBGRAAndUnlockTransition
 		}
 	}
 }
+
+func TestSwitchToCPUKeepsZeroCopyStreamWhenCPUStreamFailsToOpen(t *testing.T) {
+	orig := openDarwinSCKEntryFn
+	t.Cleanup(func() { openDarwinSCKEntryFn = orig })
+
+	zeroCopyStream := &fakeDarwinLockedStream{frameSize: 640 * 480 * 4}
+	src := &sckNativeCaptureSource{
+		entry:     &cachedDarwinStream{stream: zeroCopyStream, width: 640, height: 480},
+		monitorID: 0,
+		fps:       60,
+		chroma444: true,
+	}
+	src.zeroCopy.Store(true)
+	openDarwinSCKEntryFn = func(context.Context, int, int, int, int, bool, bool, bool) (*cachedDarwinStream, error) {
+		return nil, errors.New("screen capture unavailable")
+	}
+
+	if src.SwitchToCPU() {
+		t.Fatal("SwitchToCPU() = true, want false when the CPU stream cannot open")
+	}
+	if !src.zeroCopy.Load() {
+		t.Fatal("zero-copy must stay enabled; clearing it leaves ReadSurface polling an empty CPU buffer (permanent 0 fps)")
+	}
+	if src.entry == nil || src.entry.stream != zeroCopyStream {
+		t.Fatal("zero-copy entry must not be replaced on a failed switch")
+	}
+	if zeroCopyStream.closed.Load() {
+		t.Fatal("live zero-copy stream must not be closed on a failed switch")
+	}
+
+	// A later retry must still be possible after the transient failure.
+	openDarwinSCKEntryFn = func(context.Context, int, int, int, int, bool, bool, bool) (*cachedDarwinStream, error) {
+		return &cachedDarwinStream{stream: &fakeDarwinLockedStream{frameSize: 640 * 480 * 3 / 2}, width: 640, height: 480}, nil
+	}
+	if !src.SwitchToCPU() {
+		t.Fatal("SwitchToCPU() = false on retry, want true")
+	}
+}
+
+func TestSwitchToCPUReplacesZeroCopyStreamOnlyAfterCPUStreamOpens(t *testing.T) {
+	orig := openDarwinSCKEntryFn
+	t.Cleanup(func() { openDarwinSCKEntryFn = orig })
+
+	zeroCopyStream := &fakeDarwinLockedStream{frameSize: 640 * 480 * 4}
+	cpuStream := &fakeDarwinLockedStream{frameSize: 640 * 480 * 3 / 2}
+	src := &sckNativeCaptureSource{
+		entry:     &cachedDarwinStream{stream: zeroCopyStream, width: 640, height: 480},
+		monitorID: 0,
+		fps:       60,
+		chroma444: false,
+	}
+	src.zeroCopy.Store(true)
+	openDarwinSCKEntryFn = func(context.Context, int, int, int, int, bool, bool, bool) (*cachedDarwinStream, error) {
+		return &cachedDarwinStream{stream: cpuStream, width: 640, height: 480}, nil
+	}
+
+	if !src.SwitchToCPU() {
+		t.Fatal("SwitchToCPU() = false, want true when the CPU stream opens")
+	}
+	if src.zeroCopy.Load() {
+		t.Fatal("zero-copy must be disabled after a successful switch")
+	}
+	if src.entry == nil || src.entry.stream != cpuStream {
+		t.Fatal("entry was not replaced with the CPU stream")
+	}
+	if !zeroCopyStream.closed.Load() {
+		t.Fatal("old zero-copy stream must be closed after a successful switch")
+	}
+	if len(src.slotPool.slots) != 3 || src.slotPool.size != cpuStream.frameSize {
+		t.Fatalf("slot pool = %d slots × %d bytes, want 3 × %d", len(src.slotPool.slots), src.slotPool.size, cpuStream.frameSize)
+	}
+}

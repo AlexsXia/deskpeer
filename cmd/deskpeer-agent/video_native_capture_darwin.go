@@ -102,19 +102,35 @@ type sckNativeCaptureSource struct {
 }
 
 func (s *sckNativeCaptureSource) SwitchToCPU() bool {
-	if !s.zeroCopy.CompareAndSwap(true, false) {
+	if s == nil || s.entry == nil || s.entry.stream == nil {
+		return false
+	}
+	if !s.zeroCopy.Load() {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	w, h := s.entry.width, s.entry.height
-	cpuEntry, err := openDarwinSCKEntry(ctx, s.monitorID, w, h, s.fps, s.hideCursor, s.chroma444, false)
-	if err != nil || cpuEntry == nil || cpuEntry.stream.FrameSize() <= 0 {
+	cpuEntry, err := openDarwinSCKEntryFn(ctx, s.monitorID, w, h, s.fps, s.hideCursor, s.chroma444, false)
+	if err != nil || cpuEntry == nil || cpuEntry.stream == nil || cpuEntry.stream.FrameSize() <= 0 {
+		if cpuEntry != nil && cpuEntry.stream != nil {
+			_ = cpuEntry.stream.Close()
+		}
+		// Do not clear zeroCopy until the CPU stream actually exists: ReadSurface
+		// would otherwise poll an empty CPU triple buffer forever, turning a
+		// recoverable encoder fallback into a permanent 0 fps / black screen.
 		return false
 	}
-	_ = s.entry.stream.Close()
+	if !s.zeroCopy.CompareAndSwap(true, false) {
+		_ = cpuEntry.stream.Close()
+		return false
+	}
+	old := s.entry
 	s.entry = cpuEntry
 	s.slotPool = newCPUFrameSlotPool(3, cpuEntry.stream.FrameSize())
+	if old != nil && old.stream != nil {
+		_ = old.stream.Close()
+	}
 	return true
 }
 
@@ -312,25 +328,30 @@ func openNativeVideoCaptureSource(ctx context.Context, monitor capture.Monitor, 
 	if !shouldUseScreenCaptureKitStream() {
 		return nil, media.ErrNativeUnavailable
 	}
-	if zcStream, zcErr := capture.StartDisplayStreamZeroCopy(ctx, monitor.ID, width, height, fps, hideCursor, chroma444); zcErr == nil && zcStream != nil && zcStream.FrameSize() > 0 {
-		src := &sckNativeCaptureSource{
-			entry: &cachedDarwinStream{
-				stream: zcStream,
-				width:  zcStream.Width,
-				height: zcStream.Height,
-			},
-			monitorID:  monitor.ID,
-			fps:        fps,
-			hideCursor: hideCursor,
-			chroma444:  chroma444,
-			lockMonitor: darwinLockMonitor{
-				lastCheck: time.Now(),
-				locked:    false,
-				primed:    true,
-			},
+	if zcStream, zcErr := capture.StartDisplayStreamZeroCopy(ctx, monitor.ID, width, height, fps, hideCursor, chroma444); zcErr == nil && zcStream != nil {
+		if zcStream.FrameSize() > 0 {
+			src := &sckNativeCaptureSource{
+				entry: &cachedDarwinStream{
+					stream: zcStream,
+					width:  zcStream.Width,
+					height: zcStream.Height,
+				},
+				monitorID:  monitor.ID,
+				fps:        fps,
+				hideCursor: hideCursor,
+				chroma444:  chroma444,
+				lockMonitor: darwinLockMonitor{
+					lastCheck: time.Now(),
+					locked:    false,
+					primed:    true,
+				},
+			}
+			src.zeroCopy.Store(true)
+			return src, nil
 		}
-		src.zeroCopy.Store(true)
-		return src, nil
+		// Never leak a successfully opened SCK stream when falling back to the
+		// CPU triple-buffer path (FrameSize<=0 means it cannot deliver frames).
+		_ = zcStream.Close()
 	}
 	entry, err := openDarwinSCKEntry(ctx, monitor.ID, width, height, fps, hideCursor, chroma444, false)
 	if err != nil {

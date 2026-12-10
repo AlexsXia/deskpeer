@@ -973,3 +973,13 @@
 - **证据**：2026-12-10 Windows CI 日志 `job 149139611921`、本机 `macmini.local` 现场 `managed-agent.log`（会话 `74a2cd2ef8ca6169c0febbcae0f2b8d8`）、4K 用户实机截图（P2P `VP9 4:4:4` `13 fps` vs TURN `AV1` `59 fps`）与 SVT-AV1 / VideoToolbox 4K60 基准实测（4K60 SVT-AV1 `114.4 fps`）；新增跨端回归测试 `TestWindowsMediaFoundationGUIDSpecsAndDecodedBindFlags`、`TestOfferHEVC444NegotiationAndAuto444HardwareFirstGuardrail`、`TestConcreteVideoCodecsAndDecodersNeverDisappearIn12TAndN4`、`TestWANP2PColdStartReorderTimeoutAnd4KSoftwarePrescale`、Android `DecoderModeTest` 与 iOS `DeskPeerCoreTests` / `DeskPeerCoreVerify`。
 - **Seen**：1×（2026-12-10）
 - **正确做法**：新增平台底层 GUID/常量必写 SDK 字符串断言单测；任何跨端模式/编解码开关严禁因能力缺失而动态删除选项按钮，一律保持固定槽位、置灰禁用并给出可读原因文案。
+
+### L-096 可滚动浮层内的点击测试必须先滚动到目标；macOS 零拷贝采集切 CPU 失败时必须保留零拷贝流
+
+- **规则**：
+  1. `ui.Tester.Click(label)` 不会把目标滚动到可视区域，且按标签中心做命中校验；凡目标位于 `ui.Scroll(...).MaxHeight(...)` 浮层底部（如 N4 `Display & quality` 的 `24M` 码率预设），测试必须先以浮层内的坐标 `Scroll(x, y, 0, dy)` 滚到底，再用 `Find` 断言目标 `W/H > 0` 后才点击，禁止依赖某个平台字体度量下“刚好露出几像素”的偶然可见；
+  2. `sckNativeCaptureSource.SwitchToCPU()` 必须先成功打开 CPU `SCStream`，再 `CompareAndSwap` 清除 `zeroCopy`；打开失败时必须关闭半成品 CPU 流并保持零拷贝流与 `zeroCopy=true`，否则 `ReadSurface` 会永久轮询空的 CPU 三缓冲，把可恢复的编码器回退变成永久 `0fps`/黑屏；`StartDisplayStreamZeroCopy` 返回 `FrameSize() <= 0` 时也必须先 `Close()` 再回退 CPU 采集，严禁泄漏已打开的流。
+- **原因**：MyGo 的文本标签即使被滚动视口裁掉也仍会出现在 `Texts()`/`HasText()` 中，但 `Click` 会以“目标无可见面积”报错；同一浮层内容在 Apple Silicon、Windows 与 macOS Intel runner 上的字体度量略有差异，`24M` 在本地只剩 `8.78px` 高、在 Intel runner 上完全落到视口外，导致同一提交只在 `test (macos-15-intel)` 失败；零拷贝回退则是在 `Encode` 首帧失败时唯一能救活会话的路径，先清标志再开流会把恢复路径变成死路。
+- **证据**：2026-12-10 PR #90 `ci` run `48583118704` 的 `test (macos-15-intel)`（job `149282145428`）在 `TestN4SettingsOmitsCodecAndBitrateAndSessionDisplayHasBoth` 失败：`ui: "24M" has no visible area`；本地同测试测得 `24M` rect `H=8.78`（1280×800、y=690），滚动到浮层底部后恢复完整可点；新增 darwin 单测 `TestSwitchToCPUKeepsZeroCopyStreamWhenCPUStreamFailsToOpen` 与 `TestSwitchToCPUReplacesZeroCopyStreamOnlyAfterCPUStreamOpens`。
+- **Seen**：1×（2026-12-10）
+- **正确做法**：可滚动浮层内的控件测试一律“先滚动、再断言可见、后点击”；平台采集源切换后端时必须“先建新、后换旧、失败不动旧”，并用可注入的 `openDarwinSCKEntryFn` 覆盖失败与成功两条路径。

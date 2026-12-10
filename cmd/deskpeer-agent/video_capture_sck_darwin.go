@@ -191,6 +191,11 @@ func openDarwinSCKEntry(ctx context.Context, monitorID, width, height, fps int, 
 	return nil, err
 }
 
+// openDarwinSCKEntryFn is a test seam; production always uses openDarwinSCKEntry.
+// SwitchToCPU must open the CPU stream before giving up the zero-copy one, so
+// tests need to observe the failure path without starting a real SCK stream.
+var openDarwinSCKEntryFn = openDarwinSCKEntry
+
 func startVideoCapture(
 	ctx context.Context,
 	logger *slog.Logger,
