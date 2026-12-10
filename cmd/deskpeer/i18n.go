@@ -2249,6 +2249,7 @@ var zhHansMessages = map[string]string{
 	"%s uses 4:2:0 chroma; switch codec to HEVC or VP9 to enable 4:4:4 Sharp Text.":                    "当前 %s 编码仅支持 4:2:0 色度；如需开启 4:4:4 文字锐利请切换至 HEVC 或 VP9。",
 	"%s uses 4:2:0 chroma; switch codec to VP9 to enable 4:4:4 Sharp Text.":                            "当前 %s 编码仅支持 4:2:0 色度；如需开启 4:4:4 文字锐利请切换至 VP9。",
 	"%s uses a fixed low-latency GPU hardware encoder preset on the remote host.":                      "%s 使用远端显卡固定低延迟硬件编码档位，无需调节 CPU 编码速度。",
+	"Using %s hardware encoding for this session because AV1 software encoding cannot sustain the current resolution and frame rate.": "当前分辨率与帧率下 AV1 软件编码无法稳定运行，本会话改用 %s 硬件编码。",
 }
 
 var (

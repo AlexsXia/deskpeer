@@ -743,9 +743,11 @@ func (cs *controllerSession) feedVideoRTPStream(
 		}
 	}
 	reorderTimeout := func() time.Duration {
-		return videoReorderTimeoutForPath(
+		coldStart := !cs.firstFrameReady.Load() && !cs.startedAt.IsZero() && time.Since(cs.startedAt) < videoWANColdStartWindow
+		return videoReorderTimeoutForPathColdStart(
 			cs.videoRelayActive.Load(),
 			cs.wanDirectActive.Load(),
+			coldStart,
 			time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond,
 			time.Duration(cs.measuredJitterMicros.Load())*time.Microsecond,
 		)
@@ -952,13 +954,25 @@ func videoReorderTimeoutForRTT(relay bool, rtt time.Duration) time.Duration {
 	return videoReorderTimeoutForNetwork(relay, rtt, 0)
 }
 
+const videoWANColdStartWindow = 10 * time.Second
+
 func videoReorderTimeoutForPath(relay, wanDirect bool, rtt, jitter time.Duration) time.Duration {
-	if !relay && wanDirect && rtt <= 0 && jitter <= 0 {
-		// Cross-ISP WAN P2P sessions (srflx/prflx) start with unmeasured RTT/jitter
-		// before the first RTCP report arrives; 140ms gives two NACK round-trips so
-		// Frame 0 keyframe bursts do not time out at 50ms into a startup 0fps stall
-		// while adding zero latency to in-order packet delivery.
-		return 140 * time.Millisecond
+	return videoReorderTimeoutForPathColdStart(relay, wanDirect, rtt <= 0 && jitter <= 0, rtt, jitter)
+}
+
+// videoReorderTimeoutForPathColdStart keeps a 140ms reorder floor on cross-ISP
+// WAN P2P (srflx/prflx) while the session is still waiting for its first frame,
+// even after RTCP has measured a small RTT/jitter. A 50ms cold-start wait makes
+// a slightly reordered Frame 0 keyframe burst time out and leaves the session at
+// 0 fps until the next PLI; once the first frame is on screen the normal
+// dynamic timeout (which already grows with jitter) takes over.
+func videoReorderTimeoutForPathColdStart(relay, wanDirect, coldStart bool, rtt, jitter time.Duration) time.Duration {
+	if !relay && wanDirect && coldStart {
+		const wanColdStartFloor = 140 * time.Millisecond
+		if rtt <= 0 && jitter <= 0 {
+			return wanColdStartFloor
+		}
+		return max(wanColdStartFloor, videoReorderTimeoutForNetwork(relay, rtt, jitter))
 	}
 	return videoReorderTimeoutForNetwork(relay, rtt, jitter)
 }
@@ -1667,9 +1681,11 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 		}
 	}
 	reorderTimeout := func() time.Duration {
-		return videoReorderTimeoutForPath(
+		coldStart := !cs.firstFrameReady.Load() && !cs.startedAt.IsZero() && time.Since(cs.startedAt) < videoWANColdStartWindow
+		return videoReorderTimeoutForPathColdStart(
 			cs.videoRelayActive.Load(),
 			cs.wanDirectActive.Load(),
+			coldStart,
 			time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond,
 			time.Duration(cs.measuredJitterMicros.Load())*time.Microsecond,
 		)

@@ -4,6 +4,7 @@ import (
 	"image"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -173,6 +174,24 @@ func TestWANP2PColdStartReorderTimeoutAnd4KSoftwarePrescale(t *testing.T) {
 	if got := videoReorderTimeoutForPath(true, true, 0, 0); got != 180*1e6 {
 		t.Fatalf("TURN cold-start reorder timeout = %s, want 180ms", got)
 	}
+	// The cold-start floor must also cover the window where RTCP has already
+	// measured a small RTT/jitter but Frame 0 has not rendered yet (the live
+	// 0 fps field report showed jitter 55ms right at entry).
+	if got := videoReorderTimeoutForPathColdStart(false, true, true, 5*time.Millisecond, 0); got != 140*1e6 {
+		t.Fatalf("WAN cold-start with measured 5ms RTT = %s, want 140ms floor", got)
+	}
+	if got := videoReorderTimeoutForPathColdStart(false, true, true, 36*time.Millisecond, 55*time.Millisecond); got != 237*1e6 {
+		t.Fatalf("WAN cold-start with RTT 36ms/jitter 55ms = %s, want dynamic 237ms", got)
+	}
+	if got := videoReorderTimeoutForPathColdStart(false, true, false, 5*time.Millisecond, 0); got != 50*1e6 {
+		t.Fatalf("WAN after first frame with 5ms RTT = %s, want dynamic 50ms", got)
+	}
+	if got := videoReorderTimeoutForPathColdStart(false, false, true, 5*time.Millisecond, 0); got != 50*1e6 {
+		t.Fatalf("LAN cold-start with 5ms RTT = %s, want 50ms", got)
+	}
+	if got := videoReorderTimeoutForPathColdStart(true, true, true, 5*time.Millisecond, 0); got != 180*1e6 {
+		t.Fatalf("TURN cold-start with 5ms RTT = %s, want 180ms", got)
+	}
 
 	// 4K (3840x2160) in a 53% (2053x1155, shrink 1.87x) viewport:
 	// hardware decode keeps native 3840x2160 (< 1.95x), while software decode
@@ -182,5 +201,51 @@ func TestWANP2PColdStartReorderTimeoutAnd4KSoftwarePrescale(t *testing.T) {
 	}
 	if w, h, scaled := computePrescaleTargetForStream(3840, 2160, 2053, 1155, 0, 0, sessionFitContain, true); !scaled || w != 2054 || h != 1156 {
 		t.Fatalf("SW 4K@53%% prescale = (%dx%d, %v), want (2054x1156, true)", w, h, scaled)
+	}
+}
+
+func TestCodecUIExplainsAV1SoftwareFallbackToHardware(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+
+	prevLoaded := desktopVideoCodecsLoaded
+	prevList := append([]protocol.VideoCodec(nil), desktopVideoCodecsList...)
+	prevHW := desktopHardwareDevices
+	desktopVideoCodecsMu.Lock()
+	desktopVideoCodecsLoaded = true
+	desktopVideoCodecsList = []protocol.VideoCodec{protocol.VideoCodecHEVC, protocol.VideoCodecAV1, protocol.VideoCodecVP9}
+	desktopHardwareDevices = map[protocol.VideoCodec]string{protocol.VideoCodecHEVC: "videotoolbox"}
+	desktopVideoCodecsMu.Unlock()
+	t.Cleanup(func() {
+		desktopVideoCodecsMu.Lock()
+		desktopVideoCodecsLoaded = prevLoaded
+		desktopVideoCodecsList = prevList
+		desktopHardwareDevices = prevHW
+		desktopVideoCodecsMu.Unlock()
+	})
+
+	cs := &controllerSession{
+		preferredVideoCodec:   protocol.VideoCodecAV1,
+		activeVideoCodec:      protocol.VideoCodecHEVC,
+		negotiatedVideoCodecs: []protocol.VideoCodec{protocol.VideoCodecHEVC, protocol.VideoCodecAV1, protocol.VideoCodecVP9},
+		agentVideoCodecs:      []protocol.VideoCodec{protocol.VideoCodecHEVC, protocol.VideoCodecAV1, protocol.VideoCodecVP9},
+		videoCodecChoices:     allDesktopUIVideoCodecs(),
+		videoCodecIndex:       uiVideoCodecIndex(protocol.VideoCodecHEVC),
+	}
+	_, _, selectedIdx, hint := cs.codecUIState()
+	if selectedIdx != uiVideoCodecIndex(protocol.VideoCodecHEVC) {
+		t.Fatalf("selected codec index = %d, want HEVC (active codec)", selectedIdx)
+	}
+	want := "Using HEVC hardware encoding for this session because AV1 software encoding cannot sustain the current resolution and frame rate."
+	if hint != want {
+		t.Fatalf("codec hint = %q, want %q", hint, want)
+	}
+
+	// A genuinely unsupported AV1 (not in the negotiated list) keeps the
+	// negotiation reason instead of claiming a software-encoding fallback.
+	cs.negotiatedVideoCodecs = []protocol.VideoCodec{protocol.VideoCodecHEVC, protocol.VideoCodecVP9}
+	cs.agentVideoCodecs = []protocol.VideoCodec{protocol.VideoCodecHEVC, protocol.VideoCodecVP9}
+	_, _, _, hint = cs.codecUIState()
+	if strings.Contains(hint, "AV1 software encoding") {
+		t.Fatalf("hint = %q must explain the negotiation gap, not software encoding", hint)
 	}
 }

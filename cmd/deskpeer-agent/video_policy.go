@@ -353,6 +353,27 @@ func resolveAutoChroma444Codec(videoCodecs []protocol.VideoCodec, hevc444Negotia
 	return protocol.VideoCodecAuto
 }
 
+// resolveRequestedVideoCodec applies the same sustainability policy used by
+// Auto to an explicit AV1 request: keep the user's AV1 preference when AV1 is
+// hardware-encoded or can sustain the stream, but run this session on a
+// hardware-confirmed HEVC/H264 encoder when software SVT-AV1 cannot. Never
+// downgrade AV1 to another software codec (VP9/VP8) just to change the name.
+// The controller keeps its saved AV1 preference; only the active codec for this
+// session changes.
+func resolveRequestedVideoCodec(requested protocol.VideoCodec, videoCodecs []protocol.VideoCodec, av1Encoder string, width, height, fps, cpus int, arch string) protocol.VideoCodec {
+	if protocol.NormalizeVideoCodec(requested) != protocol.VideoCodecAV1 || !protocol.VideoCodecSupported(protocol.VideoCodecAV1, videoCodecs) {
+		return requested
+	}
+	if av1EncodingSustainable(av1Encoder, width, height, fps, cpus, arch) {
+		return requested
+	}
+	alt := autoVideoCodecForHost(videoCodecs, av1Encoder, width, height, fps, cpus, arch)
+	if alt == protocol.VideoCodecHEVC || alt == protocol.VideoCodecH264 {
+		return alt
+	}
+	return requested
+}
+
 func effectiveChroma444WithRelayCap(settings protocol.VideoSettings, codec protocol.VideoCodec, encoder string, relay bool, relayNodeMaxKbps int) bool {
 	if relay && effectiveRelayCapBps(relayNodeMaxKbps) < 12_000_000 {
 		return false
