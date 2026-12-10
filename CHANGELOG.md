@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.8
+
+### 中文
+
+- **修复**：修复 AV1 软件编码下画面突然掉到 0 FPS 且长期不恢复的问题，现在补帧失败不会再反复重启编码器。
+- **修复**：收敛关键帧码率尖峰，大幅降低刷新关键帧时的瞬时冲击与连锁花屏。
+- **新增**：手机端远控工具栏新增旋转锁定按钮，旋转后可锁定当前方向，不再被传感器反复翻转。
+- **新增**：手机端轻触远端输入框即自动弹出本机输入法，无需先切换到键盘模式。
+- **优化**：桌面端不可用的编码与解码选项不再淡到几乎看不见，并收敛冗余的灰色说明文案。
+
+#### 技术细节
+
+- AV1 软编（libsvtav1）在 PLI 风暴下每 20 秒最多重启一次，其余情况改为降码率并由周期 GOP 恢复；SVT-AV1 的 max-intra-bitrate-pct 由 800 下调到 300，避免 24 Mbps 档位关键帧瞬时冲到约 192 Mbps。
+- 新增 cursor.shape 推送（被控端不再仅在隐藏光标时同步），手机端据此在远端文本光标出现时自动拉起 IME；旋转锁定在 Android 使用 SCREEN_ORIENTATION_LOCKED，iOS 将 supportedInterfaceOrientations 收窄到当前轴。
+
+### English
+
+- **Fixed**: Fixed AV1 software-encoded sessions dropping to a permanent 0 FPS instead of recovering from a lost keyframe.
+- **Fixed**: Capped the AV1 keyframe bitrate burst so refreshing a keyframe no longer spikes the link or cascades artefacts.
+- **New**: Added a rotation-lock button to the mobile remote tool rail, so a session stays in the orientation you chose after rotating.
+- **New**: Tapping a remote text field on mobile now raises the local keyboard immediately instead of requiring keyboard mode first.
+- **Improved**: Unavailable codec and decoder options are no longer faded almost invisible, and redundant grey explanation lines were collapsed.
+
+#### Technical Details
+
+- A software AV1 encoder now restarts at most once per 20-second window; further PLI storms only step the bitrate down and recover through the periodic GOP. SVT-AV1's max-intra-bitrate-pct drops from 800 to 300 so a 24 Mbps tier keyframe no longer bursts to ~192 Mbps.
+- Added a cursor.shape push that the host now always sends (not only when the cursor is hidden); the mobile client uses it to raise the IME over remote text fields. Rotation lock maps to SCREEN_ORIENTATION_LOCKED on Android and to a narrowed supportedInterfaceOrientations mask on iOS.
+
 ## 0.1.7
 
 ### 中文

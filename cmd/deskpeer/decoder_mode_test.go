@@ -51,10 +51,19 @@ func TestEvaluateDesktopDecoderForCodecGraysOutUnavailableOptionWithReason(t *te
 		t.Fatalf("AV1 without HW decode expected disabled Hardware + reason, got %+v", av1NoHW)
 	}
 
-	// 3. HEVC (Route B native-only): Hardware active, Software disabled with explicit native-only reason.
+	// 3. HEVC (Route B native-only): Hardware active, Software disabled with
+	// explicit native-only reason on the option's tooltip. The inline hint stays
+	// empty because the running mode is available and nothing needs explaining
+	// (a permanent grey paragraph under every popover read as clutter).
 	hevcHW := evaluateDesktopDecoderForCodec(desktopDecoderModeHardware, protocol.VideoCodecHEVC, false, false, "d3d11va", true)
-	if !hevcHW.AllowStart || hevcHW.EffectiveMode != desktopDecoderModeHardware || !hevcHW.HardwareAvailable || hevcHW.SoftwareAvailable || !strings.Contains(hevcHW.Hint, "native hardware decoding only") {
+	if !hevcHW.AllowStart || hevcHW.EffectiveMode != desktopDecoderModeHardware || !hevcHW.HardwareAvailable || hevcHW.SoftwareAvailable {
 		t.Fatalf("HEVC native-only decoder evaluation = %+v", hevcHW)
+	}
+	if hevcHW.Hint != "" {
+		t.Fatalf("HEVC native-only hint = %q, want empty (reason belongs on the disabled Software tooltip)", hevcHW.Hint)
+	}
+	if !strings.Contains(hevcHW.SoftwareReason, "native hardware decoding only") {
+		t.Fatalf("HEVC native-only software reason = %q", hevcHW.SoftwareReason)
 	}
 
 	// 4. VP9 4:4:4 full-chroma: Hardware disabled with 4:4:4 reason, Software active.

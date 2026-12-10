@@ -86,9 +86,9 @@ func evaluateDesktopDecoderForCodec(userMode string, codec protocol.VideoCodec, 
 		eval.EffectiveMode = desktopDecoderModeHardware
 		eval.HardwareDevice = hwDevice
 		eval.AllowStart = true
-		if !eval.SoftwareAvailable {
-			eval.Hint = eval.SoftwareReason
-		}
+		// No hint here: the selected mode is available and running. The
+		// native-only software reason stays on the disabled option's tooltip,
+		// so the popover does not print a wall of grey text (L-028/L-095).
 		return eval
 	}
 	if eval.SoftwareAvailable {

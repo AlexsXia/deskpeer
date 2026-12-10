@@ -102,16 +102,8 @@ func (cs *controllerSession) renderSessionEncoderSpeedSection(c *ui.Context, p p
 			cs.applyEncoderSpeedChoice,
 		)
 	})
-	if disabled && hint != "" {
-		ui.Text(c, hint).FontSize(10).LineHeight(1.3).TextColor(p.TextMuted)
-	} else if cs.encoderSpeed == "" {
-		if active := cs.activeEncoderSpeedLabel(); active != "" {
-			ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Grow(1)
-				ui.Box(c).Padding(1, 6).Radius(999).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).Shrink(0).Children(func() {
-					ui.Text(c, tr("Auto")+" · "+active).FontSize(9.5).FontWeight(600).TextColor(p.AccentOnSurface).SingleLine()
-				})
-			})
-		}
-	}
+	// No paragraph when the group is disabled: the whole row already reads as
+	// unavailable and each segment carries the full reason in its tooltip. A
+	// permanent grey sentence under every option group was the "wall of text"
+	// that made the popover look broken.
 }
