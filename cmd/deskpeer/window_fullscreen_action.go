@@ -30,7 +30,9 @@ var (
 // an empty black fullscreen space behind: AppKit tears the space down when the
 // window finishes the exit transition, but the window is gone before that when
 // it is hidden or closed mid-fullscreen. Callers therefore exit full screen
-// first and defer the hide/close to the leave-full-screen callback.
+// first and defer the hide/close to the leave-full-screen callback, dispatching
+// the deferred action back onto the UI main thread via mygo.RunOnMain without
+// triggering an extra redraw on non-fullscreen paths.
 func runAfterLeavingFullscreen(win *mygo.Window, action func()) {
 	if win == nil {
 		if action != nil {
@@ -38,10 +40,10 @@ func runAfterLeavingFullscreen(win *mygo.Window, action func()) {
 		}
 		return
 	}
-	runAfterLeavingFullscreenWindow(win, fullscreenExitGrace, action)
+	runAfterLeavingFullscreenWindow(win, fullscreenExitGrace, mygo.RunOnMain, action)
 }
 
-func runAfterLeavingFullscreenWindow(win fullscreenWindow, grace time.Duration, action func()) {
+func runAfterLeavingFullscreenWindow(win fullscreenWindow, grace time.Duration, dispatch func(func()), action func()) {
 	if action == nil {
 		return
 	}
@@ -77,6 +79,10 @@ func runAfterLeavingFullscreenWindow(win fullscreenWindow, grace time.Duration, 
 		}
 		if off != nil {
 			off()
+		}
+		if dispatch != nil {
+			dispatch(action)
+			return
 		}
 		action()
 	}()

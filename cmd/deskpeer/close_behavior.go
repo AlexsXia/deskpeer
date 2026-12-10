@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/preferences"
@@ -79,7 +80,7 @@ func (a *app) confirmFirstCloseBehavior(minimizeToTray bool) {
 	a.closePromptOpen = false
 	if minimizeToTray {
 		a.setCloseBehavior(0)
-		runAfterLeavingFullscreen(a.win, func() { a.update(a.hideToTray) })
+		a.hideMainWindowToTray()
 		return
 	}
 	a.setCloseBehavior(1)
@@ -118,7 +119,25 @@ func (a *app) handleWindowClose(e *mygo.CloseEvent) {
 	e.PreventDefault()
 	// Hiding a window that still owns a fullscreen space leaves an empty black
 	// fullscreen space behind, so leave full screen first.
-	runAfterLeavingFullscreen(a.win, func() { a.update(a.hideToTray) })
+	a.hideMainWindowToTray()
+}
+
+func (a *app) hideMainWindowToTray() {
+	if a.win == nil {
+		a.hideToTray()
+		return
+	}
+	a.hideMainWindowToTrayWith(a.win, fullscreenExitGrace, mygo.RunOnMain)
+}
+
+func (a *app) hideMainWindowToTrayWith(win fullscreenWindow, grace time.Duration, dispatch func(func())) {
+	showSeq := a.mainWinShowSeq.Load()
+	runAfterLeavingFullscreenWindow(win, grace, dispatch, func() {
+		if a.quitting.Load() || a.hostApprovalOpen || !a.closeToTray || a.mainWinShowSeq.Load() != showSeq {
+			return
+		}
+		a.hideToTray()
+	})
 }
 
 func (a *app) closeBehaviorPromptModal(c *ui.Context, p palette) {
@@ -346,6 +365,7 @@ func (a *app) showMainWindow() {
 	if a.quitting.Load() {
 		return
 	}
+	a.mainWinShowSeq.Add(1)
 	wasHidden := a.mainWinHidden.Swap(false)
 	if a.win != nil {
 		if a.win.IsMinimized() {

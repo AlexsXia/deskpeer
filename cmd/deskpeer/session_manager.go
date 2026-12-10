@@ -673,31 +673,15 @@ func (a *app) ensureSessionWindow(title string) {
 	})
 	win.SetWindowButtonsTheme(themeSourceForAppearance(a.appearance))
 	win.OnClose(func(e *mygo.CloseEvent) {
-		if a.quitting.Load() {
-			return
-		}
-		if len(a.activeSessionList()) > 1 {
-			e.PreventDefault()
-			a.sessionClosePromptOpen = true
-			a.tabsVersion.Add(1)
-			win.Invalidate()
-			return
-		}
-		if win.IsFullScreen() {
-			// Closing a window that still owns a fullscreen space strands that
-			// space as an empty black screen; leave full screen first.
-			e.PreventDefault()
-			runAfterLeavingFullscreen(win, win.Destroy)
-		}
+		a.handleSessionWindowClose(win, e)
 	})
 	win.OnClosed(func() {
-		a.sessionWinFocused.Store(false)
-		a.reconcileFullscreenChrome(false)
-		if a.sessionWin.CompareAndSwap(win, nil) {
-			a.closeAllSessions()
-		}
+		a.handleSessionWindowClosed(win)
 	})
 	win.OnFocus(func() {
+		if a.sessionWin.Load() != win {
+			return
+		}
 		a.sessionWinFocused.Store(true)
 		if cur := a.session; cur != nil {
 			cur.onSessionWindowFocus()
@@ -705,6 +689,9 @@ func (a *app) ensureSessionWindow(title string) {
 		a.syncWinKeyHookTarget()
 	})
 	win.OnBlur(func() {
+		if a.sessionWin.Load() != win {
+			return
+		}
 		a.sessionWinFocused.Store(false)
 		if cur := a.session; cur != nil {
 			cur.onSessionWindowBlur()
@@ -722,6 +709,65 @@ func (a *app) ensureSessionWindow(title string) {
 	a.syncSessionWindowTheme()
 	a.syncSessionWindowTitle()
 	a.syncWinKeyHookTarget()
+}
+
+func (a *app) handleSessionWindowClose(win *mygo.Window, e *mygo.CloseEvent) {
+	if win == nil {
+		return
+	}
+	a.handleSessionWindowCloseWith(win, e, win.Invalidate, func() {
+		if a.sessionWin.CompareAndSwap(win, nil) {
+			a.sessionWinFocused.Store(false)
+			a.closeAllSessions()
+		}
+	}, fullscreenExitGrace, mygo.RunOnMain, win.Destroy)
+}
+
+func (a *app) handleSessionWindowCloseWith(
+	win fullscreenWindow,
+	e *mygo.CloseEvent,
+	invalidate func(),
+	detach func(),
+	grace time.Duration,
+	dispatch func(func()),
+	destroy func(),
+) {
+	if a.quitting.Load() {
+		return
+	}
+	if len(a.activeSessionList()) > 1 {
+		e.PreventDefault()
+		a.sessionClosePromptOpen = true
+		a.tabsVersion.Add(1)
+		if invalidate != nil {
+			invalidate()
+		}
+		return
+	}
+	if win != nil && win.IsFullScreen() {
+		// Closing a window that still owns a fullscreen space strands that
+		// space as an empty black screen; detach the session immediately so a
+		// newly opened session does not attach to this dying window, then
+		// leave full screen before destroying it.
+		e.PreventDefault()
+		if detach != nil {
+			detach()
+		}
+		runAfterLeavingFullscreenWindow(win, grace, dispatch, destroy)
+	}
+}
+
+func (a *app) handleSessionWindowClosed(win *mygo.Window) {
+	if a.sessionWin.CompareAndSwap(win, nil) {
+		a.sessionWinFocused.Store(false)
+		a.reconcileFullscreenChrome(false)
+		a.closeAllSessions()
+		return
+	}
+	if a.sessionWin.Load() == nil {
+		a.sessionWinFocused.Store(false)
+		a.reconcileFullscreenChrome(false)
+	}
 }
 
 func (a *app) syncSessionWindowTitle() {

@@ -87,6 +87,7 @@ type app struct {
 	closeBehaviorChosen  bool
 	closePromptOpen      bool
 	mainWinHidden        atomic.Bool
+	mainWinShowSeq       atomic.Uint64
 	quitting             atomic.Bool
 	shutdownOnce         sync.Once
 	tray                 trayController
