@@ -109,6 +109,33 @@ func (a *agent) setSessionPeerVideoCaps(sessionID string, caps *protocol.VideoCo
 	a.approvalMu.Unlock()
 }
 
+func (a *agent) setSessionPeerRequestedCodec(sessionID string, codec protocol.VideoCodec) {
+	if a == nil || sessionID == "" {
+		return
+	}
+	norm := protocol.NormalizeVideoCodec(codec)
+	if norm == protocol.VideoCodecAuto {
+		return
+	}
+	a.approvalMu.Lock()
+	if a.peerRequestedCodec == nil {
+		a.peerRequestedCodec = make(map[string]protocol.VideoCodec)
+	}
+	a.peerRequestedCodec[sessionID] = norm
+	a.approvalMu.Unlock()
+}
+
+func (a *agent) takeSessionPeerRequestedCodec(sessionID string) protocol.VideoCodec {
+	if a == nil || sessionID == "" {
+		return protocol.VideoCodecAuto
+	}
+	a.approvalMu.Lock()
+	codec := a.peerRequestedCodec[sessionID]
+	delete(a.peerRequestedCodec, sessionID)
+	a.approvalMu.Unlock()
+	return protocol.NormalizeVideoCodec(codec)
+}
+
 func (s *liveSession) effectiveLocalVideoCaps() *protocol.VideoCodecCapabilities {
 	if s != nil && s.localVideoCaps != nil {
 		return s.localVideoCaps
@@ -176,6 +203,20 @@ func parseSDPOfferVideoCaps(rawSDP string) (hevc444, h264High, fec bool) {
 	return hevc444, h264High, fec
 }
 
+func shouldNegotiateOfferHEVC444(settings *protocol.VideoSettings, localCaps, remoteCaps *protocol.VideoCodecCapabilities, sdpHEVC444 bool) bool {
+	if localCaps == nil || !localCaps.HEVC444 || remoteCaps == nil || !remoteCaps.HEVC444 || !sdpHEVC444 {
+		return false
+	}
+	if settings == nil {
+		// At SDP Offer time, DataChannel ControlVideo settings have not arrived
+		// yet; negotiate HEVC444Fmtp whenever both peers advertise HEVC 4:4:4
+		// hardware capability and the offer includes profile-id=4 so live 4:2:0
+		// <-> 4:4:4 toggles work without SDP renegotiation.
+		return true
+	}
+	return settings.ChromaSubsampling == protocol.ChromaSubsampling444
+}
+
 func negotiatedVideoTrackFmtp(codec protocol.VideoCodec, localCaps, remoteCaps *protocol.VideoCodecCapabilities, sdpHEVC444, sdpH264High, wantHEVC444 bool) string {
 	switch protocol.NormalizeVideoCodec(codec) {
 	case protocol.VideoCodecHEVC:
@@ -226,10 +267,7 @@ func (ls *liveSession) setupOfferVideoTracks(a *agent, sessionID, offerSDP strin
 		if (codec == protocol.VideoCodecAV1 || codec == protocol.VideoCodecVP9 || codec == protocol.VideoCodecVP8) && ffmpeg == "" {
 			continue
 		}
-		wantHEVC444 := false
-		if vs := ls.videoSettings.Load(); vs != nil && vs.ChromaSubsampling == protocol.ChromaSubsampling444 {
-			wantHEVC444 = true
-		}
+		wantHEVC444 := shouldNegotiateOfferHEVC444(ls.videoSettings.Load(), ls.localVideoCaps, ls.remoteVideoCaps, sdpHEVC444)
 		fmtp := negotiatedVideoTrackFmtp(codec, ls.localVideoCaps, ls.remoteVideoCaps, sdpHEVC444, sdpH264High, wantHEVC444)
 		track, sender, trackErr := ls.peer.AddVideoTrackWithFmtp(codec, fmtp)
 		if trackErr != nil {
@@ -252,7 +290,14 @@ func (ls *liveSession) setupOfferVideoTracks(a *agent, sessionID, offerSDP strin
 				a.log.Warn("add RTP video FEC track failed", "err", fecErr)
 			}
 		}
-		ls.setVideoCodec(protocol.AutoVideoCodec(ls.videoCodecs))
+		initialCodec := protocol.AutoVideoCodec(ls.videoCodecs)
+		if reqCodec := a.takeSessionPeerRequestedCodec(sessionID); reqCodec != protocol.VideoCodecAuto && protocol.VideoCodecSupported(reqCodec, ls.videoCodecs) {
+			initialCodec = reqCodec
+			ls.requestedVideoCodec.Store(reqCodec)
+		} else if protocol.VideoCodecSupported(protocol.VideoCodecAV1, ls.videoCodecs) {
+			initialCodec = protocol.VideoCodecAV1
+		}
+		ls.setVideoCodec(initialCodec)
 		ls.ffmpegPath = ffmpeg
 		ls.videoRTP.Store(true)
 		a.log.Info("video tracks ready", "codecs", ls.videoCodecs, "ffmpeg", ffmpeg, "fec", ls.fecSender != nil, "hevc444", ls.hevc444TrackNegotiated.Load())
@@ -916,10 +961,12 @@ func (a *agent) cancelApproval(sessionID string) {
 		clear(a.pending)
 		clear(a.autoUnlockTrusted)
 		clear(a.peerVideoCaps)
+		clear(a.peerRequestedCodec)
 	} else {
 		delete(a.pending, sessionID)
 		delete(a.autoUnlockTrusted, sessionID)
 		delete(a.peerVideoCaps, sessionID)
+		delete(a.peerRequestedCodec, sessionID)
 	}
 	a.approvalMu.Unlock()
 	if sessionID != "" {

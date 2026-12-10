@@ -534,21 +534,34 @@ func (d *d3d11VADecoder) extractTextureSurface(sample *comObject, pts time.Durat
 	// DPB texture-array slot returns to the decoder pool immediately, callers
 	// (presenter + CPUPlanes) always see subresource 0, and 120fps 4:4:4 decode
 	// avoids per-frame 8MB VRAM CreateTexture2D/Release churn.
-	copyDesc := d3d11Texture2DDesc{
-		Width:      desc.Width,
-		Height:     desc.Height,
-		MipLevels:  1,
-		ArraySize:  1,
-		Format:     desc.Format,
-		SampleDesc: dxgiSampleDesc{Count: 1},
-		Usage:      d3d11UsageDefault,
-		BindFlags:  d3d11BindShaderRes,
+	createDecodedTex := func() (*comObject, error) {
+		var lastErr error
+		for _, bindFlags := range d3d11DecodedTextureBindFlagsOrder(desc.Format) {
+			copyDesc := d3d11Texture2DDesc{
+				Width:      desc.Width,
+				Height:     desc.Height,
+				MipLevels:  1,
+				ArraySize:  1,
+				Format:     desc.Format,
+				SampleDesc: dxgiSampleDesc{Count: 1},
+				Usage:      d3d11UsageDefault,
+				BindFlags:  bindFlags,
+			}
+			t, err := createD3D11Texture2D(d.device, &copyDesc)
+			if err == nil && t != nil {
+				return t, nil
+			}
+			comRelease(t)
+			lastErr = err
+		}
+		if lastErr == nil {
+			lastErr = fmt.Errorf("CreateTexture2D failed for format %d", desc.Format)
+		}
+		return nil, lastErr
 	}
 	var ownedTex *comObject
 	var onRelease func()
-	if err := d.outPool.ensure(desc.Width, desc.Height, desc.Format, d3d11DecodedPoolSize, func() (*comObject, error) {
-		return createD3D11Texture2D(d.device, &copyDesc)
-	}, comRelease); err == nil {
+	if err := d.outPool.ensure(desc.Width, desc.Height, desc.Format, d3d11DecodedPoolSize, createDecodedTex, comRelease); err == nil {
 		if pooledTex, rel, ok := d.outPool.acquire(); ok && pooledTex != nil {
 			comAddRef(pooledTex)
 			ownedTex = pooledTex
@@ -557,7 +570,7 @@ func (d *d3d11VADecoder) extractTextureSurface(sample *comObject, pts time.Durat
 	}
 	if ownedTex == nil {
 		var err error
-		ownedTex, err = createD3D11Texture2D(d.device, &copyDesc)
+		ownedTex, err = createDecodedTex()
 		if err != nil {
 			return nil
 		}

@@ -19,6 +19,58 @@ const (
 	d3d11CreateVideoSupport uintptr = 0x0800
 )
 
+type mfGUIDSpec struct {
+	Data1 uint32
+	Data2 uint16
+	Data3 uint16
+	Data4 [8]byte
+}
+
+func (g mfGUIDSpec) String() string {
+	return fmt.Sprintf(
+		"%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+		g.Data1, g.Data2, g.Data3,
+		g.Data4[0], g.Data4[1], g.Data4[2], g.Data4[3],
+		g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7],
+	)
+}
+
+var (
+	// Windows SDK mfapi.h: MFT_CATEGORY_VIDEO_ENCODER {f79eac7d-e545-4387-bdee-d647d7bde42a}
+	mftCategoryVideoEncoderSpec = mfGUIDSpec{Data1: 0xf79eac7d, Data2: 0xe545, Data3: 0x4387, Data4: [8]byte{0xbd, 0xee, 0xd6, 0x47, 0xd7, 0xbd, 0xe4, 0x2a}}
+	// Windows SDK mfapi.h: MFT_CATEGORY_VIDEO_DECODER {d6c02d4b-6833-45b4-971a-05a4b04bab91}
+	mftCategoryVideoDecoderSpec = mfGUIDSpec{Data1: 0xd6c02d4b, Data2: 0x6833, Data3: 0x45b4, Data4: [8]byte{0x97, 0x1a, 0x05, 0xa4, 0xb0, 0x4b, 0xab, 0x91}}
+	// Windows SDK codecapi.h: CODECAPI_AVEncCommonMaxBitRate {9651eae4-39b9-4ebf-85ef-d7f444ec7465}
+	codecAPIMaxBitRateSpec = mfGUIDSpec{Data1: 0x9651eae4, Data2: 0x39b9, Data3: 0x4ebf, Data4: [8]byte{0x85, 0xef, 0xd7, 0xf4, 0x44, 0xec, 0x74, 0x65}}
+	// Windows SDK codecapi.h: CODECAPI_AVLowLatencyMode {9c27891a-ed7a-40e1-88e8-b22727a024ee}
+	codecAPILowLatencyModeSpec = mfGUIDSpec{Data1: 0x9c27891a, Data2: 0xed7a, Data3: 0x40e1, Data4: [8]byte{0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee}}
+	// Windows SDK codecapi.h: CODECAPI_AVEncMPVDefaultBPictureCount {8d390aac-dc5c-4200-b57f-814d04babab2}
+	codecAPIDefaultBPictureCountSpec = mfGUIDSpec{Data1: 0x8d390aac, Data2: 0xdc5c, Data3: 0x4200, Data4: [8]byte{0xb5, 0x7f, 0x81, 0x4d, 0x04, 0xba, 0xba, 0xb2}}
+)
+
+// d3d11DecodedTextureBindFlagsOrder returns the ordered D3D11 BindFlags to try
+// when allocating a standalone ArraySize=1 decoded frame texture for
+// CopySubresourceRegion + CreateVideoProcessorInputView. DXGI_FORMAT_AYUV (100)
+// rejects D3D11_BIND_SHADER_RESOURCE (0x8) on many drivers and must use 0;
+// planar DXGI_FORMAT_NV12 (103) prefers 0 (universally valid for
+// CopySubresourceRegion and CreateVideoProcessorInputView) with SHADER_RESOURCE
+// fallback; BGRA tries SHADER_RESOURCE first and falls back to 0 cleanly.
+func d3d11DecodedTextureBindFlagsOrder(dxgiFormat uint32) []uint32 {
+	const (
+		dxgiFmtAYUV uint32 = 100
+		dxgiFmtNV12 uint32 = 103
+		bindShader  uint32 = 0x8
+	)
+	switch dxgiFormat {
+	case dxgiFmtAYUV:
+		return []uint32{0}
+	case dxgiFmtNV12:
+		return []uint32{0, bindShader}
+	default:
+		return []uint32{bindShader, 0}
+	}
+}
+
 // d3d11VADecoderEnumFlags returns the MFTEnumEx flags required to discover all
 // Windows D3D11VA hardware decoders: built-in sync DXVA MFTs, async vendor HW
 // MFTs, and Store-packaged local MFTs (e.g., HEVC Video Extensions).
@@ -441,11 +493,11 @@ const (
 	mfAsyncNeedInputOutputGrace = time.Millisecond
 	d3d11DecodedPoolSize        = 8
 
-	dxgiVendorIDNVIDIA     uint32 = 0x10DE
-	dxgiAdapterFlagSoft    uint32 = 2 // DXGI_ADAPTER_FLAG_SOFTWARE
-	nvencBufFmtNV12Policy  uint32 = 0x00000001
-	nvencBufFmtARGBPolicy  uint32 = 0x01000000
-	nvencBufFmtAYUVPolicy  uint32 = 0x04000000
+	dxgiVendorIDNVIDIA    uint32 = 0x10DE
+	dxgiAdapterFlagSoft   uint32 = 2 // DXGI_ADAPTER_FLAG_SOFTWARE
+	nvencBufFmtNV12Policy uint32 = 0x00000001
+	nvencBufFmtARGBPolicy uint32 = 0x01000000
+	nvencBufFmtAYUVPolicy uint32 = 0x04000000
 )
 
 type dxgiAdapterInfo struct {

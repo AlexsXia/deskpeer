@@ -1023,3 +1023,36 @@ func TestApplySelectedCandidatePairSerializesCachesDNSAndHandlesRelayToP2P(t *te
 			relay, changed, ls.relayTransport.Load())
 	}
 }
+
+func TestOfferHEVC444NegotiationAndAuto444HardwareFirstGuardrail(t *testing.T) {
+	caps444 := &protocol.VideoCodecCapabilities{HEVC444: true, H264High: true}
+	caps420 := &protocol.VideoCodecCapabilities{HEVC444: false, H264High: true}
+
+	// At SDP Offer arrival (videoSettings == nil), mutual HEVC444 + SDP profile-id=4 must negotiate HEVC444Fmtp.
+	if !shouldNegotiateOfferHEVC444(nil, caps444, caps444, true) {
+		t.Fatal("expected nil videoSettings at SDP Offer time to negotiate HEVC444 when mutually supported")
+	}
+	if shouldNegotiateOfferHEVC444(nil, caps444, caps420, true) {
+		t.Fatal("expected non-444 remote peer to stay on HEVC Main")
+	}
+	if shouldNegotiateOfferHEVC444(nil, caps444, caps444, false) {
+		t.Fatal("expected SDP without profile-id=4 to stay on HEVC Main")
+	}
+
+	// Legacy Auto + 4:4:4 must never downgrade hardware HEVC to software VP9 4:4:4,
+	// and must never auto-select software VP9 4:4:4 at 4K60 (> 1080p60 pixel rate).
+	hevcAndVP9 := []protocol.VideoCodec{protocol.VideoCodecHEVC, protocol.VideoCodecAV1, protocol.VideoCodecVP9}
+	if got := resolveAutoChroma444Codec(hevcAndVP9, true, 3840, 2160, 60); got != protocol.VideoCodecHEVC {
+		t.Fatalf("4K60 Auto+444 with negotiated HEVC444 = %s, want hevc", got)
+	}
+	if got := resolveAutoChroma444Codec(hevcAndVP9, false, 1920, 1080, 60); got != protocol.VideoCodecAuto {
+		t.Fatalf("1080p60 Auto+444 with HEVC 4:2:0 only = %s, want auto (keep HW HEVC, do not downgrade to SW VP9)", got)
+	}
+	royaltyFree := []protocol.VideoCodec{protocol.VideoCodecAV1, protocol.VideoCodecVP9}
+	if got := resolveAutoChroma444Codec(royaltyFree, false, 3840, 2160, 60); got != protocol.VideoCodecAuto {
+		t.Fatalf("4K60 Auto+444 without HEVC = %s, want auto (must not auto-hijack 4K60 into CPU VP9 4:4:4)", got)
+	}
+	if got := resolveAutoChroma444Codec(royaltyFree, false, 1920, 1080, 60); got != protocol.VideoCodecVP9 {
+		t.Fatalf("1080p60 Auto+444 without HEVC = %s, want vp9", got)
+	}
+}

@@ -266,15 +266,32 @@ func (p *windowsPresenter) ensureUploadTexLocked(fmtCode uint32, w, h int) error
 	}
 	comRelease(p.uploadTex)
 	p.uploadTex = nil
-	desc := d3d11Texture2DDesc{
-		Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1,
-		Format: fmtCode, SampleDesc: dxgiSampleDesc{Count: 1},
-		Usage: d3d11UsageDefault, BindFlags: d3d11BindShaderRes | d3d11BindRenderTarget,
+	// Planar NV12 and packed AYUV CPU upload textures feed VideoProcessorBlt and
+	// reject D3D11_BIND_RENDER_TARGET (and AYUV rejects SHADER_RESOURCE) with
+	// E_INVALIDARG on many Windows D3D11 drivers; only BGRA tries SHADER_RESOURCE
+	// first and falls back to BindFlags=0.
+	bindAttempts := []uint32{0}
+	if fmtCode == dxgiFormatBGRA8UNorm {
+		bindAttempts = []uint32{d3d11BindShaderRes, 0}
 	}
 	var tex *comObject
-	hr, _, _ := syscall.SyscallN(p.device.vtbl[5], uintptr(unsafe.Pointer(p.device)), uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&tex)))
-	if !hresultOK(hr) || tex == nil {
-		return fmt.Errorf("CreateTexture2D upload failed: 0x%08x", uint32(hr))
+	var lastHR uintptr
+	for _, bindFlags := range bindAttempts {
+		desc := d3d11Texture2DDesc{
+			Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1,
+			Format: fmtCode, SampleDesc: dxgiSampleDesc{Count: 1},
+			Usage: d3d11UsageDefault, BindFlags: bindFlags,
+		}
+		hr, _, _ := syscall.SyscallN(p.device.vtbl[5], uintptr(unsafe.Pointer(p.device)), uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&tex)))
+		if hresultOK(hr) && tex != nil {
+			break
+		}
+		lastHR = hr
+		comRelease(tex)
+		tex = nil
+	}
+	if tex == nil {
+		return fmt.Errorf("CreateTexture2D upload failed: 0x%08x", uint32(lastHR))
 	}
 	p.uploadTex = tex
 	p.uploadFmt = fmtCode
@@ -381,4 +398,3 @@ func (p *windowsPresenter) releaseDeviceResourcesLocked() {
 	comRelease(p.device)
 	p.device = nil
 }
-

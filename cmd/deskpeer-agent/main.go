@@ -52,55 +52,56 @@ const defaultServerURL = "https://43.139.148.5"
 const videoSettingsStartFallback = 3 * time.Second
 
 type agent struct {
-	client          *client.Client
-	identityMu      sync.RWMutex
-	identity        *identity.Identity
-	ws              atomic.Pointer[client.SignalConn]
-	injector        input.Injector
-	log             *slog.Logger
-	forceRelay      bool
-	gate            *unattended.Gate
-	statePath       string
-	hostStatePath    string
-	hostCommandPath  string
-	hostPolicyPath   string
-	hostPolicyMu     sync.Mutex
-	agentPolicyPath   string
-	agentHistoryPath  string
-	agentNativeHome   string
-	agentPolicyMu     sync.Mutex
-	agentTaskMu       sync.Mutex
-	agentTasks        *agentTaskManager
-	agentBgCtx        context.Context
-	agentBgCancel     context.CancelFunc
-	agentDetectFn     func(context.Context, agentcli.Policy) []agentcli.DetectedAgent
-	snapshotCaptureFn func() capture.Backend
-	shellDiscoverFn  func(defaultShellID string) []protocol.ShellProfile
-	terminalStartFn  func(cols, rows int, shellPath string, shellArgs []string) (*terminal.Session, error)
-	curtainOpMu      sync.Mutex
-	curtainInFlight  sync.WaitGroup
-	curtainMu        sync.Mutex
-	curtain         privacycurtain.Controller
-	lockScreen      func() error
-	prompter        consent.Prompter
-	ensureAuth      func(context.Context) error
-	refreshAuth     func(context.Context, bool) error
-	offerMu         sync.Mutex
-	approvalMu      sync.Mutex
-	approvalBusy    bool
-	approvalSession   string
-	approvalCancel    context.CancelFunc
-	pending           map[string]*pendingApproval
-	autoUnlockTrusted map[string]string
-	icePrefetchMu   sync.Mutex
-	icePrefetch     map[string]*icePrefetch
-	transportMu     sync.Mutex
-	transports      map[string]string
-	turnHosts       map[string]string
-	peerNATs        map[string]peerNATHint
+	client             *client.Client
+	identityMu         sync.RWMutex
+	identity           *identity.Identity
+	ws                 atomic.Pointer[client.SignalConn]
+	injector           input.Injector
+	log                *slog.Logger
+	forceRelay         bool
+	gate               *unattended.Gate
+	statePath          string
+	hostStatePath      string
+	hostCommandPath    string
+	hostPolicyPath     string
+	hostPolicyMu       sync.Mutex
+	agentPolicyPath    string
+	agentHistoryPath   string
+	agentNativeHome    string
+	agentPolicyMu      sync.Mutex
+	agentTaskMu        sync.Mutex
+	agentTasks         *agentTaskManager
+	agentBgCtx         context.Context
+	agentBgCancel      context.CancelFunc
+	agentDetectFn      func(context.Context, agentcli.Policy) []agentcli.DetectedAgent
+	snapshotCaptureFn  func() capture.Backend
+	shellDiscoverFn    func(defaultShellID string) []protocol.ShellProfile
+	terminalStartFn    func(cols, rows int, shellPath string, shellArgs []string) (*terminal.Session, error)
+	curtainOpMu        sync.Mutex
+	curtainInFlight    sync.WaitGroup
+	curtainMu          sync.Mutex
+	curtain            privacycurtain.Controller
+	lockScreen         func() error
+	prompter           consent.Prompter
+	ensureAuth         func(context.Context) error
+	refreshAuth        func(context.Context, bool) error
+	offerMu            sync.Mutex
+	approvalMu         sync.Mutex
+	approvalBusy       bool
+	approvalSession    string
+	approvalCancel     context.CancelFunc
+	pending            map[string]*pendingApproval
+	autoUnlockTrusted  map[string]string
+	icePrefetchMu      sync.Mutex
+	icePrefetch        map[string]*icePrefetch
+	transportMu        sync.Mutex
+	transports         map[string]string
+	turnHosts          map[string]string
+	peerNATs           map[string]peerNATHint
 	peerKeysMu         sync.RWMutex
 	peerKeys           map[string]string
 	peerVideoCaps      map[string]*protocol.VideoCodecCapabilities
+	peerRequestedCodec map[string]protocol.VideoCodec
 	trustedMu          sync.RWMutex
 	trustedControllers map[string]bool
 	hostStateMu        sync.Mutex
@@ -215,104 +216,104 @@ type icePrefetch struct {
 }
 
 type liveSession struct {
-	agent            *agent
-	id               string
-	controllerID     string
-	controllerName   string
-	controllerEmail  string
-	controllerOS     string
-	controllerFingerprint string
-	peer             *session.Peer
-	channelsMu       sync.RWMutex
-	channels         session.Channels
-	permsMu          sync.RWMutex
-	permissions      protocol.Permissions
+	agent                    *agent
+	id                       string
+	controllerID             string
+	controllerName           string
+	controllerEmail          string
+	controllerOS             string
+	controllerFingerprint    string
+	peer                     *session.Peer
+	channelsMu               sync.RWMutex
+	channels                 session.Channels
+	permsMu                  sync.RWMutex
+	permissions              protocol.Permissions
 	paused                   atomic.Bool
 	privacyCurtain           atomic.Bool
 	localPriority            atomic.Bool
 	lockOnDisconnectOverride atomic.Int32 // 0=unset (follow host policy), 1=force off, 2=force on
-	auditMu          sync.Mutex
-	auditEvents      []hostsession.AuditEvent
-	lastReceivedFile *hostsession.ReceivedFile
-	iceMu            sync.Mutex
-	remoteOfferReady bool
-	pendingRemoteICE []webrtc.ICECandidateInit
-	localICEReady    bool
-	pendingLocalICE  []webrtc.ICECandidateInit
-	addRemoteICEFn   func(webrtc.ICECandidateInit) error
+	auditMu                  sync.Mutex
+	auditEvents              []hostsession.AuditEvent
+	lastReceivedFile         *hostsession.ReceivedFile
+	iceMu                    sync.Mutex
+	remoteOfferReady         bool
+	pendingRemoteICE         []webrtc.ICECandidateInit
+	localICEReady            bool
+	pendingLocalICE          []webrtc.ICECandidateInit
+	addRemoteICEFn           func(webrtc.ICECandidateInit) error
 
-	ctx              context.Context
-	cancel           context.CancelFunc
-	videoMu          sync.Mutex
-	videoCancel      context.CancelFunc
-	videoDone        chan struct{}
-	videoCodecMu     sync.Mutex
-	videoStopped     atomic.Bool
-	videoPaused      atomic.Bool
-	videoEverStarted atomic.Bool
-	cancelOnce       sync.Once
-	doneOnce         sync.Once
-	startOnce        sync.Once
-	videoErrorOnce   sync.Once
-	hostPresenceOnce sync.Once
-	autoUnlockOnce   sync.Once
-	trusted             bool
-	headless            bool
-	agentOnly           bool
-	shellOnly           bool
-	filesOnly           bool
-	fsMu                sync.Mutex
-	fsClosed            bool
-	fsMutOps            []filetransfer.FSMessage
-	fsMutRunning        bool
-	fsReadSem           chan struct{}
-	fsSendMu            sync.Mutex
-	fsDownloadMu        sync.Mutex
-	fsDownloadSeq       uint64
-	fsDownloadCancels   map[string]fsDownloadHandle
-	terminalMu          sync.Mutex
-	termSendMu          sync.Mutex
-	termClosed          bool
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	videoMu              sync.Mutex
+	videoCancel          context.CancelFunc
+	videoDone            chan struct{}
+	videoCodecMu         sync.Mutex
+	videoStopped         atomic.Bool
+	videoPaused          atomic.Bool
+	videoEverStarted     atomic.Bool
+	cancelOnce           sync.Once
+	doneOnce             sync.Once
+	startOnce            sync.Once
+	videoErrorOnce       sync.Once
+	hostPresenceOnce     sync.Once
+	autoUnlockOnce       sync.Once
+	trusted              bool
+	headless             bool
+	agentOnly            bool
+	shellOnly            bool
+	filesOnly            bool
+	fsMu                 sync.Mutex
+	fsClosed             bool
+	fsMutOps             []filetransfer.FSMessage
+	fsMutRunning         bool
+	fsReadSem            chan struct{}
+	fsSendMu             sync.Mutex
+	fsDownloadMu         sync.Mutex
+	fsDownloadSeq        uint64
+	fsDownloadCancels    map[string]fsDownloadHandle
+	terminalMu           sync.Mutex
+	termSendMu           sync.Mutex
+	termClosed           bool
 	termLifecycleStarted bool
-	termSess            *terminal.Session
-	termWriter          *agentPtyWriter
-	termGen             uint64
-	termOpSeq           uint64
-	termOpenCutoffSeq   uint64
-	termReqID           string
-	termShellID         string
-	termOps             []termOp
-	termOpRunning       bool
-	termShellsPushed    atomic.Bool
-	agentMu             sync.Mutex
-	agentClosed         bool
-	agentCatalogSeq     atomic.Uint64
-	agentCatalogSentSeq uint64
-	agentRunner         *agentcli.Runner
-	agentPtyWriter      *agentPtyWriter
-	agentPtyOps         []agentPtyOp
-	agentPtyRunning     bool
-	agentPtySeq         uint64
-	agentPtyCutoffEpoch uint64
-	agentPtyActiveEpoch uint64
-	agentPtyReqID       string
-	agentPtyAgentID     string
-	agentPtyCwd         string
-	agentPtyRevoked     bool
-	agentRunInFlight    atomic.Bool
-	agentRunGen         uint64
-	agentCancelledRuns  map[string]struct{}
-	agentCancelledOrder []string
-	agentPendingRuns    map[string]context.CancelFunc
-	agentReqSem         chan struct{}
-	agentGuestConvs     map[string]bool
-	agentUploads        *agentUploadStore
-	agentPolicyChkAt    atomic.Int64
-	agentPolicyChkMu    sync.Mutex
-	agentSendMu         sync.Mutex
-	initialCwd          string
-	done             chan struct{}
-	hostStartedAt    atomic.Int64
+	termSess             *terminal.Session
+	termWriter           *agentPtyWriter
+	termGen              uint64
+	termOpSeq            uint64
+	termOpenCutoffSeq    uint64
+	termReqID            string
+	termShellID          string
+	termOps              []termOp
+	termOpRunning        bool
+	termShellsPushed     atomic.Bool
+	agentMu              sync.Mutex
+	agentClosed          bool
+	agentCatalogSeq      atomic.Uint64
+	agentCatalogSentSeq  uint64
+	agentRunner          *agentcli.Runner
+	agentPtyWriter       *agentPtyWriter
+	agentPtyOps          []agentPtyOp
+	agentPtyRunning      bool
+	agentPtySeq          uint64
+	agentPtyCutoffEpoch  uint64
+	agentPtyActiveEpoch  uint64
+	agentPtyReqID        string
+	agentPtyAgentID      string
+	agentPtyCwd          string
+	agentPtyRevoked      bool
+	agentRunInFlight     atomic.Bool
+	agentRunGen          uint64
+	agentCancelledRuns   map[string]struct{}
+	agentCancelledOrder  []string
+	agentPendingRuns     map[string]context.CancelFunc
+	agentReqSem          chan struct{}
+	agentGuestConvs      map[string]bool
+	agentUploads         *agentUploadStore
+	agentPolicyChkAt     atomic.Int64
+	agentPolicyChkMu     sync.Mutex
+	agentSendMu          sync.Mutex
+	initialCwd           string
+	done                 chan struct{}
+	hostStartedAt        atomic.Int64
 
 	monitorID  atomic.Int32
 	monitorsMu sync.RWMutex
@@ -332,20 +333,20 @@ type liveSession struct {
 	audioSeq            atomic.Uint64
 	audioCancels        map[audio.Source]audioCaptureHandle
 
-	fileMu               sync.Mutex
-	fileClosed           bool
-	fileRx               *filetransfer.Receiver
-	incomingFileIDs      map[string]struct{}
-	ignoredClipFileIDs   map[string]struct{}
-	ignoredClipFileOrder []string
-	incomingFileActive  atomic.Bool
-	outgoingFileActive  atomic.Bool
-	filesReady          atomic.Bool
-	lastFileErrSent     atomic.Int64
-	lastFileProgSent    atomic.Int64
-	clipboardBatch      filetransfer.ClipboardBatch
-	clipPaste           hostClipboardPasteState
-	sendFilesMu         sync.Mutex
+	fileMu                 sync.Mutex
+	fileClosed             bool
+	fileRx                 *filetransfer.Receiver
+	incomingFileIDs        map[string]struct{}
+	ignoredClipFileIDs     map[string]struct{}
+	ignoredClipFileOrder   []string
+	incomingFileActive     atomic.Bool
+	outgoingFileActive     atomic.Bool
+	filesReady             atomic.Bool
+	lastFileErrSent        atomic.Int64
+	lastFileProgSent       atomic.Int64
+	clipboardBatch         filetransfer.ClipboardBatch
+	clipPaste              hostClipboardPasteState
+	sendFilesMu            sync.Mutex
 	relayTransport         atomic.Bool
 	relayTransportDetected atomic.Bool
 	relayMaxBitrateKbps    atomic.Int32
@@ -356,28 +357,28 @@ type liveSession struct {
 	videoSettingsMon       atomic.Int32 // monitor ID the stored videoSettings were normalized for
 	videoChanged           chan struct{}
 	urgentVideoRestart     atomic.Bool
-	videoBitrateScale    atomic.Uint32
-	lastBitrateChange    atomic.Int64
-	bitrateMu            sync.Mutex
-	highLossStreak       int
-	lowLossStreak        int
-	bitrateCeilingScale  int
-	lastCongestionAt     time.Time
-	ceilingProbePending  bool
-	ceilingProbeFailures int
-	lastLossPct          int
-	lastLossAt           time.Time
-	lastKeyframeRequest atomic.Int64
-	pliMu               sync.Mutex
-	pliWindowStart time.Time
-	pliBurstCount  int
-	lastPLIRecovery time.Time
-	pliStormCount  int
-	lastPLIStormAt time.Time
-	videoRTP            atomic.Bool
-	videoFrameSent      atomic.Bool
-	videoFramesSent     atomic.Uint64
-	videoFrameAt        atomic.Int64
+	videoBitrateScale      atomic.Uint32
+	lastBitrateChange      atomic.Int64
+	bitrateMu              sync.Mutex
+	highLossStreak         int
+	lowLossStreak          int
+	bitrateCeilingScale    int
+	lastCongestionAt       time.Time
+	ceilingProbePending    bool
+	ceilingProbeFailures   int
+	lastLossPct            int
+	lastLossAt             time.Time
+	lastKeyframeRequest    atomic.Int64
+	pliMu                  sync.Mutex
+	pliWindowStart         time.Time
+	pliBurstCount          int
+	lastPLIRecovery        time.Time
+	pliStormCount          int
+	lastPLIStormAt         time.Time
+	videoRTP               atomic.Bool
+	videoFrameSent         atomic.Bool
+	videoFramesSent        atomic.Uint64
+	videoFrameAt           atomic.Int64
 	videoTracks            map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP
 	videoSenders           map[protocol.VideoCodec]*webrtc.RTPSender
 	videoPacketizers       map[protocol.VideoCodec]*videostream.Packetizer
@@ -399,20 +400,20 @@ type liveSession struct {
 	gamepads               sessionGamepadManager
 	videoMidStreamStalls   atomic.Int32
 	encoderSpeedDowngrades atomic.Int32
-	disabledEncoderMu    sync.Mutex
-	disabledEncoders     map[string]bool
-	ffmpegPath          string
-	lastInputError      atomic.Int64
-	lastPointerSeq      atomic.Uint64
-	localPreemptUntil   atomic.Int64
-	lastRemoteMouseAt   atomic.Int64
-	lastCursorTrackAt   atomic.Int64
-	cursorTrackMu       sync.Mutex
-	lastCursorX         float64
-	lastCursorY         float64
-	hasLastCursor       bool
-	inputQueueOnce      sync.Once
-	inputQueue          *inputQueue
+	disabledEncoderMu      sync.Mutex
+	disabledEncoders       map[string]bool
+	ffmpegPath             string
+	lastInputError         atomic.Int64
+	lastPointerSeq         atomic.Uint64
+	localPreemptUntil      atomic.Int64
+	lastRemoteMouseAt      atomic.Int64
+	lastCursorTrackAt      atomic.Int64
+	cursorTrackMu          sync.Mutex
+	lastCursorX            float64
+	lastCursorY            float64
+	hasLastCursor          bool
+	inputQueueOnce         sync.Once
+	inputQueue             *inputQueue
 }
 
 func main() {
@@ -1104,6 +1105,7 @@ func (a *agent) handleRequest(env protocol.Envelope) error {
 	a.setSessionTURNHost(env.SessionID, turnHost)
 	a.setSessionPeerNAT(env.SessionID, payload.NATType, payload.NATPortStep)
 	a.setSessionPeerVideoCaps(env.SessionID, payload.VideoCaps)
+	a.setSessionPeerRequestedCodec(env.SessionID, payload.VideoCodec)
 	a.log.Info("session transport requested", "session_id", env.SessionID, "transport", transport, "turn_host", turnHost, "peer_nat", payload.NATType, "peer_step", payload.NATPortStep)
 	mode := payload.Mode
 	if mode == "" {
@@ -1293,9 +1295,9 @@ func agentAuthInvalid(err error) bool {
 func offerFailureReason(err error) string {
 	if err == nil {
 		if errors.Is(err, errTooManyHostSessions) {
-		return "Remote device reached its maximum concurrent session limit."
-	}
-	return "Remote device could not initialize the WebRTC media session."
+			return "Remote device reached its maximum concurrent session limit."
+		}
+		return "Remote device could not initialize the WebRTC media session."
 	}
 	if strings.Contains(err.Error(), "DTLS fingerprint") {
 		return "Session security verification failed (DTLS fingerprint mismatch)."
@@ -1965,13 +1967,13 @@ func (s *liveSession) handleControl(data []byte) {
 			var preserved *protocol.VideoSettings
 			if prev := s.videoSettings.Load(); prev != nil {
 				preserved = &protocol.VideoSettings{
-					FPS:               prev.FPS,
-					Codec:             prev.Codec,
-					MaxBitrateKbps:    prev.MaxBitrateKbps,
-					ChromaSubsampling: prev.ChromaSubsampling,
+					FPS:                   prev.FPS,
+					Codec:                 prev.Codec,
+					MaxBitrateKbps:        prev.MaxBitrateKbps,
+					ChromaSubsampling:     prev.ChromaSubsampling,
 					HideRemoteCursor:      prev.HideRemoteCursor,
 					ForceHideRemoteCursor: prev.ForceHideRemoteCursor,
-					EncoderSpeed:      prev.EncoderSpeed,
+					EncoderSpeed:          prev.EncoderSpeed,
 				}
 			} else if codec := s.currentVideoCodec(); codec != "" && codec != protocol.VideoCodecAuto {
 				preserved = &protocol.VideoSettings{Codec: codec}
@@ -2622,17 +2624,13 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 		active := prevCodec
 		requested := normalized.Codec
 		s.requestedVideoCodec.Store(requested)
+		effW, effH := videoFrameSizeForCodecWithRelayCap(normalized, relay, protocol.VideoCodecAV1, relayCapKbps)
+		effFPS := effectiveVideoFPSWithRelayCap(protocol.VideoCodecAV1, normalized.FPS, effW, effH, relay, monitor.RefreshRate, relayCapKbps)
 		if requested == protocol.VideoCodecAuto &&
 			normalized.ChromaSubsampling == protocol.ChromaSubsampling444 &&
 			(!relay || effectiveRelayCapBps(relayCapKbps) >= 12_000_000) {
-			if s.hevc444Negotiated() && protocol.VideoCodecSupported(protocol.VideoCodecHEVC, s.videoCodecs) {
-				requested = protocol.VideoCodecHEVC
-			} else if protocol.VideoCodecSupported(protocol.VideoCodecVP9, s.videoCodecs) {
-				requested = protocol.VideoCodecVP9
-			}
+			requested = resolveAutoChroma444Codec(s.videoCodecs, s.hevc444Negotiated(), effW, effH, effFPS)
 		}
-		effW, effH := videoFrameSizeForCodecWithRelayCap(normalized, relay, protocol.VideoCodecAV1, relayCapKbps)
-		effFPS := effectiveVideoFPSWithRelayCap(protocol.VideoCodecAV1, normalized.FPS, effW, effH, relay, monitor.RefreshRate, relayCapKbps)
 		autoCodec := autoVideoCodecForHost(s.videoCodecs, av1Encoder, effW, effH, effFPS, runtime.NumCPU(), runtime.GOARCH)
 		switch {
 		case requested == protocol.VideoCodecAuto:
@@ -2688,6 +2686,9 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 func (s *liveSession) currentVideoSettings() protocol.VideoSettings {
 	if settings := s.videoSettings.Load(); settings != nil {
 		return *settings
+	}
+	if req, ok := s.requestedVideoCodec.Load().(protocol.VideoCodec); ok && req != "" && req != protocol.VideoCodecAuto {
+		return s.applyVideoSettings(&protocol.VideoSettings{Codec: req})
 	}
 	return s.applyVideoSettings(nil)
 }
