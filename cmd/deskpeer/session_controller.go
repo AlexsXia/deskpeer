@@ -902,7 +902,7 @@ func (a *app) failSession(err error) {
 		a.err = readableError(err)
 		if a.session == nil {
 			if window := a.sessionWin.Swap(nil); window != nil {
-				window.Close()
+				runAfterLeavingFullscreen(window, window.Destroy)
 			}
 		}
 		if a.user.ID != "" && a.session == nil {

@@ -843,3 +843,11 @@
 - **证据**：2026-12-09 用户 `mygo dev` 实机 12T 截图反馈顶栏「工作台」「设置」、工作台「主屏 1」「远程桌面」「P2P」以及设置侧栏「视频与通道」选中项全部变成纯色块看不到文字；对照 `internal/ui/desktop/kit/actions.go:285-312` 与 `kit/shell.go:136-163`（均显式设 `seg.ZIndex(1/2)` + 前景 `ui.Row(...).ZIndex(1)`）确认成因，配套像素级回归测试 `Test12TMatchedThumbButtonsRenderVisibleForegroundText`。
 - **Seen**：1×（2026-12-09）
 - **正确做法**：统一通过 `apply12TMatchedItemZ(el, active)` + `render12TMatchedThumb(...)` + 前景 `.ZIndex(1)` 容器封装所有共享几何滑块控件，凡新增或改动 `Absolute()` 背景装饰层均用 `tt.Image()` 校验前景对比像素可见。
+
+### L-084 macOS 全屏窗口不得直接 Hide/Close，必须先退出全屏再隐藏或关闭
+
+- **规则**：`cmd/deskpeer` 中任何会隐藏或销毁窗口的路径（关闭到托盘、首次关闭选择托盘、关闭远控会话窗、关闭全部标签、会话失败回收窗口）必须经 `runAfterLeavingFullscreen(win, action)`：若窗口仍处于原生全屏，先 `SetFullScreen(false)`，等 `OnLeaveFullScreen`（上限 `2s` 兜底，且同一窗口转场期间防重入）后再在主线程执行 `Hide()` / `Destroy()`；会话窗关闭与清理时同步呼叫 `reconcileFullscreenChrome(false)` 复位全屏顶栏隐藏状态。
+- **原因**：AppKit 只有在窗口完成退出全屏转场时才回收它占用的全屏 Space；窗口在转场前被隐藏或销毁，Space 会留在桌面上，表现为“留一个空页面容器 / 黑色全屏空间”。MyGo `internal/darwin/window.go` 的 `Close()`（`send(w.win, "close")`）与 `Hide()`（`orderOut:`）都不做全屏判断，框架层不会兜底。
+- **证据**：2026-12-08 PR #67（`@DurianPancake` 实机复现，`/Applications/DeskPeer.app` v0.0.70，macOS 26.2）：全屏后再关闭，桌面残留黑色全屏空间；回归单测见 `cmd/deskpeer/window_fullscreen_action_test.go`（`TestRunAfterLeavingFullscreenWaitsForLeaveEventBeforeRunningAction`、`TestRunAfterLeavingFullscreenFallsBackAfterGraceTimeout`、`TestRunAfterLeavingFullscreenDeduplicatesConcurrentRequestsForSameWindow`、`TestCloseAllSessionsResetsFullscreenChromeState`）。
+- **Seen**：1×（2026-12-08）
+- **正确做法**：新增窗口隐藏/销毁入口时统一走 `runAfterLeavingFullscreen`（涉及 UI 状态/托盘时经 `a.update(...)` 切回主线程）；真机验收覆盖“主窗全屏 → 关闭到托盘”与“远控窗全屏 → 断开/关闭”两条路径，确认不残留空的全屏 Space。
