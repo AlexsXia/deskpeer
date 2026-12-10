@@ -299,7 +299,7 @@ if printf '%s\n' "$otool_deps" | grep '^/System/Library/' | grep -Ev '^/System/L
   exit 1
 fi
 for fw in VideoToolbox CoreMedia CoreVideo AVFoundation CoreFoundation; do
-  printf '%s\n' "$otool_deps" | grep -Fq "/System/Library/Frameworks/${fw}.framework/"
+  grep -Fq "/System/Library/Frameworks/${fw}.framework/" <<<"$otool_deps"
 done
 if [[ "$(uname -m)" == "$platform_arch" ]]; then
   "$dest/ffmpeg" -hide_banner -devices | grep -F avfoundation
@@ -358,7 +358,7 @@ else
     _ff_rawvideo_muxer \
     _ff_av1_frame_split_bsf \
     _ff_vp9_superframe_split_bsf; do
-    printf '%s\n' "$nm_syms" | grep -Fq "$sym" || {
+    grep -Fq "$sym" <<<"$nm_syms" || {
       echo "cross-compiled FFmpeg missing symbol: $sym" >&2
       exit 1
     }

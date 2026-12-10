@@ -1013,3 +1013,11 @@
 - **证据**：2026-12-09 commits `4970176` / `e5c5968` 与 2026-12-11 PR #92 CI run `48604601914`（`test (macos-15-intel)` job `149360046647` `TestPTYDirectCommandNeverFallsBackToShell (0.65s)`、`test (ubuntu-latest)` job `149360046576` `TestAgentRunnerZeroShellInjectionAndProcessGroupCancel (0.41s)`）；新增可证伪回归测试 `TestDarwinPTYRetainsOutputAcrossMasterPumpStall`（注入 750ms 读取延迟：旧代码 100% `got ""` 失败，新代码通过）与 `TestUnixProcessAliveFromLinuxStatHandlesReapTOCTOU`。
 - **Seen**：2×（2026-12-09, 2026-12-11）
 - **正确做法**：涉及内核 PTY 队列与进程表回收的跨协程/跨进程生命周期代码，必须显式锚定内核引用计数与错误分支，并用注入超过内核超时阈值延迟的确定性回归测试验证。
+
+### L-100 `set -o pipefail` 脚本中禁止用 `printf ... | grep -q` 做符号/字符串包含判断（grep 提前退出会让 printf 收到 SIGPIPE 并产生假失败）
+
+- **规则**：任何 `set -euo pipefail` 的构建/校验脚本，判断变量中是否包含某个字符串时必须改用 here-string（`grep -Fq "$needle" <<<"$haystack"`）或先写入临时文件再 `grep`，严禁 `printf '%s\n' "$haystack" | grep -Fq "$needle"`；`internal/repoguard/workflow_contract_test.go` 的 `TestMacOSFFmpegCrossSymbolCheckAvoidsPipefailSIGPIPE` 锁死该约束。
+- **原因**：`grep -q` 命中第一个匹配就关闭管道，若 `printf` 的剩余输出超过管道缓冲（`nm` 输出 10MB 级二进制时必然发生），`printf` 收到 `SIGPIPE` 以 141 退出；`pipefail` 取管道中最右侧非零状态，于是“符号明明存在”却被判为 `missing symbol` 并让整个交叉编译失败。该问题与架构相关的符号表顺序有关，所以同一脚本 amd64 通过、arm64 失败，极难靠肉眼定位。
+- **证据**：2026-12-10/11 `v0.1.7` 发布流 run `48616973190` 的 `macos-media (macos-15-intel, arm64)`（job `149404761423`）在 `nm "$dest/ffmpeg"` 后报 `tools/build-ffmpeg-minimal-macos.sh: line 361: printf: write error: Broken pipe` 紧接 `cross-compiled FFmpeg missing symbol: _ff_avfoundation_demuxer`，而同轮 amd64 leg 成功；本地用已发布 arm64 `ffmpeg` 复现同一 `printf | grep -Fq` 返回非零、改为 here-string 后 12 个必需符号全部命中。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：构建脚本里的“文本包含”判断一律 here-string/临时文件；凡是 `pipefail` + 提前退出的消费者（`grep -q`、`head`）组合都要审查 producer 是否会 SIGPIPE。
