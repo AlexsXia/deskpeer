@@ -620,6 +620,7 @@ func (a *app) reconnectSessionTab(cs *controllerSession, forceTURN bool) {
 	}
 	guestLocalID := cs.getLocalID()
 	guestAPI := cs.guestClient
+	viewOnly := cs.localViewOnly.Load()
 
 	a.pendingShellID = shellID
 	if guestMode {
@@ -634,6 +635,7 @@ func (a *app) reconnectSessionTab(cs *controllerSession, forceTURN bool) {
 			guestLocalID:    guestLocalID,
 			guestClient:     guestAPI,
 			forceRelayState: forceTURN,
+			viewOnly:        viewOnly,
 		})
 		return
 	}
@@ -645,6 +647,7 @@ func (a *app) reconnectSessionTab(cs *controllerSession, forceTURN bool) {
 		sessionKind:     kind,
 		replaceTabID:    replaceID,
 		forceRelayState: forceTURN,
+		viewOnly:        viewOnly,
 	})
 }
 
@@ -925,6 +928,7 @@ type sessionStartParams struct {
 	guestLocalID    string
 	guestClient     *client.Client
 	forceRelayState bool
+	viewOnly        bool
 }
 
 func logTabEvent(cs *controllerSession, msg string) {

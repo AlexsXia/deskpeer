@@ -19,6 +19,20 @@ class ThemePaletteTest {
     }
 
     @Test
+    fun `Minimal preset resolves to dedicated light and dark palettes`() {
+        assertEquals("minimal", ThemePresetRegistry.normalizePresetId("Minimal"))
+        assertEquals(DeskPeerMinimalLightPalette, ThemePresetRegistry.resolve("minimal", false))
+        assertEquals(DeskPeerMinimalDarkPalette, ThemePresetRegistry.resolve("minimal", true))
+        assertEquals(DeskPeerMinimalLightPalette.surface, DeskPeerMinimalLightPalette.stageSurface)
+        assertEquals(DeskPeerMinimalLightPalette.textPrimary, DeskPeerMinimalLightPalette.stageText)
+        assertEquals(DeskPeerMinimalLightPalette.accent, DeskPeerMinimalLightPalette.stageAccent)
+        assertEquals(DeskPeerMinimalLightPalette.accentText, DeskPeerMinimalLightPalette.stageAccentText)
+        assertNotEquals(DeskPeerMinimalDarkPalette.stageSurface, DeskPeerMinimalLightPalette.stageSurface)
+        assertNotEquals(DeskPeerMinimalDarkPalette.stageText, DeskPeerMinimalLightPalette.stageText)
+        assertEquals(DeskPeerMinimalDarkPalette.videoCanvasBg, DeskPeerMinimalLightPalette.videoCanvasBg)
+    }
+
+    @Test
     fun `N4 light session palette follows light theme while keeping video canvas dark`() {
         assertEquals(N4LightPalette.canvasBg, N4LightPalette.stageBg)
         assertEquals(N4LightPalette.textPrimary, N4LightPalette.stageText)

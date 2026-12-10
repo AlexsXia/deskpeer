@@ -49,10 +49,10 @@ struct N4SettingsView: View {
                 // 2. Theme & ColorMode Sync
                 N4RaisedCard(padding: N4TokensGen.spaceS4) {
                     N4SectionLabel(text: L10n.t("主题与外观模式（账号同步）"))
-                    let presets = ["n4", "12t"]
+                    let presets = ["n4", "12t", "minimal"]
                     N4SegmentedRow(
-                        items: [L10n.t("N4 瓷感"), "12T"],
-                        selectedIndex: vm.themePreset.lowercased() == "n4" ? 0 : 1
+                        items: [L10n.t("N4 瓷感"), "12T", L10n.t("极简")],
+                        selectedIndex: presets.firstIndex(of: vm.themePreset.lowercased()) ?? 1
                     ) { idx in
                         Task { await vm.setThemePreset(presets[idx]) }
                     }
