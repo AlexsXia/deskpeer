@@ -78,6 +78,19 @@ func TestWorkflowGateContracts(t *testing.T) {
 	if strings.Contains(releaseYML, "migration manifest") {
 		t.Fatal(".github/workflows/release.yml must no longer upload migration update-*.json manifests to the main release")
 	}
+	if strings.Contains(releaseYML, "brew install pkg-config nasm cmake meson ninja") {
+		t.Fatal(".github/workflows/release.yml must not install meson or upgrade preinstalled tools via bare brew install on macos-15-intel (see L-092)")
+	}
+	for _, want := range []string{
+		"HOMEBREW_NO_AUTO_UPDATE",
+		"HOMEBREW_NO_INSTALL_UPGRADE",
+		"HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK",
+		"meson-venv",
+	} {
+		if !strings.Contains(releaseYML, want) {
+			t.Fatalf(".github/workflows/release.yml missing %q guard for macos-media dependency install (see L-092)", want)
+		}
+	}
 }
 
 func TestMinimalFFmpegSVTAV1SmokeContracts(t *testing.T) {
