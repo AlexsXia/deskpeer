@@ -48,8 +48,13 @@ const (
 	swHide   uintptr = 0
 	swShowNA uintptr = 8
 
-	swpNoActivate     uintptr = 0x0010
+	hwndTop           uintptr = 0
+	swpNoSize         uintptr = 0x0001
+	swpNoMove         uintptr = 0x0002
 	swpNoZOrder       uintptr = 0x0004
+	swpNoActivate     uintptr = 0x0010
+	swpShowWindow     uintptr = 0x0040
+	swpHideWindow     uintptr = 0x0080
 	swpAsyncWindowPos uintptr = 0x4000
 	wmClose           uintptr = 0x0010
 	wmQuit            uintptr = 0x0012
@@ -60,6 +65,7 @@ var (
 	modUser32              = windows.NewLazySystemDLL("user32.dll")
 	procRegisterClassExW   = modUser32.NewProc("RegisterClassExW")
 	procCreateWindowExW    = modUser32.NewProc("CreateWindowExW")
+	procFindWindowExW      = modUser32.NewProc("FindWindowExW")
 	procDestroyWindow      = modUser32.NewProc("DestroyWindow")
 	procShowWindow         = modUser32.NewProc("ShowWindow")
 	procShowWindowAsync    = modUser32.NewProc("ShowWindowAsync")

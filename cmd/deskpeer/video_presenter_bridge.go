@@ -109,7 +109,7 @@ func isVideoStageOccluded(cs *controllerSession) bool {
 	if _, warn := cs.activeRemoteWarning(); warn != "" {
 		return true
 	}
-	return cs.app != nil && (cs.app.fullscreenChromePeek || cs.app.sessionClosePromptOpen)
+	return cs.app != nil && (cs.app.fullscreenChromePeek || cs.app.fullscreenHandleDragging || cs.app.sessionClosePromptOpen)
 }
 
 func mapDisplayScaleMode(fitMode int) display.ScaleMode {

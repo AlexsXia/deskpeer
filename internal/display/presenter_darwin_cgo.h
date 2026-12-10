@@ -37,6 +37,10 @@ int deskpeer_display_present_bgra(
 
 void deskpeer_display_destroy(void *handle);
 
+// Test-only probe executed on the main thread to verify real CAMetalLayer
+// attachment and zPosition above a sibling surface subview.
+int deskpeer_display_probe_layer_zorder_for_test(double *layerZOut, double *surfaceZOut, int *surfaceSublayersOut, int *hiddenAfterShowOut);
+
 #ifdef __cplusplus
 }
 #endif

@@ -301,3 +301,10 @@ func metalSharpenStrength(srcW, srcH, dstW, dstH int) float32 {
 	}
 	return 0.15
 }
+
+func probeDarwinPresenterLayerZOrderForTest() (rc int, layerZ, surfaceZ float64, surfaceSublayers int, hiddenAfterShow bool) {
+	var cLayerZ, cSurfaceZ C.double
+	var cSurfSubs, cHidden C.int
+	rc = int(C.deskpeer_display_probe_layer_zorder_for_test(&cLayerZ, &cSurfaceZ, &cSurfSubs, &cHidden))
+	return rc, float64(cLayerZ), float64(cSurfaceZ), int(cSurfSubs), cHidden != 0
+}
