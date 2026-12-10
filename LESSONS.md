@@ -1001,3 +1001,15 @@
 - **证据**：2026-12-10/11 `v0.1.7` 发布流 run `48590842807`（job `149310220344`）与 run `48594730937` 的 attempt 1（job `149324405775`）、attempt 2（job `149340391340`）连续 3 次在 `macos-15` 排队 15m0s 被取消，而同轮 `macos-15-intel` 均 0 秒分配并在 14m11s 完成编译；本地实测 `DESKPEER_BUILD_HOST_ARCH=x86_64 bash tools/build-ffmpeg-minimal-macos.sh arm64` 完整交叉编译通过（启用 ARM64 `neon_i8mm` 汇编并通过全部 12 项符号与框架校验），配套 `internal/repoguard/workflow_contract_test.go` 拦截裸 `brew install xcodegen`。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：所有 macOS/iOS 构建与交叉打包统一在稳定可用的 runner 池通过通用 SDK 完成，跨架构构建显式配置 CMake/Meson/Autotools 交叉目标，纯命令行工具优先校验预装与固定 SHA-256 预编译包。
+
+### L-099 macOS PTY 父进程必须持有 slave FD 直至子进程退出且 `TIOCOUTQ == 0`，Linux 进程存活探测必须消解 `/proc/<pid>/stat` 回收 TOCTOU
+
+- **规则**：
+  1. `internal/terminal/pty_darwin.go` 在 `cmd.Start()` 后**严禁立即关闭父进程的 `slave` FD**：必须由单一协调 goroutine 持有 `slave` 直至 `<-sess.waitDone`（子进程已退出）且 `unix.IoctlGetInt(slaveFD, unix.TIOCOUTQ) <= 0`（XNU `tp->t_outq` 已完全排入 master 管道，或 `Session.Close()` 显式关闭，辅以 `5s` 安全上限），并在 `sess.closeHook` 中确保 `slave` 与子进程组在 `master.Close()` 之前关闭；
+  2. Linux 下通过 `kill(pid, 0)` + `/proc/<pid>/stat` 判断进程是否存活（过滤 `'Z'`/`'X'` 僵尸态）时，若 `os.ReadFile("/proc/<pid>/stat")` 返回 `os.ErrNotExist`/`syscall.ESRCH`，必须判定为**已退出**（而非跳过分支默认返回 `true`），且轮询循环一旦观测到进程已死不得二次无保护探测。
+- **原因**：
+  1. 在 XNU（`bsd/kern/tty_pty.c`）中，最后一个 `slave` FD 关闭会立即进入 `ptsclose() -> ttyclose() -> ttywait() (~600ms) -> ttyflush(FREAD|FWRITE)`；若父进程在 `cmd.Start()` 后立即 `slave.Close()`，高负载 CI runner 上 Go 调度器延迟 master 读取协程超过 600ms 就会导致短生命周期命令输出被内核清空（`got ""`，耗时恰好 `0.65s`）；
+  2. Linux 下孙进程收到 `SIGTERM` 刚变为僵尸态时 `kill(pid, 0)` 返回 `nil`，紧接着被 `PID 1` 回收后 `ReadFile("/proc/<pid>/stat")` 返回 `ENOENT`，忽略错误落入 `return true` 会产生“孙进程存活”假阳性（耗时恰好 `0.41s`）。
+- **证据**：2026-12-09 commits `4970176` / `e5c5968` 与 2026-12-11 PR #92 CI run `48604601914`（`test (macos-15-intel)` job `149360046647` `TestPTYDirectCommandNeverFallsBackToShell (0.65s)`、`test (ubuntu-latest)` job `149360046576` `TestAgentRunnerZeroShellInjectionAndProcessGroupCancel (0.41s)`）；新增可证伪回归测试 `TestDarwinPTYRetainsOutputAcrossMasterPumpStall`（注入 750ms 读取延迟：旧代码 100% `got ""` 失败，新代码通过）与 `TestUnixProcessAliveFromLinuxStatHandlesReapTOCTOU`。
+- **Seen**：2×（2026-12-09, 2026-12-11）
+- **正确做法**：涉及内核 PTY 队列与进程表回收的跨协程/跨进程生命周期代码，必须显式锚定内核引用计数与错误分支，并用注入超过内核超时阈值延迟的确定性回归测试验证。

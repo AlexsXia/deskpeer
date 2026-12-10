@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -17,6 +18,8 @@ import (
 )
 
 type UserToken uintptr
+
+var testDarwinPumpBeforeReadHook func()
 
 func Start(opts Options) (*Session, error) {
 	target, args, dir, cols, rows, env, err := resolveExecTarget(opts)
@@ -86,13 +89,16 @@ func Start(opts Options) (*Session, error) {
 		_ = master.Close()
 		return nil, fmt.Errorf("start %s: %w", target, err)
 	}
-	_ = slave.Close()
 
-	// Eagerly pump master into an OS pipe so short-lived processes never hit
-	// XNU's 600ms ptsclose()/ttywait() timeout and lose buffered output before
-	// the caller invokes Session.Read().
+	// Eagerly pump master into an OS pipe so short-lived processes never lose
+	// buffered output before the caller invokes Session.Read().
+	pumpDone := make(chan struct{})
 	go func() {
+		defer close(pumpDone)
 		defer pw.Close()
+		if hook := testDarwinPumpBeforeReadHook; hook != nil {
+			hook()
+		}
 		buf := make([]byte, 4096)
 		for {
 			n, rerr := master.Read(buf)
@@ -114,11 +120,62 @@ func Start(opts Options) (*Session, error) {
 		cmd:    cmd,
 	}
 	sess.startReaper()
+
+	// Hold the parent's slave reference open until the child has exited AND
+	// XNU's PTY output queue (tp->t_outq) has drained into the master pump.
+	// Closing the last slave FD while tp->t_outq still contains unread bytes
+	// enters XNU ptsclose() -> ttywait() (~600ms) -> ttyflush(FREAD|FWRITE),
+	// which discards short-lived command output under heavy CI scheduler load.
+	sessionClosing := make(chan struct{})
+	slaveClosed := make(chan struct{})
+	go func() {
+		defer func() {
+			_ = slave.Close()
+			close(slaveClosed)
+		}()
+		select {
+		case <-sess.waitDone:
+		case <-sessionClosing:
+			return
+		case <-pumpDone:
+			return
+		}
+		drainDeadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(drainDeadline) {
+			select {
+			case <-sessionClosing:
+				return
+			case <-pumpDone:
+				return
+			default:
+			}
+			outq, ioctlErr := unix.IoctlGetInt(slaveFD, unix.TIOCOUTQ)
+			if ioctlErr != nil || outq <= 0 {
+				return
+			}
+			timer := time.NewTimer(2 * time.Millisecond)
+			select {
+			case <-sessionClosing:
+				timer.Stop()
+				return
+			case <-pumpDone:
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+	}()
+
 	pid := 0
 	if cmd.Process != nil {
 		pid = cmd.Process.Pid
 	}
+	var closeOnce sync.Once
 	sess.closeHook = func() {
+		closeOnce.Do(func() {
+			close(sessionClosing)
+		})
+		<-slaveClosed
 		terminateProcessGroup(pid, sess.waitDone)
 	}
 	return sess, nil

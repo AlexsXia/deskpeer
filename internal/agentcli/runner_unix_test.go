@@ -4,6 +4,7 @@ package agentcli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,6 +20,25 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
+func unixProcessAliveFromLinuxStat(stat []byte, readErr error, killRecheck func() error) bool {
+	if readErr != nil {
+		if errors.Is(readErr, os.ErrNotExist) || errors.Is(readErr, syscall.ESRCH) {
+			return false
+		}
+		if killRecheck != nil {
+			return killRecheck() == nil
+		}
+		return false
+	}
+	if idx := strings.LastIndexByte(string(stat), ')'); idx >= 0 && idx+2 < len(stat) {
+		state := stat[idx+2]
+		if state == 'Z' || state == 'X' {
+			return false
+		}
+	}
+	return true
+}
+
 func unixProcessAlive(pid int) bool {
 	if err := syscall.Kill(pid, 0); err != nil {
 		return false
@@ -26,14 +46,12 @@ func unixProcessAlive(pid int) bool {
 	if runtime.GOOS == "linux" {
 		// Inside a container without an init reaper, a terminated grandchild
 		// becomes a zombie ('Z'/'X') for which kill(pid, 0) still returns 0.
-		if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
-			if idx := strings.LastIndexByte(string(stat), ')'); idx >= 0 && idx+2 < len(stat) {
-				state := stat[idx+2]
-				if state == 'Z' || state == 'X' {
-					return false
-				}
-			}
-		}
+		// If init reaps the zombie between kill(pid, 0) and ReadFile, ReadFile
+		// returns os.ErrNotExist and must be treated as dead, not alive.
+		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		return unixProcessAliveFromLinuxStat(stat, err, func() error {
+			return syscall.Kill(pid, 0)
+		})
 	}
 	return true
 }
@@ -175,14 +193,16 @@ wait
 	// Verify grandchild process in the same process group was also killed.
 	if pidBytes, err := os.ReadFile(childPIDFile); err == nil {
 		if childPID, pErr := strconv.Atoi(strings.TrimSpace(string(pidBytes))); pErr == nil && childPID > 0 {
+			alive := true
 			deadline := time.Now().Add(2 * time.Second)
 			for time.Now().Before(deadline) {
 				if !unixProcessAlive(childPID) {
+					alive = false
 					break
 				}
 				time.Sleep(50 * time.Millisecond)
 			}
-			if unixProcessAlive(childPID) {
+			if alive && unixProcessAlive(childPID) {
 				_ = syscall.Kill(childPID, syscall.SIGKILL)
 				t.Fatalf("grandchild pid %d survived process-group cancel", childPID)
 			}
@@ -752,4 +772,23 @@ func TestRunnerConfirmedConversationIDAndOnPTYClosedAndPIDGuard(t *testing.T) {
 	}
 	// Must return immediately without signaling a reaped PID/PGID.
 	usp.Terminate()
+}
+
+func TestUnixProcessAliveFromLinuxStatHandlesReapTOCTOU(t *testing.T) {
+	// Zombie reaped between kill(pid, 0) and ReadFile("/proc/<pid>/stat") returns ENOENT.
+	if unixProcessAliveFromLinuxStat(nil, os.ErrNotExist, func() error { return syscall.ESRCH }) {
+		t.Fatal("reaped process returning os.ErrNotExist from /proc/<pid>/stat must be treated as dead")
+	}
+	if unixProcessAliveFromLinuxStat([]byte("5332 (sleep) Z 1 5330 5330 0 -1 4194304 0 0 0 0\n"), nil, nil) {
+		t.Fatal("zombie state 'Z' must be treated as dead")
+	}
+	if unixProcessAliveFromLinuxStat([]byte("5332 (mock (hang)) X 1 5330 5330 0 -1 4194304 0 0 0 0\n"), nil, nil) {
+		t.Fatal("dead state 'X' with nested parentheses in comm must be treated as dead")
+	}
+	if !unixProcessAliveFromLinuxStat([]byte("5332 (sleep) S 1 5330 5330 0 -1 4194304 0 0 0 0\n"), nil, nil) {
+		t.Fatal("sleeping state 'S' must be treated as alive")
+	}
+	if !unixProcessAliveFromLinuxStat(nil, os.ErrPermission, func() error { return nil }) {
+		t.Fatal("non-ENOENT /proc read error should fall back to kill(pid, 0)")
+	}
 }
