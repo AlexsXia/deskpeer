@@ -12,6 +12,18 @@ import (
 // keeps a broken transition from stranding a hidden or destroyed window.
 const fullscreenExitGrace = 2 * time.Second
 
+type fullscreenWindow interface {
+	IsDestroyed() bool
+	IsFullScreen() bool
+	SetFullScreen(bool)
+	OnLeaveFullScreen(func()) func()
+}
+
+var (
+	pendingFullscreenExitMu sync.Mutex
+	pendingFullscreenExit   = map[fullscreenWindow]struct{}{}
+)
+
 // runAfterLeavingFullscreen runs action once win has left macOS full screen.
 //
 // Hiding or closing an NSWindow while it still owns a fullscreen space leaves
@@ -20,6 +32,16 @@ const fullscreenExitGrace = 2 * time.Second
 // it is hidden or closed mid-fullscreen. Callers therefore exit full screen
 // first and defer the hide/close to the leave-full-screen callback.
 func runAfterLeavingFullscreen(win *mygo.Window, action func()) {
+	if win == nil {
+		if action != nil {
+			action()
+		}
+		return
+	}
+	runAfterLeavingFullscreenWindow(win, fullscreenExitGrace, action)
+}
+
+func runAfterLeavingFullscreenWindow(win fullscreenWindow, grace time.Duration, action func()) {
 	if action == nil {
 		return
 	}
@@ -27,6 +49,14 @@ func runAfterLeavingFullscreen(win *mygo.Window, action func()) {
 		action()
 		return
 	}
+	pendingFullscreenExitMu.Lock()
+	if _, busy := pendingFullscreenExit[win]; busy {
+		pendingFullscreenExitMu.Unlock()
+		return
+	}
+	pendingFullscreenExit[win] = struct{}{}
+	pendingFullscreenExitMu.Unlock()
+
 	left := make(chan struct{})
 	var once sync.Once
 	off := win.OnLeaveFullScreen(func() {
@@ -34,13 +64,20 @@ func runAfterLeavingFullscreen(win *mygo.Window, action func()) {
 	})
 	win.SetFullScreen(false)
 	go func() {
-		timer := time.NewTimer(fullscreenExitGrace)
+		defer func() {
+			pendingFullscreenExitMu.Lock()
+			delete(pendingFullscreenExit, win)
+			pendingFullscreenExitMu.Unlock()
+		}()
+		timer := time.NewTimer(grace)
 		defer timer.Stop()
 		select {
 		case <-left:
 		case <-timer.C:
 		}
-		off()
+		if off != nil {
+			off()
+		}
 		action()
 	}()
 }

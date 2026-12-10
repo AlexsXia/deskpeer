@@ -467,6 +467,7 @@ func (a *app) closeSessionTab(id string) {
 		a.session = nil
 		a.activeSessionID = ""
 		a.sessionClosePromptOpen = false
+		a.reconcileFullscreenChrome(false)
 		a.tabsVersion.Add(1)
 		a.stopAppWinKeyHook()
 		if window := a.sessionWin.Swap(nil); window != nil {
@@ -511,6 +512,7 @@ func (a *app) closeAllSessions() {
 	a.session = nil
 	a.activeSessionID = ""
 	a.sessionClosePromptOpen = false
+	a.reconcileFullscreenChrome(false)
 	a.tabsVersion.Add(1)
 	a.stopAppWinKeyHook()
 	for _, cs := range list {

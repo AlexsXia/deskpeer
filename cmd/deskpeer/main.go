@@ -273,7 +273,6 @@ type app struct {
 	tabsVersion            atomic.Uint64
 	sessionWinFocused      atomic.Bool
 	sessionClosePromptOpen bool
-	sessionCloseConfirmed  bool
 	fullscreenChromeHidden    bool
 	fullscreenChromePeek      bool
 	fullscreenChromeWasFS     bool
