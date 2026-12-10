@@ -284,3 +284,16 @@ func TestWindowsVirtualDisplayDriverContracts(t *testing.T) {
 		}
 	}
 }
+
+func TestMacOSFFmpegCrossSymbolCheckAvoidsPipefailSIGPIPE(t *testing.T) {
+	script := readRepoFile(t, "tools", "build-ffmpeg-minimal-macos.sh")
+	for _, line := range strings.Split(script, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.Contains(trimmed, "printf '%s\\n'") && strings.Contains(trimmed, "| grep -Fq") {
+			t.Fatalf("tools/build-ffmpeg-minimal-macos.sh must not pipe printf into grep -Fq under pipefail: printf gets SIGPIPE after grep -q finds an early match, and pipefail turns that into a false \"missing symbol\" failure: %s", trimmed)
+		}
+	}
+	if !strings.Contains(script, `grep -Fq "$sym" <<<"$nm_syms"`) {
+		t.Fatal("cross-compiled FFmpeg symbol check must read nm output through a here-string")
+	}
+}
