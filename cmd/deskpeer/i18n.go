@@ -2198,6 +2198,31 @@ var zhHansMessages = map[string]string{
 	"No active guest code. Enable sharing in security settings when needed.":                                                           "当前没有有效的临时协助码。需要时可在安全设置中开启共享。",
 	"Permissions, unattended PIN and privacy controls live in Settings → Security & Host.":                                             "权限、无人值守 PIN 与隐私控制都在「设置 → 安全与托管」中。",
 	"Codes are single-use and expire automatically. The other person must approve the connection unless unattended access is enabled.": "协助码仅可使用一次并会自动过期。除非对方开启了无人值守访问，否则需要对方确认。",
+
+	// Bidirectional file drag-and-drop & clipboard copy-paste
+	"No valid local files or folders to send":                                                                "未检测到可发送的本地文件或文件夹",
+	"Sending %d file(s) to controller…":                                                                      "正在向控制端发送 %d 个文件…",
+	"Drop files or folders to send to remote device":                                                         "松开以发送文件或文件夹至远端设备",
+	"Saved to the remote DeskPeer Downloads folder":                                                          "将保存至远端设备的 DeskPeer 下载目录",
+	"File transfer is disabled for this session":                                                             "当前会话未开启文件传输权限",
+	"Enable file transfer permission on the remote device first":                                             "请先在被控端开启文件传输权限",
+	"Preparing clipboard files…":                                                                             "正在准备剪贴板文件…",
+	"Remote device rejected clipboard file paste":                                                            "远端设备拒绝了剪贴板文件粘贴",
+	"Remote device needs an update for clipboard file paste (try drag-and-drop instead)":                     "远端版本暂不支持剪贴板文件粘贴（请升级被控端，或直接拖拽文件发送）",
+	"Pasting · %s":                                                                                           "正在粘贴 · %s",
+	"Syncing to remote clipboard…":                                                                           "正在写入远端剪贴板…",
+	"Could not write files to remote clipboard":                                                              "无法将文件写入远端剪贴板",
+	"Timed out waiting for remote clipboard":                                                                 "等待远端剪贴板就绪超时",
+	"Pasted to remote device":                                                                                "已粘贴到远端设备",
+	"Ready in remote clipboard — press Ctrl+V / Cmd+V to paste":                                              "文件已同步到远端剪贴板，按 Ctrl+V / Cmd+V 即可粘贴",
+	"Copied on remote device":                                                                                "远端已复制文件",
+	"Copied on remote device (%s)":                                                                           "远端已复制文件（%s）",
+	"Copy to clipboard":                                                                                      "复制到本机剪贴板",
+	"Clipboard or file transfer is disabled":                                                                 "剪贴板或文件传输未开启",
+	"Syncing copied files from remote…":                                                                      "正在同步远端复制的文件…",
+	"Copying to clipboard · %s":                                                                              "正在同步至剪贴板 · %s",
+	"Ready in local clipboard — press Ctrl+V to paste":                                                       "已同步至本机剪贴板，按 Ctrl+V 即可粘贴",
+	"Ready in local clipboard — press Cmd+V to paste":                                                        "已同步至本机剪贴板，按 Cmd+V 即可粘贴",
 }
 
 var (

@@ -63,6 +63,7 @@ type n4SessionCacheKey struct {
 	turnProbeBusy          bool
 	preferredTURN          string
 	tabsVersion            uint64
+	fileDragOver           bool
 	activeTabID            string
 	closeAllPrompt         bool
 	tabEnded               bool
@@ -197,6 +198,7 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		encoderSpeed:           cs.encoderSpeed,
 		turnProbeBusy:          a.turnProbeBusy,
 		preferredTURN:          a.preferredTURNNode(),
+		fileDragOver:           cs.fileDragOver.Load(),
 		tabsVersion:            a.tabsVersion.Load(),
 		activeTabID:            a.activeSessionID,
 		closeAllPrompt:         a.sessionClosePromptOpen,
@@ -411,6 +413,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.DirectDisplayActive = cs.directDisplayActive()
 	st.FECEnabled = cs.nativeMedia.fecEnabled.Load()
 	st.NativeMediaBackend = cs.nativeMediaBackendSnapshot()
+	st.FileDragOver = cs.fileDragOver.Load()
 
 	if st.OpenPopover == "display" {
 		for _, m := range cs.monitors {
@@ -525,14 +528,16 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 
 	ft := cs.fileTransferSnapshot()
 	st.FileTransfer = uibridge.FileTransferCardState{
-		Visible:    ft.visible,
-		Active:     ft.active,
-		Direction:  ft.direction,
-		FileName:   ft.name,
-		Detail:     ft.detail,
-		SentBytes:  ft.sent,
-		TotalBytes: ft.total,
-		Tone:       mapBadgeTone(ft.tone),
+		Visible:     ft.visible,
+		Active:      ft.active,
+		Direction:   ft.direction,
+		FileName:    ft.name,
+		Detail:      ft.detail,
+		SentBytes:   ft.sent,
+		TotalBytes:  ft.total,
+		Tone:        mapBadgeTone(ft.tone),
+		ActionLabel: ft.actionLabel,
+		HasAction:   ft.hasAction,
 	}
 
 	st.ToastText = cs.sessionToastText
@@ -764,6 +769,12 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 				cs.markUIStateDirty()
 			}
 		},
+		TriggerFileTransferAction: func() {
+			if cs != nil {
+				cs.triggerFileTransferCardAction()
+				cs.markUIStateDirty()
+			}
+		},
 		ToggleDiagnostics: func() {
 			if cs != nil {
 				cs.diagnosticsOpen.Store(!cs.diagnosticsOpen.Load())
@@ -916,6 +927,28 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 			QuickSendLegacy: func() {
 				if cs != nil {
 					cs.chooseAndSendFile()
+				}
+			},
+			DropLocalFilesToRemote: func(paths []string) {
+				if cs != nil {
+					fm := cs.ensureFileManager()
+					remoteDir := ""
+					if fm != nil {
+						fm.mu.Lock()
+						remoteDir = fm.remote.currentPath
+						fm.mu.Unlock()
+					}
+					cs.handleDroppedLocalPaths(paths, remoteDir)
+				}
+			},
+			DragUploadFromLocal: func(path string) {
+				if cs != nil {
+					cs.dragUploadLocalEntry(path)
+				}
+			},
+			DragDownloadFromRemote: func(path string) {
+				if cs != nil {
+					cs.dragDownloadRemoteEntry(path)
 				}
 			},
 		},

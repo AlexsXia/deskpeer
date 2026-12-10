@@ -240,6 +240,12 @@ func (a *app) ensureHostSessionOverlayWindow() {
 	win.OnBlur(func() {
 		a.handleHostOverlayBlur()
 	})
+	win.OnFileDrop(func(e *mygo.FileDropEvent) {
+		if e == nil || len(e.Paths) == 0 {
+			return
+		}
+		a.handleHostOverlayDroppedFiles(e.Paths)
+	})
 	a.hostSessionWin = win
 }
 

@@ -662,7 +662,7 @@ func TestHostPermissionsHygieneClipboardFiles(t *testing.T) {
 		ClipboardFiles: true,
 		Terminal:       true,
 	}
-	for _, goos := range []string{"darwin", "linux"} {
+	for _, goos := range []string{"freebsd", "android", "ios", ""} {
 		got := sanitizeClipboardFilesPermissionForOS(fullWithClipFiles, goos)
 		if got.ClipboardFiles {
 			t.Fatalf("sanitizeClipboardFilesPermissionForOS(%q) must force ClipboardFiles=false", goos)
@@ -671,9 +671,11 @@ func TestHostPermissionsHygieneClipboardFiles(t *testing.T) {
 			t.Fatalf("sanitizeClipboardFilesPermissionForOS(%q) altered unrelated permissions: %+v", goos, got)
 		}
 	}
-	winGot := sanitizeClipboardFilesPermissionForOS(fullWithClipFiles, "windows")
-	if !winGot.ClipboardFiles {
-		t.Fatal("sanitizeClipboardFilesPermissionForOS(windows) should preserve explicit ClipboardFiles=true")
+	for _, goos := range []string{"windows", "darwin", "linux"} {
+		got := sanitizeClipboardFilesPermissionForOS(fullWithClipFiles, goos)
+		if !got.ClipboardFiles {
+			t.Fatalf("sanitizeClipboardFilesPermissionForOS(%q) should preserve explicit ClipboardFiles=true", goos)
+		}
 	}
 
 	// Default intersection must keep ClipboardFiles=false on all OSes.

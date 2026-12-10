@@ -127,3 +127,44 @@ func TestControlLockOnDisconnectRoundTrip(t *testing.T) {
 		t.Fatalf("decoded lock_on_disconnect = %#v", got)
 	}
 }
+
+func TestControlClipboardFilesRoundTrip(t *testing.T) {
+	offer := ControlMessage{
+		Type:             ControlClipboardFilesOffer,
+		ClipboardOfferID: "offer-1",
+		Total:            2048,
+		FileCount:        2,
+		ClipboardFiles: []ClipboardFileMeta{
+			{Name: "report.pdf", Size: 1024},
+			{Name: "docs", IsDir: true},
+		},
+	}
+	raw, err := json.Marshal(offer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got ControlMessage
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Type != ControlClipboardFilesOffer || got.ClipboardOfferID != "offer-1" || got.FileCount != 2 || len(got.ClipboardFiles) != 2 || !got.ClipboardFiles[1].IsDir {
+		t.Fatalf("decoded offer = %#v", got)
+	}
+
+	ok := true
+	readyRaw, err := json.Marshal(ControlMessage{
+		Type:             ControlClipboardFilesReady,
+		ClipboardBatchID: "0123456789abcdef0123456789abcdef",
+		Enabled:          &ok,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotReady ControlMessage
+	if err := json.Unmarshal(readyRaw, &gotReady); err != nil {
+		t.Fatal(err)
+	}
+	if gotReady.Type != ControlClipboardFilesReady || gotReady.ClipboardBatchID != "0123456789abcdef0123456789abcdef" || gotReady.Enabled == nil || !*gotReady.Enabled {
+		t.Fatalf("decoded ready = %#v", gotReady)
+	}
+}

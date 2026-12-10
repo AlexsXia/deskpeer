@@ -32,11 +32,15 @@ const (
 	maxBufferedBytes           = 512 << 10
 	MaxFileSize                = int64(2 << 30)
 	MaxClipboardFiles          = 32
+	MaxClipboardPasteFiles     = 256
 	MaxClipboardBatchBytes     = int64(2 << 30)
 	maxActiveTransfers         = 16
 	maxPendingClipboardBatches = 16
+	maxAuthorizedPasteBatches  = 16
 	maxRejectedClipboardIDs    = 256
 	PurposeClipboard           = "clipboard"
+	PurposeClipboardPaste      = "clipboard_paste"
+	ClipboardStagingSubdir     = ".deskpeer-clipboard"
 
 	frameManifest byte = 1
 	frameChunk    byte = 2
@@ -443,11 +447,13 @@ type Receiver struct {
 	batchOrder          []string
 	rejectedClipboard   map[string]struct{}
 	rejectedOrder       []string
-	rejectedTransfers   map[string]struct{}
-	rejectedTransOrder  []string
-	allowClipboardFiles atomic.Bool
-	allowDestDir        atomic.Bool
-	destResolver        func(Manifest) (string, error)
+	rejectedTransfers    map[string]struct{}
+	rejectedTransOrder   []string
+	authorizedPaste      map[string]string
+	authorizedPasteOrder []string
+	allowClipboardFiles  atomic.Bool
+	allowDestDir         atomic.Bool
+	destResolver         func(Manifest) (string, error)
 }
 
 // SetAllowDestDir controls whether non-clipboard manifests may specify an
@@ -506,6 +512,8 @@ func (r *Receiver) Close() error {
 	r.rejectedOrder = nil
 	clear(r.rejectedTransfers)
 	r.rejectedTransOrder = nil
+	clear(r.authorizedPaste)
+	r.authorizedPasteOrder = nil
 	return errors.Join(errs...)
 }
 
@@ -662,6 +670,15 @@ func (r *Receiver) start(manifest Manifest) (Event, error) {
 		r.recordRejectedClipboardID(manifest.ID)
 		return Event{}, ErrClipboardFilesDisabled
 	}
+	var pasteStageDir string
+	if manifest.Purpose == PurposeClipboardPaste {
+		stageDir, authorized := r.authorizedPaste[manifest.BatchID]
+		if !authorized || strings.TrimSpace(stageDir) == "" {
+			r.recordRejectedClipboardID(manifest.ID)
+			return Event{}, ErrClipboardFilesDisabled
+		}
+		pasteStageDir = stageDir
+	}
 	if err := validateManifest(manifest); err != nil {
 		return Event{}, err
 	}
@@ -678,7 +695,7 @@ func (r *Receiver) start(manifest Manifest) (Event, error) {
 	if activeBytes+manifest.Size > MaxClipboardBatchBytes {
 		return Event{}, errors.New("active incoming file transfers exceed 2 GiB")
 	}
-	if manifest.Purpose == PurposeClipboard {
+	if manifest.Purpose == PurposeClipboard || manifest.Purpose == PurposeClipboardPaste {
 		if r.batches == nil {
 			r.batches = make(map[string]*receiverBatch)
 		}
@@ -706,7 +723,22 @@ func (r *Receiver) start(manifest Manifest) (Event, error) {
 	}
 	targetDir := r.baseDir
 	fileName := name
-	if manifest.Purpose != PurposeClipboard {
+	if manifest.Purpose == PurposeClipboardPaste {
+		targetDir = pasteStageDir
+		if err := ensureSafeDirectoryTarget(targetDir); err != nil {
+			r.recordRejectedTransferID(manifest.ID)
+			return Event{Manifest: manifest}, err
+		}
+		if rel := strings.TrimSpace(manifest.RelPath); rel != "" {
+			resolvedDir, resolvedName, rerr := prepareRelSubdirs(targetDir, rel)
+			if rerr != nil {
+				r.recordRejectedTransferID(manifest.ID)
+				return Event{Manifest: manifest}, rerr
+			}
+			targetDir = resolvedDir
+			fileName = resolvedName
+		}
+	} else if manifest.Purpose != PurposeClipboard {
 		if r.destResolver != nil {
 			resolved, err := r.destResolver(manifest)
 			if err != nil {
@@ -739,38 +771,13 @@ func (r *Receiver) start(manifest Manifest) (Event, error) {
 			return Event{Manifest: manifest}, err
 		}
 		if rel := strings.TrimSpace(manifest.RelPath); rel != "" {
-			cleanRel, err := SafeRelPath(rel)
-			if err != nil {
+			resolvedDir, resolvedName, rerr := prepareRelSubdirs(targetDir, rel)
+			if rerr != nil {
 				r.recordRejectedTransferID(manifest.ID)
-				return Event{Manifest: manifest}, err
+				return Event{Manifest: manifest}, rerr
 			}
-			parts := strings.Split(cleanRel, "/")
-			fileName = parts[len(parts)-1]
-			if len(parts) > 1 {
-				curDir := targetDir
-				for _, seg := range parts[:len(parts)-1] {
-					curDir = filepath.Join(curDir, seg)
-					if linfo, lerr := os.Lstat(curDir); lerr == nil {
-						if linfo.Mode()&os.ModeSymlink != 0 || !linfo.IsDir() {
-							r.recordRejectedTransferID(manifest.ID)
-							return Event{Manifest: manifest}, errors.New("refusing to write through symlink or non-directory")
-						}
-						if err := winlock.RejectReparsePointPath(curDir); err != nil {
-							r.recordRejectedTransferID(manifest.ID)
-							return Event{Manifest: manifest}, err
-						}
-					} else if errors.Is(lerr, os.ErrNotExist) {
-						if err := os.Mkdir(curDir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-							r.recordRejectedTransferID(manifest.ID)
-							return Event{Manifest: manifest}, err
-						}
-					} else {
-						r.recordRejectedTransferID(manifest.ID)
-						return Event{Manifest: manifest}, lerr
-					}
-				}
-				targetDir = curDir
-			}
+			targetDir = resolvedDir
+			fileName = resolvedName
 		}
 	}
 	temp, err := os.CreateTemp(targetDir, ".deskpeer-*.part")
@@ -905,7 +912,7 @@ func (r *Receiver) cancel(cancel Cancel) (Event, error) {
 		return Event{}, nil
 	}
 	delete(r.files, cancel.ID)
-	if state.manifest.Purpose == PurposeClipboard {
+	if state.manifest.Purpose == PurposeClipboard || state.manifest.Purpose == PurposeClipboardPaste {
 		if batch := r.batches[state.manifest.BatchID]; batch != nil {
 			batch.bytes -= state.manifest.Size
 			if batch.bytes < 0 {
@@ -921,7 +928,7 @@ func (r *Receiver) cancel(cancel Cancel) (Event, error) {
 }
 
 func validateManifest(manifest Manifest) error {
-	if manifest.Purpose != "" && manifest.Purpose != PurposeClipboard {
+	if manifest.Purpose != "" && manifest.Purpose != PurposeClipboard && manifest.Purpose != PurposeClipboardPaste {
 		return errors.New("unknown file transfer purpose")
 	}
 	if manifest.Purpose == PurposeClipboard {
@@ -930,6 +937,13 @@ func validateManifest(manifest Manifest) error {
 		}
 		if strings.TrimSpace(manifest.DestDir) != "" || strings.TrimSpace(manifest.RelPath) != "" || strings.TrimSpace(manifest.TransferID) != "" {
 			return errors.New("clipboard transfer must not specify custom destination")
+		}
+	} else if manifest.Purpose == PurposeClipboardPaste {
+		if !IsValidHex32(manifest.BatchID) || manifest.BatchCount < 1 || manifest.BatchCount > MaxClipboardPasteFiles || manifest.BatchIndex < 0 || manifest.BatchIndex >= manifest.BatchCount {
+			return errors.New("clipboard paste batch metadata is invalid")
+		}
+		if strings.TrimSpace(manifest.DestDir) != "" || strings.TrimSpace(manifest.TransferID) != "" {
+			return errors.New("clipboard paste transfer must not specify custom destination")
 		}
 	} else if manifest.BatchID != "" || manifest.BatchIndex != 0 || manifest.BatchCount != 0 {
 		return errors.New("batch metadata requires clipboard purpose")

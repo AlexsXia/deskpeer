@@ -15,16 +15,19 @@ import (
 )
 
 func TestSupportsFilesForOS(t *testing.T) {
-	if !SupportsFilesForOS("windows") {
-		t.Fatal("expected windows to support file clipboard")
+	for _, goos := range []string{"windows", "darwin", "linux"} {
+		if !SupportsFilesForOS(goos) {
+			t.Fatalf("expected SupportsFilesForOS(%q) == true", goos)
+		}
 	}
-	for _, goos := range []string{"darwin", "linux", "freebsd", ""} {
+	for _, goos := range []string{"freebsd", "android", "ios", ""} {
 		if SupportsFilesForOS(goos) {
 			t.Fatalf("expected SupportsFilesForOS(%q) == false", goos)
 		}
 	}
-	if SupportsFiles() != (runtime.GOOS == "windows") {
-		t.Fatalf("SupportsFiles() = %v, want %v", SupportsFiles(), runtime.GOOS == "windows")
+	wantCurrent := runtime.GOOS == "windows" || runtime.GOOS == "darwin" || runtime.GOOS == "linux"
+	if SupportsFiles() != wantCurrent {
+		t.Fatalf("SupportsFiles() = %v, want %v", SupportsFiles(), wantCurrent)
 	}
 }
 

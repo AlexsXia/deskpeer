@@ -437,6 +437,14 @@ func (cs *controllerSession) renderVideoStageImage(c *ui.Context, interactive bo
 	target := ui.Box(c).Fill().Bind(&cs.screen).Draw(func(p *ui.Painter, r ui.Rect) {
 		cs.drawVideoStage(p, r)
 	})
+	if interactive {
+		if dropped := target.DroppedFiles(); len(dropped) > 0 {
+			cs.handleDroppedLocalPaths(dropped, "")
+		}
+		cs.setFileDragOver(target.FileDragOver())
+	} else {
+		cs.setFileDragOver(false)
+	}
 
 	if interactive {
 		target = target.

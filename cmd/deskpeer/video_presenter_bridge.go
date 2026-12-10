@@ -107,7 +107,7 @@ func isVideoStageOccluded(cs *controllerSession) bool {
 	if cs == nil || cs.closed.Load() || cs.ended.Load() || !cs.isActiveTab() ||
 		!cs.firstFrameReady.Load() || cs.isNonDesktopMode() || cs.isFileManagerOpen() ||
 		cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen ||
-		cs.diagnosticsOpen.Load() || cs.fileTransferSnapshot().visible ||
+		cs.diagnosticsOpen.Load() || cs.fileDragOver.Load() || cs.fileTransferSnapshot().visible ||
 		strings.TrimSpace(cs.sessionToastText) != "" {
 		return true
 	}

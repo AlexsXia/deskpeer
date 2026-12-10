@@ -52,9 +52,14 @@ func New() Backend {
 }
 
 // SupportsFilesForOS reports whether the given GOOS supports file clipboard
-// (CF_HDROP) synchronization.
+// synchronization (Windows CF_HDROP, macOS NSPasteboard file URLs, Linux text/uri-list).
 func SupportsFilesForOS(goos string) bool {
-	return goos == "windows"
+	switch goos {
+	case "windows", "darwin", "linux":
+		return true
+	default:
+		return false
+	}
 }
 
 // SupportsFiles reports whether the current OS supports file clipboard sync.
@@ -102,6 +107,11 @@ func FilesHash(paths []string) ([32]byte, error) {
 		}
 		hash.Write([]byte(path))
 		hash.Write([]byte{0})
+		if info.IsDir() {
+			hash.Write([]byte{1})
+		} else {
+			hash.Write([]byte{0})
+		}
 		binary.BigEndian.PutUint64(metadata[:8], uint64(info.Size()))
 		binary.BigEndian.PutUint64(metadata[8:], uint64(info.ModTime().UnixNano()))
 		hash.Write(metadata[:])

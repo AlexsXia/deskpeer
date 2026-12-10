@@ -7,14 +7,16 @@ type MonitorOption struct {
 }
 
 type FileTransferCardState struct {
-	Visible    bool
-	Active     bool
-	Direction  string
-	FileName   string
-	Detail     string
-	SentBytes  int64
-	TotalBytes int64
-	Tone       ToastTone
+	Visible     bool
+	Active      bool
+	Direction   string
+	FileName    string
+	Detail      string
+	SentBytes   int64
+	TotalBytes  int64
+	Tone        ToastTone
+	ActionLabel string
+	HasAction   bool
 }
 
 type SessionDiagnosticsState struct {
@@ -108,6 +110,7 @@ type SessionState struct {
 	DirectDisplayActive     bool
 	FECEnabled              bool
 	NativeMediaBackend      string
+	FileDragOver            bool
 }
 
 type SessionActions struct {
@@ -146,6 +149,7 @@ type SessionActions struct {
 	SendLockScreen               func()
 	SendFile                     func()
 	DismissFileTransfer          func()
+	TriggerFileTransferAction    func()
 	ToggleDiagnostics            func()
 	CopyDiagnostics              func()
 	ToggleFullscreen             func()
@@ -274,6 +278,9 @@ func (a SessionActions) Safe() SessionActions {
 	}
 	if out.DismissFileTransfer == nil {
 		out.DismissFileTransfer = func() {}
+	}
+	if out.TriggerFileTransferAction == nil {
+		out.TriggerFileTransferAction = func() {}
 	}
 	if out.ToggleDiagnostics == nil {
 		out.ToggleDiagnostics = func() {}

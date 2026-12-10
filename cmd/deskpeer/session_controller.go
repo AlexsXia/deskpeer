@@ -270,6 +270,9 @@ type controllerSession struct {
 	fileRxErr            error
 	fileMgr              *sessionFileManager
 	clipboardBatch       filetransfer.ClipboardBatch
+	clipPaste            controllerClipboardPasteState
+	fileDragOver         atomic.Bool
+	recentContextMenuAt  atomic.Int64
 	sendFilesMu          sync.Mutex
 	done                 chan struct{}
 	doneOnce             sync.Once
@@ -634,6 +637,10 @@ func (cs *controllerSession) handleFile(data []byte) {
 	}
 	switch event.Type {
 	case "start", "progress":
+		if event.Manifest.Purpose == filetransfer.PurposeClipboardPaste {
+			cs.handleIncomingClipboardPasteProgress(event)
+			return
+		}
 		trackedInQueue := cs.updateDownloadTaskFromEvent(event)
 		isStart := event.Type == "start"
 		if event.Manifest.Purpose != filetransfer.PurposeClipboard && (!trackedInQueue || !cs.isFileManagerOpen()) {
@@ -647,6 +654,10 @@ func (cs *controllerSession) handleFile(data []byte) {
 			}
 		}
 	case "complete":
+		if event.Manifest.Purpose == filetransfer.PurposeClipboardPaste {
+			cs.handleCompletedRemoteClipboardPaste(receiver, event)
+			return
+		}
 		if event.Manifest.Purpose == filetransfer.PurposeClipboard {
 			if !cs.permissionSnapshot().ClipboardFiles {
 				return
@@ -890,6 +901,12 @@ func (cs *controllerSession) handleControl(data []byte) {
 		if message.Locked != nil && !*message.Locked {
 			cs.unlockRelativeMouse()
 		}
+	case protocol.ControlClipboardFilesOffer:
+		cs.handleControlClipboardFilesOffer(message)
+	case protocol.ControlClipboardFilesAccept:
+		cs.handleControlClipboardFilesAccept(message)
+	case protocol.ControlClipboardFilesReady:
+		cs.handleControlClipboardFilesReady(message)
 	}
 }
 
@@ -1073,6 +1090,9 @@ func (a *app) sessionView(c *ui.Context) {
 						if cs != nil && cs.renderLegacyNonVideoStage(c, p) {
 						} else if cs != nil && cs.bitmap != nil {
 							cs.renderVideoStageImage(c, !stageStatus.Visible && !a.sessionClosePromptOpen)
+							if cs.fileDragOver.Load() {
+								renderLegacyVideoDropOverlay(c, p, cs.canAcceptDroppedFiles())
+							}
 						}
 						renderSessionStageOverlay(c, p, stageStatus, a.closeSession, a.reconnectSessionViaTURN)
 					}
@@ -1504,6 +1524,15 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		winW, _ := c.Size()
 		cs.app.handleFullscreenChromePointerDown(cs, ev.X, ev.Y, winW)
 	}
+	if ev.Kind == ui.InputPointerDown {
+		cs.noteRemoteInteraction()
+		if mouseButton(ev.Button) == "right" {
+			cs.recentContextMenuAt.Store(time.Now().UnixMilli())
+			cs.noteRemoteCopyIntent()
+		} else if ts := cs.recentContextMenuAt.Load(); ts > 0 && time.Since(time.UnixMilli(ts)) <= 6*time.Second {
+			cs.noteRemoteCopyIntent()
+		}
+	}
 	if !cs.inputChannelOpen() || cs.bitmap == nil {
 		return false
 	}
@@ -1550,10 +1579,15 @@ func (cs *controllerSession) handleEditCommand(command string) bool {
 	}
 	switch command {
 	case "copy":
+		cs.noteRemoteCopyIntent()
 		return sendShortcut([]string{mod}, uint32(ui.CodeKeyC), "c")
 	case "cut":
+		cs.noteRemoteCopyIntent()
 		return sendShortcut([]string{mod}, uint32(ui.CodeKeyX), "x")
 	case "paste", "pasteAndMatchStyle":
+		if cs.tryStartLocalFilePaste(0) {
+			return true
+		}
 		return sendShortcut([]string{mod}, uint32(ui.CodeKeyV), "v")
 	case "selectAll":
 		return sendShortcut([]string{mod}, uint32(ui.CodeKeyA), "a")
@@ -1848,8 +1882,11 @@ func (cs *controllerSession) setPermissions(permissions protocol.Permissions) {
 	if !permissions.Clipboard {
 		cs.clipboardSyncEnabled.Store(false)
 		cs.cancelClipboardFiles()
+		cs.cancelIncomingClipboardPaste()
 	}
 	if hadFiles && !permissions.Files {
+		cs.cancelClipboardFiles()
+		cs.cancelIncomingClipboardPaste()
 		cs.handleFilesPermissionRevoked()
 	}
 }

@@ -26,10 +26,24 @@ func (b *linuxBackend) Read() (Kind, []byte, error) {
 		return 0, nil, err
 	}
 	types, _ := b.listTypes()
+	// L-053: Image formats take strict precedence over file URI lists.
 	if hasImagePNG(types) {
 		data, err := b.readImage()
-		if err == nil && len(data) > 0 {
-			return KindPNG, data, nil
+		if err != nil || len(data) == 0 {
+			if err != nil {
+				return 0, nil, err
+			}
+			return 0, nil, errors.New("clipboard image is empty")
+		}
+		return KindPNG, data, nil
+	}
+	if mime := fileURIListMIME(types); mime != "" {
+		if raw, err := b.readMIME(mime); err == nil && len(raw) > 0 {
+			if files, ferr := filterClipboardPaths(parseFileURIList(raw)); ferr == nil && len(files) > 0 {
+				if encoded, eerr := EncodeFiles(files); eerr == nil {
+					return KindFiles, encoded, nil
+				}
+			}
 		}
 	}
 	data, err := b.readText()
@@ -53,7 +67,19 @@ func (b *linuxBackend) Write(kind Kind, data []byte) error {
 		return err
 	}
 	if kind == KindFiles {
-		return ErrUnsupported
+		paths, err := DecodeFiles(data)
+		if err != nil {
+			return err
+		}
+		files, err := filterClipboardPaths(paths)
+		if err != nil || len(files) != len(paths) {
+			return errors.New("clipboard file must be an existing regular file or directory")
+		}
+		payload := formatFileURIList(files)
+		if b.wayland {
+			return runClipboardCommand("wl-copy", []string{"--type", "text/uri-list"}, payload)
+		}
+		return runClipboardCommand("xclip", []string{"-selection", "clipboard", "-t", "text/uri-list", "-i"}, payload)
 	}
 	if b.wayland {
 		args := []string{"--type", "text/plain;charset=utf-8"}
@@ -97,6 +123,22 @@ func (b *linuxBackend) readImage() ([]byte, error) {
 		return runClipboardOutput("wl-paste", []string{"--type", "image/png", "--no-newline"})
 	}
 	return runClipboardOutput("xclip", []string{"-selection", "clipboard", "-t", "image/png", "-o"})
+}
+
+func (b *linuxBackend) readMIME(mime string) ([]byte, error) {
+	if b.wayland {
+		return runClipboardOutput("wl-paste", []string{"--type", mime, "--no-newline"})
+	}
+	return runClipboardOutput("xclip", []string{"-selection", "clipboard", "-t", mime, "-o"})
+}
+
+func fileURIListMIME(types map[string]bool) string {
+	for _, candidate := range []string{"text/uri-list", "x-special/gnome-copied-files"} {
+		if types[candidate] {
+			return candidate
+		}
+	}
+	return ""
 }
 
 func (b *linuxBackend) readText() ([]byte, error) {

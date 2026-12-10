@@ -344,6 +344,7 @@ type liveSession struct {
 	lastFileErrSent     atomic.Int64
 	lastFileProgSent    atomic.Int64
 	clipboardBatch      filetransfer.ClipboardBatch
+	clipPaste           hostClipboardPasteState
 	sendFilesMu         sync.Mutex
 	relayTransport         atomic.Bool
 	relayTransportDetected atomic.Bool
@@ -1990,8 +1991,13 @@ func (s *liveSession) handleControl(data []byte) {
 			}
 			if !*message.Enabled {
 				s.cancelClipboardFiles()
+				s.cancelIncomingClipboardPaste()
 			}
 		}
+	case protocol.ControlClipboardFilesPrepare:
+		go s.handleControlClipboardFilesPrepare(message)
+	case protocol.ControlClipboardFilesPull:
+		s.handleControlClipboardFilesPull(message)
 	case protocol.ControlAudioSystem:
 		if message.Enabled != nil {
 			enabled := *message.Enabled && s.currentPermissions().AudioSystem
@@ -2234,7 +2240,7 @@ func (s *liveSession) handleFile(data []byte) {
 			}
 			return
 		}
-		if event.Manifest.ID != "" && event.Manifest.Purpose != filetransfer.PurposeClipboard {
+		if event.Manifest.ID != "" && event.Manifest.Purpose != filetransfer.PurposeClipboard && event.Manifest.Purpose != filetransfer.PurposeClipboardPaste {
 			s.trackIncomingFileDone(event.Manifest.ID)
 		}
 		if s.agent != nil && s.agent.log != nil {
@@ -2243,7 +2249,7 @@ func (s *liveSession) handleFile(data []byte) {
 		s.sendControlError(protocol.ErrorCodeFileTransfer, "File transfer: "+err.Error())
 		return
 	}
-	isClipboardFile := event.Manifest.Purpose == filetransfer.PurposeClipboard
+	isClipboardFile := event.Manifest.Purpose == filetransfer.PurposeClipboard || event.Manifest.Purpose == filetransfer.PurposeClipboardPaste
 	switch event.Type {
 	case "start":
 		if !isClipboardFile {
@@ -2290,6 +2296,10 @@ func (s *liveSession) handleFile(data []byte) {
 					Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, FilePath: event.Path, FileDone: true, Sent: event.Sent, Total: event.Total,
 				})
 			}
+		}
+		if event.Manifest.Purpose == filetransfer.PurposeClipboardPaste {
+			s.handleCompletedClipboardPasteEvent(receiver, event)
+			return
 		}
 		if isClipboardFile {
 			perms := s.currentPermissions()
