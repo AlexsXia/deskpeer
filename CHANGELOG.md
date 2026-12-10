@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.6
+
+### 中文
+
+- **新增**：新增「极简」主题并在桌面端、Android 与 iOS 全面支持浅深配色与账号跨端同步，桌面端同时支持从设备菜单快速发起仅观看模式。
+- **优化**：优化桌面端全屏折叠顶栏为胶囊拉手，在 macOS 硬件直出模式下保持常驻可见，并提升高刷新率显示器 120 FPS 远控帧率稳定性。
+- **修复**：修复 Windows 之间远程控制偶发显示 0 FPS 或画面重绘卡住的问题，并消除后台节能限频与双同步等待导致的 120 FPS 掉帧波动。
+
+### English
+
+- **New**: Added the Minimal theme with light and dark palettes synced across desktop, Android, and iOS, plus quick View-Only session launch from the desktop device menu.
+- **Improved**: Refined the desktop fullscreen pull handle into a floating capsule that stays visible over hardware direct video on macOS, and improved 120 FPS pacing stability on high-refresh displays.
+- **Fixed**: Fixed Windows-to-Windows sessions occasionally showing 0 FPS or stalling redraws, and resolved 120 FPS drops caused by background power throttling and double VSync waits.
+
 ## 0.1.5
 
 ### 中文
