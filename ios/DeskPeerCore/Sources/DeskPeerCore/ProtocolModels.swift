@@ -55,6 +55,7 @@ public enum Wire {
     public static let controlClipboardFilesReady = "clipboard.files.ready"
     public static let controlClipboardFilesPull = "clipboard.files.pull"
     public static let controlMouseLock = "mouse_lock"
+    public static let controlCursorShape = "cursor.shape"
     public static let controlLockOnDisconnect = "session.lock_on_disconnect"
     public static let errorCodeAgentCLI = "agent_cli_failed"
     public static let errorCodeFileTransfer = "file_transfer_failed"
@@ -1635,6 +1636,7 @@ public struct ControlMessage: Codable, Sendable {
     public var clipboardOfferId: String?
     public var clipboardBatchId: String?
     public var clipboardFiles: [ClipboardFileMeta]?
+    public var cursor: String?
     public var permissions: Permissions?
     public var action: String?
     public var systemActions: [String]?
@@ -1651,6 +1653,7 @@ public struct ControlMessage: Codable, Sendable {
         case clipboardOfferId = "clipboard_offer_id"
         case clipboardBatchId = "clipboard_batch_id"
         case clipboardFiles = "clipboard_files"
+        case cursor
         case systemActions = "system_actions"
     }
 
@@ -1680,7 +1683,8 @@ public struct ControlMessage: Codable, Sendable {
         fileCount: Int? = nil,
         clipboardOfferId: String? = nil,
         clipboardBatchId: String? = nil,
-        clipboardFiles: [ClipboardFileMeta]? = nil
+        clipboardFiles: [ClipboardFileMeta]? = nil,
+        cursor: String? = nil
     ) {
         self.type = type
         self.monitors = monitors
@@ -1708,6 +1712,7 @@ public struct ControlMessage: Codable, Sendable {
         self.permissions = permissions
         self.action = action
         self.systemActions = systemActions
+        self.cursor = cursor
     }
 
     public init(from decoder: Decoder) throws {
@@ -1738,6 +1743,7 @@ public struct ControlMessage: Codable, Sendable {
         permissions = try c.decodeIfPresent(Permissions.self, forKey: .permissions)
         action = try c.decodeIfPresent(String.self, forKey: .action)
         systemActions = try c.decodeIfPresent([String].self, forKey: .systemActions)
+        cursor = try c.decodeIfPresent(String.self, forKey: .cursor)
     }
 }
 

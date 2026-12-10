@@ -189,6 +189,9 @@
     <string name="virtual_mouse_trackpad_hint">滑动移动指针 · 轻点左键</string>
     <string name="virtual_mouse_trackpad_desc">虚拟鼠标滑动控制区</string>
     <string name="session_tool_rotate">旋转</string>
+    <string name="session_tool_lock_rotation">锁定旋转</string>
+    <string name="session_tool_unlock_rotation">解除旋转锁定</string>
+    <string name="session_orientation_locked">已锁定旋转</string>
     <string name="session_tool_all_windows">展开所有窗口</string>
     <string name="session_tool_show_desktop">显示桌面</string>
     <string name="session_orientation_portrait">竖屏</string>

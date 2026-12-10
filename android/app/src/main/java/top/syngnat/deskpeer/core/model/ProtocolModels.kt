@@ -75,6 +75,7 @@ object Wire {
     const val CONTROL_CLIPBOARD_FILES_READY = "clipboard.files.ready"
     const val CONTROL_CLIPBOARD_FILES_PULL = "clipboard.files.pull"
     const val CONTROL_MOUSE_LOCK = "mouse_lock"
+    const val CONTROL_CURSOR_SHAPE = "cursor.shape"
     const val CONTROL_LOCK_ON_DISCONNECT = "session.lock_on_disconnect"
     const val ERROR_CODE_AGENT_CLI = "agent_cli_failed"
     const val ERROR_CODE_FILE_TRANSFER = "file_transfer_failed"
@@ -1133,6 +1134,7 @@ data class ControlMessage(
     @SerialName("clipboard_offer_id") val clipboardOfferId: String? = null,
     @SerialName("clipboard_batch_id") val clipboardBatchId: String? = null,
     @SerialName("clipboard_files") val clipboardFiles: List<ClipboardFileMeta>? = null,
+    val cursor: String? = null,
 )
 
 @Serializable

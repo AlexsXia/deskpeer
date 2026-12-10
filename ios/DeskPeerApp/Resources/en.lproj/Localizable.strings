@@ -253,6 +253,8 @@
 "文件传输" = "Files only";
 "断开" = "Disconnect";
 "旋屏" = "Rotate";
+"锁定旋转" = "Lock rotation";
+"解除旋转锁定" = "Unlock rotation";
 "自动旋转屏幕" = "Auto-rotate screen";
 "跟随手机握持方向自动切换横屏与竖屏" = "Automatically follow phone orientation between portrait and landscape";
 "新对话" = "New chat";

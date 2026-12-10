@@ -109,6 +109,17 @@ struct SessionView: View {
                 .environment(\.deskPeerPalette, p)
             }
         }
+        // Tapping a remote input field makes the host publish a text caret; raise
+        // the phone IME then so the user can type immediately instead of having
+        // to find the keyboard button in the tool rail first.
+        .onChange(of: state.remoteCursorShape) { _, shape in
+            guard state.permissions.keyboard else { return }
+            if shape == "text" && !keyboardOpen {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    keyboardOpen = true
+                }
+            }
+        }
         .preferredColorScheme(p.dark ? .dark : .light)
         .statusBarHidden(state.phase == .connected && !state.shellMode && !state.headlessMode && !state.filesMode && !controlsVisible && !showFileManager)
         .onAppear {
@@ -346,6 +357,12 @@ struct SessionView: View {
                             bumpDockActivity()
                             sessionOrientation = sessionOrientation.toggled(currentlyLandscape: isLandscape)
                         },
+                        onToggleRotationLock: {
+                            triggerHaptic(.medium)
+                            bumpDockActivity()
+                            sessionOrientation = sessionOrientation.withRotationLock(!sessionOrientation.isLocked)
+                        },
+                        rotationLocked: sessionOrientation.isLocked,
                         onShowAllWindows: {
                             guard state.permissions.keyboard else { return }
                             triggerHaptic(.light)
@@ -1133,6 +1150,8 @@ private struct SessionToolRail: View {
     let keyboardOpen: Bool
     let onTogglePointerMode: () -> Void
     let onToggleOrientation: () -> Void
+    let onToggleRotationLock: () -> Void
+    let rotationLocked: Bool
     let onShowAllWindows: () -> Void
     let onShowDesktop: () -> Void
     let onToggleKeyboard: () -> Void
@@ -1193,6 +1212,15 @@ private struct SessionToolRail: View {
                         accessibilityLabel: "旋转屏幕",
                         accessibilityValue: isLandscape ? "横屏" : "竖屏",
                         action: onToggleOrientation
+                    )
+                    toolTile(
+                        title: rotationLocked ? "解除旋转锁定" : "锁定旋转",
+                        icon: rotationLocked ? "lock.rotation" : "lock.open.rotation",
+                        active: rotationLocked,
+                        disabled: false,
+                        accessibilityLabel: rotationLocked ? "解除旋转锁定" : "锁定旋转",
+                        accessibilityValue: rotationLocked ? "已锁定" : "自动旋转",
+                        action: onToggleRotationLock
                     )
                     toolTile(
                         title: "展开所有窗口",

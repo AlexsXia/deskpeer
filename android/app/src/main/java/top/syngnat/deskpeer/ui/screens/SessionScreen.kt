@@ -54,6 +54,8 @@ import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.PowerSettingsNew
@@ -253,6 +255,18 @@ fun SessionScreen(
         }
     }
 
+    // Raise the controller's own IME as soon as the remote pointer lands on an
+    // editable field, without the user toggling keyboard mode first: the host
+    // pushes the remote cursor shape, so a text cursor means an input is focused
+    // remotely and the phone keyboard is what the user expects to type with.
+    LaunchedEffect(state.remoteCursorShape, state.permissions.keyboard, state.phase) {
+        if (!state.permissions.keyboard || state.phase != SessionPhase.CONNECTED) return@LaunchedEffect
+        if (state.remoteCursorShape == "text" && !showInlineKeyboard) {
+            controlsVisible = false
+            showInlineKeyboard = true
+        }
+    }
+
     LaunchedEffect(pointerMode, showMouseButtons, showInlineKeyboard, state.permissions.mouse, state.phase) {
         val padAvailable = state.phase == SessionPhase.CONNECTED &&
             pointerMode.isVirtualMouse &&
@@ -334,6 +348,7 @@ fun SessionScreen(
                 hapticEnabled = appUiState.hapticFeedback,
                 leftDragLocked = leftDragLocked,
                 externalMouseButtonHeld = leftEdgeHeld || rightEdgeHeld,
+                remoteTextCursor = state.remoteCursorShape == "text",
                 onReleaseDragLock = {
                     if (leftDragLocked) {
                         leftDragLocked = false
@@ -572,9 +587,14 @@ fun SessionScreen(
                         state = state,
                         pointerMode = pointerMode,
                         isLandscape = effectiveLandscape,
+                        rotationLocked = sessionOrientation == SessionOrientation.LOCKED,
                         onTogglePointerMode = { pointerMode = pointerMode.toggled() },
                         onToggleOrientation = {
                             sessionOrientation = sessionOrientation.toggled(effectiveLandscape)
+                            dockTouchSeq++
+                        },
+                        onToggleRotationLock = {
+                            sessionOrientation = sessionOrientation.withRotationLock(sessionOrientation != SessionOrientation.LOCKED)
                             dockTouchSeq++
                         },
                         onShowAllWindows = { engine?.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_ALL_WINDOWS) },
@@ -1124,8 +1144,10 @@ private fun SessionToolRail(
     state: SessionChromeState,
     pointerMode: PointerControlMode,
     isLandscape: Boolean,
+    rotationLocked: Boolean,
     onTogglePointerMode: () -> Unit,
     onToggleOrientation: () -> Unit,
+    onToggleRotationLock: () -> Unit,
     onShowAllWindows: () -> Unit,
     onShowDesktop: () -> Unit,
     onLeftClick: () -> Unit,
@@ -1164,6 +1186,18 @@ private fun SessionToolRail(
             accessibilityLabel = stringResource(R.string.accessibility_rotate_screen),
             stateText = orientationStateDesc,
             onClick = onToggleOrientation,
+        )
+        HudTool(
+            icon = if (rotationLocked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+            label = stringResource(
+                if (rotationLocked) R.string.session_tool_unlock_rotation else R.string.session_tool_lock_rotation,
+            ),
+            selected = rotationLocked,
+            accessibilityLabel = stringResource(
+                if (rotationLocked) R.string.session_tool_unlock_rotation else R.string.session_tool_lock_rotation,
+            ),
+            stateText = if (rotationLocked) stringResource(R.string.session_orientation_locked) else null,
+            onClick = onToggleRotationLock,
         )
         HudTool(
             icon = Icons.Outlined.GridView,

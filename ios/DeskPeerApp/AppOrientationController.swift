@@ -16,7 +16,28 @@ final class AppOrientationController {
             apply(supported: .landscape, preferredGeometry: .landscapeRight)
         case .portrait:
             apply(supported: .portrait, preferredGeometry: .portrait)
+        case .locked:
+            // Keep the orientation the scene already has and stop following the
+            // sensor: restricting the mask to the current axis is what actually
+            // freezes rotation on iOS (there is no per-app "lock" API).
+            let current = currentInterfaceOrientationMask()
+            apply(supported: current, preferredGeometry: nil)
         }
+    }
+
+    private func currentInterfaceOrientationMask() -> UIInterfaceOrientationMask {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            switch windowScene.interfaceOrientation {
+            case .landscapeLeft, .landscapeRight:
+                return .landscape
+            case .portrait, .portraitUpsideDown:
+                return .portrait
+            default:
+                continue
+            }
+        }
+        return supportedOrientations
     }
 
     func resetToDefault() {

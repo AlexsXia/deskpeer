@@ -583,6 +583,9 @@ struct DeskPeerCoreVerify {
         expect(SessionOrientation.portrait.toggled() == .landscape && SessionOrientation.landscape.isLandscape, "SessionOrientation toggles to landscape")
         expect(SessionOrientation.landscape.toggled() == .portrait, "SessionOrientation toggles back to portrait")
         expect(SessionOrientation.portrait.withAutoRotate(true, currentlyLandscape: false) == .auto && SessionOrientation.auto.withAutoRotate(false, currentlyLandscape: true) == .landscape, "SessionOrientation withAutoRotate transitions cleanly")
+        expect(SessionOrientation.auto.withRotationLock(true) == .locked && SessionOrientation.auto.withRotationLock(true).isLocked, "SessionOrientation lock freezes rotation")
+        expect(SessionOrientation.locked.isEffectivelyLandscape(viewportIsLandscape: true) && !SessionOrientation.locked.isEffectivelyLandscape(viewportIsLandscape: false), "SessionOrientation locked keeps the existing axis")
+        expect(SessionOrientation.locked.withRotationLock(false) == .auto, "SessionOrientation unlock resumes sensor rotation")
 
         expect(PointerControlMode.default == .directTouch && !PointerControlMode.default.isVirtualMouse, "PointerControlMode defaults to directTouch")
         expect(PointerControlMode.directTouch.toggled() == .virtualMouse && PointerControlMode.virtualMouse.isVirtualMouse, "PointerControlMode toggles to virtualMouse")
