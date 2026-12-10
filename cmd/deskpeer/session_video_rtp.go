@@ -309,6 +309,8 @@ type VideoAccessUnit struct {
 func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context.CancelFunc, track *webrtc.TrackRemote, codec protocol.VideoCodec, width, height, outWidth, outHeight int, chroma444 bool, hardwareDevice string, generation uint64, done chan struct{}) {
 	endTimer := beginVideoHighResTimer()
 	defer endTimer()
+	endRealtime := mediaexec.BeginRealtimeMedia()
+	defer endRealtime()
 	runCtx, runCancel := context.WithCancel(ctx)
 	unblockCleanup := func() {}
 	defer func() {
@@ -409,6 +411,9 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 		cs.reportVideoDecoderFailure(generation, fmt.Sprintf(tr("Could not start the %s decoder."), strings.ToUpper(string(codec)))+": "+err.Error())
 		return
 	}
+	// The windowless ffmpeg.exe decoder is always "background" to Windows:
+	// keep it off EcoQoS efficiency cores so 90/120 fps decode keeps pace.
+	_ = mediaexec.MarkRealtimeChild(cmd)
 	var decodedFrames atomic.Int64
 	err, feedErr := superviseDecoderPipes(
 		runCtx,
@@ -1974,9 +1979,11 @@ type decodedVideoFrame struct {
 type videoPresentState struct {
 	mu                sync.Mutex
 	pending           *decodedVideoFrame
+	pendingSince      time.Time // when pending last went nil -> non-nil (guarded by mu)
 	presented         *decodedVideoFrame
 	pendingStatus     string
 	redrawQueued      atomic.Bool
+	queuedCount       atomic.Int32
 	invalidateFn      func() // optional test hook overriding sessionWin.Invalidate
 	frameConsumed     chan struct{}
 	frameConsumedOnce sync.Once
@@ -2445,6 +2452,9 @@ func (cs *controllerSession) stageVideoFrame(frame *decodedVideoFrame, nextStatu
 
 	cs.videoPresent.mu.Lock()
 	dropped := cs.videoPresent.pending
+	if dropped == nil {
+		cs.videoPresent.pendingSince = time.Now()
+	}
 	cs.videoPresent.pending = frame
 	if nextStatus != "" {
 		cs.videoPresent.pendingStatus = nextStatus
@@ -2500,6 +2510,7 @@ func (cs *controllerSession) clearVideoPresentFrames() {
 	pending := cs.videoPresent.pending
 	presented := cs.videoPresent.presented
 	cs.videoPresent.pending = nil
+	cs.videoPresent.pendingSince = time.Time{}
 	cs.videoPresent.presented = nil
 	cs.videoPresent.pendingStatus = ""
 	cs.videoPresent.mu.Unlock()
@@ -2532,6 +2543,7 @@ func (cs *controllerSession) commitPendingVideoFrame() bool {
 	cs.videoPresent.mu.Lock()
 	frame := cs.videoPresent.pending
 	cs.videoPresent.pending = nil
+	cs.videoPresent.pendingSince = time.Time{}
 	nextStatus := cs.videoPresent.pendingStatus
 	cs.videoPresent.pendingStatus = ""
 	nativePresent := cs.videoPresent.nativePresentHook
@@ -2618,6 +2630,7 @@ func (cs *controllerSession) videoDisplayLoop() {
 	lastStatus := ""
 	frameConsumed := cs.videoPresent.consumedCh()
 	var pacer videoPlayoutPacer
+	var rearm videoPresentRearm
 	var paceTimer *time.Timer
 	var paceC <-chan time.Time
 	stopPaceTimer := func() {
@@ -2634,7 +2647,9 @@ func (cs *controllerSession) videoDisplayLoop() {
 	}
 	defer func() {
 		stopPaceTimer()
+		rearm.stop()
 		pacer.drain(cs.recycleVideoBuffer)
+		cs.videoPresent.queuedCount.Store(0)
 	}()
 
 	armPaceTimer := func(d time.Duration) {
@@ -2658,6 +2673,7 @@ func (cs *controllerSession) videoDisplayLoop() {
 
 	presentNext := func(now time.Time) {
 		frame := pacer.pop(now)
+		cs.videoPresent.queuedCount.Store(int32(pacer.len()))
 		if frame == nil {
 			return
 		}
@@ -2667,16 +2683,21 @@ func (cs *controllerSession) videoDisplayLoop() {
 			return
 		}
 		var nextStatus string
-		if elapsed := now.Sub(lastReport); elapsed >= time.Second {
+		elapsed := now.Sub(lastReport)
+		curRendered := cs.renderedFrameCount.Load()
+		renderedDelta := int(curRendered - prevRendered)
+		if shouldPublishVideoFPSReport(elapsed, cs.hasMeasuredFPS.Load(), cs.renderedFPS.Load(), renderedDelta) {
 			decFPS := computeStreamFPS(decodedFrames, elapsed)
-			curRendered := cs.renderedFrameCount.Load()
-			presFPS := computeStreamFPS(int(curRendered-prevRendered), elapsed)
+			presFPS := computeStreamFPS(renderedDelta, elapsed)
 			prevRendered = curRendered
 			decodedFrames = 0
 			lastReport = now
 			cs.decodedFPS.Store(int32(decFPS))
-			cs.renderedFPS.Store(int32(presFPS))
-			cs.hasMeasuredFPS.Store(true)
+			prevPublishedFPS := cs.renderedFPS.Swap(int32(presFPS))
+			prevMeasured := cs.hasMeasuredFPS.Swap(true)
+			if !prevMeasured || prevPublishedFPS != int32(presFPS) {
+				cs.markUIStateDirty()
+			}
 			cs.expireRemoteWarningIfNeeded()
 			width, height := frame.sourceWidth, frame.sourceHeight
 			if width <= 0 || height <= 0 {
@@ -2696,6 +2717,9 @@ func (cs *controllerSession) videoDisplayLoop() {
 			}
 		}
 		cs.stageVideoFrame(frame, nextStatus, sessionWin)
+		// Watch the staged frame: if the UI draw that should consume it never
+		// happens, re-issue the redraw instead of latching redrawQueued forever.
+		rearm.ensureArmed()
 	}
 
 	schedulePlayout := func() {
@@ -2729,6 +2753,7 @@ func (cs *controllerSession) videoDisplayLoop() {
 			}
 			if !cs.isActiveTab() {
 				pacer.drain(cs.recycleVideoBuffer)
+				cs.videoPresent.queuedCount.Store(0)
 				stopPaceTimer()
 				cs.recycleVideoBuffer(frame)
 				continue
@@ -2736,31 +2761,47 @@ func (cs *controllerSession) videoDisplayLoop() {
 			sessionWin := cs.app.sessionWin.Load()
 			if sessionWin == nil && cs.videoPresent.invalidateFn == nil {
 				pacer.drain(cs.recycleVideoBuffer)
+				cs.videoPresent.queuedCount.Store(0)
 				stopPaceTimer()
 				cs.recycleVideoBuffer(frame)
 				continue
+			}
+			if now := time.Now(); cs.noteDecodedFrameArrival(now) {
+				// First frame or stall recovery: measure only the time frames
+				// actually flow instead of publishing ~0 fps over the gap.
+				lastReport = now
+				decodedFrames = 0
+				prevRendered = cs.renderedFrameCount.Load()
 			}
 			decodedFrames++
 			if dropped := pacer.push(frame); dropped != nil {
 				cs.recycleVideoBuffer(dropped)
 			}
+			cs.videoPresent.queuedCount.Store(int32(pacer.len()))
 			schedulePlayout()
 		case <-paceC:
 			paceTimer = nil
 			paceC = nil
 			if !cs.isActiveTab() {
 				pacer.drain(cs.recycleVideoBuffer)
+				cs.videoPresent.queuedCount.Store(0)
 				continue
 			}
 			schedulePlayout()
+		case <-rearm.C:
+			rearm.onFire(cs, time.Now(), cs.app.sessionWin.Load())
 		case <-frameConsumed:
 			select {
 			case <-cs.done:
 				return
 			default:
 			}
+			if !cs.hasPendingVideoFrame() {
+				rearm.stop()
+			}
 			if !cs.isActiveTab() {
 				pacer.drain(cs.recycleVideoBuffer)
+				cs.videoPresent.queuedCount.Store(0)
 				stopPaceTimer()
 				continue
 			}

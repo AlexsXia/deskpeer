@@ -38,6 +38,7 @@ func startCaptureProcess(ctx context.Context, ffmpegPath string, args []string, 
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	_ = mediaexec.MarkRealtimeChild(cmd)
 	return &execCaptureProcess{cmd: cmd, stdout: stdout}, nil
 }
 

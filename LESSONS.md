@@ -862,3 +862,15 @@
 - **证据**：2026-12-10 实机反馈（Mac 控原生 HEVC Windows 持续黑屏、控走位图渲染的 Windows 正常）+ 对照 MyGo `v0.10.0` `internal/darwin/{window,surface}.go` 与 `internal/windows/{window,surface,titlebar,topedge}.go` 源码核验；回归测试覆盖 macOS 真实 AppKit/Metal `CAMetalLayer` 实测（`internal/display/presenter_zorder_darwin_test.go`）、Windows Z-order 参数与宿主解析测试（`internal/display/presenter_zorder_windows_test.go`）及 `cmd/deskpeer` 遮挡守卫测试。
 - **Seen**：1×（2026-12-10）
 - **正确做法**：任何在 MyGo 原生窗口上叠加平台图形层（`CALayer` / `HWND`）时，必须先查实 MyGo 窗口树结构（视图/子窗口父子关系、Z-order、事件响应链与跨线程消息规则），并用实机或真实原生对象单测验证可见性与输入穿透。
+
+### L-086 Windows 远控防假 `0fps`/冻帧与 120fps 掉 90fps 五重护栏：关闭后台 EcoQoS、重置首帧/恢复窗口、重发丢失的 `redrawQueued`、禁止 144–180Hz 采集拍频睡眠及消除双 VSync 阻塞
+
+- **规则**：
+  1. **Windows 实时视频进程与无窗 `ffmpeg.exe` 子进程必须显式退出 EcoQoS 与计时器降频**：通过 `internal/mediaexec/realtime*.go`（`BeginRealtimeMedia` / `MarkRealtimeChild` / `MarkRealtimeProcessID`）调用 `SetProcessInformation(ProcessPowerThrottling)` 同时清除 `EXECUTION_SPEED (0x1)` 与 `IGNORE_TIMER_RESOLUTION (0x4)`（Windows 10 自动回退仅清除 `0x1`），覆盖 `deskpeer-agent`、`cmd/deskpeer` 解码循环与全部无窗 `ffmpeg.exe` 编解码子进程，避免 Windows 11 将其判为后台进程停到能效核并忽略 `timeBeginPeriod(1)`。
+  2. **禁止首帧/恢复空窗污染 FPS 窗口、禁止以 UI 呈现停滞误清零解码 FPS，并对 `redrawQueued` 单次闩锁加超时自愈**：`cmd/deskpeer/session_video_stats.go` 在首帧或 `>= 1s` 停顿恢复时经 `noteDecodedFrameArrival` 重置 `lastReport`/`decodedFrames`/`prevRendered`；`telemetryLoop` 改为依据 `videoDecodeStalled`（`lastDecodedFrameAt`）判断真断流；`videoPresentRearm` 对超 `100ms`（指数退避至 `800ms`）未被消费的 `pending` 帧调用 `forceVideoRedraw` 打破死锁；从 `0fps` 恢复渲染时满足 `250ms` 且 `renderedDelta > 0` 即提前刷新真实帧率并强制 `markUIStateDirty()`。
+  3. **原生 GPU 采集仅在 `refreshHz >= 2*fps` 时降采样睡眠**：`cmd/deskpeer-agent/video_native_pipeline.go` 通过 `nativeCaptureDecimationPolicy` 避免在 144/165/180Hz 屏跑 120fps 时睡 `6.25ms` + Windows 计时器过冲而跳过相邻 VSync 跌至 72–90fps；240Hz→120fps 等场景使用单调网格提前一个显示器周期唤醒。
+  4. **控制端 120fps 呈帧衔接队列深度且 Windows Direct Display 禁止在 UI 线程二次阻塞 VSync**：`cmd/deskpeer/session_video_scale.go` 以 `hasMoreVideoFramesToDraw()`（`pending != nil || queuedCount > 0`）避免 `frameConsumed` 调度窗口错过 120Hz VSync（空闲仍保持零 `AnimationFrame` 空转，遵守 `L-073`）；`internal/display/presenter_d3d11_windows.go` 非 tearing 下使用 Flip-Discard `Present(0, 0)`（`windowsPresentSyncParams`）避免与 MyGo 主窗口串行双等 VSync。
+- **原因**：2026-12-10 用户反馈最新版 Windows 控 Windows 出现顶栏 `1080p · 0fps · 4:4:4 · P2P` 且 120fps 掉至 ~90fps；逐层审计实证上述 Windows 11 EcoQoS/计时器降频、首帧/恢复统计窗口包含连接空窗、`redrawQueued` 闩锁丢失、144–180Hz 原生采集 `capMinInterval` 拍频、控制端队列唤醒错拍与 DXGI 非 tearing 双 VSync 阻塞叠加导致。
+- **证据**：2026-12-10 现场诊断报告（`1920×1080 @ 60fps`、`VP9 4:4:4`、`1.10 Mbps`、`Loss 0%`、截图 `1080p · 0fps · 4:4:4 · P2P`）与回归单测：`internal/mediaexec/realtime_test.go`、`realtime_windows_test.go`、`cmd/deskpeer/session_video_stats_test.go`、`cmd/deskpeer-agent/video_native_capture_policy_test.go`、`internal/display/presenter_zorder_windows_test.go`（`TestWindowsPresentSyncParamsNeverDoubleWaitVSync`）。
+- **Seen**：1×（2026-12-10）
+- **正确做法**：所有 Windows 后台实时媒体进程/子进程统一接入 `mediaexec` 实时声明；高刷采集降采样必须按 `refreshHz >= 2*fps` 门控并单调对齐；控制端 FPS 报告与重绘唤醒均须防空窗污染与单次闩锁丢失。

@@ -99,3 +99,15 @@ func TestResolvePresenterHostHWNDPrefersMyGoSurfaceChild(t *testing.T) {
 		t.Fatalf("resolvePresenterHostHWND with MyGoSurface = 0x%x, want surface 0x%x", got, surfaceHWND)
 	}
 }
+
+func TestWindowsPresentSyncParamsNeverDoubleWaitVSync(t *testing.T) {
+	if si, flags := windowsPresentSyncParams(true, true); si != 0 || flags != dxgiPresentAllowTearing {
+		t.Fatalf("VRR tearing params = (%d, 0x%x), want (0, 0x%x)", si, flags, dxgiPresentAllowTearing)
+	}
+	if si, flags := windowsPresentSyncParams(true, false); si != 0 || flags != 0 {
+		t.Fatalf("non-tearing VRR params = (%d, 0x%x), want (0, 0) to avoid serial double-VSync stall", si, flags)
+	}
+	if si, flags := windowsPresentSyncParams(false, false); si != 0 || flags != 0 {
+		t.Fatalf("standard params = (%d, 0x%x), want (0, 0)", si, flags)
+	}
+}

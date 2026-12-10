@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"syscall"
 	"unsafe"
-
-	"golang.org/x/sys/windows"
 )
 
 func (p *windowsPresenter) presentBGRALocked(pixels []byte, stride, w, h int) error {
@@ -233,16 +231,26 @@ func (p *windowsPresenter) videoProcessorBlitLocked(srcTexPtr uintptr, backBuf *
 	return nil
 }
 
-func (p *windowsPresenter) presentSwapChainLocked() error {
-	var hr uintptr
-	if p.vrr && p.tearingSupported {
-		hr, _, _ = syscall.SyscallN(p.swapChain.vtbl[8], uintptr(unsafe.Pointer(p.swapChain)), 0, uintptr(dxgiPresentAllowTearing))
-	} else {
-		if p.waitableObj != 0 {
-			_, _ = windows.WaitForSingleObject(windows.Handle(p.waitableObj), 100)
-		}
-		hr, _, _ = syscall.SyscallN(p.swapChain.vtbl[8], uintptr(unsafe.Pointer(p.swapChain)), 1, 0)
+func windowsPresentSyncParams(vrr, tearingSupported bool) (syncInterval, flags uint32) {
+	if vrr && tearingSupported {
+		return 0, dxgiPresentAllowTearing
 	}
+	// PresentSurface runs inside MyGo's UI Draw callback whose parent window
+	// already paces on display VSync. Calling Present(1, 0) here would block
+	// the UI thread on a second serial VSync and cut 120 fps to 60–90 fps;
+	// Flip-Discard Present(0, 0) hands the latest frame to DWM non-blockingly
+	// without tearing.
+	return 0, 0
+}
+
+func (p *windowsPresenter) presentSwapChainLocked() error {
+	syncInterval, flags := windowsPresentSyncParams(p.vrr, p.tearingSupported)
+	hr, _, _ := syscall.SyscallN(
+		p.swapChain.vtbl[8],
+		uintptr(unsafe.Pointer(p.swapChain)),
+		uintptr(syncInterval),
+		uintptr(flags),
+	)
 	if !hresultOK(hr) {
 		return fmt.Errorf("IDXGISwapChain::Present failed: 0x%08x", uint32(hr))
 	}

@@ -19,6 +19,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/media"
+	"syngnat.top/deskpeer/internal/mediaexec"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/session"
 	"syngnat.top/deskpeer/internal/videostream"
@@ -795,6 +796,8 @@ loop:
 func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCodec) error {
 	endTimer := beginVideoHighResTimer()
 	defer endTimer()
+	endRealtime := mediaexec.BeginRealtimeMedia()
+	defer endRealtime()
 
 	track := s.videoTracks[codec]
 	if track == nil {
