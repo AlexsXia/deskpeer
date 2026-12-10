@@ -851,3 +851,14 @@
 - **证据**：2026-12-08 PR #67（`@DurianPancake` 实机复现，`/Applications/DeskPeer.app` v0.0.70，macOS 26.2）及 2026-12-10 PR #79 CR 跟进修复；回归单测见 `cmd/deskpeer/window_fullscreen_action_test.go`。
 - **Seen**：1×（2026-12-08）
 - **正确做法**：新增窗口隐藏/销毁入口时统一走 `runAfterLeavingFullscreen`（依赖 `mygo.RunOnMain` 在异步退出全屏后切回主线程），对延迟隐藏校验窗口唤起序号与审批态，对延迟销毁先摘除全局窗口指针后再退全屏；真机验收覆盖“主窗全屏 → 关闭到托盘”与“远控窗全屏 → 断开/关闭”两条路径。
+
+### L-085 桌面端路线 B 原生直出层必须显式高于 MyGo 渲染表面，且不得破坏 MyGo 图层查找或截断键鼠输入
+
+- **规则**：
+  1. **macOS（`internal/display/presenter_darwin_cgo.m`）**：挂在 `NSWindow.contentView.layer` 上的直出 `CAMetalLayer` 必须设置 `layer.zPosition = 1000.0`（并在 `deskpeer_display_set_visible(..., 1)` 时维持），确保合成层级高于同级子视图 `MyGoSurfaceView.layer`（默认 `zPosition = 0`）；同时严禁把视频 `CAMetalLayer` 挂入 `MyGoSurfaceView.layer.sublayers`（MyGo `internal/darwin/surface.go:572` 会遍历其子层查找自己的渲染 `CAMetalLayer`）。
+  2. **Windows（`internal/display/presenter_hwnd_windows.go`）**：直出子窗口 `DeskPeerDirectDisplayChild` 必须通过 `FindWindowExW(parent, 0, "MyGoSurface", nil)` 挂载为 MyGo 渲染子窗口 `MyGoSurface` 的直接子窗口（找不到时才回退 `parent`），并在 `SetPos` / `SetVisible(true)` 中使用 `SetWindowPos(..., HWND_TOP, ..., SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)`（不带 `SWP_NOZORDER`）；既避免被同级 `MyGoSurface` 遮挡黑屏、保持位于标题栏按钮与顶边之下，又利用 `WS_DISABLED` 让 Win32 鼠标/滚轮输入 100% 自动落回直接父窗口 `MyGoSurface` 且不引发跨线程 `SetWindowPos` 死锁。
+  3. **遮挡避让（`cmd/deskpeer/video_presenter_bridge.go`）**：`isVideoStageOccluded` 同步覆盖 `fullscreenHandleDragging` 等舞台内交互浮层，确保遮挡时及时隐藏原生直出层并同步回 `ui.Bitmap`。
+- **原因**：`v0.1.0` 引入路线 B 原生零拷贝直出（`2c2b7d4`）后，命中 `HEVC`/`H.264` 原生硬解的会话会在 `drawVideoStage` 中置 `skipMyGoDraw = true`；但 macOS `presenter_darwin_cgo.m` 未设 `layer.zPosition`，导致 `CAMetalLayer` 被 `contentView` 的子视图 `MyGoSurfaceView` 黑底完全盖住；Windows `presenter_hwnd_windows.go` 懒创建的兄弟 `childHWND` 默认排在 `MyGoSurface` Z-order 底部且 `SetPos` 带 `SWP_NOZORDER`、`SetVisible` 仅 `ShowWindow(SW_SHOWNA)`，存在同源黑屏问题（且若仅把跨线程兄弟 `WS_DISABLED` 窗口提到 `HWND_TOP` 会导致鼠标落给不处理输入的顶层 `w.hwnd`）。
+- **证据**：2026-12-10 实机反馈（Mac 控原生 HEVC Windows 持续黑屏、控走位图渲染的 Windows 正常）+ 对照 MyGo `v0.10.0` `internal/darwin/{window,surface}.go` 与 `internal/windows/{window,surface,titlebar,topedge}.go` 源码核验；回归测试覆盖 macOS 真实 AppKit/Metal `CAMetalLayer` 实测（`internal/display/presenter_zorder_darwin_test.go`）、Windows Z-order 参数与宿主解析测试（`internal/display/presenter_zorder_windows_test.go`）及 `cmd/deskpeer` 遮挡守卫测试。
+- **Seen**：1×（2026-12-10）
+- **正确做法**：任何在 MyGo 原生窗口上叠加平台图形层（`CALayer` / `HWND`）时，必须先查实 MyGo 窗口树结构（视图/子窗口父子关系、Z-order、事件响应链与跨线程消息规则），并用实机或真实原生对象单测验证可见性与输入穿透。

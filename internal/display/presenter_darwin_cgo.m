@@ -13,6 +13,7 @@
 #import "presenter_darwin_shader.h"
 
 #define DESKPEER_UPLOAD_RING_SIZE 3
+#define DESKPEER_METAL_LAYER_ZPOSITION 1000.0
 
 @interface DeskPeerMetalPresenter : NSObject {
 	id<MTLTexture> _uploadRing[DESKPEER_UPLOAD_RING_SIZE];
@@ -224,6 +225,10 @@ void *deskpeer_display_create(uintptr_t nativeHandle, int w, int h, int vrr, int
 			layer.presentsWithTransaction = NO;
 			layer.opaque = YES;
 			layer.hidden = YES;
+			// Sit above MyGo's MyGoSurfaceView subview backing layer (zPosition 0)
+			// on contentView.layer without attaching into MyGoSurfaceView.layer.sublayers,
+			// which MyGo scans to locate its own renderer CAMetalLayer.
+			layer.zPosition = DESKPEER_METAL_LAYER_ZPOSITION;
 			if ([layer respondsToSelector:@selector(setDisplaySyncEnabled:)]) {
 				layer.displaySyncEnabled = p.vrr ? NO : YES;
 			}
@@ -278,6 +283,9 @@ void deskpeer_display_set_visible(void *handle, int visible) {
 		if (!layer) return;
 		[CATransaction begin];
 		[CATransaction setDisableActions:YES];
+		if (!hidden) {
+			layer.zPosition = DESKPEER_METAL_LAYER_ZPOSITION;
+		}
 		layer.hidden = hidden;
 		[CATransaction commit];
 	};
@@ -463,5 +471,44 @@ void deskpeer_display_destroy(void *handle) {
 		} else {
 			dispatch_sync(dispatch_get_main_queue(), rmBlock);
 		}
+	}
+}
+
+int deskpeer_display_probe_layer_zorder_for_test(double *layerZOut, double *surfaceZOut, int *surfaceSublayersOut, int *hiddenAfterShowOut) {
+	if (![NSThread isMainThread]) {
+		return -100;
+	}
+	@autoreleasepool {
+		NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 640, 360)];
+		[content setWantsLayer:YES];
+		NSView *surface = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 640, 360)];
+		[surface setWantsLayer:YES];
+		[content addSubview:surface];
+
+		int errCode = 0;
+		void *handle = deskpeer_display_create((uintptr_t)(__bridge void *)content, 640, 360, 1, &errCode);
+		if (!handle) {
+			return errCode != 0 ? errCode : -101;
+		}
+		deskpeer_display_set_visible(handle, 1);
+
+		CAMetalLayer *found = nil;
+		for (CALayer *sub in content.layer.sublayers) {
+			if ([sub isKindOfClass:[CAMetalLayer class]]) {
+				found = (CAMetalLayer *)sub;
+				break;
+			}
+		}
+		if (!found) {
+			deskpeer_display_destroy(handle);
+			return -102;
+		}
+		if (layerZOut) *layerZOut = (double)found.zPosition;
+		if (surfaceZOut) *surfaceZOut = surface.layer ? (double)surface.layer.zPosition : 0.0;
+		if (surfaceSublayersOut) *surfaceSublayersOut = surface.layer ? (int)surface.layer.sublayers.count : 0;
+		if (hiddenAfterShowOut) *hiddenAfterShowOut = found.hidden ? 1 : 0;
+
+		deskpeer_display_destroy(handle);
+		return 0;
 	}
 }

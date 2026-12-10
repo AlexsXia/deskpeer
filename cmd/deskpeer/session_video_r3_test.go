@@ -273,6 +273,7 @@ func TestDirectDisplayPresenterBridgeOcclusionAndViewport(t *testing.T) {
 	checkOccluded("diagnosticsOpen", func() { cs.diagnosticsOpen.Store(true) }, func() { cs.diagnosticsOpen.Store(false) })
 	checkOccluded("sessionToastText", func() { cs.sessionToastText = "Copied" }, func() { cs.sessionToastText = "" })
 	checkOccluded("fullscreenChromePeek", func() { a.fullscreenChromePeek = true }, func() { a.fullscreenChromePeek = false })
+	checkOccluded("fullscreenHandleDragging", func() { a.fullscreenHandleDragging = true }, func() { a.fullscreenHandleDragging = false })
 	checkOccluded("sessionClosePromptOpen", func() { a.sessionClosePromptOpen = true }, func() { a.sessionClosePromptOpen = false })
 }
 

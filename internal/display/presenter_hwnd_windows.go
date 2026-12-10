@@ -81,6 +81,41 @@ type childPresenterWindow struct {
 	closeOnce sync.Once
 }
 
+func resolvePresenterHostHWND(parent uintptr) uintptr {
+	if parent == 0 {
+		return 0
+	}
+	cls, err := windows.UTF16PtrFromString("MyGoSurface")
+	if err != nil {
+		return parent
+	}
+	// Attach the direct-display child HWND under MyGo's MyGoSurface child window
+	// when present:
+	// 1. DWM composites child Flip-model DXGI swapchains above their parent surface,
+	//    preventing MyGoSurface from occluding the video with a black stage background.
+	// 2. MyGo's title-bar caption buttons and top resize edge stay above MyGoSurface,
+	//    so the video window can never cover window controls.
+	// 3. Because childHWND carries WS_DISABLED, Win32 routes all mouse/wheel input
+	//    directly to its immediate parent (MyGoSurface), keeping pointer/click input working.
+	if surfaceHWND, _, _ := procFindWindowExW.Call(parent, 0, uintptr(unsafe.Pointer(cls)), 0); surfaceHWND != 0 {
+		return surfaceHWND
+	}
+	return parent
+}
+
+func presenterSetPosParams() (hwndAfter, flags uintptr) {
+	// Keep childHWND at HWND_TOP among siblings while staying non-activating and
+	// cross-thread deadlock-safe.
+	return hwndTop, swpNoActivate | swpAsyncWindowPos
+}
+
+func presenterSetVisibleParams(visible bool) (hwndAfter, flags uintptr) {
+	if visible {
+		return hwndTop, swpNoMove | swpNoSize | swpNoActivate | swpShowWindow | swpAsyncWindowPos
+	}
+	return 0, swpNoMove | swpNoSize | swpNoZOrder | swpNoActivate | swpHideWindow | swpAsyncWindowPos
+}
+
 func newChildPresenterWindow(parent uintptr, w, h int) (*childPresenterWindow, error) {
 	if parent == 0 {
 		return nil, fmt.Errorf("%w: nil parent HWND", ErrPresenterUnavailable)
@@ -89,6 +124,7 @@ func newChildPresenterWindow(parent uintptr, w, h int) (*childPresenterWindow, e
 	if isWin == 0 {
 		return nil, fmt.Errorf("%w: invalid parent HWND", ErrPresenterUnavailable)
 	}
+	hostParent := resolvePresenterHostHWND(parent)
 	clsName, err := ensurePresenterWindowClass()
 	if err != nil {
 		return nil, err
@@ -122,7 +158,7 @@ func newChildPresenterWindow(parent uintptr, w, h int) (*childPresenterWindow, e
 			0,
 			wsChild|wsClipSiblings|wsDisabled,
 			0, 0, uintptr(w), uintptr(h),
-			parent,
+			hostParent,
 			0,
 			hInst,
 			0,
@@ -218,26 +254,28 @@ func (cw *childPresenterWindow) dispatchSync(fn func()) {
 }
 
 func (cw *childPresenterWindow) SetPos(x, y, w, h int) {
+	hwndAfter, flags := presenterSetPosParams()
 	cw.dispatchSync(func() {
 		if cw.hwnd != 0 {
 			_, _, _ = procSetWindowPos.Call(
-				cw.hwnd, 0,
+				cw.hwnd, hwndAfter,
 				uintptr(int32(x)), uintptr(int32(y)),
 				uintptr(int32(w)), uintptr(int32(h)),
-				swpNoZOrder|swpNoActivate|swpAsyncWindowPos,
+				flags,
 			)
 		}
 	})
 }
 
 func (cw *childPresenterWindow) SetVisible(visible bool) {
+	hwndAfter, flags := presenterSetVisibleParams(visible)
 	cw.dispatchSync(func() {
 		if cw.hwnd != 0 {
-			cmd := swHide
-			if visible {
-				cmd = swShowNA
-			}
-			_, _, _ = procShowWindow.Call(cw.hwnd, cmd)
+			_, _, _ = procSetWindowPos.Call(
+				cw.hwnd, hwndAfter,
+				0, 0, 0, 0,
+				flags,
+			)
 		}
 	})
 }
