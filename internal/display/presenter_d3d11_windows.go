@@ -257,6 +257,22 @@ func (p *windowsPresenter) presentSwapChainLocked() error {
 	return nil
 }
 
+// d3d11UploadTextureBindFlagsOrder returns the ordered BindFlags used for the
+// CPU upload texture. VideoProcessorBlt needs D3D11_BIND_RENDER_TARGET for its
+// input view; SHADER_RESOURCE is optional and not accepted by AYUV on most
+// drivers. The trailing 0 keeps a best-effort path for drivers that refuse a
+// render-target NV12/AYUV texture.
+func d3d11UploadTextureBindFlagsOrder(fmtCode uint32) []uint32 {
+	switch fmtCode {
+	case dxgiFormatAYUV:
+		return []uint32{d3d11BindRenderTarget, 0}
+	case dxgiFormatNV12:
+		return []uint32{d3d11BindRenderTarget, d3d11BindRenderTarget | d3d11BindShaderRes, 0}
+	default:
+		return []uint32{d3d11BindRenderTarget | d3d11BindShaderRes, d3d11BindRenderTarget, 0}
+	}
+}
+
 func (p *windowsPresenter) ensureUploadTexLocked(fmtCode uint32, w, h int) error {
 	if p.device == nil || p.devCtx == nil {
 		return ErrPresenterNotInitialized
@@ -266,15 +282,31 @@ func (p *windowsPresenter) ensureUploadTexLocked(fmtCode uint32, w, h int) error
 	}
 	comRelease(p.uploadTex)
 	p.uploadTex = nil
-	desc := d3d11Texture2DDesc{
-		Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1,
-		Format: fmtCode, SampleDesc: dxgiSampleDesc{Count: 1},
-		Usage: d3d11UsageDefault, BindFlags: d3d11BindShaderRes | d3d11BindRenderTarget,
-	}
+	// ID3D11VideoDevice::CreateVideoProcessorInputView requires the texture to be
+	// created with D3D11_BIND_RENDER_TARGET; SHADER_RESOURCE alone makes the
+	// VideoProcessorBlt fail with E_INVALIDARG (used for AYUV/NV12 and for BGRA
+	// when scaling or panning is needed). AYUV rejects SHADER_RESOURCE on most
+	// drivers, planar NV12 render targets are refused by some drivers, so keep
+	// an ordered fallback instead of dropping RENDER_TARGET entirely.
+	bindAttempts := d3d11UploadTextureBindFlagsOrder(fmtCode)
 	var tex *comObject
-	hr, _, _ := syscall.SyscallN(p.device.vtbl[5], uintptr(unsafe.Pointer(p.device)), uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&tex)))
-	if !hresultOK(hr) || tex == nil {
-		return fmt.Errorf("CreateTexture2D upload failed: 0x%08x", uint32(hr))
+	var lastHR uintptr
+	for _, bindFlags := range bindAttempts {
+		desc := d3d11Texture2DDesc{
+			Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1,
+			Format: fmtCode, SampleDesc: dxgiSampleDesc{Count: 1},
+			Usage: d3d11UsageDefault, BindFlags: bindFlags,
+		}
+		hr, _, _ := syscall.SyscallN(p.device.vtbl[5], uintptr(unsafe.Pointer(p.device)), uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&tex)))
+		if hresultOK(hr) && tex != nil {
+			break
+		}
+		lastHR = hr
+		comRelease(tex)
+		tex = nil
+	}
+	if tex == nil {
+		return fmt.Errorf("CreateTexture2D upload failed: 0x%08x", uint32(lastHR))
 	}
 	p.uploadTex = tex
 	p.uploadFmt = fmtCode
@@ -381,4 +413,3 @@ func (p *windowsPresenter) releaseDeviceResourcesLocked() {
 	comRelease(p.device)
 	p.device = nil
 }
-

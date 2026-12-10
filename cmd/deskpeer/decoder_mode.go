@@ -3,27 +3,27 @@ package main
 import "strings"
 
 const (
-	desktopDecoderModeAuto     = "auto"
+	desktopDecoderModeAuto     = "auto" // legacy wire/storage alias normalized to hardware
 	desktopDecoderModeHardware = "hardware"
 	desktopDecoderModeSoftware = "software"
 )
 
+// normalizeDesktopDecoderMode normalizes stored or runtime decoder preferences
+// to the two concrete user modes: Hardware (default) and Software.
 func normalizeDesktopDecoderMode(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case desktopDecoderModeHardware:
-		return desktopDecoderModeHardware
 	case desktopDecoderModeSoftware:
 		return desktopDecoderModeSoftware
 	default:
-		return desktopDecoderModeAuto
+		return desktopDecoderModeHardware
 	}
 }
 
-func desktopDecoderModeChoices(hasHardware bool) []string {
-	if hasHardware {
-		return []string{desktopDecoderModeAuto, desktopDecoderModeHardware, desktopDecoderModeSoftware}
-	}
-	return []string{desktopDecoderModeAuto, desktopDecoderModeSoftware}
+// desktopDecoderModeChoices always exposes both Hardware and Software in fixed
+// order; unavailable modes are rendered disabled with an explanatory reason
+// rather than disappearing from the UI.
+func desktopDecoderModeChoices(_ bool) []string {
+	return []string{desktopDecoderModeHardware, desktopDecoderModeSoftware}
 }
 
 func desktopDecoderModeChoiceIndex(value string, choices []string) int {
@@ -36,8 +36,8 @@ func desktopDecoderModeChoiceIndex(value string, choices []string) int {
 	return 0
 }
 
-// resolveDesktopDecoderBackend turns the user's mode into a concrete FFmpeg
-// backend. Hardware mode never silently falls through to CPU decoding.
+// resolveDesktopDecoderBackend resolves the concrete hardware device (or ""
+// for software decode) when the caller has already verified stream compatibility.
 func resolveDesktopDecoderBackend(mode string, blocked bool, hardwareDevice string, hardwareAvailable bool) (string, bool) {
 	mode = normalizeDesktopDecoderMode(mode)
 	hardwareDevice = strings.TrimSpace(hardwareDevice)
@@ -47,8 +47,5 @@ func resolveDesktopDecoderBackend(mode string, blocked bool, hardwareDevice stri
 	if !blocked && hardwareAvailable && hardwareDevice != "" {
 		return hardwareDevice, true
 	}
-	if mode == desktopDecoderModeHardware {
-		return "", false
-	}
-	return "", true
+	return "", false
 }

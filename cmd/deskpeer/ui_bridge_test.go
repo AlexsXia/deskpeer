@@ -463,14 +463,24 @@ func TestN4SettingsOmitsCodecAndBitrateAndSessionDisplayHasBoth(t *testing.T) {
 			t.Fatalf("expected %q in N4 session Display popover", want)
 		}
 	}
+	if err := sessTT.Click("VP9"); err != nil {
+		t.Fatalf("click VP9 in N4 session popover: %v", err)
+	}
+	if a.accountPrefs.DefaultCodec != "vp9" {
+		t.Fatalf("N4 session codec commit = %q, want vp9", a.accountPrefs.DefaultCodec)
+	}
+	// The bitrate presets sit at the bottom of the scrollable Display popover;
+	// on some platform font metrics they start fully below the fold, so scroll
+	// like a user before clicking instead of relying on a partially clipped box.
+	sessTT.Scroll(1080, 200, 0, 1000)
+	if r, ok := sessTT.Find("24M"); !ok || r.W <= 0 || r.H <= 0 {
+		t.Fatalf("expected 24M visible after scrolling the N4 Display popover (rect=%+v found=%v)", r, ok)
+	}
 	if err := sessTT.Click("24M"); err != nil {
 		t.Fatalf("click 24M in N4 session popover: %v", err)
 	}
 	if a.accountPrefs.BitrateCapMbps != 24 {
 		t.Fatalf("N4 session bitrate commit = %d, want 24", a.accountPrefs.BitrateCapMbps)
-	}
-	if err := sessTT.Click("VP9"); err != nil {
-		t.Fatalf("click VP9 in N4 session popover: %v", err)
 	}
 	if a.accountPrefs.DefaultCodec != "vp9" {
 		t.Fatalf("N4 session codec commit = %q, want vp9", a.accountPrefs.DefaultCodec)

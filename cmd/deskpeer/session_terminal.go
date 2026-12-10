@@ -281,11 +281,15 @@ func (cs *controllerSession) setupOfferVideoCodecs(agentCodecs []protocol.VideoC
 		}
 	}
 	cs.mu.Lock()
-	cs.videoCodecChoices = append([]protocol.VideoCodec{protocol.VideoCodecAuto}, negotiated...)
-	cs.videoCodecIndex = 0
+	cs.negotiatedVideoCodecs = append([]protocol.VideoCodec(nil), negotiated...)
+	cs.videoCodecChoices = allDesktopUIVideoCodecs()
+	chosen := selectBestNegotiatedCodec(cs.preferredVideoCodec, negotiated)
+	cs.preferredVideoCodec = chosen
+	chosenIdx := uiVideoCodecIndex(chosen)
+	cs.videoCodecIndex = chosenIdx
 	cs.mu.Unlock()
 	cs.updateSessionUI(func() {
-		cs.setVideoCodecIndex(0)
+		cs.setVideoCodecIndex(chosenIdx)
 	})
 	return true
 }

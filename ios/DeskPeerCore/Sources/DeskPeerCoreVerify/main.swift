@@ -446,8 +446,8 @@ struct DeskPeerCoreVerify {
 
         let memStore = InMemorySecureStore()
         expect(memStore.themePreset(defaultPreset: "12t") == "12t" && memStore.trackpadSensitivity() == 1.0 && memStore.hapticFeedback(), "default 12T store values")
-        expect(DecoderMode.fromPref("HARDWARE") == .hardware && DecoderMode.fromPref("bogus") == .auto, "decoder mode parsing")
-        expect(memStore.decoderMode(defaultMode: .auto) == .auto, "default decoder mode")
+        expect(DecoderMode.fromPref("HARDWARE") == .hardware && DecoderMode.fromPref("bogus") == .hardware && DecoderMode.fromPref("auto") == .hardware && DecoderMode.uiChoices == [.hardware, .software], "decoder mode parsing")
+        expect(memStore.decoderMode(defaultMode: .hardware) == .hardware, "default decoder mode")
         memStore.setThemePreset("n4")
         memStore.setTrackpadSensitivity(5.0)
         memStore.setHapticFeedback(false)

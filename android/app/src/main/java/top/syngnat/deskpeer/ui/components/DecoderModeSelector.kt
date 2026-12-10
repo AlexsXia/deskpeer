@@ -25,6 +25,12 @@ fun DecoderModeSelector(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalDeskPeerPalette.current
+    val hasHardware = uiState.hardwareDecodeCodecs.isNotEmpty()
+    val effectiveSelected = if (uiState.decoderMode == DecoderMode.SOFTWARE || !hasHardware) {
+        DecoderMode.SOFTWARE
+    } else {
+        DecoderMode.HARDWARE
+    }
     Column(modifier.fillMaxWidth()) {
         Text(
             stringResource(R.string.settings_decoder_mode),
@@ -39,16 +45,23 @@ fun DecoderModeSelector(
         )
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val modes = DecoderMode.entries.filter { mode ->
-                mode != DecoderMode.HARDWARE || uiState.hardwareDecodeCodecs.isNotEmpty()
-            }
-            modes.forEach { mode ->
+            DecoderMode.uiChoices.forEach { mode ->
+                val enabled = mode != DecoderMode.HARDWARE || hasHardware
                 FilterChip(
-                    selected = uiState.decoderMode == mode,
-                    onClick = { onSelect(mode) },
+                    selected = effectiveSelected == mode,
+                    onClick = { if (enabled) onSelect(mode) },
+                    enabled = enabled,
                     label = { Text(decoderModeLabel(mode)) },
                 )
             }
+        }
+        if (!hasHardware) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                stringResource(R.string.settings_decoder_hardware_unavailable),
+                color = palette.textMuted,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
 }
@@ -56,8 +69,7 @@ fun DecoderModeSelector(
 @Composable
 private fun decoderModeLabel(mode: DecoderMode): String = stringResource(
     when (mode) {
-        DecoderMode.AUTO -> R.string.settings_decoder_auto
-        DecoderMode.HARDWARE -> R.string.settings_decoder_hardware
         DecoderMode.SOFTWARE -> R.string.settings_decoder_software
+        DecoderMode.HARDWARE, DecoderMode.AUTO -> R.string.settings_decoder_hardware
     },
 )

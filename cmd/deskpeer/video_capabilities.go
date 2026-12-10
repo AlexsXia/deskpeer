@@ -77,9 +77,13 @@ func desktopVideoCodecs() []protocol.VideoCodec {
 	// probed and decoded STRICTLY via OS/GPU native media APIs, never FFmpeg.
 	hevcBackend, hasHEVC := probeNativeDecoderFn(media.CodecHEVC, false)
 	h264Backend, hasH264 := probeNativeDecoderFn(media.CodecH264, false)
-	log.Printf("desktop native video decoder probe: hevc=%v(%s) h264=%v(%s)", hasHEVC, hevcBackend, hasH264, h264Backend)
+	av1NativeBackend, hasNativeAV1 := probeNativeDecoderFn(media.CodecAV1, false)
+	log.Printf("desktop native video decoder probe: hevc=%v(%s) h264=%v(%s) av1=%v(%s)", hasHEVC, hevcBackend, hasH264, h264Backend, hasNativeAV1, av1NativeBackend)
 
 	hardware := make(map[protocol.VideoCodec]string)
+	if hasNativeAV1 && av1NativeBackend != "" {
+		hardware[protocol.VideoCodecAV1] = av1NativeBackend
+	}
 	var list []protocol.VideoCodec
 	if hasHEVC {
 		list = append(list, protocol.VideoCodecHEVC)
@@ -163,7 +167,7 @@ func desktopVideoCodecs() []protocol.VideoCodec {
 			hasFFmpegVP8 = true
 		}
 	}
-	if hasFFmpegAV1 {
+	if hasFFmpegAV1 || hasNativeAV1 {
 		list = append(list, protocol.VideoCodecAV1)
 	}
 	if hasH264 {
@@ -193,6 +197,11 @@ func desktopHardwareDecodeDevice(codec protocol.VideoCodec) (string, bool) {
 		return probeNativeDecoderFn(media.CodecHEVC, false)
 	case protocol.VideoCodecH264:
 		return probeNativeDecoderFn(media.CodecH264, false)
+	}
+	if codec == protocol.VideoCodecAV1 {
+		if nativeDev, ok := probeNativeDecoderFn(media.CodecAV1, false); ok && nativeDev != "" {
+			return nativeDev, true
+		}
 	}
 	_ = desktopVideoCodecs()
 	desktopVideoCodecsMu.Lock()

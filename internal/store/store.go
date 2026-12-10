@@ -98,7 +98,7 @@ func DefaultAccountPreferences(userID string) AccountPreferences {
 		ThemePreset:           "12t",
 		ColorMode:             "system",
 		Language:              "system",
-		DefaultCodec:          "auto",
+		DefaultCodec:          "av1",
 		BitrateCapMbps:        0,
 		DefaultTurn:           false,
 		AutoLockOnDisconnect:  false,
@@ -555,7 +555,7 @@ func normalizePreferences(prefs AccountPreferences) AccountPreferences {
 	}
 	prefs.Language = normalizePreferenceLanguage(prefs.Language)
 	if strings.TrimSpace(prefs.DefaultCodec) == "" {
-		prefs.DefaultCodec = "auto"
+		prefs.DefaultCodec = "av1"
 	}
 	if prefs.BitrateCapMbps <= 0 {
 		prefs.BitrateCapMbps = 0

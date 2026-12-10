@@ -6,12 +6,15 @@ enum class DecoderMode(val prefValue: String) {
     SOFTWARE("software");
 
     companion object {
+        val uiChoices: List<DecoderMode> = listOf(HARDWARE, SOFTWARE)
+
         fun fromPref(value: String?, legacyForceSoftware: Boolean = false): DecoderMode {
-            return when (value?.trim()?.lowercase()) {
-                HARDWARE.prefValue -> HARDWARE
+            val normalized = value?.trim()?.lowercase()
+            return when (normalized) {
                 SOFTWARE.prefValue -> SOFTWARE
-                AUTO.prefValue -> AUTO
-                else -> if (legacyForceSoftware) SOFTWARE else AUTO
+                HARDWARE.prefValue, AUTO.prefValue -> HARDWARE
+                null, "" -> if (legacyForceSoftware) SOFTWARE else HARDWARE
+                else -> HARDWARE
             }
         }
     }

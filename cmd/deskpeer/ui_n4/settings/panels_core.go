@@ -96,7 +96,7 @@ func renderMediaPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState, ac
 
 		kit.ToggleRow(c, tok,
 			act.Translate("Sharp Text (4:4:4)"),
-			act.Translate("Full-chroma VP9 for crisp text on P2P."),
+			act.Translate("Full-chroma 4:4:4 for crisp text on HEVC or VP9."),
 			s.SharpText444, false, reduceMotion, act.Settings.SetSharpText444,
 		)
 

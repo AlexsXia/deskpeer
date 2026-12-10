@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -413,6 +414,44 @@ func TestWindowsD3D11VAMFTPolicyFlagsPrefilterAndCandidateFallback(t *testing.T)
 	})
 	if !errors.Is(err, ErrNativeUnavailable) {
 		t.Fatalf("all-failed err = %v, want ErrNativeUnavailable", err)
+	}
+}
+
+func TestWindowsMediaFoundationGUIDSpecsAndDecodedBindFlags(t *testing.T) {
+	cases := []struct {
+		name string
+		spec mfGUIDSpec
+		want string
+	}{
+		{"MFT_CATEGORY_VIDEO_ENCODER", mftCategoryVideoEncoderSpec, "f79eac7d-e545-4387-bdee-d647d7bde42a"},
+		{"MFT_CATEGORY_VIDEO_DECODER", mftCategoryVideoDecoderSpec, "d6c02d4b-6833-45b4-971a-05a4b04bab91"},
+		{"CODECAPI_AVEncCommonMaxBitRate", codecAPIMaxBitRateSpec, "9651eae4-39b9-4ebf-85ef-d7f444ec7465"},
+		{"CODECAPI_AVLowLatencyMode", codecAPILowLatencyModeSpec, "9c27891a-ed7a-40e1-88e8-b22727a024ee"},
+		{"CODECAPI_AVEncMPVDefaultBPictureCount", codecAPIDefaultBPictureCountSpec, "8d390aac-dc5c-4200-b57f-814d04babab2"},
+	}
+	for _, tc := range cases {
+		if got := tc.spec.String(); got != tc.want {
+			t.Fatalf("%s GUID = %q, want Microsoft SDK %q", tc.name, got, tc.want)
+		}
+	}
+
+	if ayuv := d3d11DecodedTextureBindFlagsOrder(100); len(ayuv) != 2 || ayuv[0] != 0x20 || ayuv[1] != 0 {
+		t.Fatalf("AYUV decoded BindFlags order = %v, want [0x20 0] (RENDER_TARGET required by CreateVideoProcessorInputView)", ayuv)
+	}
+	if nv12 := d3d11DecodedTextureBindFlagsOrder(103); len(nv12) != 3 || nv12[0] != 0x20 || nv12[2] != 0 {
+		t.Fatalf("NV12 decoded BindFlags order = %v, want [0x20 0x28 0] with RENDER_TARGET first", nv12)
+	}
+	if bgra := d3d11DecodedTextureBindFlagsOrder(87); len(bgra) != 3 || bgra[0] != 0x28 || bgra[1] != 0x20 || bgra[2] != 0 {
+		t.Fatalf("BGRA decoded BindFlags order = %v, want [0x28 0x20 0]", bgra)
+	}
+
+	if runtime.GOOS == "windows" {
+		dec, err := NewVideoDecoder(DecoderConfig{Codec: CodecH264, Width: 256, Height: 256, LowLatency: true})
+		if dec != nil {
+			_ = dec.Close()
+		} else if err != nil && strings.Contains(err.Error(), "MFTEnumEx returned 0 candidates") {
+			t.Fatalf("Windows built-in H.264 MFT enumeration unexpectedly returned 0 candidates: %v", err)
+		}
 	}
 }
 

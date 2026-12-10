@@ -153,6 +153,7 @@ struct N4SegmentedRow: View {
     @Namespace private var thumbNamespace
     let items: [String]
     let selectedIndex: Int
+    var disabledIndices: Set<Int> = []
     let onSelect: (Int) -> Void
 
     var body: some View {
@@ -160,9 +161,10 @@ struct N4SegmentedRow: View {
         let thumbShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
         HStack(spacing: 2) {
             ForEach(Array(items.enumerated()), id: \.offset) { idx, label in
-                let selected = idx == selectedIndex
+                let isDisabled = disabledIndices.contains(idx)
+                let selected = idx == selectedIndex && !isDisabled
                 Button {
-                    if idx != selectedIndex {
+                    if !isDisabled && idx != selectedIndex {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         withAnimation(N4Motion.snappy(reduced: reducedMotion)) {
                             onSelect(idx)
@@ -187,6 +189,8 @@ struct N4SegmentedRow: View {
                         }
                 }
                 .buttonStyle(.plain)
+                .disabled(isDisabled)
+                .opacity(isDisabled ? 0.45 : 1)
             }
         }
         .padding(4)

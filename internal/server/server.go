@@ -16,28 +16,28 @@ import (
 	"syngnat.top/deskpeer/internal/store"
 )
 
-const Version = "0.1.6"
+const Version = "0.1.7"
 
 type userContextKey struct{}
 
 type Server struct {
-	cfg                  config.Config
-	store                *store.Store
-	log                  *slog.Logger
-	hub                  *hub
-	lifecycleCtx         context.Context
-	lifecycleCancel      context.CancelFunc
-	shutdownMu           sync.Mutex
-	closing              bool
-	wsWG                 sync.WaitGroup
-	argonSem             chan struct{}
-	dummyHashOnce        sync.Once
-	dummyPasswordHash    string
+	cfg                     config.Config
+	store                   *store.Store
+	log                     *slog.Logger
+	hub                     *hub
+	lifecycleCtx            context.Context
+	lifecycleCancel         context.CancelFunc
+	shutdownMu              sync.Mutex
+	closing                 bool
+	wsWG                    sync.WaitGroup
+	argonSem                chan struct{}
+	dummyHashOnce           sync.Once
+	dummyPasswordHash       string
 	loginLimiter            *attemptLimiter
 	loginAccountLimiter     *attemptLimiter
 	registerLimiter         *attemptLimiter
-	iceLimiter           *attemptLimiter
-	codeLimiter          *attemptLimiter
+	iceLimiter              *attemptLimiter
+	codeLimiter             *attemptLimiter
 	guests                  *guestRegistry
 	guestJoinLimiter        *attemptLimiter
 	unattendedIPLimiter     *attemptLimiter
@@ -46,14 +46,14 @@ type Server struct {
 	shareRegisterLimiter    *attemptLimiter
 	grants                  *grantRegistry
 	grantRequestLimiter     *attemptLimiter
-	qrAuth               *qrAuthRegistry
-	qrStartLimiter       *attemptLimiter
-	qrPollLimiter        *attemptLimiter
-	qrApproveLimiter     *attemptLimiter
-	agentSessionLimiter  *attemptLimiter
-	wolLimiter           *attemptLimiter
-	trustedProxies       []netip.Prefix
-	cfProxies            []netip.Prefix
+	qrAuth                  *qrAuthRegistry
+	qrStartLimiter          *attemptLimiter
+	qrPollLimiter           *attemptLimiter
+	qrApproveLimiter        *attemptLimiter
+	agentSessionLimiter     *attemptLimiter
+	wolLimiter              *attemptLimiter
+	trustedProxies          []netip.Prefix
+	cfProxies               []netip.Prefix
 }
 
 func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
@@ -62,18 +62,18 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		cfg:                  cfg,
-		store:                st,
-		log:                  logger,
-		hub:                  newHub(),
-		lifecycleCtx:         ctx,
-		lifecycleCancel:      cancel,
-		argonSem:             make(chan struct{}, 4),
-		loginLimiter:         newAttemptLimiter(loginAttemptLimit, loginAttemptWindow),
-		loginAccountLimiter:  newAttemptLimiter(loginAccountAttemptLimit, loginAccountAttemptWindow),
-		registerLimiter:      newAttemptLimiter(registerAttemptLimit, registerAttemptWindow),
-		iceLimiter:           newAttemptLimiter(iceAttemptLimit, iceAttemptWindow),
-		codeLimiter:          newAttemptLimiter(codeAttemptLimit, codeAttemptWindow),
+		cfg:                     cfg,
+		store:                   st,
+		log:                     logger,
+		hub:                     newHub(),
+		lifecycleCtx:            ctx,
+		lifecycleCancel:         cancel,
+		argonSem:                make(chan struct{}, 4),
+		loginLimiter:            newAttemptLimiter(loginAttemptLimit, loginAttemptWindow),
+		loginAccountLimiter:     newAttemptLimiter(loginAccountAttemptLimit, loginAccountAttemptWindow),
+		registerLimiter:         newAttemptLimiter(registerAttemptLimit, registerAttemptWindow),
+		iceLimiter:              newAttemptLimiter(iceAttemptLimit, iceAttemptWindow),
+		codeLimiter:             newAttemptLimiter(codeAttemptLimit, codeAttemptWindow),
 		guests:                  newGuestRegistry(),
 		guestJoinLimiter:        newAttemptLimiter(guestJoinAttempt, guestJoinWindow),
 		unattendedIPLimiter:     newAttemptLimiter(unattendedIPAttemptLimit, unattendedAttemptWindow),
@@ -82,14 +82,14 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
 		shareRegisterLimiter:    newAttemptLimiter(shareRegisterAttempt, shareRegisterWindow),
 		grants:                  newGrantRegistry(),
 		grantRequestLimiter:     newAttemptLimiter(grantRequestAttemptLimit, grantRequestWindow),
-		qrAuth:               newQRAuthRegistry(),
-		qrStartLimiter:       newAttemptLimiter(qrAuthStartLimit, qrAuthStartWindow),
-		qrPollLimiter:        newAttemptLimiter(qrAuthPollLimit, qrAuthPollWindow),
-		qrApproveLimiter:     newAttemptLimiter(qrAuthApproveLimit, qrAuthApproveWindow),
-		agentSessionLimiter:  newAttemptLimiter(agentSessionAttemptLimit, agentSessionAttemptWindow),
-		wolLimiter:           newAttemptLimiter(wolAttemptLimit, wolAttemptWindow),
-		trustedProxies:       parseTrustedProxyPrefixes(cfg.TrustedProxies, logger),
-		cfProxies:            buildCloudflareProxyPrefixes(cfg.TrustCloudflareProxy),
+		qrAuth:                  newQRAuthRegistry(),
+		qrStartLimiter:          newAttemptLimiter(qrAuthStartLimit, qrAuthStartWindow),
+		qrPollLimiter:           newAttemptLimiter(qrAuthPollLimit, qrAuthPollWindow),
+		qrApproveLimiter:        newAttemptLimiter(qrAuthApproveLimit, qrAuthApproveWindow),
+		agentSessionLimiter:     newAttemptLimiter(agentSessionAttemptLimit, agentSessionAttemptWindow),
+		wolLimiter:              newAttemptLimiter(wolAttemptLimit, wolAttemptWindow),
+		trustedProxies:          parseTrustedProxyPrefixes(cfg.TrustedProxies, logger),
+		cfProxies:               buildCloudflareProxyPrefixes(cfg.TrustCloudflareProxy),
 	}
 	s.startPruneLoop()
 	return s

@@ -201,21 +201,17 @@ func TestVerifyDesktopHardwareDecoderRawVideoAndY4MFallback(t *testing.T) {
 	}
 }
 
-func TestResolveDesktopDecoderBackendSkipsDarwinVP9InAutoMode(t *testing.T) {
-	// macOS Auto + VP9 skips VideoToolbox (VTDecoderXPCService) in favor of lower-latency SW decode.
-	if dev, ok := resolveDesktopDecoderBackendForCodec("darwin", desktopDecoderModeAuto, protocol.VideoCodecVP9, false, "videotoolbox", true); !ok || dev != "" {
-		t.Fatalf("darwin Auto VP9 = (%q, %v), want (\"\", true)", dev, ok)
-	}
-	// Explicit Hardware mode on macOS VP9 still honors VideoToolbox.
+func TestResolveDesktopDecoderBackendHonorsHardwareAndSoftwareModes(t *testing.T) {
 	if dev, ok := resolveDesktopDecoderBackendForCodec("darwin", desktopDecoderModeHardware, protocol.VideoCodecVP9, false, "videotoolbox", true); !ok || dev != "videotoolbox" {
 		t.Fatalf("darwin Hardware VP9 = (%q, %v), want (\"videotoolbox\", true)", dev, ok)
 	}
-	// macOS Auto + AV1 keeps real Apple Silicon VideoToolbox HW decode.
-	if dev, ok := resolveDesktopDecoderBackendForCodec("darwin", desktopDecoderModeAuto, protocol.VideoCodecAV1, false, "videotoolbox", true); !ok || dev != "videotoolbox" {
-		t.Fatalf("darwin Auto AV1 = (%q, %v), want (\"videotoolbox\", true)", dev, ok)
+	if dev, ok := resolveDesktopDecoderBackendForCodec("darwin", desktopDecoderModeHardware, protocol.VideoCodecAV1, false, "videotoolbox", true); !ok || dev != "videotoolbox" {
+		t.Fatalf("darwin Hardware AV1 = (%q, %v), want (\"videotoolbox\", true)", dev, ok)
 	}
-	// Windows Auto + VP9 keeps D3D11VA HW decode.
-	if dev, ok := resolveDesktopDecoderBackendForCodec("windows", desktopDecoderModeAuto, protocol.VideoCodecVP9, false, "d3d11va", true); !ok || dev != "d3d11va" {
-		t.Fatalf("windows Auto VP9 = (%q, %v), want (\"d3d11va\", true)", dev, ok)
+	if dev, ok := resolveDesktopDecoderBackendForCodec("windows", desktopDecoderModeHardware, protocol.VideoCodecVP9, false, "d3d11va", true); !ok || dev != "d3d11va" {
+		t.Fatalf("windows Hardware VP9 = (%q, %v), want (\"d3d11va\", true)", dev, ok)
+	}
+	if dev, ok := resolveDesktopDecoderBackendForCodec("windows", desktopDecoderModeSoftware, protocol.VideoCodecAV1, false, "d3d11va", true); !ok || dev != "" {
+		t.Fatalf("windows Software AV1 = (%q, %v), want (\"\", true)", dev, ok)
 	}
 }

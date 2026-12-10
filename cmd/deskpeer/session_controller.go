@@ -130,6 +130,7 @@ type controllerSession struct {
 	lastSnappedAspectW         int
 	lastSnappedAspectH         int
 	videoCodecChoices          []protocol.VideoCodec
+	negotiatedVideoCodecs      []protocol.VideoCodec
 	agentVideoCodecs           []protocol.VideoCodec
 	preferredVideoCodec        protocol.VideoCodec
 	activeVideoCodec           protocol.VideoCodec
@@ -160,6 +161,7 @@ type controllerSession struct {
 	videoTransport             string
 	videoRelay                 bool
 	videoRelayActive           atomic.Bool
+	wanDirectActive            atomic.Bool
 	videoChroma444Active       atomic.Bool
 	measuredRTTMicros          atomic.Int64
 	measuredJitterMicros       atomic.Int64
@@ -795,15 +797,20 @@ func (cs *controllerSession) handleControl(data []byte) {
 		cs.syncVideoStatusCapabilities(message.VideoCaps)
 		codecsChanged := false
 		if len(message.Codecs) > 0 {
+			cs.agentVideoCodecs = append([]protocol.VideoCodec(nil), message.Codecs...)
 			negotiated := protocol.VideoCodecNegotiationOrder(desktopVideoCodecs(), message.Codecs)
 			if len(negotiated) > 0 {
-				nextChoices := append([]protocol.VideoCodec{protocol.VideoCodecAuto}, negotiated...)
+				if !slices.Equal(cs.negotiatedVideoCodecs, negotiated) {
+					cs.negotiatedVideoCodecs = negotiated
+					codecsChanged = true
+				}
+				nextChoices := allDesktopUIVideoCodecs()
 				if !slices.Equal(cs.videoCodecChoices, nextChoices) {
 					cs.videoCodecChoices = nextChoices
 					codecsChanged = true
-					if cs.videoCodecIndex < 0 || cs.videoCodecIndex >= len(cs.videoCodecChoices) {
-						cs.videoCodecIndex = 0
-					}
+				}
+				if cs.videoCodecIndex < 0 || cs.videoCodecIndex >= len(cs.videoCodecChoices) {
+					cs.videoCodecIndex = 0
 				}
 			}
 		}
@@ -1162,11 +1169,8 @@ func (cs *controllerSession) applyMonitorDefaults(monitor protocol.MonitorInfo) 
 }
 
 func (cs *controllerSession) effectiveSharpText444() bool {
-	if cs == nil || !cs.sharpText444 || cs.sharpTextDisabledForRelay() {
-		return false
-	}
-	pref := cs.currentVideoCodecPreference()
-	return pref == protocol.VideoCodecAuto || pref == protocol.VideoCodecVP9 || (pref == protocol.VideoCodecHEVC && desktopSupportsHEVC444())
+	on, disabled, _ := cs.sharpText444UIState()
+	return on && !disabled
 }
 
 func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, bool) {
@@ -1199,30 +1203,38 @@ func (cs *controllerSession) videoCodecChoicesSnapshot() []protocol.VideoCodec {
 }
 
 func (cs *controllerSession) currentVideoCodecPreference() protocol.VideoCodec {
+	if cs == nil {
+		return protocol.VideoCodecAV1
+	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
+	var pref protocol.VideoCodec
 	if cs.videoCodecIndex >= 0 && cs.videoCodecIndex < len(cs.videoCodecChoices) {
-		return cs.videoCodecChoices[cs.videoCodecIndex]
+		pref = cs.videoCodecChoices[cs.videoCodecIndex]
 	}
-	return protocol.VideoCodecAuto
+	if pref == "" || pref == protocol.VideoCodecAuto {
+		pref = cs.preferredVideoCodec
+	}
+	pref = normalizePreferredVideoCodec(pref)
+	negotiated := cs.effectiveNegotiatedCodecsLocked()
+	if len(negotiated) > 0 {
+		return selectBestNegotiatedCodec(pref, negotiated)
+	}
+	return pref
 }
 
 func (cs *controllerSession) adoptActiveVideoCodec(codec protocol.VideoCodec) {
-	if codec == protocol.VideoCodecAuto {
-		cs.preferredVideoCodec = protocol.VideoCodecAuto
-		cs.setVideoCodecIndex(0)
-		return
-	}
+	norm := normalizePreferredVideoCodec(codec)
 	choices := cs.videoCodecChoicesSnapshot()
 	for index, choice := range choices {
-		if choice == codec {
-			cs.preferredVideoCodec = codec
+		if choice == norm {
+			cs.preferredVideoCodec = norm
 			cs.setVideoCodecIndex(index)
 			return
 		}
 	}
-	cs.preferredVideoCodec = codec
-	cs.setVideoCodecIndex(0)
+	cs.preferredVideoCodec = norm
+	cs.setVideoCodecIndex(uiVideoCodecIndex(norm))
 }
 
 func (cs *controllerSession) sendVideoSettings() {
@@ -1478,18 +1490,16 @@ func (cs *controllerSession) toggleSharpText444() {
 	if cs == nil {
 		return
 	}
-	cs.sharpText444 = !cs.effectiveSharpText444()
+	on, disabled, _ := cs.sharpText444UIState()
+	if disabled {
+		return
+	}
+	cs.sharpText444 = !on
 	if cs.app != nil {
 		cs.app.localPrefs.SharpText444 = cs.sharpText444
 		_ = saveLocalPrefs(cs.app.localPrefs)
 	}
 	if cs.sharpText444 {
-		// Sharp Text (4:4:4) uses VP9 or native HEVC 4:4:4; if the user previously
-		// pinned an unsupported codec (e.g. AV1), return to Auto so 4:4:4 takes effect.
-		if pref := cs.currentVideoCodecPreference(); pref != protocol.VideoCodecAuto && pref != protocol.VideoCodecVP9 && !(pref == protocol.VideoCodecHEVC && desktopSupportsHEVC444()) {
-			cs.preferredVideoCodec = protocol.VideoCodecAuto
-			cs.setVideoCodecIndex(0)
-		}
 		cs.status = tr("Sharp Text (4:4:4): On")
 	} else {
 		cs.status = tr("Sharp Text (4:4:4): Off")

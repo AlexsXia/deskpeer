@@ -135,11 +135,27 @@ fun N4QualityDrawerContent(
         }
 
         Text(stringResource(R.string.quality_codec), color = n4.stageMuted, fontSize = N4TokensGen.TextXs, fontWeight = FontWeight.SemiBold)
-        val codecs = (listOf(VideoCodec.AUTO) + availableCodecs).distinct()
+        val codecs = listOf(VideoCodec.AV1, VideoCodec.HEVC, VideoCodec.H264, VideoCodec.VP9, VideoCodec.VP8)
+        val selectedCodec = if (quality.codec.isRtp) quality.codec else activeCodec
         Row(horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
             codecs.forEach { codec ->
-                N4StageChip(codec.name, quality.codec == codec, { onCodec(codec) }, Modifier.weight(1f))
+                val isSupported = availableCodecs.isEmpty() || codec in availableCodecs
+                val label = if (codec == VideoCodec.H264) "H.264" else codec.name
+                N4StageChip(
+                    label = label,
+                    selected = selectedCodec == codec && isSupported,
+                    onClick = { onCodec(codec) },
+                    modifier = Modifier.weight(1f),
+                    enabled = isSupported,
+                )
             }
+        }
+        if (availableCodecs.isNotEmpty() && codecs.any { it !in availableCodecs }) {
+            Text(
+                text = stringResource(R.string.quality_codec_disabled_hint),
+                color = n4.stageMuted,
+                fontSize = N4TokensGen.TextXs,
+            )
         }
 
         N4EncoderSpeedBlock(

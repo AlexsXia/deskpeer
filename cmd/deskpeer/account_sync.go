@@ -203,9 +203,7 @@ func (a *app) applyAccountPreferences(prefs client.AccountPreferences, persist b
 	if strings.TrimSpace(prefs.ColorMode) == "" {
 		prefs.ColorMode = resolved.DefaultAppearance
 	}
-	if strings.TrimSpace(prefs.DefaultCodec) == "" {
-		prefs.DefaultCodec = "auto"
-	}
+	prefs.DefaultCodec = normalizePreferredCodecName(prefs.DefaultCodec)
 	if strings.TrimSpace(prefs.Language) == "" {
 		prefs.Language = normalizeLangTag(a.localPrefs.Language)
 	} else {

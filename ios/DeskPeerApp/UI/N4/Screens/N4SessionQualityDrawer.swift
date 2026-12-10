@@ -64,16 +64,21 @@ struct N4QualityDrawerContent: View {
             Text(L10n.t("视频编码格式"))
                 .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                 .foregroundStyle(n4.stageMuted)
-            let codecs: [VideoCodec] = {
-                var seen = Set<VideoCodec>()
-                return ([VideoCodec.auto] + chrome.negotiatedVideoCodecs).filter { seen.insert($0).inserted }
-            }()
+            let codecs: [VideoCodec] = [.av1, .hevc, .h264, .vp9, .vp8]
+            let selectedCodec: VideoCodec = chrome.selectedCodecPreference.isRtp ? chrome.selectedCodecPreference : chrome.videoCodec
             HStack(spacing: N4TokensGen.spaceS2) {
                 ForEach(codecs, id: \.self) { codec in
-                    N4StageChip(label: codec.rawValue.uppercased(), selected: chrome.selectedCodecPreference == codec) {
+                    let available = chrome.negotiatedVideoCodecs.isEmpty || chrome.negotiatedVideoCodecs.contains(codec)
+                    let label = codec == .h264 ? "H.264" : codec.rawValue.uppercased()
+                    N4StageChip(label: label, selected: selectedCodec == codec && available, disabled: !available) {
                         onCodec(codec)
                     }
                 }
+            }
+            if !chrome.negotiatedVideoCodecs.isEmpty && codecs.contains(where: { !chrome.negotiatedVideoCodecs.contains($0) }) {
+                Text(L10n.t("置灰的编码格式表示本机或远端被控设备暂不支持该硬件/编码能力。"))
+                    .font(.system(size: N4TokensGen.textXs))
+                    .foregroundStyle(n4.stageMuted)
             }
 
             encoderSpeedSection

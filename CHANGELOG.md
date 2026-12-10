@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.7
+
+### 中文
+
+- **优化**：移除冗余的「自动编码」与「自动硬软解」模式，远程会话默认采用高画质 AV1 编码与显卡硬件解码；当某项编码、硬件解码或 4:4:4 文字锐利在当前设备上不可用时不再隐藏消失，统一保留置灰并清晰提示原因。
+- **修复**：修复 Windows 控制端无法识别系统原生硬件解码器的问题，全面解锁 Windows 显卡硬件解码与零拷贝画面直出，大幅降低 CPU 占用。
+- **修复**：修复 Windows 跨网 P2P 直连控制 Mac 时刚进入会话容易卡在 0 FPS 的问题，以及 4K 高分辨率在 P2P 模式下掉帧至十几帧、性能吃紧卡顿的问题。
+- **优化**：为 macOS 被控端原生硬件编码接入零拷贝屏幕采集，并在缩小窗口观看 4K 等超高清软件解码画面时自动预缩放，显著提升高分屏流畅度。
+
+### English
+
+- **Improved**: Removed redundant Auto codec and Auto decoder modes so sessions default directly to high-quality AV1 and GPU hardware decoding, keeping unsupported options grayed out with a clear reason instead of hiding them.
+- **Fixed**: Fixed Windows failing to detect system native hardware video decoders, unlocking GPU hardware decoding and direct zero-copy display output with much lower CPU usage.
+- **Fixed**: Fixed cross-network P2P sessions from Windows to Mac stalling at 0 FPS on connect, and resolved severe frame drops to ~13 FPS with high CPU load when streaming 4K over P2P.
+- **Improved**: Added zero-copy screen capture for macOS hardware encoding and automatic downscaling when viewing 4K software-decoded streams in smaller windows for smoother high-resolution control.
+
 ## 0.1.6
 
 ### 中文

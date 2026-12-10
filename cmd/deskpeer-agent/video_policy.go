@@ -335,6 +335,24 @@ func effectiveChroma444(settings protocol.VideoSettings, codec protocol.VideoCod
 	return effectiveChroma444WithRelayCap(settings, codec, encoder, relay, 0)
 }
 
+func resolveAutoChroma444Codec(videoCodecs []protocol.VideoCodec, hevc444Negotiated bool, width, height, fps int) protocol.VideoCodec {
+	if hevc444Negotiated && protocol.VideoCodecSupported(protocol.VideoCodecHEVC, videoCodecs) {
+		return protocol.VideoCodecHEVC
+	}
+	// Never downgrade hardware HEVC to CPU software VP9 4:4:4 when HEVC 4:4:4
+	// was not negotiated, and never auto-switch to software VP9 4:4:4 above
+	// 1080p60 pixel rate (where 4K60 CPU VP9 4:4:4 collapses to ~13 fps).
+	if protocol.VideoCodecSupported(protocol.VideoCodecHEVC, videoCodecs) {
+		return protocol.VideoCodecAuto
+	}
+	const maxAutoSoftware444PixelRate = int64(1920) * 1080 * 60
+	pixelRate := int64(max(width, 1)) * int64(max(height, 1)) * int64(max(fps, 1))
+	if pixelRate <= maxAutoSoftware444PixelRate && protocol.VideoCodecSupported(protocol.VideoCodecVP9, videoCodecs) {
+		return protocol.VideoCodecVP9
+	}
+	return protocol.VideoCodecAuto
+}
+
 func effectiveChroma444WithRelayCap(settings protocol.VideoSettings, codec protocol.VideoCodec, encoder string, relay bool, relayNodeMaxKbps int) bool {
 	if relay && effectiveRelayCapBps(relayNodeMaxKbps) < 12_000_000 {
 		return false

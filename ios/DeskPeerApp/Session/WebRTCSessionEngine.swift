@@ -249,7 +249,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         pin: String?,
         guest: Bool,
         forceTurn: Bool,
-        decoderMode: DecoderMode = .auto,
+        decoderMode: DecoderMode = .hardware,
         preferredCodec: VideoCodec,
         maxBitrateKbps: Int = 0,
         initialEncoderSpeed: EncoderSpeed = .auto,
@@ -1871,6 +1871,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 next.statusDetail = L10n.t("正在建立 WebRTC P2P 加密通道…")
                 next.negotiatedVideoCodecs = chosenCodecs
                 next.videoCodec = resolvedInitial
+                if !self.autoCodecRequested && !chosenCodecs.contains(self.preferredCodec) {
+                    next.selectedCodecPreference = resolvedInitial
+                }
                 self.state = next
             }
         }

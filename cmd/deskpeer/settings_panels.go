@@ -73,7 +73,7 @@ func (a *app) settingsMediaPanel(c *ui.Context, p palette) {
 	elevatedCard(c, p, 16, 18, 12, func() {
 		tText(c, "Session Channels & Display").FontSize(13).FontWeight(700).TextColor(p.Text)
 		sharp444 := a.localPrefs.SharpText444
-		compactToggleRow(c, p, "Sharp Text (4:4:4)", "Full-chroma VP9 for crisp text on P2P.", &sharp444, func(v bool) {
+		compactToggleRow(c, p, "Sharp Text (4:4:4)", "Full-chroma 4:4:4 for crisp text on HEVC or VP9.", &sharp444, func(v bool) {
 			a.localPrefs.SharpText444 = v
 			_ = saveLocalPrefs(a.localPrefs)
 			for _, s := range a.activeSessionList() {
