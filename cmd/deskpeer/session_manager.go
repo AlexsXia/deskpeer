@@ -701,6 +701,14 @@ func (a *app) ensureSessionWindow(title string) {
 		}
 		a.syncWinKeyHookTarget()
 	})
+	win.OnFileDrop(func(e *mygo.FileDropEvent) {
+		if a.sessionWin.Load() != win || e == nil || len(e.Paths) == 0 {
+			return
+		}
+		if cur := a.session; cur != nil {
+			cur.handleDroppedLocalPaths(e.Paths, "")
+		}
+	})
 	a.sessionWinFocused.Store(true)
 	if cur := a.session; cur != nil && !cur.closed.Load() {
 		cur.sessionWinFocused.Store(true)

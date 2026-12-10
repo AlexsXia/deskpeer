@@ -528,6 +528,9 @@ func (a *agent) updateHostPermissions(sessionID string, perms protocol.Permissio
 	if !normalized.Clipboard || !normalized.Files || !normalized.ClipboardFiles {
 		current.cancelClipboardFiles()
 	}
+	if !normalized.Clipboard || !normalized.Files {
+		current.cancelIncomingClipboardPaste()
+	}
 	if !normalized.Files {
 		current.cancelFSDownload("")
 		current.cancelIncomingFiles()

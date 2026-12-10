@@ -85,6 +85,9 @@ func RenderWindow(
 					renderTerminalStage(c, tok, st, act, reduceMotion)
 				} else if renderVideoStage != nil {
 					renderVideoStage()
+					if st.FileDragOver {
+						renderVideoFileDropOverlay(c, tok, !st.FilesDisabled, act)
+					}
 				}
 				if !st.EndOverlay.Visible && !st.Agent.Active && !st.Files.Standalone && !st.Files.Open && !st.HasVideoFrame && !st.Terminal.Ready {
 					renderWaitingOverlay(c, tok, st, act, reduceMotion)
@@ -353,6 +356,7 @@ func renderFileTransferCard(c *ui.Context, tok styles.Tokens, ft uibridge.FileTr
 			})
 			kit.ProgressBar(c, tok, pct, mapToastTone(ft.Tone))
 			ui.Text(c, ft.Detail).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle()
+			renderFileTransferCardAction(c, tok, ft, act, reduceMotion)
 		})
 	})
 }

@@ -540,7 +540,48 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.sha }}
       - name: Install FFmpeg build dependencies
-        run: brew install pkg-config nasm cmake meson ninja
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+        run: |
+          set -euo pipefail
+          # Homebrew dropped Intel x86_64 bottles, so upgrading preinstalled
+          # pkg-config/cmake/ninja or pulling python@3.15 via `brew install meson`
+          # builds 10 formulae from source (40+ min) and fails `brew link python@3.15`
+          # against /Library/Frameworks/Python.framework (see L-092). Only install
+          # missing native tools via Homebrew without upgrades, and install pure-Python
+          # meson inside an isolated venv using the runner's preinstalled Python >= 3.10.
+          missing=()
+          for tool in pkg-config nasm cmake ninja; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              missing+=("$tool")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            brew install "${missing[@]}"
+          fi
+          if ! command -v meson >/dev/null 2>&1; then
+            py_bin=""
+            for candidate in /opt/homebrew/bin/python3 /usr/local/bin/python3 "$(command -v python3 || true)"; do
+              if [ -n "$candidate" ] && [ -x "$candidate" ] && "$candidate" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
+                py_bin="$candidate"
+                break
+              fi
+            done
+            if [ -z "$py_bin" ]; then
+              echo "::error::Python >= 3.10 is required to install meson."
+              exit 1
+            fi
+            "$py_bin" -m venv "$RUNNER_TEMP/meson-venv"
+            "$RUNNER_TEMP/meson-venv/bin/pip" install --no-cache-dir meson
+            echo "$RUNNER_TEMP/meson-venv/bin" >> "$GITHUB_PATH"
+            export PATH="$RUNNER_TEMP/meson-venv/bin:$PATH"
+          fi
+          for tool in pkg-config nasm cmake meson ninja; do
+            command -v "$tool"
+          done
+          meson --version
       - name: Build minimal static FFmpeg with AV1, VP9, and VP8
         run: |
           set -euo pipefail

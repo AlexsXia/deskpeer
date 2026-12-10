@@ -29,7 +29,7 @@ func isClipboardFileManifest(data []byte) (string, bool) {
 		return "", false
 	}
 	kind, manifest, _, _, _, _, _, err := filetransfer.Decode(data)
-	if err != nil || kind != "manifest" || manifest.Purpose != filetransfer.PurposeClipboard {
+	if err != nil || kind != "manifest" || (manifest.Purpose != filetransfer.PurposeClipboard && manifest.Purpose != filetransfer.PurposeClipboardPaste) {
 		return "", false
 	}
 	return manifest.ID, true
@@ -157,14 +157,19 @@ func (s *liveSession) pollClipboardOnce(backend clipboard.Backend, counter clipb
 		return
 	}
 	if kind == clipboard.KindFiles {
-		// Never auto-upload host clipboard files in background. Record the
-		// hash so unchanged file selections are skipped on later ticks.
+		// Never auto-upload host clipboard files in background (L-053).
+		// Record the hash so unchanged selections are skipped, and only emit a
+		// lightweight metadata offer so the controller can pull on demand.
 		sum := clipboardHash(kind, data)
 		s.clipboardMu.Lock()
+		changed := sum != s.clipboardHash
 		s.clipboardHash = sum
 		s.clipboardMu.Unlock()
 		if validSeq && lastChange != nil && hasLastChange != nil {
 			*lastChange, *hasLastChange = seq, true
+		}
+		if changed {
+			s.publishHostClipboardFilesOffer(data)
 		}
 		return
 	}

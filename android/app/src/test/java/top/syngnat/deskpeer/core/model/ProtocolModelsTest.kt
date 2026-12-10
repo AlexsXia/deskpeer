@@ -753,4 +753,26 @@ class ProtocolModelsTest {
         )
         assertTrue(termJson.contains("\"cwd\":\"/repo/sub\""))
     }
+
+    @Test fun clipboardFilesControlMessagesDecodeOmitEmpty() {
+        val offer = Wire.json.decodeFromString<ControlMessage>(
+            """{"type":"clipboard.files.offer","clipboard_offer_id":"off-1","file_count":2,"total":2048,"clipboard_files":[{"name":"report.pdf","size":1024},{"name":"docs","is_dir":true}]}""",
+        )
+        assertEquals(Wire.CONTROL_CLIPBOARD_FILES_OFFER, offer.type)
+        assertEquals("off-1", offer.clipboardOfferId)
+        assertEquals(2, offer.fileCount)
+        assertEquals(2048L, offer.total)
+        assertEquals(2, offer.clipboardFiles?.size)
+        assertEquals("report.pdf", offer.clipboardFiles?.get(0)?.name)
+        assertFalse(offer.clipboardFiles?.get(0)?.isDir ?: true)
+        assertTrue(offer.clipboardFiles?.get(1)?.isDir ?: false)
+        assertEquals(0L, offer.clipboardFiles?.get(1)?.size)
+
+        val ready = Wire.json.decodeFromString<ControlMessage>(
+            """{"type":"clipboard.files.ready","clipboard_batch_id":"batch-1","enabled":true}""",
+        )
+        assertEquals(Wire.CONTROL_CLIPBOARD_FILES_READY, ready.type)
+        assertEquals("batch-1", ready.clipboardBatchId)
+        assertEquals(true, ready.enabled)
+    }
 }

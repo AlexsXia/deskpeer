@@ -5,6 +5,7 @@ import (
 	"log"
 	"math"
 	"runtime"
+	"strconv"
 	"sync"
 	"time"
 
@@ -16,9 +17,9 @@ import (
 )
 
 const (
-	pointerMoveIntervalDefault  = 8 * time.Millisecond
-	pointerMoveIntervalHighFPS  = 4 * time.Millisecond
-	pointerMoveIntervalFallback = 16 * time.Millisecond
+	pointerMoveIntervalDefault  = 4 * time.Millisecond
+	pointerMoveIntervalHighFPS  = 2 * time.Millisecond
+	pointerMoveIntervalFallback = 12 * time.Millisecond
 	pointerBackpressureBytes    = 16 << 10
 	orderedInputQueueSoftCap    = 256
 	orderedInputQueueHardCap    = 1024
@@ -339,11 +340,33 @@ func (cs *controllerSession) sendInputDirect(event input.Event) {
 	cs.sendInputOnChannel(event, target)
 }
 
+func marshalInputEvent(event input.Event) ([]byte, error) {
+	if event.Type == "mouse" && event.Action == "move" && !event.Relative && event.Kind == "" &&
+		event.Button == "" && event.Key == "" && event.Code == 0 && event.Text == "" &&
+		event.Delta == 0 && event.DeltaX == 0 && event.DX == 0 && event.DY == 0 && event.Gamepad == nil {
+		if math.IsNaN(event.X) || math.IsInf(event.X, 0) || math.IsNaN(event.Y) || math.IsInf(event.Y, 0) {
+			return json.Marshal(event)
+		}
+		buf := make([]byte, 0, 96)
+		buf = append(buf, `{"type":"mouse","action":"move","x":`...)
+		buf = strconv.AppendFloat(buf, event.X, 'f', 6, 64)
+		buf = append(buf, `,"y":`...)
+		buf = strconv.AppendFloat(buf, event.Y, 'f', 6, 64)
+		if event.Seq != 0 {
+			buf = append(buf, `,"seq":`...)
+			buf = strconv.AppendUint(buf, event.Seq, 10)
+		}
+		buf = append(buf, '}')
+		return buf, nil
+	}
+	return json.Marshal(event)
+}
+
 func (cs *controllerSession) sendInputOnChannel(event input.Event, target *webrtc.DataChannel) {
 	if (event.Type == "mouse" || event.Kind == input.KindMouseMove) && event.Seq == 0 {
 		event.Seq = cs.pointerSeq.Add(1)
 	}
-	data, err := json.Marshal(event)
+	data, err := marshalInputEvent(event)
 	if err != nil || target == nil {
 		return
 	}
@@ -490,6 +513,7 @@ func (cs *controllerSession) queuePointerMove(x, y float64) {
 func (cs *controllerSession) pointerSendLoop(notify <-chan struct{}) {
 	var waitTimer *time.Timer
 	var waitC <-chan time.Time
+	var waitDeadline time.Time
 	stopTimer := func() {
 		if waitTimer != nil {
 			if !waitTimer.Stop() {
@@ -500,14 +524,28 @@ func (cs *controllerSession) pointerSendLoop(notify <-chan struct{}) {
 			}
 			waitTimer = nil
 			waitC = nil
+			waitDeadline = time.Time{}
 		}
 	}
 	defer stopTimer()
 
-	armTimer := func(d time.Duration) {
+	armTimer := func(now time.Time, d time.Duration) {
 		if d < 500*time.Microsecond {
 			d = 500 * time.Microsecond
 		}
+		target := now.Add(d)
+		if waitTimer != nil && !waitDeadline.IsZero() {
+			diff := target.Sub(waitDeadline)
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff <= 500*time.Microsecond {
+				// Avoid Stop/Reset churn when high-rate mouse moves update coordinates
+				// inside the same active trailing-edge cadence window.
+				return
+			}
+		}
+		waitDeadline = target
 		if waitTimer == nil {
 			waitTimer = time.NewTimer(d)
 			waitC = waitTimer.C
@@ -605,7 +643,7 @@ func (cs *controllerSession) pointerSendLoop(notify <-chan struct{}) {
 			}
 		}
 		if waitDur > 0 {
-			armTimer(waitDur)
+			armTimer(time.Now(), waitDur)
 		}
 
 		select {
@@ -615,6 +653,7 @@ func (cs *controllerSession) pointerSendLoop(notify <-chan struct{}) {
 		case <-waitC:
 			waitTimer = nil
 			waitC = nil
+			waitDeadline = time.Time{}
 		}
 	}
 }

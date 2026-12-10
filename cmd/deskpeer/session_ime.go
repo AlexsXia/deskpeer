@@ -117,6 +117,10 @@ func (cs *controllerSession) handleKey(ev ui.InputEvent) bool {
 		cs.clearPendingTextKey()
 		return true
 	}
+	if cs.tryHandleClipboardFileKey(ev) {
+		cs.clearPendingTextKey()
+		return true
+	}
 	code := resolveInputKeyCode(ev)
 	action := "down"
 	if ev.Kind == ui.InputKeyUp {

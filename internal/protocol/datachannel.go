@@ -18,10 +18,15 @@ type ControlType string
 type ErrorCode string
 
 const (
-	ControlMonitors       ControlType = "monitors"
-	ControlSelectMonitor  ControlType = "monitor.select"
-	ControlClipboardState ControlType = "clipboard.state"
-	ControlAudioSystem    ControlType = "audio.system"
+	ControlMonitors              ControlType = "monitors"
+	ControlSelectMonitor         ControlType = "monitor.select"
+	ControlClipboardState        ControlType = "clipboard.state"
+	ControlClipboardFilesOffer   ControlType = "clipboard.files.offer"
+	ControlClipboardFilesPrepare ControlType = "clipboard.files.prepare"
+	ControlClipboardFilesAccept  ControlType = "clipboard.files.accept"
+	ControlClipboardFilesReady   ControlType = "clipboard.files.ready"
+	ControlClipboardFilesPull    ControlType = "clipboard.files.pull"
+	ControlAudioSystem           ControlType = "audio.system"
 	ControlAudioMic       ControlType = "audio.mic"
 	ControlPermissions    ControlType = "permissions"
 	ControlVideo          ControlType = "video.settings"
@@ -99,28 +104,38 @@ type MonitorInfo struct {
 	Primary     bool   `json:"primary"`
 }
 
+type ClipboardFileMeta struct {
+	Name  string `json:"name"`
+	Size  int64  `json:"size,omitempty"`
+	IsDir bool   `json:"is_dir,omitempty"`
+}
+
 type ControlMessage struct {
-	Type        ControlType    `json:"type"`
-	Monitors    []MonitorInfo  `json:"monitors,omitempty"`
-	MonitorID   int            `json:"monitor_id,omitempty"`
-	Enabled     *bool                   `json:"enabled,omitempty"`
-	Locked      *bool                   `json:"locked,omitempty"`
-	Video       *VideoSettings          `json:"video,omitempty"`
-	VideoCaps   *VideoCodecCapabilities `json:"video_caps,omitempty"`
-	Transport   string         `json:"transport,omitempty"`
-	Relay       bool           `json:"relay,omitempty"`
-	Codec       VideoCodec     `json:"codec,omitempty"`
-	Codecs      []VideoCodec   `json:"codecs,omitempty"`
-	Message     string         `json:"message,omitempty"`
-	Code        ErrorCode      `json:"code,omitempty"`
-	Cursor      string         `json:"cursor,omitempty"`
-	FileID      string         `json:"file_id,omitempty"`
-	FileName    string         `json:"file_name,omitempty"`
-	FilePath    string         `json:"file_path,omitempty"`
-	FileDone    bool           `json:"file_done,omitempty"`
-	Sent          int64          `json:"sent,omitempty"`
-	Total         int64          `json:"total,omitempty"`
-	Permissions   *Permissions   `json:"permissions,omitempty"`
-	Action        string         `json:"action,omitempty"`
-	SystemActions []string       `json:"system_actions,omitempty"`
+	Type             ControlType             `json:"type"`
+	Monitors         []MonitorInfo           `json:"monitors,omitempty"`
+	MonitorID        int                     `json:"monitor_id,omitempty"`
+	Enabled          *bool                   `json:"enabled,omitempty"`
+	Locked           *bool                   `json:"locked,omitempty"`
+	Video            *VideoSettings          `json:"video,omitempty"`
+	VideoCaps        *VideoCodecCapabilities `json:"video_caps,omitempty"`
+	Transport        string                  `json:"transport,omitempty"`
+	Relay            bool                    `json:"relay,omitempty"`
+	Codec            VideoCodec              `json:"codec,omitempty"`
+	Codecs           []VideoCodec            `json:"codecs,omitempty"`
+	Message          string                  `json:"message,omitempty"`
+	Code             ErrorCode               `json:"code,omitempty"`
+	Cursor           string                  `json:"cursor,omitempty"`
+	FileID           string                  `json:"file_id,omitempty"`
+	FileName         string                  `json:"file_name,omitempty"`
+	FilePath         string                  `json:"file_path,omitempty"`
+	FileDone         bool                    `json:"file_done,omitempty"`
+	Sent             int64                   `json:"sent,omitempty"`
+	Total            int64                   `json:"total,omitempty"`
+	FileCount        int                     `json:"file_count,omitempty"`
+	ClipboardOfferID string                  `json:"clipboard_offer_id,omitempty"`
+	ClipboardBatchID string                  `json:"clipboard_batch_id,omitempty"`
+	ClipboardFiles   []ClipboardFileMeta     `json:"clipboard_files,omitempty"`
+	Permissions      *Permissions            `json:"permissions,omitempty"`
+	Action           string                  `json:"action,omitempty"`
+	SystemActions    []string                `json:"system_actions,omitempty"`
 }

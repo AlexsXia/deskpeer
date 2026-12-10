@@ -117,7 +117,28 @@ func newMFTD3D11Encoder(cfg EncoderConfig) (VideoEncoder, error) {
 	return enc, nil
 }
 
+func (e *mftD3D11Encoder) applyLowLatencyEncoderHints() {
+	if e.cfg.LowLatency {
+		var mftAttrs *comObject
+		// IMFTransform::GetAttributes is slot 8.
+		hr, _, _ := syscall.SyscallN(e.mft.vtbl[8], uintptr(unsafe.Pointer(e.mft)), uintptr(unsafe.Pointer(&mftAttrs)))
+		if hresultOK(hr) && mftAttrs != nil {
+			_ = mfSetAttributeUINT32(mftAttrs, &mfLowLatencyAttr, 1)
+			comRelease(mftAttrs)
+		}
+	}
+	if e.codecAPI != nil && e.cfg.LowLatency {
+		_ = codecAPISetBool(e.codecAPI, &codecAPILowLatencyMode, true)
+		_ = codecAPISetUI4(e.codecAPI, &codecAPIDefaultBPictureCount, 0)
+	}
+}
+
 func (e *mftD3D11Encoder) configureTypesAndParams(inSub, outSub windows.GUID) error {
+	// Apply low-latency / zero-B-frame hints BEFORE SetOutputType/SetInputType
+	// so Intel QSV / AMD AMF / vendor MFTs do not allocate multi-frame B-frame
+	// or lookahead buffers during media type negotiation.
+	e.applyLowLatencyEncoderHints()
+
 	var outType *comObject
 	hr, _, _ := procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&outType)))
 	if !hresultOK(hr) || outType == nil {
@@ -163,6 +184,7 @@ func (e *mftD3D11Encoder) configureTypesAndParams(inSub, outSub windows.GUID) er
 		_ = codecAPISetUI4(e.codecAPI, &codecAPIMaxBitRate, uint32(e.cfg.MaxBitrateBps))
 		if e.cfg.LowLatency {
 			_ = codecAPISetBool(e.codecAPI, &codecAPILowLatencyMode, true)
+			_ = codecAPISetUI4(e.codecAPI, &codecAPIDefaultBPictureCount, 0)
 		}
 		if e.cfg.IntraRefreshFrames > 0 {
 			_ = codecAPISetUI4(e.codecAPI, &codecAPIGOPSize, uint32(e.cfg.IntraRefreshFrames))

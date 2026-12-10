@@ -2716,6 +2716,9 @@ func (cs *controllerSession) videoDisplayLoop() {
 				nextStatus = formatted
 			}
 		}
+		if cs.tryPresentNativeFastPath(frame, nextStatus) {
+			return
+		}
 		cs.stageVideoFrame(frame, nextStatus, sessionWin)
 		// Watch the staged frame: if the UI draw that should consume it never
 		// happens, re-issue the redraw instead of latching redrawQueued forever.

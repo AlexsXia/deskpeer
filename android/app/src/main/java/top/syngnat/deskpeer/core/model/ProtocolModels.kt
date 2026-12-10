@@ -69,6 +69,11 @@ object Wire {
     const val CONTROL_AGENT_MODE = "agent.mode"
     const val CONTROL_FILES_MODE = "files.mode"
     const val CONTROL_FILE_PROGRESS = "file.progress"
+    const val CONTROL_CLIPBOARD_FILES_OFFER = "clipboard.files.offer"
+    const val CONTROL_CLIPBOARD_FILES_PREPARE = "clipboard.files.prepare"
+    const val CONTROL_CLIPBOARD_FILES_ACCEPT = "clipboard.files.accept"
+    const val CONTROL_CLIPBOARD_FILES_READY = "clipboard.files.ready"
+    const val CONTROL_CLIPBOARD_FILES_PULL = "clipboard.files.pull"
     const val CONTROL_MOUSE_LOCK = "mouse_lock"
     const val CONTROL_LOCK_ON_DISCONNECT = "session.lock_on_disconnect"
     const val ERROR_CODE_AGENT_CLI = "agent_cli_failed"
@@ -1095,6 +1100,13 @@ data class TerminalMessage(
 }
 
 @Serializable
+data class ClipboardFileMeta(
+    val name: String = "",
+    val size: Long = 0L,
+    @SerialName("is_dir") val isDir: Boolean = false,
+)
+
+@Serializable
 data class ControlMessage(
     val type: String,
     val monitors: List<MonitorInfo>? = null,
@@ -1117,6 +1129,10 @@ data class ControlMessage(
     @SerialName("file_done") val fileDone: Boolean? = null,
     val sent: Long? = null,
     val total: Long? = null,
+    @SerialName("file_count") val fileCount: Int? = null,
+    @SerialName("clipboard_offer_id") val clipboardOfferId: String? = null,
+    @SerialName("clipboard_batch_id") val clipboardBatchId: String? = null,
+    @SerialName("clipboard_files") val clipboardFiles: List<ClipboardFileMeta>? = null,
 )
 
 @Serializable

@@ -56,6 +56,7 @@ func (cs *controllerSession) setClipboardSyncEnabled(on bool) {
 	})
 	if !on {
 		cs.cancelClipboardFiles()
+		cs.cancelIncomingClipboardPaste()
 	} else if cs.sessionWinFocused.Load() {
 		cs.wakeClipboardSync()
 	}
@@ -157,12 +158,14 @@ func (cs *controllerSession) clipboardLoop() {
 			continue
 		}
 		if kind == clipboard.KindFiles {
-			// Never auto-upload local clipboard files in the background.
+			// Never auto-upload local clipboard files in the background (L-053).
+			// Cache the local file snapshot so Ctrl+V / Cmd+V inside the remote
+			// desktop can transfer them on demand without extra polling reads.
 			sum := clipboardHash(kind, data)
-			if paths, decErr := clipboard.DecodeFiles(data); decErr == nil {
-				if fsum, hashErr := clipboard.FilesHash(paths); hashErr == nil {
-					sum = fsum
-				}
+			if paths, decErr := clipboard.DecodeFiles(data); decErr == nil && len(paths) > 0 {
+				cs.recordLocalClipboardFilesSnapshot(paths, sum, seq, validSeq)
+			} else {
+				cs.clearLocalClipboardFilesSnapshot(seq, validSeq)
 			}
 			cs.clipboardMu.Lock()
 			cs.clipboardHash = sum
@@ -172,6 +175,10 @@ func (cs *controllerSession) clipboardLoop() {
 			}
 			continue
 		}
+		cs.clearLocalClipboardFilesSnapshot(seq, validSeq)
+		cs.clipPaste.mu.Lock()
+		cs.clipPaste.lastPastedRemoteHash = [32]byte{}
+		cs.clipPaste.mu.Unlock()
 		sum := clipboardHash(kind, data)
 		cs.clipboardMu.Lock()
 		same := sum == cs.clipboardHash

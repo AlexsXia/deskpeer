@@ -242,20 +242,20 @@ func TestSyncedNativeCursorShapeAndFallbackMode(t *testing.T) {
 }
 
 func TestPointerMoveCadenceAdaptiveAndFallback(t *testing.T) {
-	if got := pointerMoveCadence(true, 60); got != 8*time.Millisecond {
-		t.Fatalf("pointer 60fps cadence = %s, want 8ms", got)
+	if got := pointerMoveCadence(true, 60); got != 4*time.Millisecond {
+		t.Fatalf("pointer 60fps cadence = %s, want 4ms", got)
 	}
-	if got := pointerMoveCadence(true, 90); got != 4*time.Millisecond {
-		t.Fatalf("pointer 90fps cadence = %s, want 4ms", got)
+	if got := pointerMoveCadence(true, 90); got != 2*time.Millisecond {
+		t.Fatalf("pointer 90fps cadence = %s, want 2ms", got)
 	}
-	if got := pointerMoveCadence(true, 120); got != 4*time.Millisecond {
-		t.Fatalf("pointer 120fps cadence = %s, want 4ms", got)
+	if got := pointerMoveCadence(true, 120); got != 2*time.Millisecond {
+		t.Fatalf("pointer 120fps cadence = %s, want 2ms", got)
 	}
-	if got := pointerMoveCadence(false, 60); got != 16*time.Millisecond {
-		t.Fatalf("reliable Input fallback 60fps cadence = %s, want 16ms", got)
+	if got := pointerMoveCadence(false, 60); got != 12*time.Millisecond {
+		t.Fatalf("reliable Input fallback 60fps cadence = %s, want 12ms", got)
 	}
-	if got := pointerMoveCadence(false, 120); got != 16*time.Millisecond {
-		t.Fatalf("reliable Input fallback 120fps cadence = %s, want 16ms", got)
+	if got := pointerMoveCadence(false, 120); got != 12*time.Millisecond {
+		t.Fatalf("reliable Input fallback 120fps cadence = %s, want 12ms", got)
 	}
 }
 

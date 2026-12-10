@@ -408,6 +408,7 @@ void *deskpeer_vt_encoder_create(
 	VTSessionSetProperty(session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
 	VTSessionSetProperty(session, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
 	if (lowLatency) {
+		deskpeer_set_cf_int(session, kVTCompressionPropertyKey_MaxFrameDelayCount, 0);
 		if (@available(macOS 11.0, *)) {
 			VTSessionSetProperty(session, kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue);
 		}

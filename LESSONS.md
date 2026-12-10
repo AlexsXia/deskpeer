@@ -931,3 +931,34 @@
 - **证据**：2026-12-10 代码 review（极简主题 PR）；`cmd/deskpeer` 测试与 `internal/repoguard` 通过。
 - **Seen**：1×（2026-12-10）
 - **正确做法**：跨连接生命周期保留的会话能力必须放进 `sessionStartParams` 显式传递；菜单禁用态与能力判断共用同一 `controllable && online` 条件。
+
+### L-092 `macos-15-intel` 发版构建禁止通过裸 `brew install` 升级预装工具或安装 `meson`
+
+- **规则**：`.github/workflows/release.yml` 的 `macos-media`（含 `macos-15-intel`）安装 FFmpeg 构建依赖时必须设置 `HOMEBREW_NO_AUTO_UPDATE=1`、`HOMEBREW_NO_INSTALL_UPGRADE=1`、`HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1`，仅对 `command -v` 确实缺失的原生二进制工具（`pkg-config` / `nasm` / `cmake` / `ninja`）调用 `brew install`；纯 Python 工具 `meson` 必须用 runner 预装的 Python `≥ 3.10` 在 `$RUNNER_TEMP/meson-venv` 中通过 `pip install --no-cache-dir meson` 安装并写入 `$GITHUB_PATH`，严禁通过 `brew install ... meson` 拉起 `python@3.15` 源码构建链。
+- **原因**：Homebrew 已停止为 macOS Intel x86_64 提供预编译 bottle；上游 `meson 1.12.1_1` 将依赖切至 `python@3.15` 后，裸 `brew install pkg-config nasm cmake meson ninja` 会同时从源码重编 10 个公式（含 `cmake`、`openssl@4`、`python@3.15`，耗时 42 分钟），且在 `brew link python@3.15` 阶段因与镜像预装 `/Library/Frameworks/Python.framework/Versions/3.15` 的 `/usr/local/bin/idle3.15` / `python3.15` 符号链接冲突而必然退出码 1。
+- **证据**：2026-12-10 `v0.1.6` 发布流 run `48521851987` 中 `macos-media (macos-15-intel, amd64)`（job `149066678528`）在 `Install FFmpeg build dependencies` 编译 42 分钟后死于 `brew link python@3.15` 冲突（对比 4 小时前 `v0.1.5` run `48482470720` 当时 `meson 1.12.0` 仅耗时 12 秒）；新增 `internal/repoguard/workflow_contract_test.go` 守卫在旧 `release.yml` 真实 FAIL、修复后 PASS。
+- **Seen**：1×（2026-12-10）
+- **正确做法**：macOS CI（尤其是无 Homebrew bottle 的 Intel runner）坚持“先 `command -v` 跳过已预装原生工具 + 禁用 Homebrew 自动升级 + 纯 Python 构建工具走隔离 `venv`”。
+
+### L-093 跨端剪贴板文件复制粘贴须采用独立授权的 `PurposeClipboardPaste` 按需握手，且视频拖拽浮层内部节点必须全链 `.PassThrough()`
+
+- **规则**：
+  1. 严格守住 `L-053`（旧版非请求的 `PurposeClipboard` 保持默认 fail-closed，后台轮询永不自动上传剪贴板文件字节）；跨端双向文件复制粘贴必须走显式按需授权的 `PurposeClipboardPaste`（`ControlClipboardFilesPrepare → Accept → 流式传输 → Ready` 与被控端纯元数据 `ControlClipboardFilesOffer → Pull`），接收端按精确 32 位 hex `batchID` 落盘到独立暂存目录 `<downloadDir>/.deskpeer-clipboard/<batchID>`（定期清理仅保留最近 4 批），写入本地 OS 剪贴板前须同步写入一致的 `clipboardHash(KindFiles, data)` 阻断回声循环；
+  2. 桌面端（12T / N4 / 极简）远控视频舞台上的文件拖拽提示浮层必须在**外层遮罩与所有内层卡片/图标/文本子元素**上全部声明 `.PassThrough()`，否则鼠标在居中提示卡上松开文件时 MyGo `hitChain` 会命中内层卡片并吞掉底层视频舞台的 `DroppedFiles()`；拖拽经过期间同步把 `cs.fileDragOver` 纳入 `isVideoStageOccluded` 隐藏 Route B 原生直出层。
+- **原因**：（1）直接放开 `PurposeClipboard` 会重演截图工具后台上传临时文件的回归，且旧代码 `setClipboardFiles` 使用 `FilesHash` 而 `pollClipboardOnce` 使用 `clipboardHash(KindFiles, data)` 导致写回剪贴板后必然误判变更并回声循环；（2）MyGo `.PassThrough()` 不自动继承到未标记的子元素，居中提示卡片会直接挡住屏幕正中落点。
+- **证据**：2026-12-10 双向文件拖拽与复制粘贴开发期实测：`TestVideoDropOverlayRendersInAllThemes` 在 12T/极简首次直接复现居中提示卡吞掉 `tt.DropFiles(480, 320, ...)` FAIL，为内层元素补全 `.PassThrough()` 后三主题全绿；配套 `internal/filetransfer/clipboard_paste_test.go`、`cmd/deskpeer-agent/clipboard_files_paste_test.go`、`cmd/deskpeer/session_drag_drop_clipboard_test.go` 全量 `-race` 通过。
+- **Seen**：1×（2026-12-10）
+- **正确做法**：凡跨端文件剪贴板均用“元数据通告 + 按需单批授权暂存 + 一致哈希防回声”；凡覆盖在拖拽接收区上的 MyGo 提示浮层，外层与全部子节点一律 `.PassThrough()` 并用 `ui.Tester.DropFiles` 针对正中心坐标写回归测试。
+
+### L-094 远控低延迟与鼠标跟手五重护栏：Route B 直出旁路、macOS 硬件光标形状同步、零抖动指针节拍、编码器零 B 帧/零前瞻与紧解码队列
+
+- **规则**：
+  1. **Route B 原生直出旁路 Fast-Path**：当 macOS `CAMetalLayer` 或 Windows D3D11 子 HWND 已初始化可见、未遮挡且分辨率未变时，`videoDisplayLoop` 必须直接调用 `tryPresentNativeFastPath` 提交 GPU 表面上屏，严禁每帧经 `sessionWin.Invalidate()` 绕道 MyGo UI 主线程重建整棵控件树并额外多等 1 个 VSync（状态文案仅每秒变更时按需更新 UI），同时在 `PresentSurface` 后二次复核 `stillActive` 防并发遮挡丢帧；
+  2. **macOS 被控端硬件光标形状同步**：`internal/input/cursor_shape_darwin.go` 通过 `CGSCurrentCursorSeed()`（O(1) 零分配快路径）+ `[NSCursor currentSystemCursor]` 运行时探测同步光标形状，使 macOS 被控端与 Windows 一样支持 `HideRemoteCursor=true` + 0ms 本地硬件光标（消除 60–150ms 视频回环光标滞后）；
+  3. **指针非阻塞高频发包与防定时器抖动**：`queuePointerMove` 严禁在 UI 主线程同步调用 `sendInput`（避免阻塞在 Pion SCTP 锁并与点击序号竞态），继续经 `pointerSendLoop` 异步发送，但把无序 UDP `pointer` 通道默认节拍收紧至 `4ms`（250Hz）/ 高刷 `2ms`（500Hz）、对 `mouse/move` 使用零反射序列化，且 `armTimer` 在目标时间未变（`≤ 500µs`）时跳过 `Stop/Reset` 消除高频鼠标定时器抖动；
+  4. **硬件编码器显式零 B 帧 / 零前瞻**：Windows MFT 编码器在 `SetOutputType`/`SetInputType` 前后双设 `MF_LOW_LATENCY=1`、`CODECAPI_AVLowLatencyMode=true` 与 `CODECAPI_AVEncMPVDefaultBPictureCount=0`；macOS VideoToolbox 编码器在 `lowLatency` 下显式设 `kVTCompressionPropertyKey_MaxFrameDelayCount=0`；
+  5. **紧原生解码队列**：`nativeDecodeQueueCap` 封顶为 `4` 帧（60fps ≤ 66ms、120fps ≤ 33ms），防止瞬时解码抖动长期积压出 16 帧（266ms）滞后。
+- **原因**：每帧直出走 `sessionWin.Invalidate()` 会额外叠加 16–33ms 队列延迟并让 MyGo 主线程与 `PointerMove` 抢锁；macOS 原先 `CurrentCursorShapeSupported() == false` 导致控制端强制 `ui.CursorNone` 只能看视频里滞后一整个 RTT+采集+编解码周期的远端光标；Windows MFT 与 VideoToolbox 缺少零 B 帧/零前瞻参数在 Intel/AMD/Apple Silicon 硬件上会默认缓存 1–3 帧；`nativeDecodeQueueCap=16` 允许积压超过 250ms。
+- **证据**：2026-12-10 端到端低延迟审计与回归测试：`TestDarwinCursorShapeSupportAndSeedFastPath`（本机 macOS 实测通过）、`TestDirectDisplayFastPathBypassesWindowInvalidateAndRespectsOcclusion`（验证 5 帧直出 0 次 `Invalidate()`、遮挡与切分辨率自动回退）、`TestQueuePointerMoveLeadingEdgeImmediateAndFastMarshal`、`TestPointerMoveCadenceAdaptiveAndFallback` 与 `TestPointerSeqNeverInvertsBetweenHoverAndClickUnderConcurrency`（`-race` 全绿）。
+- **Seen**：1×（2026-12-10）
+- **正确做法**：所有硬件直出呈帧优先走线程安全直出快路径避开 UI 主线程，光标同步遵循“O(1) seed 缓存 + 运行时能力探测”，编码器低延迟属性必须在媒体类型协商前后双设，解码队列严格有界（≤ 4 帧）。

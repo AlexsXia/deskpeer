@@ -5,7 +5,6 @@ package clipboard
 import (
 	"encoding/binary"
 	"errors"
-	"os"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -236,12 +235,8 @@ func writeClipboardFiles(paths []string) error {
 }
 
 func validateClipboardFile(path string) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		return errors.New("clipboard file is unavailable")
-	}
-	if !info.Mode().IsRegular() {
-		return errors.New("clipboard file must be a regular file")
+	if err := validateClipboardPath(path); err != nil {
+		return errors.New("clipboard file must be an existing regular file or directory")
 	}
 	return nil
 }

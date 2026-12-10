@@ -3461,6 +3461,10 @@ struct DeskPeerCoreVerify {
 
             let ctrlProg = try Wire.decoder.decode(ControlMessage.self, from: Data(#"{"type":"file.progress","file_id":"0123456789abcdef0123456789abcdef","file_name":"a.txt","file_path":"/tmp/a.txt","file_done":true,"sent":12,"total":12}"#.utf8))
             expect(ctrlProg.type == ControlMessageType.fileProgress && ctrlProg.fileDone == true && ctrlProg.filePath == "/tmp/a.txt" && ctrlProg.sent == 12, "ControlMessage decodes file.progress")
+            let clipOffer = try Wire.decoder.decode(ControlMessage.self, from: Data(#"{"type":"clipboard.files.offer","clipboard_offer_id":"off-1","file_count":2,"total":2048,"clipboard_files":[{"name":"report.pdf","size":1024},{"name":"docs","is_dir":true}]}"#.utf8))
+            expect(clipOffer.type == ControlMessageType.clipboardFilesOffer && clipOffer.clipboardOfferId == "off-1" && clipOffer.fileCount == 2 && clipOffer.clipboardFiles?.count == 2 && clipOffer.clipboardFiles?[1].isDir == true && clipOffer.clipboardFiles?[1].size == 0, "ControlMessage decodes clipboard.files.offer with omitempty")
+            let clipReady = try Wire.decoder.decode(ControlMessage.self, from: Data(#"{"type":"clipboard.files.ready","clipboard_batch_id":"batch-1","enabled":true}"#.utf8))
+            expect(clipReady.type == ControlMessageType.clipboardFilesReady && clipReady.clipboardBatchId == "batch-1" && clipReady.enabled == true, "ControlMessage decodes clipboard.files.ready")
 
             // FSMessage JSON round-trip + Go omitempty minimal decode
             let helloMsg = FSMessage(

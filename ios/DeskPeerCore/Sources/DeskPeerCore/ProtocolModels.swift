@@ -49,6 +49,11 @@ public enum Wire {
     public static let controlAgentMode = "agent.mode"
     public static let controlFilesMode = "files.mode"
     public static let controlFileProgress = "file.progress"
+    public static let controlClipboardFilesOffer = "clipboard.files.offer"
+    public static let controlClipboardFilesPrepare = "clipboard.files.prepare"
+    public static let controlClipboardFilesAccept = "clipboard.files.accept"
+    public static let controlClipboardFilesReady = "clipboard.files.ready"
+    public static let controlClipboardFilesPull = "clipboard.files.pull"
     public static let controlMouseLock = "mouse_lock"
     public static let controlLockOnDisconnect = "session.lock_on_disconnect"
     public static let errorCodeAgentCLI = "agent_cli_failed"
@@ -113,6 +118,11 @@ public enum ControlMessageType {
     public static let agentMode = Wire.controlAgentMode
     public static let filesMode = Wire.controlFilesMode
     public static let fileProgress = Wire.controlFileProgress
+    public static let clipboardFilesOffer = Wire.controlClipboardFilesOffer
+    public static let clipboardFilesPrepare = Wire.controlClipboardFilesPrepare
+    public static let clipboardFilesAccept = Wire.controlClipboardFilesAccept
+    public static let clipboardFilesReady = Wire.controlClipboardFilesReady
+    public static let clipboardFilesPull = Wire.controlClipboardFilesPull
     public static let mouseLock = Wire.controlMouseLock
 }
 
@@ -1577,6 +1587,30 @@ public struct VideoSettings: Codable, Sendable {
     }
 }
 
+public struct ClipboardFileMeta: Codable, Sendable, Equatable {
+    public var name: String
+    public var size: Int64
+    public var isDir: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case name, size
+        case isDir = "is_dir"
+    }
+
+    public init(name: String, size: Int64 = 0, isDir: Bool = false) {
+        self.name = name
+        self.size = size
+        self.isDir = isDir
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        size = try c.decodeIfPresent(Int64.self, forKey: .size) ?? 0
+        isDir = try c.decodeIfPresent(Bool.self, forKey: .isDir) ?? false
+    }
+}
+
 public struct ControlMessage: Codable, Sendable {
     public var type: String
     public var monitors: [MonitorInfo]?
@@ -1597,6 +1631,10 @@ public struct ControlMessage: Codable, Sendable {
     public var fileDone: Bool?
     public var sent: Int64?
     public var total: Int64?
+    public var fileCount: Int?
+    public var clipboardOfferId: String?
+    public var clipboardBatchId: String?
+    public var clipboardFiles: [ClipboardFileMeta]?
     public var permissions: Permissions?
     public var action: String?
     public var systemActions: [String]?
@@ -1609,6 +1647,10 @@ public struct ControlMessage: Codable, Sendable {
         case fileName = "file_name"
         case filePath = "file_path"
         case fileDone = "file_done"
+        case fileCount = "file_count"
+        case clipboardOfferId = "clipboard_offer_id"
+        case clipboardBatchId = "clipboard_batch_id"
+        case clipboardFiles = "clipboard_files"
         case systemActions = "system_actions"
     }
 
@@ -1634,7 +1676,11 @@ public struct ControlMessage: Codable, Sendable {
         action: String? = nil,
         systemActions: [String]? = nil,
         locked: Bool? = nil,
-        videoCaps: VideoCodecCapabilities? = nil
+        videoCaps: VideoCodecCapabilities? = nil,
+        fileCount: Int? = nil,
+        clipboardOfferId: String? = nil,
+        clipboardBatchId: String? = nil,
+        clipboardFiles: [ClipboardFileMeta]? = nil
     ) {
         self.type = type
         self.monitors = monitors
@@ -1655,6 +1701,10 @@ public struct ControlMessage: Codable, Sendable {
         self.fileDone = fileDone
         self.sent = sent
         self.total = total
+        self.fileCount = fileCount
+        self.clipboardOfferId = clipboardOfferId
+        self.clipboardBatchId = clipboardBatchId
+        self.clipboardFiles = clipboardFiles
         self.permissions = permissions
         self.action = action
         self.systemActions = systemActions
@@ -1681,6 +1731,10 @@ public struct ControlMessage: Codable, Sendable {
         fileDone = try c.decodeIfPresent(Bool.self, forKey: .fileDone)
         sent = try c.decodeIfPresent(Int64.self, forKey: .sent)
         total = try c.decodeIfPresent(Int64.self, forKey: .total)
+        fileCount = try c.decodeIfPresent(Int.self, forKey: .fileCount)
+        clipboardOfferId = try c.decodeIfPresent(String.self, forKey: .clipboardOfferId)
+        clipboardBatchId = try c.decodeIfPresent(String.self, forKey: .clipboardBatchId)
+        clipboardFiles = try c.decodeIfPresent([ClipboardFileMeta].self, forKey: .clipboardFiles)
         permissions = try c.decodeIfPresent(Permissions.self, forKey: .permissions)
         action = try c.decodeIfPresent(String.self, forKey: .action)
         systemActions = try c.decodeIfPresent([String].self, forKey: .systemActions)

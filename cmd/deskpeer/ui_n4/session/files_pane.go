@@ -18,7 +18,28 @@ func renderFilePane(c *ui.Context, tok styles.Tokens, pane uibridge.FilePaneStat
 	canMutate := !isRemote || fsSupported
 
 	card := ui.Column(c).Grow(1).MinWidth(0).HeightPercent(100).Radius(styles.RadiusLG).Padding(12).Gap(8).Clip()
-	styles.ApplySurface(card, tok, styles.SurfaceRaised, false, false).Children(func() {
+	dropHighlight := false
+	if isRemote {
+		if dropped := card.DroppedFiles(); len(dropped) > 0 {
+			act.Files.DropLocalFilesToRemote(dropped)
+		}
+		if payload, ok := ui.Drop[uibridge.FilePaneDragPayload](card); ok && payload.Side == "local" {
+			act.Files.DragUploadFromLocal(payload.Path)
+		}
+		if card.FileDragOver() {
+			dropHighlight = true
+		} else if payload, ok := ui.DragOver[uibridge.FilePaneDragPayload](card); ok && payload.Side == "local" {
+			dropHighlight = true
+		}
+	} else {
+		if payload, ok := ui.Drop[uibridge.FilePaneDragPayload](card); ok && payload.Side == "remote" {
+			act.Files.DragDownloadFromRemote(payload.Path)
+		}
+		if payload, ok := ui.DragOver[uibridge.FilePaneDragPayload](card); ok && payload.Side == "remote" {
+			dropHighlight = true
+		}
+	}
+	styles.ApplySurface(card, tok, styles.SurfaceRaised, false, dropHighlight).Children(func() {
 		renderFilePaneHeader(c, tok, pane, isRemote, canMutate, act, reduceMotion)
 		renderFilePaneRoots(c, tok, pane, act, reduceMotion)
 		renderFilePaneNavBar(c, tok, pane, side, act, reduceMotion)
@@ -260,6 +281,9 @@ func renderFilePaneRow(c *ui.Context, tok styles.Tokens, side string, entry uibr
 		Gap(0).
 		AlignItems(ui.Center).
 		Shrink(0)
+	if path != "" {
+		row.Drag(uibridge.FilePaneDragPayload{Side: side, Path: path})
+	}
 	if entry.Selected {
 		row.Background(accentTone.BG)
 		barCol = accentTone.FG

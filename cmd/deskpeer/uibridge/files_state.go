@@ -16,6 +16,13 @@ type FilePaneBreadcrumb struct {
 	Path  string
 }
 
+// FilePaneDragPayload carries the source side and path when dragging a file or
+// folder between the Local and Remote panes inside the dual-pane file manager.
+type FilePaneDragPayload struct {
+	Side string // "local" | "remote"
+	Path string
+}
+
 // FilePaneEntry is one file or directory row inside a file manager pane.
 type FilePaneEntry struct {
 	Name        string
@@ -121,8 +128,11 @@ type FileManagerActions struct {
 	ToggleQueue      func()
 	ClearCompleted   func()
 	CancelTask       func(id string)
-	OpenLocalPath    func(path string)
-	QuickSendLegacy  func()
+	OpenLocalPath          func(path string)
+	QuickSendLegacy        func()
+	DropLocalFilesToRemote func(paths []string)
+	DragUploadFromLocal    func(path string)
+	DragDownloadFromRemote func(path string)
 }
 
 func (a FileManagerActions) Safe() FileManagerActions {
@@ -198,6 +208,15 @@ func (a FileManagerActions) Safe() FileManagerActions {
 	}
 	if out.QuickSendLegacy == nil {
 		out.QuickSendLegacy = func() {}
+	}
+	if out.DropLocalFilesToRemote == nil {
+		out.DropLocalFilesToRemote = func([]string) {}
+	}
+	if out.DragUploadFromLocal == nil {
+		out.DragUploadFromLocal = func(string) {}
+	}
+	if out.DragDownloadFromRemote == nil {
+		out.DragDownloadFromRemote = func(string) {}
 	}
 	return out
 }

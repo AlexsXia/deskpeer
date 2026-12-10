@@ -188,59 +188,7 @@ func (cs *controllerSession) startUploadSelectedFiles() {
 	for i, e := range selected {
 		paths[i] = e.Path
 	}
-	displayName := selected[0].Name
-	if len(selected) > 1 {
-		displayName = fmt.Sprintf(tr("%s and %d more"), selected[0].Name, len(selected)-1)
-	}
-
-	go func() {
-		items, totalBytes, err := filetransfer.CollectTransferItems(paths)
-		if err != nil {
-			cs.showSessionToast(localizeFileTransferError(err), badgeDanger)
-			return
-		}
-		var fileItems []filetransfer.TransferItem
-		var emptyDirs []string
-		for _, it := range items {
-			if it.IsDir {
-				emptyDirs = append(emptyDirs, it.RelPath)
-			} else {
-				fileItems = append(fileItems, it)
-			}
-		}
-
-		taskID := protocol.NewID()
-		task := &fileTransferTask{
-			id:         taskID,
-			direction:  "upload",
-			name:       displayName,
-			targetDir:  remoteDir,
-			status:     "queued",
-			detail:     tr("Queued for upload…"),
-			totalBytes: totalBytes,
-			fileCount:  len(fileItems),
-			tone:       badgeAccent,
-			cancelCh:   make(chan struct{}),
-			items:      fileItems,
-			emptyDirs:  emptyDirs,
-			destDir:    remoteDir,
-		}
-		fm.mu.Lock()
-		fm.tasks = append(fm.tasks, task)
-		fm.tasksByID[taskID] = task
-		fm.queueExpanded = true
-		fm.local.selected = make(map[string]bool)
-		fm.mu.Unlock()
-		cs.updateSessionUI(func() {})
-
-		fm.uploadWorkerOnce.Do(func() {
-			go cs.runUploadWorker()
-		})
-		select {
-		case fm.uploadQueue <- taskID:
-		case <-cs.done:
-		}
-	}()
+	cs.startUploadPathsToRemote(paths, remoteDir)
 }
 
 func (cs *controllerSession) runUploadWorker() {
@@ -411,7 +359,11 @@ func (cs *controllerSession) executeUploadTask(taskID string) {
 			default:
 			}
 			log.Printf("session %s upload failed (%s): %v", cs.id, item.LocalPath, err)
-			cs.failFileTask(taskID, localizeFileTransferError(err))
+			msg := localizeFileTransferError(err)
+			cs.failFileTask(taskID, msg)
+			if !cs.isFileManagerOpen() {
+				cs.updateFileTransfer("send", taskID, task.name, msg, 0, 0, false, badgeDanger, 0)
+			}
 			return
 		}
 		baseSent += item.Size
@@ -425,16 +377,27 @@ func (cs *controllerSession) executeUploadTask(taskID string) {
 
 	fm.mu.Lock()
 	refreshRemote := ""
+	taskName := ""
+	completed := false
 	if t := fm.tasksByID[taskID]; t != nil && t.status == "active" {
+		completed = true
+		taskName = t.name
 		t.status = "done"
 		t.sentBytes = t.totalBytes
 		t.tone = badgeSuccess
-		t.detail = fmt.Sprintf(tr("Uploaded to %s"), destDir)
+		if destDir != "" {
+			t.detail = fmt.Sprintf(tr("Uploaded to %s"), destDir)
+		} else {
+			t.detail = tr("Saved on remote device")
+		}
 	}
-	if strings.EqualFold(fm.remote.currentPath, destDir) {
+	if destDir != "" && strings.EqualFold(fm.remote.currentPath, destDir) {
 		refreshRemote = fm.remote.currentPath
 	}
 	fm.mu.Unlock()
+	if completed && !cs.isFileManagerOpen() {
+		cs.markFileTransferCompleted("send", taskID, taskName, destDir, totalBytes)
+	}
 	if refreshRemote != "" {
 		cs.navigateFilePane("remote", refreshRemote)
 	} else {
@@ -462,51 +425,7 @@ func (cs *controllerSession) startDownloadSelectedFiles() {
 		cs.showSessionToast(tr("Select remote files or folders to download first"), badgeAccent)
 		return
 	}
-	if localDir == "" {
-		localDir = sessionDownloadDir()
-		_ = os.MkdirAll(localDir, 0o755)
-	}
-
-	paths := make([]string, len(selected))
-	for i, e := range selected {
-		paths[i] = e.Path
-	}
-	displayName := selected[0].Name
-	if len(selected) > 1 {
-		displayName = fmt.Sprintf(tr("%s and %d more"), selected[0].Name, len(selected)-1)
-	}
-
-	taskID := protocol.NewID()
-	task := &fileTransferTask{
-		id:        taskID,
-		direction: "download",
-		name:      displayName,
-		targetDir: localDir,
-		localPath: localDir,
-		status:    "active",
-		detail:    tr("Requesting download from remote device…"),
-		tone:      badgeAccent,
-		cancelCh:  make(chan struct{}),
-		destDir:   localDir,
-	}
-
-	fm.mu.Lock()
-	fm.tasks = append(fm.tasks, task)
-	fm.tasksByID[taskID] = task
-	fm.approvedDownloadDirs[taskID] = localDir
-	fm.queueExpanded = true
-	fm.remote.selected = make(map[string]bool)
-	fm.mu.Unlock()
-	cs.updateSessionUI(func() {})
-
-	if err := cs.sendFSMessage(filetransfer.FSMessage{
-		Type:       filetransfer.FSMsgDownload,
-		RequestID:  taskID,
-		TransferID: taskID,
-		Paths:      paths,
-	}); err != nil {
-		cs.failFileTask(taskID, err.Error())
-	}
+	cs.startDownloadRemoteEntries(selected, localDir)
 }
 
 func (cs *controllerSession) handleFSDownloadAck(msg filetransfer.FSMessage) {

@@ -65,6 +65,30 @@ func (cs *controllerSession) renderLegacyFilePane(c *ui.Context, p palette, pane
 		Radius(12).
 		Shadow(0, 2, 10, 0, p.CardShadow).
 		Clip()
+	dropHighlight := false
+	if isRemote {
+		if dropped := card.DroppedFiles(); len(dropped) > 0 {
+			cs.handleDroppedLocalPaths(dropped, pane.CurrentPath)
+		}
+		if payload, ok := ui.Drop[uibridge.FilePaneDragPayload](card); ok && payload.Side == "local" {
+			cs.dragUploadLocalEntry(payload.Path)
+		}
+		if card.FileDragOver() {
+			dropHighlight = true
+		} else if payload, ok := ui.DragOver[uibridge.FilePaneDragPayload](card); ok && payload.Side == "local" {
+			dropHighlight = true
+		}
+	} else {
+		if payload, ok := ui.Drop[uibridge.FilePaneDragPayload](card); ok && payload.Side == "remote" {
+			cs.dragDownloadRemoteEntry(payload.Path)
+		}
+		if payload, ok := ui.DragOver[uibridge.FilePaneDragPayload](card); ok && payload.Side == "remote" {
+			dropHighlight = true
+		}
+	}
+	if dropHighlight {
+		card.Border(2, p.Accent)
+	}
 	card.Children(func() {
 		// 1. Elevated Pane Header
 		ui.Row(c).WidthPercent(100).Padding(11, 14).Gap(8).AlignItems(ui.Center).Background(p.TopBarBG).Shrink(0).Children(func() {
@@ -288,6 +312,9 @@ func (cs *controllerSession) renderLegacyFileRow(c *ui.Context, p palette, side 
 	isDir := entry.IsDir
 	barColor := ui.Transparent
 	row := ui.Row(c).Key("lfrow:"+side+":"+ep).WidthPercent(100).Height(35).Padding(0, 14, 0, 0).Gap(0).AlignItems(ui.Center).Shrink(0)
+	if ep != "" {
+		row.Drag(uibridge.FilePaneDragPayload{Side: side, Path: ep})
+	}
 	if entry.Selected {
 		row.Background(p.AccentSoft)
 		barColor = p.Accent

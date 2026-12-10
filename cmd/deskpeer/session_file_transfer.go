@@ -23,25 +23,33 @@ type sessionFileTransferState struct {
 	sent             int64
 	total            int64
 	tone             badgeTone
+	actionLabel      string
+	onAction         func()
 	seq              uint64
 	completedIDs     map[string]bool
 	lastProgressUIAt time.Time
 }
 
 type fileTransferSnapshot struct {
-	visible   bool
-	active    bool
-	direction string
-	fileID    string
-	name      string
-	detail    string
-	sent      int64
-	total     int64
-	tone      badgeTone
-	seq       uint64
+	visible     bool
+	active      bool
+	direction   string
+	fileID      string
+	name        string
+	detail      string
+	sent        int64
+	total       int64
+	tone        badgeTone
+	actionLabel string
+	hasAction   bool
+	seq         uint64
 }
 
 func (cs *controllerSession) updateFileTransfer(direction, fileID, name, detail string, sent, total int64, active bool, tone badgeTone, autoHide time.Duration) uint64 {
+	return cs.updateFileTransferWithAction(direction, fileID, name, detail, sent, total, active, tone, autoHide, "", nil)
+}
+
+func (cs *controllerSession) updateFileTransferWithAction(direction, fileID, name, detail string, sent, total int64, active bool, tone badgeTone, autoHide time.Duration, actionLabel string, onAction func()) uint64 {
 	if cs == nil {
 		return 0
 	}
@@ -61,6 +69,8 @@ func (cs *controllerSession) updateFileTransfer(direction, fileID, name, detail 
 	cs.fileTransfer.sent = sent
 	cs.fileTransfer.total = total
 	cs.fileTransfer.tone = tone
+	cs.fileTransfer.actionLabel = actionLabel
+	cs.fileTransfer.onAction = onAction
 	cs.fileTransfer.mu.Unlock()
 
 	if autoHide > 0 {
@@ -165,8 +175,22 @@ func (cs *controllerSession) dismissFileTransferCard() {
 	cs.fileTransfer.mu.Lock()
 	cs.fileTransfer.seq++
 	cs.fileTransfer.visible = false
+	cs.fileTransfer.actionLabel = ""
+	cs.fileTransfer.onAction = nil
 	cs.fileTransfer.mu.Unlock()
 	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) triggerFileTransferCardAction() {
+	if cs == nil {
+		return
+	}
+	cs.fileTransfer.mu.Lock()
+	fn := cs.fileTransfer.onAction
+	cs.fileTransfer.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 func (cs *controllerSession) fileTransferSeq() uint64 {
@@ -186,16 +210,18 @@ func (cs *controllerSession) fileTransferSnapshot() fileTransferSnapshot {
 	cs.fileTransfer.mu.Lock()
 	defer cs.fileTransfer.mu.Unlock()
 	return fileTransferSnapshot{
-		visible:   cs.fileTransfer.visible,
-		active:    cs.fileTransfer.active,
-		direction: cs.fileTransfer.direction,
-		fileID:    cs.fileTransfer.fileID,
-		name:      cs.fileTransfer.name,
-		detail:    cs.fileTransfer.detail,
-		sent:      cs.fileTransfer.sent,
-		total:     cs.fileTransfer.total,
-		tone:      cs.fileTransfer.tone,
-		seq:       cs.fileTransfer.seq,
+		visible:     cs.fileTransfer.visible,
+		active:      cs.fileTransfer.active,
+		direction:   cs.fileTransfer.direction,
+		fileID:      cs.fileTransfer.fileID,
+		name:        cs.fileTransfer.name,
+		detail:      cs.fileTransfer.detail,
+		sent:        cs.fileTransfer.sent,
+		total:       cs.fileTransfer.total,
+		tone:        cs.fileTransfer.tone,
+		actionLabel: cs.fileTransfer.actionLabel,
+		hasAction:   cs.fileTransfer.onAction != nil && strings.TrimSpace(cs.fileTransfer.actionLabel) != "",
+		seq:         cs.fileTransfer.seq,
 	}
 }
 
@@ -329,7 +355,12 @@ func (cs *controllerSession) renderFileTransferCard(c *ui.Context, p palette) {
 				ui.Progress(c, frac).WidthPercent(100).Height(5).Label(title)
 			}
 			if strings.TrimSpace(snap.detail) != "" {
-				ui.Text(c, snap.detail).FontSize(11).LineHeight(1.35).TextColor(detailColor)
+				ui.Text(c, snap.detail).FontSize(12).LineHeight(1.35).TextColor(detailColor)
+			}
+			if snap.hasAction {
+				ui.Row(c).WidthPercent(100).Justify(ui.End).Children(func() {
+					sessionToolButton(c, p, snap.actionLabel, true, false, false, cs.triggerFileTransferCardAction).Height(26)
+				})
 			}
 		})
 }
