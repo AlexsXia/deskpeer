@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.5
+
+### 中文
+
+- **修复**：修复 macOS 与 Windows 桌面端在原生硬件解码直出模式下远控画面黑屏不可见的问题，同时保持窗口按钮与键鼠操控正常响应。
+- **修复**：修复 macOS 主窗口与远控会话窗口在全屏状态下关闭或最小化到托盘后残留黑色空白全屏空间的问题，并同步复位全屏顶栏状态。
+
+### English
+
+- **Fixed**: Fixed remote desktop video staying black on macOS and Windows when hardware direct presentation is active, while keeping window controls and mouse input responsive.
+- **Fixed**: Fixed closing or minimizing a fullscreen window to the tray on macOS leaving an empty black fullscreen space behind, and properly reset fullscreen top bar state.
+
 ## 0.1.4
 
 ### 中文

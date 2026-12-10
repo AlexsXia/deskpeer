@@ -16,7 +16,7 @@ import (
 	"syngnat.top/deskpeer/internal/store"
 )
 
-const Version = "0.1.4"
+const Version = "0.1.5"
 
 type userContextKey struct{}
 
