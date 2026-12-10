@@ -31,6 +31,12 @@ func (cs *controllerSession) telemetryLoop() {
 			if cs.closed.Load() || cs.peer == nil {
 				return
 			}
+			// Track relay→P2P (or P2P→relay) transitions so the cold-start
+			// reorder floor and diagnostics follow the pair actually carrying
+			// media, not only the pair selected at connect time.
+			if pair, err := cs.peer.SelectedCandidatePair(); err == nil && pair != nil {
+				cs.wanDirectActive.Store(isWANDirectCandidatePair(pair))
+			}
 			snap := cs.peer.CollectTelemetry()
 			cs.telemetryMu.Lock()
 			if !cs.prevSampleAt.IsZero() && snap.BytesReceived >= cs.prevBytes {

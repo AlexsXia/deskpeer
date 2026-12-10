@@ -109,6 +109,32 @@ func filterRouteBNativeCodecs(codecs []protocol.VideoCodec) []protocol.VideoCode
 }
 
 // autoVideoCodecForHost selects the best codec when the controller requests
+// av1EncodingSustainable reports whether AV1 can sustain the requested pixel
+// rate at low latency. A hardware AV1 encoder always can; software SVT-AV1 only
+// below 1080p60 and only when auto speed stays under preset 9 (preset >= 9
+// disables its screen-content tools), while libaom-av1 is never suitable for
+// live desktop streams.
+func av1EncodingSustainable(encoder string, width, height, fps, cpus int, arch string) bool {
+	if encoder == "" || !isSoftwareVideoEncoder(encoder) {
+		return true
+	}
+	if encoder == "libaom-av1" {
+		return false
+	}
+	if width <= 0 || height <= 0 {
+		return true
+	}
+	if fps <= 0 {
+		fps = 60
+	}
+	const ref1080p60 = int64(1920) * 1080 * 60
+	if int64(width)*int64(height)*int64(fps) > ref1080p60 {
+		return false
+	}
+	return svtAV1PresetForSpeed(autoEncoderSpeed(width, height, fps, cpus, arch)) < 9
+}
+
+// autoVideoCodecForHost selects the best codec when the controller requests
 // "auto": prefer native OS/GPU HEVC when confirmed via internal/media, else
 // AV1 (HW or fast SVT-AV1), else native OS/GPU H264 when confirmed, else
 // VP9/VP8. On software-only AV1 hosts (libsvtav1 / libaom-av1), if auto speed
@@ -138,26 +164,10 @@ func autoVideoCodecForHost(
 	default:
 		return chosen
 	}
-	if av1Encoder == "" || !isSoftwareVideoEncoder(av1Encoder) {
+	if av1EncodingSustainable(av1Encoder, width, height, fps, cpus, arch) {
 		return chosen
 	}
-	if av1Encoder == "libaom-av1" {
-		return fallbackCodec
-	}
-	if width <= 0 || height <= 0 {
-		return chosen
-	}
-	if fps <= 0 {
-		fps = 60
-	}
-	const ref1080p60 = 1920 * 1080 * 60
-	if int64(width)*int64(height)*int64(fps) > ref1080p60 {
-		return fallbackCodec
-	}
-	if svtAV1PresetForSpeed(autoEncoderSpeed(width, height, fps, cpus, arch)) >= 9 {
-		return fallbackCodec
-	}
-	return chosen
+	return fallbackCodec
 }
 
 // autoVideoCodecForHostWithEncoders filters HEVC and H264 to require confirmed

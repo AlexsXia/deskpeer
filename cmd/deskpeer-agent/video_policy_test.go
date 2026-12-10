@@ -16,6 +16,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/media"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
@@ -1054,5 +1055,45 @@ func TestOfferHEVC444NegotiationAndAuto444HardwareFirstGuardrail(t *testing.T) {
 	}
 	if got := resolveAutoChroma444Codec(royaltyFree, false, 1920, 1080, 60); got != protocol.VideoCodecVP9 {
 		t.Fatalf("1080p60 Auto+444 without HEVC = %s, want vp9", got)
+	}
+}
+
+func TestExplicitAV1RequestKeepsAV1OnlyWhenSustainable(t *testing.T) {
+	prevProbe := probeNativeEncoderFn
+	probeNativeEncoderFn = func(codec media.Codec, chroma444 bool) (string, bool) {
+		switch codec {
+		case media.CodecHEVC:
+			return "hevc_videotoolbox", true
+		case media.CodecH264:
+			return "h264_videotoolbox", true
+		}
+		return "", false
+	}
+	t.Cleanup(func() { probeNativeEncoderFn = prevProbe })
+
+	hevcAndVP9 := []protocol.VideoCodec{protocol.VideoCodecHEVC, protocol.VideoCodecAV1, protocol.VideoCodecVP9}
+
+	// 4K60 + software SVT-AV1 + native HEVC available: run this session on
+	// hardware HEVC while the controller keeps its saved AV1 preference.
+	if got := resolveRequestedVideoCodec(protocol.VideoCodecAV1, hevcAndVP9, "libsvtav1", 3840, 2160, 60, 8, "arm64"); got != protocol.VideoCodecHEVC {
+		t.Fatalf("4K60 explicit AV1 with software SVT-AV1 = %s, want hevc", got)
+	}
+	// 1080p60 software SVT-AV1 on a strong CPU is sustainable: keep AV1.
+	if got := resolveRequestedVideoCodec(protocol.VideoCodecAV1, hevcAndVP9, "libsvtav1", 1920, 1080, 60, 12, "arm64"); got != protocol.VideoCodecAV1 {
+		t.Fatalf("1080p60 explicit AV1 with software SVT-AV1 = %s, want av1", got)
+	}
+	// Hardware AV1 encoders (NVENC/AMF/QSV) sustain 4K60: keep AV1.
+	if got := resolveRequestedVideoCodec(protocol.VideoCodecAV1, hevcAndVP9, "av1_nvenc", 3840, 2160, 60, 8, "amd64"); got != protocol.VideoCodecAV1 {
+		t.Fatalf("4K60 explicit AV1 with av1_nvenc = %s, want av1", got)
+	}
+	// No hardware HEVC/H264 to fall back to: never downgrade AV1 to another
+	// software codec just to change the label.
+	royaltyFree := []protocol.VideoCodec{protocol.VideoCodecAV1, protocol.VideoCodecVP9, protocol.VideoCodecVP8}
+	if got := resolveRequestedVideoCodec(protocol.VideoCodecAV1, royaltyFree, "libsvtav1", 3840, 2160, 60, 8, "arm64"); got != protocol.VideoCodecAV1 {
+		t.Fatalf("4K60 explicit AV1 without hardware fallback = %s, want av1", got)
+	}
+	// Other explicit codec requests are untouched.
+	if got := resolveRequestedVideoCodec(protocol.VideoCodecVP9, royaltyFree, "libsvtav1", 3840, 2160, 60, 8, "arm64"); got != protocol.VideoCodecVP9 {
+		t.Fatalf("explicit VP9 request = %s, want vp9", got)
 	}
 }

@@ -245,6 +245,14 @@ func (cs *controllerSession) codecUIState() (options []sessionChoiceOption, code
 			hint = r
 		}
 	}
+	if hint == "" && active != "" && active != protocol.VideoCodecAuto {
+		activeNorm := normalizePreferredVideoCodec(active)
+		prefNorm := normalizePreferredVideoCodec(pref)
+		if prefNorm == protocol.VideoCodecAV1 && protocol.VideoCodecSupported(prefNorm, negotiated) &&
+			(activeNorm == protocol.VideoCodecHEVC || activeNorm == protocol.VideoCodecH264) {
+			hint = trf("Using %s hardware encoding for this session because AV1 software encoding cannot sustain the current resolution and frame rate.", codecDisplayLabel(activeNorm))
+		}
+	}
 	if hint == "" && len(disabledReasons) > 0 {
 		hint = strings.Join(disabledReasons, " ")
 	}

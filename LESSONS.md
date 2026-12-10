@@ -983,3 +983,13 @@
 - **证据**：2026-12-10 PR #90 `ci` run `48583118704` 的 `test (macos-15-intel)`（job `149282145428`）在 `TestN4SettingsOmitsCodecAndBitrateAndSessionDisplayHasBoth` 失败：`ui: "24M" has no visible area`；本地同测试测得 `24M` rect `H=8.78`（1280×800、y=690），滚动到浮层底部后恢复完整可点；新增 darwin 单测 `TestSwitchToCPUKeepsZeroCopyStreamWhenCPUStreamFailsToOpen`、`TestSwitchToCPUReplacesZeroCopyStreamOnlyAfterCPUStreamOpens` 与并发 `-race` 用例 `TestSwitchToCPUIsRaceFreeWithConcurrentReadSurface`。
 - **Seen**：1×（2026-12-10）
 - **正确做法**：可滚动浮层内的控件测试一律“先滚动、再断言可见、后点击”；平台采集源切换后端时必须“先建新、后换旧、失败不动旧”，并用可注入的 `openDarwinSCKEntryFn` 覆盖失败与成功两条路径。
+
+### L-097 显式默认 AV1 必须沿用 Auto 的软编可持续性回退；跨网首帧重排下限必须覆盖「已测得 RTT/Jitter 但首帧未到」阶段
+
+- **规则**：
+  1. 控制端默认选择 `AV1` 时，主机端 `applyVideoSettings` 必须对显式 `AV1` 请求执行与 `autoVideoCodecForHost` 相同的可持续性判断：当 AV1 只能软件编码（`libsvtav1`/`libaom-av1`）且像素率超过 `1080p60`（SVT-AV1 多帧线程会排队 65–184ms）或自动档位会落到 preset `>= 9`（丢失屏幕内容工具）时，本会话改用**已确认的硬件 HEVC/H.264** 编码，但绝不覆写控制端保存的 AV1 偏好，也绝不降级到另一套软件编码（VP9/VP8）；控制端编码选择器同时展示「本会话因 AV1 软编无法稳定运行而改用硬件编码」的可读提示。
+  2. 跨网 P2P（`srflx`/`prflx`）的重排超时不能只在 `rtt == 0 && jitter == 0` 时给 140ms：从连接建立到首帧渲染完成之间（上限 10s）即使 RTCP 已测出小 RTT/Jitter，也必须维持 `max(140ms, 动态值)`；首帧渲染后恢复动态值。`wanDirectActive` 必须在 telemetry 每秒按当前 `SelectedCandidatePair` 刷新，覆盖 relay↔P2P 切换。
+- **原因**：现场 `v0.1.6` 的 Windows→Mac 跨网会话在进入时已测得 `RTT 36.9ms / Jitter 55.3ms`，但仍先经历 `0 fps`；仅覆盖「RTT/Jitter 为 0」的冷启动窗口无法保护这一段。另一面，显式 `AV1` 默认绕过了 Auto 早已验证的软编回退策略，在没有 AV1 硬编的 Apple Silicon 主机上会把 4K60 丢给纯 CPU SVT-AV1。
+- **证据**：2026-12-10 用户会话诊断 `74a2cd2ef8ca6169c0febbcae0f2b8d8`（P2P `VP9 4:4:4` 1080p60、进入即 0fps）与 `bba2d97366645bac67d723ed817a96b5`（TURN/AV1 0.47Mbps 卡顿）；新增单测 `TestExplicitAV1RequestKeepsAV1OnlyWhenSustainable`、`TestWANP2PColdStartReorderTimeoutAnd4KSoftwarePrescale`（含 RTT 36ms/Jitter 55ms → 237ms 动态值与首帧前 140ms 下限）、`TestCodecUIExplainsAV1SoftwareFallbackToHardware`。
+- **Seen**：1×（2026-12-10）
+- **正确做法**：产品默认值（AV1/硬解）只决定**偏好**，主机端必须拥有“当前码流不可持续就换硬件编码”的会话级否决权，并把原因回传 UI；任何冷启动网络保护都必须以“首帧是否已渲染”为边界，而不是以“RTT/Jitter 是否已测得”为边界。

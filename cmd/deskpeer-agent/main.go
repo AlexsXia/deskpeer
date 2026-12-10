@@ -2631,6 +2631,13 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 			(!relay || effectiveRelayCapBps(relayCapKbps) >= 12_000_000) {
 			requested = resolveAutoChroma444Codec(s.videoCodecs, s.hevc444Negotiated(), effW, effH, effFPS)
 		}
+		if resolved := resolveRequestedVideoCodec(requested, s.videoCodecs, av1Encoder, effW, effH, effFPS, runtime.NumCPU(), runtime.GOARCH); resolved != requested {
+			if s.agent != nil && s.agent.log != nil {
+				s.agent.log.Info("software AV1 cannot sustain the requested stream; using a hardware encoder for this session",
+					"requested", requested, "active", resolved, "width", effW, "height", effH, "fps", effFPS)
+			}
+			requested = resolved
+		}
 		autoCodec := autoVideoCodecForHost(s.videoCodecs, av1Encoder, effW, effH, effFPS, runtime.NumCPU(), runtime.GOARCH)
 		switch {
 		case requested == protocol.VideoCodecAuto:
