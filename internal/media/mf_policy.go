@@ -50,24 +50,29 @@ var (
 
 // d3d11DecodedTextureBindFlagsOrder returns the ordered D3D11 BindFlags to try
 // when allocating a standalone ArraySize=1 decoded frame texture for
-// CopySubresourceRegion + CreateVideoProcessorInputView. DXGI_FORMAT_AYUV (100)
-// rejects D3D11_BIND_SHADER_RESOURCE (0x8) on many drivers and must use 0;
-// planar DXGI_FORMAT_NV12 (103) prefers 0 (universally valid for
-// CopySubresourceRegion and CreateVideoProcessorInputView) with SHADER_RESOURCE
-// fallback; BGRA tries SHADER_RESOURCE first and falls back to 0 cleanly.
+// CopySubresourceRegion + CreateVideoProcessorInputView.
+//
+// ID3D11VideoDevice::CreateVideoProcessorInputView requires the texture to be
+// created with D3D11_BIND_RENDER_TARGET (Microsoft D3D11 docs); SHADER_RESOURCE
+// is optional and DXGI_FORMAT_AYUV rejects it on most drivers. Try
+// RENDER_TARGET first, then RENDER_TARGET|SHADER_RESOURCE for callers that also
+// sample the texture, and only fall back to 0 when a driver refuses a
+// render-target NV12/AYUV texture (CopySubresourceRegion still works, but the
+// VideoProcessor input view may then be rejected).
 func d3d11DecodedTextureBindFlagsOrder(dxgiFormat uint32) []uint32 {
 	const (
 		dxgiFmtAYUV uint32 = 100
 		dxgiFmtNV12 uint32 = 103
 		bindShader  uint32 = 0x8
+		bindRT      uint32 = 0x20
 	)
 	switch dxgiFormat {
 	case dxgiFmtAYUV:
-		return []uint32{0}
+		return []uint32{bindRT, 0}
 	case dxgiFmtNV12:
-		return []uint32{0, bindShader}
+		return []uint32{bindRT, bindRT | bindShader, 0}
 	default:
-		return []uint32{bindShader, 0}
+		return []uint32{bindRT | bindShader, bindRT, 0}
 	}
 }
 

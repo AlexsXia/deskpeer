@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -91,6 +92,10 @@ func (s *sckCVPixelBufferSurface) Release() {
 }
 
 type sckNativeCaptureSource struct {
+	// mu guards entry and slotPool: SwitchToCPU runs on the encoder goroutine
+	// while ReadSurface/Close run on the capture goroutine, and swapping an
+	// interface value without a lock is a data race (torn interface → crash).
+	mu          sync.Mutex
 	entry       *cachedDarwinStream
 	monitorID   int
 	fps         int
@@ -102,15 +107,21 @@ type sckNativeCaptureSource struct {
 }
 
 func (s *sckNativeCaptureSource) SwitchToCPU() bool {
-	if s == nil || s.entry == nil || s.entry.stream == nil {
+	if s == nil {
 		return false
 	}
 	if !s.zeroCopy.Load() {
 		return false
 	}
+	s.mu.Lock()
+	entry := s.entry
+	s.mu.Unlock()
+	if entry == nil || entry.stream == nil {
+		return false
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	w, h := s.entry.width, s.entry.height
+	w, h := entry.width, entry.height
 	cpuEntry, err := openDarwinSCKEntryFn(ctx, s.monitorID, w, h, s.fps, s.hideCursor, s.chroma444, false)
 	if err != nil || cpuEntry == nil || cpuEntry.stream == nil || cpuEntry.stream.FrameSize() <= 0 {
 		if cpuEntry != nil && cpuEntry.stream != nil {
@@ -121,13 +132,16 @@ func (s *sckNativeCaptureSource) SwitchToCPU() bool {
 		// recoverable encoder fallback into a permanent 0 fps / black screen.
 		return false
 	}
+	s.mu.Lock()
 	if !s.zeroCopy.CompareAndSwap(true, false) {
+		s.mu.Unlock()
 		_ = cpuEntry.stream.Close()
 		return false
 	}
 	old := s.entry
 	s.entry = cpuEntry
 	s.slotPool = newCPUFrameSlotPool(3, cpuEntry.stream.FrameSize())
+	s.mu.Unlock()
 	if old != nil && old.stream != nil {
 		_ = old.stream.Close()
 	}
@@ -147,36 +161,56 @@ func (s *sckNativeCaptureSource) ReadSurface(ctx context.Context, timeoutMs uint
 		return nil, fmt.Errorf("%w: macOS screen lock state changed", errVideoCaptureTransient)
 	}
 	if s.zeroCopy.Load() {
-		zc, ok := s.entry.stream.(darwinZeroCopyPixelStream)
-		if ok {
-			pb, isBGRA, pw, ph, got, err := zc.ReadPixelBuffer(int(timeoutMs))
-			if err != nil {
-				if darwinNativeScreenLockedFn() {
-					return nil, fmt.Errorf("%w: %v", errVideoCaptureTransient, err)
+		s.mu.Lock()
+		entry := s.entry
+		s.mu.Unlock()
+		if entry != nil && entry.stream != nil {
+			if zc, ok := entry.stream.(darwinZeroCopyPixelStream); ok {
+				pb, isBGRA, pw, ph, got, err := zc.ReadPixelBuffer(int(timeoutMs))
+				if err != nil {
+					if !s.zeroCopy.Load() {
+						// SwitchToCPU swapped the stream while this read was blocked;
+						// retry on the fresh CPU triple buffer instead of failing
+						// the whole capture loop.
+						return s.ReadSurface(ctx, timeoutMs)
+					}
+					if darwinNativeScreenLockedFn() {
+						return nil, fmt.Errorf("%w: %v", errVideoCaptureTransient, err)
+					}
+					return nil, err
 				}
-				return nil, err
+				if !got || pb == 0 {
+					return nil, nil
+				}
+				w, h := entry.width, entry.height
+				if pw > 0 && ph > 0 {
+					w, h = pw, ph
+				}
+				return &sckCVPixelBufferSurface{
+					pb:     pb,
+					width:  w,
+					height: h,
+					isBGRA: isBGRA,
+					pts:    time.Duration(now.UnixNano()),
+				}, nil
 			}
-			if !got || pb == 0 {
-				return nil, nil
-			}
-			w, h := s.entry.width, s.entry.height
-			if pw > 0 && ph > 0 {
-				w, h = pw, ph
-			}
-			return &sckCVPixelBufferSurface{
-				pb:     pb,
-				width:  w,
-				height: h,
-				isBGRA: isBGRA,
-				pts:    time.Duration(now.UnixNano()),
-			}, nil
 		}
 	}
+	s.mu.Lock()
+	entry := s.entry
+	if entry == nil || entry.stream == nil {
+		s.mu.Unlock()
+		return nil, errors.New("ScreenCaptureKit stream closed")
+	}
 	buf, releaseSlot := s.slotPool.acquire()
-	got, err := s.entry.stream.ReadFrame(buf, int(timeoutMs))
+	s.mu.Unlock()
+	got, err := entry.stream.ReadFrame(buf, int(timeoutMs))
 	if err != nil {
 		if releaseSlot != nil {
 			releaseSlot()
+		}
+		if !s.zeroCopy.Load() && entry != s.currentEntry() {
+			return s.ReadSurface(ctx, timeoutMs)
 		}
 		if darwinNativeScreenLockedFn() {
 			return nil, fmt.Errorf("%w: %v", errVideoCaptureTransient, err)
@@ -189,7 +223,7 @@ func (s *sckNativeCaptureSource) ReadSurface(ctx context.Context, timeoutMs uint
 		}
 		return nil, nil
 	}
-	w, h := s.entry.width, s.entry.height
+	w, h := entry.width, entry.height
 	pts := time.Duration(now.UnixNano())
 	if s.chroma444 {
 		return &media.CPUFrameSurface{
@@ -217,7 +251,20 @@ func (s *sckNativeCaptureSource) ReadSurface(ctx context.Context, timeoutMs uint
 func (s *sckNativeCaptureSource) DeviceHandle() uintptr { return 0 }
 func (s *sckNativeCaptureSource) Backend() string       { return "sck" }
 func (s *sckNativeCaptureSource) Desktop() string       { return "" }
-func (s *sckNativeCaptureSource) Close() error          { return s.entry.stream.Close() }
+
+func (s *sckNativeCaptureSource) currentEntry() *cachedDarwinStream {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.entry
+}
+
+func (s *sckNativeCaptureSource) Close() error {
+	entry := s.currentEntry()
+	if entry == nil || entry.stream == nil {
+		return nil
+	}
+	return entry.stream.Close()
+}
 
 type darwinLockedFrameStream interface {
 	ReadFrame(buf []byte, timeoutMs int) (bool, error)

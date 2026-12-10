@@ -111,3 +111,29 @@ func TestWindowsPresentSyncParamsNeverDoubleWaitVSync(t *testing.T) {
 		t.Fatalf("standard params = (%d, 0x%x), want (0, 0)", si, flags)
 	}
 }
+
+func TestUploadTextureBindFlagsKeepRenderTargetForVideoProcessorInput(t *testing.T) {
+	cases := []struct {
+		name    string
+		fmtCode uint32
+		want    []uint32
+	}{
+		{"BGRA", dxgiFormatBGRA8UNorm, []uint32{0x28, 0x20, 0}},
+		{"NV12", dxgiFormatNV12, []uint32{0x20, 0x28, 0}},
+		{"AYUV", dxgiFormatAYUV, []uint32{0x20, 0}},
+	}
+	for _, tc := range cases {
+		got := d3d11UploadTextureBindFlagsOrder(tc.fmtCode)
+		if len(got) != len(tc.want) {
+			t.Fatalf("%s BindFlags order = %v, want %v", tc.name, got, tc.want)
+		}
+		for i := range tc.want {
+			if got[i] != tc.want[i] {
+				t.Fatalf("%s BindFlags order = %v, want %v", tc.name, got, tc.want)
+			}
+		}
+		if got[0]&d3d11BindRenderTarget == 0 {
+			t.Fatalf("%s first BindFlags 0x%x must include D3D11_BIND_RENDER_TARGET (required by CreateVideoProcessorInputView)", tc.name, got[0])
+		}
+	}
+}

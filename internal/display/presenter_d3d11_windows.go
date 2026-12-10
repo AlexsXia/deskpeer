@@ -257,6 +257,22 @@ func (p *windowsPresenter) presentSwapChainLocked() error {
 	return nil
 }
 
+// d3d11UploadTextureBindFlagsOrder returns the ordered BindFlags used for the
+// CPU upload texture. VideoProcessorBlt needs D3D11_BIND_RENDER_TARGET for its
+// input view; SHADER_RESOURCE is optional and not accepted by AYUV on most
+// drivers. The trailing 0 keeps a best-effort path for drivers that refuse a
+// render-target NV12/AYUV texture.
+func d3d11UploadTextureBindFlagsOrder(fmtCode uint32) []uint32 {
+	switch fmtCode {
+	case dxgiFormatAYUV:
+		return []uint32{d3d11BindRenderTarget, 0}
+	case dxgiFormatNV12:
+		return []uint32{d3d11BindRenderTarget, d3d11BindRenderTarget | d3d11BindShaderRes, 0}
+	default:
+		return []uint32{d3d11BindRenderTarget | d3d11BindShaderRes, d3d11BindRenderTarget, 0}
+	}
+}
+
 func (p *windowsPresenter) ensureUploadTexLocked(fmtCode uint32, w, h int) error {
 	if p.device == nil || p.devCtx == nil {
 		return ErrPresenterNotInitialized
@@ -266,14 +282,13 @@ func (p *windowsPresenter) ensureUploadTexLocked(fmtCode uint32, w, h int) error
 	}
 	comRelease(p.uploadTex)
 	p.uploadTex = nil
-	// Planar NV12 and packed AYUV CPU upload textures feed VideoProcessorBlt and
-	// reject D3D11_BIND_RENDER_TARGET (and AYUV rejects SHADER_RESOURCE) with
-	// E_INVALIDARG on many Windows D3D11 drivers; only BGRA tries SHADER_RESOURCE
-	// first and falls back to BindFlags=0.
-	bindAttempts := []uint32{0}
-	if fmtCode == dxgiFormatBGRA8UNorm {
-		bindAttempts = []uint32{d3d11BindShaderRes, 0}
-	}
+	// ID3D11VideoDevice::CreateVideoProcessorInputView requires the texture to be
+	// created with D3D11_BIND_RENDER_TARGET; SHADER_RESOURCE alone makes the
+	// VideoProcessorBlt fail with E_INVALIDARG (used for AYUV/NV12 and for BGRA
+	// when scaling or panning is needed). AYUV rejects SHADER_RESOURCE on most
+	// drivers, planar NV12 render targets are refused by some drivers, so keep
+	// an ordered fallback instead of dropping RENDER_TARGET entirely.
+	bindAttempts := d3d11UploadTextureBindFlagsOrder(fmtCode)
 	var tex *comObject
 	var lastHR uintptr
 	for _, bindFlags := range bindAttempts {
