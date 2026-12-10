@@ -993,3 +993,11 @@
 - **证据**：2026-12-10 用户会话诊断 `74a2cd2ef8ca6169c0febbcae0f2b8d8`（P2P `VP9 4:4:4` 1080p60、进入即 0fps）与 `bba2d97366645bac67d723ed817a96b5`（TURN/AV1 0.47Mbps 卡顿）；新增单测 `TestExplicitAV1RequestKeepsAV1OnlyWhenSustainable`、`TestWANP2PColdStartReorderTimeoutAnd4KSoftwarePrescale`（含 RTT 36ms/Jitter 55ms → 237ms 动态值与首帧前 140ms 下限）、`TestCodecUIExplainsAV1SoftwareFallbackToHardware`。
 - **Seen**：1×（2026-12-10）
 - **正确做法**：产品默认值（AV1/硬解）只决定**偏好**，主机端必须拥有“当前码流不可持续就换硬件编码”的会话级否决权，并把原因回传 UI；任何冷启动网络保护都必须以“首帧是否已渲染”为边界，而不是以“RTT/Jitter 是否已测得”为边界。
+
+### L-098 macOS CI 与发布流水线统一使用零排队 `macos-15-intel` 交叉构建 `arm64`/`amd64` 与无签名 IPA，且 `xcodegen` 禁止走裸 `brew install`
+
+- **规则**：`.github/workflows/ci.yml`（`ios`）与 `.github/workflows/release.yml`（`macos-media` 双架构、`macos` 与 `ios`）统一运行在零排队的 `macos-15-intel`（配备 Xcode 16 通用 macOS/iOS SDK）上：`tools/build-ffmpeg-minimal-macos.sh` 在 `host_arch != platform_arch` 时显式传入 SVT-AV1 `-DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=$platform_arch`、Meson `--cross-file`（`cpu_family = aarch64`）与 FFmpeg `--enable-cross-compile --arch=aarch64 --target-os=darwin` 并校验 `lipo`/`otool`/`nm` 导出符号（同构架构跑完整运行时编解码冒烟）；`xcodegen` 优先复用镜像预装二进制、缺失时校验 SHA-256 下载官方通用二进制压缩包，严禁在 Intel runner 上执行裸 `brew install xcodegen`。
+- **原因**：GitHub 托管 `macos-15`（Apple Silicon `arm64`）池在高峰期频繁出现容量枯竭，任务排队满 15m0s 后直接被系统取消（`The job was not acquired by Runner of type hosted even after multiple attempts — Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times`），而 `macos-15-intel` 队列始终秒级分配且自带完整 `arm64`/`x86_64` 交叉编译 SDK。
+- **证据**：2026-12-10/11 `v0.1.7` 发布流 run `48590842807`（job `149310220344`）与 run `48594730937` 的 attempt 1（job `149324405775`）、attempt 2（job `149340391340`）连续 3 次在 `macos-15` 排队 15m0s 被取消，而同轮 `macos-15-intel` 均 0 秒分配并在 14m11s 完成编译；本地实测 `DESKPEER_BUILD_HOST_ARCH=x86_64 bash tools/build-ffmpeg-minimal-macos.sh arm64` 完整交叉编译通过（启用 ARM64 `neon_i8mm` 汇编并通过全部 12 项符号与框架校验），配套 `internal/repoguard/workflow_contract_test.go` 拦截裸 `brew install xcodegen`。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：所有 macOS/iOS 构建与交叉打包统一在稳定可用的 runner 池通过通用 SDK 完成，跨架构构建显式配置 CMake/Meson/Autotools 交叉目标，纯命令行工具优先校验预装与固定 SHA-256 预编译包。

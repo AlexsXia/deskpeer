@@ -263,7 +263,7 @@ jobs:
   ios:
     needs: plan
     if: needs.plan.outputs.ios == 'true'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v6
       - name: Verify DeskPeerCore Swift package
@@ -272,8 +272,19 @@ jobs:
           swift test
       - name: Verify unsigned iOS app build
         run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            xg_zip="$RUNNER_TEMP/xcodegen.zip"
+            curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.42.0/xcodegen.zip -o "$xg_zip"
+            actual_sha="$(shasum -a 256 "$xg_zip" | awk '{print $1}')"
+            if [ "$actual_sha" != "a760b4bf97460341316a2c00d8c87b2946c6c2729eb57e9a72abb3ef7bc0ef82" ]; then
+              echo "::error::XcodeGen SHA-256 mismatch: $actual_sha"
+              exit 1
+            fi
+            unzip -q "$xg_zip" -d "$RUNNER_TEMP"
+            export PATH="$RUNNER_TEMP/xcodegen/bin:$PATH"
+          fi
           chmod +x ios/scripts/build-unsigned-ipa.sh
-          brew install xcodegen
           ./ios/scripts/build-unsigned-ipa.sh
 
   gate:

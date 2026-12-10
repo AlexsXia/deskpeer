@@ -530,7 +530,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          - runner: macos-15-intel
             arch: arm64
           - runner: macos-15-intel
             arch: amd64
@@ -596,7 +596,7 @@ jobs:
 
   macos:
     needs: [verify, macos-media]
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 45
     env:
       GH_TOKEN: ${{ github.token }}
@@ -709,7 +709,8 @@ jobs:
             test "$(lipo -archs "$ffmpeg")" = "$([ "$arch" = amd64 ] && echo x86_64 || echo arm64)"
             vtool -show-build "$app/Contents/MacOS/DeskPeer" | grep -F 'minos 13.0'
             vtool -show-build "$agent/Contents/MacOS/deskpeer-agent" | grep -F 'minos 13.0'
-            if [ "$arch" = arm64 ]; then
+            host_goarch="$( [ "$(uname -m)" = "x86_64" ] && echo amd64 || echo arm64 )"
+            if [ "$arch" = "$host_goarch" ]; then
               "$ffmpeg" -hide_banner -decoders | grep -E ' rawvideo '
               "$ffmpeg" -hide_banner -decoders | grep -E ' libdav1d '
               "$ffmpeg" -hide_banner -decoders | grep -E ' vp8 '
@@ -1078,7 +1079,7 @@ jobs:
 
   ios:
     needs: [verify, windows, macos, linux, server]
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
@@ -1092,7 +1093,19 @@ jobs:
           cd ios/DeskPeerCore
           swift test
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            xg_zip="$RUNNER_TEMP/xcodegen.zip"
+            curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.42.0/xcodegen.zip -o "$xg_zip"
+            actual_sha="$(shasum -a 256 "$xg_zip" | awk '{print $1}')"
+            if [ "$actual_sha" != "a760b4bf97460341316a2c00d8c87b2946c6c2729eb57e9a72abb3ef7bc0ef82" ]; then
+              echo "::error::XcodeGen SHA-256 mismatch: $actual_sha"
+              exit 1
+            fi
+            unzip -q "$xg_zip" -d "$RUNNER_TEMP"
+            echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+          fi
       - name: Build unsigned iOS IPA
         run: |
           chmod +x ios/scripts/build-unsigned-ipa.sh
