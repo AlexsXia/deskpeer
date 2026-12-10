@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -258,6 +259,79 @@ func (cs *controllerSession) nativePresentFrameHook(frame *decodedVideoFrame) bo
 	b.bitmapSynced, b.needsPresent, b.presentedFrame = false, false, frame
 	b.mu.Unlock()
 	cs.setDirectDisplayActive(true)
+	return true
+}
+
+// tryPresentNativeFastPath submits a decoded GPU surface directly to the
+// already-visible Route B native presenter (macOS CAMetalLayer / Windows D3D11
+// child HWND swapchain) from videoDisplayLoop, bypassing sessionWin.Invalidate()
+// and a full MyGo UI main-thread rebuild + extra VSync hop on every frame.
+func (cs *controllerSession) tryPresentNativeFastPath(frame *decodedVideoFrame, nextStatus string) bool {
+	if cs == nil || frame == nil || !cs.isActiveTab() || !cs.firstFrameReady.Load() || isVideoStageOccluded(cs) {
+		return false
+	}
+	surf, ok := frame.nativeSurface.(media.DecodedSurface)
+	if !ok || surf == nil {
+		return false
+	}
+	srcW, srcH := frameSourceDimensions(frame)
+	if srcW > 0 && srcH > 0 {
+		if int32(srcW) != cs.remoteVideoWidth.Load() || int32(srcH) != cs.remoteVideoHeight.Load() {
+			// Resolution changed: route through UI commit path so window aspect snaps cleanly.
+			return false
+		}
+	}
+	b := &cs.presenterBridge
+	b.mu.Lock()
+	p := b.presenter
+	ready := p != nil && b.visible && !b.needsPresent && !b.unavailable.Load()
+	b.mu.Unlock()
+	if !ready {
+		return false
+	}
+
+	cs.videoPresent.mu.Lock()
+	hasPending := cs.videoPresent.pending != nil
+	cs.videoPresent.mu.Unlock()
+	if hasPending {
+		return false
+	}
+
+	if err := p.PresentSurface(context.Background(), surf); err != nil {
+		return false
+	}
+
+	b.mu.Lock()
+	stillActive := b.presenter == p && b.visible && !b.needsPresent && !isVideoStageOccluded(cs)
+	if stillActive {
+		b.bitmapSynced = false
+		b.presentedFrame = frame
+	}
+	b.mu.Unlock()
+	if !stillActive {
+		return false
+	}
+
+	cs.videoPresent.mu.Lock()
+	prev := cs.videoPresent.presented
+	cs.videoPresent.presented = frame
+	cs.videoPresent.mu.Unlock()
+	if prev != nil && !cs.captureOwnedFramePreview(prev) {
+		cs.recycleVideoBuffer(prev)
+	}
+	cs.renderedFrameCount.Add(1)
+	cs.lastRenderedFrameAt.Store(time.Now().UnixNano())
+	if cs.hasTransientDesktopWarning.Load() {
+		cs.clearTransientDesktopWarningIfActive()
+	}
+	cs.setDirectDisplayActive(true)
+	if nextStatus != "" {
+		cs.updateSessionUI(func() {
+			if cs.app != nil && cs.app.hasSession(cs) {
+				cs.status = nextStatus
+			}
+		})
+	}
 	return true
 }
 

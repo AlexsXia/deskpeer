@@ -160,7 +160,7 @@ func runNativeVideoDecoder(ctx context.Context, cs *controllerSession, track *we
 }
 
 const (
-	nativeDecodeQueueCap     = 16
+	nativeDecodeQueueCap     = 4
 	nativeDecodeMaxConsecErr = 4
 )
 
