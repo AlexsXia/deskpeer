@@ -174,13 +174,15 @@ fun N4SettingsScreen(
             // 2. Theme & Color Mode Sync Card
             N4RaisedCard(padding = N4TokensGen.SpaceS4) {
                 N4SectionLabel(stringResource(R.string.settings_theme_sync_title))
-                val presetKeys = listOf("n4", "12t")
+                val presetKeys = listOf("n4", "12t", "minimal")
+                val presetIndex = presetKeys.indexOf(prefs.themePreset.lowercase()).let { if (it >= 0) it else 1 }
                 N4SegmentedRow(
                     items = listOf(
                         stringResource(R.string.settings_preset_n4),
                         stringResource(R.string.settings_preset_12t),
+                        stringResource(R.string.settings_preset_minimal),
                     ),
-                    selectedIndex = if (prefs.themePreset.equals("n4", ignoreCase = true)) 0 else 1,
+                    selectedIndex = presetIndex,
                     onSelect = { idx -> onUpdatePreferences(prefs.copy(themePreset = presetKeys[idx])) },
                 )
                 Spacer(Modifier.height(N4TokensGen.SpaceS2))

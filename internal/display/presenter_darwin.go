@@ -119,6 +119,18 @@ func (p *darwinPresenter) SetVisible(visible bool) {
 	C.deskpeer_display_set_visible(p.handle, vis)
 }
 
+// SetStageHole punches a transparent capsule-shaped rectangle through the
+// native video layer so MyGo chrome beneath it stays visible. Coordinates are
+// window points with a top-left origin; a zero size clears the hole.
+func (p *darwinPresenter) SetStageHole(x, y, w, h int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || !p.initialized || p.handle == nil {
+		return
+	}
+	C.deskpeer_display_set_stage_hole(p.handle, C.int(x), C.int(y), C.int(w), C.int(h))
+}
+
 func (p *darwinPresenter) PresentSurface(ctx context.Context, surface media.DecodedSurface) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -302,9 +314,10 @@ func metalSharpenStrength(srcW, srcH, dstW, dstH int) float32 {
 	return 0.15
 }
 
-func probeDarwinPresenterLayerZOrderForTest() (rc int, layerZ, surfaceZ float64, surfaceSublayers int, hiddenAfterShow bool) {
+func probeDarwinPresenterLayerZOrderForTest() (rc int, layerZ, surfaceZ float64, surfaceSublayers int, hiddenAfterShow, maskNoHole, maskWithHole, maskAfterClear bool) {
 	var cLayerZ, cSurfaceZ C.double
-	var cSurfSubs, cHidden C.int
-	rc = int(C.deskpeer_display_probe_layer_zorder_for_test(&cLayerZ, &cSurfaceZ, &cSurfSubs, &cHidden))
-	return rc, float64(cLayerZ), float64(cSurfaceZ), int(cSurfSubs), cHidden != 0
+	var cSurfSubs, cHidden, cMaskNoHole, cMaskWithHole, cMaskAfterClear C.int
+	rc = int(C.deskpeer_display_probe_layer_zorder_for_test(&cLayerZ, &cSurfaceZ, &cSurfSubs, &cHidden, &cMaskNoHole, &cMaskWithHole, &cMaskAfterClear))
+	return rc, float64(cLayerZ), float64(cSurfaceZ), int(cSurfSubs), cHidden != 0,
+		cMaskNoHole != 0, cMaskWithHole != 0, cMaskAfterClear != 0
 }

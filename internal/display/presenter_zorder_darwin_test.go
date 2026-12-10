@@ -15,6 +15,9 @@ var (
 	darwinLayerProbeSurfaceZ         float64
 	darwinLayerProbeSurfaceSublayers int
 	darwinLayerProbeHiddenAfterShow  bool
+	darwinMaskProbeNoHole            bool
+	darwinMaskProbeWithHole          bool
+	darwinMaskProbeAfterClear        bool
 )
 
 func TestMain(m *testing.M) {
@@ -25,7 +28,10 @@ func TestMain(m *testing.M) {
 		darwinLayerProbeZ,
 		darwinLayerProbeSurfaceZ,
 		darwinLayerProbeSurfaceSublayers,
-		darwinLayerProbeHiddenAfterShow = probeDarwinPresenterLayerZOrderForTest()
+		darwinLayerProbeHiddenAfterShow,
+		darwinMaskProbeNoHole,
+		darwinMaskProbeWithHole,
+		darwinMaskProbeAfterClear = probeDarwinPresenterLayerZOrderForTest()
 	darwinLayerProbeRan = true
 	os.Exit(m.Run())
 }
@@ -50,5 +56,14 @@ func TestDarwinPresenterMetalLayerZOrderAboveSurfaceSubview(t *testing.T) {
 	}
 	if darwinLayerProbeHiddenAfterShow {
 		t.Fatal("CAMetalLayer remained hidden after deskpeer_display_set_visible(1)")
+	}
+	if darwinMaskProbeNoHole {
+		t.Fatal("CAMetalLayer.mask attached with no stage hole; direct scanout would fall back to offscreen compositing")
+	}
+	if !darwinMaskProbeWithHole {
+		t.Fatal("CAMetalLayer.mask not attached after SetStageHole")
+	}
+	if darwinMaskProbeAfterClear {
+		t.Fatal("CAMetalLayer.mask not detached after clearing the stage hole")
 	}
 }

@@ -16,6 +16,7 @@ void *deskpeer_display_create(uintptr_t nativeHandle, int w, int h, int vrr, int
 
 int deskpeer_display_set_viewport(void *handle, int x, int y, int w, int h);
 void deskpeer_display_set_visible(void *handle, int visible);
+int deskpeer_display_set_stage_hole(void *handle, int x, int y, int w, int h);
 
 int deskpeer_display_present_cvpixelbuffer(
 	void *handle,
@@ -38,8 +39,10 @@ int deskpeer_display_present_bgra(
 void deskpeer_display_destroy(void *handle);
 
 // Test-only probe executed on the main thread to verify real CAMetalLayer
-// attachment and zPosition above a sibling surface subview.
-int deskpeer_display_probe_layer_zorder_for_test(double *layerZOut, double *surfaceZOut, int *surfaceSublayersOut, int *hiddenAfterShowOut);
+// attachment, zPosition above a sibling surface subview, and stage-hole mask
+// lifecycle (detached with no hole, attached with a hole, detached on clear).
+int deskpeer_display_probe_layer_zorder_for_test(double *layerZOut, double *surfaceZOut, int *surfaceSublayersOut, int *hiddenAfterShowOut,
+	int *maskNoHoleOut, int *maskWithHoleOut, int *maskAfterClearOut);
 
 #ifdef __cplusplus
 }

@@ -30,6 +30,8 @@ func (a *app) selectThemePreset(presetID string) {
 	if target.DefaultAppearance != "" {
 		next.ColorMode = target.DefaultAppearance
 	}
+	// An explicit choice from Settings ends the launch-time env preview.
+	a.presetOverrideActive = false
 	a.saveAccountPreferencesToServer(next)
 }
 
