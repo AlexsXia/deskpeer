@@ -59,22 +59,26 @@ struct N4StageChip: View {
     @Environment(\.n4Palette) private var n4
     let label: String
     let selected: Bool
+    var disabled: Bool = false
     let action: () -> Void
 
     var body: some View {
+        let activeSelected = selected && !disabled
         let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
         Button(action: action) {
             Text(label)
                 .font(.system(size: N4TokensGen.textSm, weight: .semibold))
-                .foregroundStyle(selected ? n4.stageAccent : n4.stageText)
+                .foregroundStyle(activeSelected ? n4.stageAccent : (disabled ? n4.stageMuted : n4.stageText))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, minHeight: 38)
                 .padding(.horizontal, N4TokensGen.spaceS2)
-                .background(selected ? n4.stageAccent.opacity(0.18) : n4.stageRaised, in: shape)
-                .overlay(shape.stroke(selected ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
+                .background(activeSelected ? n4.stageAccent.opacity(0.18) : n4.stageRaised, in: shape)
+                .overlay(shape.stroke(activeSelected ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
         }
         .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
     }
 }
 

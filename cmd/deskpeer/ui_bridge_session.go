@@ -440,25 +440,31 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 			st.QualityPreset = st.SelectedResIdx
 		}
 
-		choices := cs.videoCodecChoicesSnapshot()
-		if len(choices) > 0 {
-			st.CodecOptions = make([]string, len(choices))
-			for i, codec := range choices {
-				if codec == protocol.VideoCodecAuto {
-					st.CodecOptions[i] = tr("Auto")
-				} else {
-					st.CodecOptions[i] = strings.ToUpper(string(codec))
-				}
+		codecOpts, _, selectedCodecIdx, codecHint := cs.codecUIState()
+		if len(codecOpts) > 0 {
+			st.CodecOptions = make([]string, len(codecOpts))
+			st.CodecDisabled = make([]bool, len(codecOpts))
+			st.CodecTooltips = make([]string, len(codecOpts))
+			for i, opt := range codecOpts {
+				st.CodecOptions[i] = opt.Label
+				st.CodecDisabled[i] = opt.Disabled
+				st.CodecTooltips[i] = opt.Tooltip
 			}
-			st.SelectedCodecIdx = cs.clampedVideoCodecIndex(len(choices))
+			st.SelectedCodecIdx = selectedCodecIdx
+			st.CodecHint = codecHint
 			st.ActiveCodec = st.CodecOptions[st.SelectedCodecIdx]
 		}
-		decoderChoices := cs.decoderModeChoicesForActiveCodec()
-		st.DecoderOptions = make([]string, len(decoderChoices))
-		for index, choice := range decoderChoices {
-			st.DecoderOptions[index] = desktopDecoderModeLabel(choice)
+		decoderOpts, selectedDecoderIdx, decoderHint := cs.decoderUIState()
+		st.DecoderOptions = make([]string, len(decoderOpts))
+		st.DecoderDisabled = make([]bool, len(decoderOpts))
+		st.DecoderTooltips = make([]string, len(decoderOpts))
+		for i, opt := range decoderOpts {
+			st.DecoderOptions[i] = opt.Label
+			st.DecoderDisabled[i] = opt.Disabled
+			st.DecoderTooltips[i] = opt.Tooltip
 		}
-		st.SelectedDecoderIdx = desktopDecoderModeChoiceIndex(cs.decoderModeSnapshot(), decoderChoices)
+		st.SelectedDecoderIdx = selectedDecoderIdx
+		st.DecoderHint = decoderHint
 		st.PreferredTURNNode, st.TURNNodes, st.ActiveTURNLabel, st.TURNProbeBusy = a.buildBridgeTURNNodes()
 
 		curMbps, minMbps, maxMbps, midMbps, isAuto, linkLbl := cs.bitrateDisplaySnapshot()
@@ -468,13 +474,15 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 		st.MaxBitrateMbps = maxMbps
 		st.MidBitrateMbps = midMbps
 		st.LinkSpeedLabel = linkLbl
-		relaySharp := cs.sharpTextDisabledForRelay()
-		st.SharpText444 = cs.effectiveSharpText444()
-		st.SharpTextDisabled = relaySharp
+		sharpOn, sharpDisabled, sharpSub := cs.sharpText444UIState()
+		st.SharpText444 = sharpOn
+		st.SharpTextDisabled = sharpDisabled
+		st.SharpTextSubtitle = sharpSub
 	}
 	st.EncoderSpeedOptions = desktopEncoderSpeedOptionLabels()
 	st.SelectedEncoderSpeedIdx = desktopEncoderSpeedIndex(cs.encoderSpeed)
-	if cs.encoderSpeed == "" {
+	st.EncoderSpeedDisabled, st.EncoderSpeedHint = cs.encoderSpeedUIState()
+	if !st.EncoderSpeedDisabled && cs.encoderSpeed == "" {
 		st.ActiveEncoderSpeedLabel = cs.activeEncoderSpeedLabel()
 	}
 	st.Fullscreen = sessionWindowFullscreen(a, cs)

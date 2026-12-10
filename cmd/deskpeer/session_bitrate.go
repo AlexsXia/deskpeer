@@ -9,25 +9,23 @@ import (
 
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/netlink"
-	"syngnat.top/deskpeer/internal/protocol"
 )
 
 func (cs *controllerSession) applyVideoCodecChoice(idx int) {
 	if cs == nil {
 		return
 	}
-	choices := cs.videoCodecChoicesSnapshot()
-	if len(choices) == 0 {
+	opts, codecs, _, _ := cs.codecUIState()
+	if idx < 0 || idx >= len(opts) || idx >= len(codecs) || opts[idx].Disabled {
 		return
 	}
-	idx = clampSegmentedIndex(idx, len(choices))
-	cs.setVideoCodecIndex(idx)
-	chosen := choices[idx]
+	chosen := codecs[idx]
+	cs.mu.Lock()
+	cs.videoCodecChoices = allDesktopUIVideoCodecs()
+	cs.videoCodecIndex = idx
 	cs.preferredVideoCodec = chosen
-	label := strings.ToUpper(string(chosen))
-	if chosen == protocol.VideoCodecAuto {
-		label = tr("Auto")
-	}
+	cs.mu.Unlock()
+	label := codecDisplayLabel(chosen)
 	cs.status = tr("Codec: ") + label
 	cs.sendVideoSettings()
 	if cs.app != nil {

@@ -293,7 +293,6 @@
 "未连接" = "Offline";
 "未选择工作目录" = "No workspace selected";
 "本机" = "Native";
-"本机未枚举到 AV1/VP9 硬件解码器，仅显示自动与软件。" = "No AV1/VP9 hardware decoder was enumerated on this device; only Auto and Software are shown.";
 "本机身份密钥为空或已损坏，重启 DeskPeer 即可自动重建；如仍异常，请退出账号后重新登录。" = "This device's identity key is missing or corrupted. Restart DeskPeer to regenerate it, or sign out and sign in again.";
 "查看新版本并安装" = "View & install update";
 "查看状态" = "View status";
@@ -388,7 +387,6 @@
 "相机预览不可用" = "Camera preview unavailable";
 "码率上限" = "Bitrate cap";
 "硬件" = "Hardware";
-"硬件模式只协商本机真实枚举到 VideoToolbox 硬解且 profile 受支持的 AV1/VP9；VP8 始终为软件解码。若当前码流 profile/分辨率不支持，请切回自动或软件。" = "Hardware mode only negotiates AV1/VP9 with an enumerated VideoToolbox hardware decoder and supported profile; VP8 always uses software decoding. If the stream profile or resolution is unsupported, switch back to Auto or Software.";
 "确认密码" = "Confirm password";
 "确认授权桌面端登录" = "Approve desktop login";
 "离线" = "Offline";
@@ -875,3 +873,6 @@
 "连接模式" = "Connection mode";
 "默认关闭，只走 P2P 直连；打开后新会话会手动走 TURN 中继。" = "Off by default for direct P2P; when on, new sessions use the TURN relay.";
 "默认服务器" = "Default server";
+"默认启用硬件解码；对于本机芯片暂不支持硬解的编码格式将自动使用软件解码。" = "Hardware decoding is enabled by default; codecs without hardware decode on this device use software decoding automatically.";
+"本机未检测到可用的 VideoToolbox 硬件解码器，当前使用软件解码。" = "No VideoToolbox hardware decoder was detected on this device; using software decoding.";
+"置灰的编码格式表示本机或远端被控设备暂不支持该硬件/编码能力。" = "Grayed-out codecs are not supported by this device or the remote host's hardware.";

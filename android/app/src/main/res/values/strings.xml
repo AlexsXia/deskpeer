@@ -123,7 +123,8 @@
     <string name="settings_use_turn">Use TURN relay</string>
     <string name="settings_use_turn_hint">Off by default. P2P direct only; turn this on to manually route new sessions through TURN.</string>
     <string name="settings_decoder_mode">Decoder mode</string>
-    <string name="settings_decoder_mode_hint">Auto prefers real hardware decoding and falls back safely. Hardware only negotiates codecs with an enumerated MediaCodec hardware decoder and matching codec profile; if the stream profile or resolution is unsupported, use Auto or Software.</string>
+    <string name="settings_decoder_mode_hint">Hardware decoding is enabled by default for supported codecs and falls back to software only for codecs without GPU hardware decode on this device.</string>
+    <string name="settings_decoder_hardware_unavailable">No MediaCodec hardware decoder was detected on this device; using software decoding.</string>
     <string name="settings_decoder_auto">Auto</string>
     <string name="settings_decoder_hardware">Hardware</string>
     <string name="settings_decoder_software">Software</string>
@@ -263,6 +264,7 @@
     <string name="quality_codec_vp9">VP9</string>
     <string name="quality_codec_vp8">VP8</string>
     <string name="quality_codec_av1">AV1</string>
+    <string name="quality_codec_disabled_hint">Grayed-out codecs are not supported by this device or the remote host\'s hardware.</string>
     <string name="quality_30">30 fps</string>
     <string name="quality_60">60 fps</string>
     <string name="quality_90">90 fps</string>

@@ -349,23 +349,28 @@ func TestVideoStagePartialRepaintAnimationFrameIdleAndPainterScale(t *testing.T)
 		t.Fatalf("renderedFrameCount after coalesced commit = %d, want 5", cs.renderedFrameCount.Load())
 	}
 
-	// Sharp Text (4:4:4) must yield to explicit AV1 / VP8 selection and re-enable
-	// cleanly via toggleSharpText444 in one click.
+	// Sharp Text (4:4:4) is grayed out while 4:2:0-only AV1 is selected (never
+	// silently hijacking AV1 away), and takes effect cleanly when VP9 is selected.
 	cs.sharpText444 = true
 	cs.videoFPSIndex = 1
 	cs.videoResolutionIndex = 0
 	cs.resolutionPresets = []protocol.ResolutionPreset{{Name: "1080p", Width: 1920, Height: 1080}}
-	cs.videoCodecChoices = []protocol.VideoCodec{protocol.VideoCodecAuto, protocol.VideoCodecAV1, protocol.VideoCodecVP9}
-	cs.setVideoCodecIndex(1) // explicit AV1
+	cs.negotiatedVideoCodecs = []protocol.VideoCodec{protocol.VideoCodecAV1, protocol.VideoCodecVP9}
+	cs.videoCodecChoices = allDesktopUIVideoCodecs()
+	cs.setVideoCodecIndex(uiVideoCodecIndex(protocol.VideoCodecAV1))
 	if cs.effectiveSharpText444() {
-		t.Fatal("effectiveSharpText444() = true while explicit AV1 is selected, want false")
+		t.Fatal("effectiveSharpText444() = true while AV1 is selected, want false")
 	}
 	if settings, ok := cs.currentVideoSettings(); !ok || settings.Codec != protocol.VideoCodecAV1 || settings.ChromaSubsampling != "" {
-		t.Fatalf("explicit AV1 currentVideoSettings = (%+v, %v), want codec=av1 chroma=\"\"", settings, ok)
+		t.Fatalf("AV1 currentVideoSettings = (%+v, %v), want codec=av1 chroma=\"\"", settings, ok)
 	}
 	cs.toggleSharpText444()
-	if !cs.effectiveSharpText444() || cs.currentVideoCodecPreference() != protocol.VideoCodecAuto {
-		t.Fatalf("toggleSharpText444 from explicit AV1 = (effective=%v, pref=%s), want (true, auto)", cs.effectiveSharpText444(), cs.currentVideoCodecPreference())
+	if cs.effectiveSharpText444() || cs.currentVideoCodecPreference() != protocol.VideoCodecAV1 {
+		t.Fatalf("toggleSharpText444 while disabled on AV1 = (effective=%v, pref=%s), want (false, av1)", cs.effectiveSharpText444(), cs.currentVideoCodecPreference())
+	}
+	cs.applyVideoCodecChoice(uiVideoCodecIndex(protocol.VideoCodecVP9))
+	if !cs.effectiveSharpText444() || cs.currentVideoCodecPreference() != protocol.VideoCodecVP9 {
+		t.Fatalf("switching to VP9 with sharpText444=true = (effective=%v, pref=%s), want (true, vp9)", cs.effectiveSharpText444(), cs.currentVideoCodecPreference())
 	}
 }
 

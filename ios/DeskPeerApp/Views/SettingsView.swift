@@ -268,20 +268,25 @@ struct SettingsView: View {
                     Text("解码方式")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(p.textPrimary)
-                    Text("自动优先使用真实硬件解码；硬件只协商本机实际枚举到且 profile 受支持的 AV1/VP9 硬解；VP8 与不支持的码流 profile/分辨率请使用自动或软件。")
+                    Text("默认启用硬件解码；若本机芯片对当前编码暂不支持 VideoToolbox 硬解，会自动使用软件解码。")
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
                     Spacer().frame(height: 10)
                     HStack(spacing: 8) {
                         ForEach(vm.decoderModeChoices, id: \.rawValue) { mode in
-                            OptionPillChip(label: decoderModeLabel(mode), selected: vm.decoderMode == mode) {
-                                vm.setDecoderMode(mode)
+                            let isDisabled = (mode == .hardware && vm.hardwareDecodeCodecs.isEmpty)
+                            OptionPillChip(label: decoderModeLabel(mode), selected: vm.decoderMode == mode && !isDisabled) {
+                                if !isDisabled {
+                                    vm.setDecoderMode(mode)
+                                }
                             }
+                            .disabled(isDisabled)
+                            .opacity(isDisabled ? 0.45 : 1)
                         }
                     }
                     if vm.hardwareDecodeCodecs.isEmpty {
                         Spacer().frame(height: 6)
-                        Text("本机未枚举到 AV1/VP9 硬件解码器，因此不显示硬件选项。VP8 不提供 VideoToolbox 硬解。")
+                        Text("本机未检测到可用的 VideoToolbox 硬件解码器，已置灰硬件解码并使用软件解码。")
                             .font(.caption)
                             .foregroundStyle(p.textMuted)
                     }

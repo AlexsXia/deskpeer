@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -177,22 +178,25 @@ fun N4StageChip(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val n4 = LocalN4Palette.current
     val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
+    val activeSelected = selected && enabled
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = 38.dp)
+            .alpha(if (enabled) 1f else 0.45f)
             .clip(shape)
-            .background(if (selected) n4.stageAccent.copy(alpha = 0.18f) else n4.stageRaised, shape)
-            .border(1.dp, if (selected) n4.stageAccent else n4.stageBorder, shape)
-            .clickable(role = Role.Button, onClick = onClick)
+            .background(if (activeSelected) n4.stageAccent.copy(alpha = 0.18f) else n4.stageRaised, shape)
+            .border(1.dp, if (activeSelected) n4.stageAccent else n4.stageBorder, shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = N4TokensGen.SpaceS3, vertical = N4TokensGen.SpaceS2),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            color = if (selected) n4.stageAccent else n4.stageText,
+            color = if (activeSelected) n4.stageAccent else if (enabled) n4.stageText else n4.stageMuted,
             fontSize = N4TokensGen.TextSm,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,

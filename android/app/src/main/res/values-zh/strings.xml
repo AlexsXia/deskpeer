@@ -123,7 +123,8 @@
     <string name="settings_use_turn">使用 TURN 中继</string>
     <string name="settings_use_turn_hint">默认关闭，只走 P2P 直连；打开后新会话会手动走 TURN 中继。</string>
     <string name="settings_decoder_mode">解码方式</string>
-    <string name="settings_decoder_mode_hint">自动优先使用真实硬件解码并安全回退；硬件模式只协商本机真实枚举到 MediaCodec 硬解且 profile 受支持的编码格式，不回退软件；若当前码流 profile/分辨率不支持，请改用自动或软件。</string>
+    <string name="settings_decoder_mode_hint">默认开启硬件解码；对于本机芯片不支持硬解的编码格式将自动使用软件解码。</string>
+    <string name="settings_decoder_hardware_unavailable">本机未检测到可用的 MediaCodec 硬件解码器，当前使用软件解码。</string>
     <string name="settings_decoder_auto">自动</string>
     <string name="settings_decoder_hardware">硬件</string>
     <string name="settings_decoder_software">软件</string>
@@ -263,6 +264,7 @@
     <string name="quality_codec_vp9">VP9</string>
     <string name="quality_codec_vp8">VP8</string>
     <string name="quality_codec_av1">AV1</string>
+    <string name="quality_codec_disabled_hint">置灰的编码格式表示本机或远端被控设备暂不支持该硬件/编码能力。</string>
     <string name="quality_30">30 帧</string>
     <string name="quality_60">60 帧</string>
     <string name="quality_90">90 帧</string>

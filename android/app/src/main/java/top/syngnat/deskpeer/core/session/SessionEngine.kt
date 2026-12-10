@@ -206,10 +206,10 @@ class SessionEngine(
     private val pin: String?,
     private val guest: Boolean,
     private val forceTurn: Boolean = false,
-    private val decoderMode: DecoderMode = DecoderMode.AUTO,
+    private val decoderMode: DecoderMode = DecoderMode.HARDWARE,
     private val requestedPermissions: Permissions? = null,
     private val sessionKind: String = SessionKind.DESKTOP,
-    private val preferredCodec: VideoCodec = VideoCodec.AUTO,
+    private val preferredCodec: VideoCodec = VideoCodec.AV1,
     private val maxBitrateKbps: Int = 0,
     private val initialEncoderSpeed: EncoderSpeed = EncoderSpeed.AUTO,
     private val initialStatusDetail: String? = null,
@@ -1436,8 +1436,7 @@ class SessionEngine(
         }
         val decoderFactory = when (mode) {
             DecoderMode.SOFTWARE -> SoftwareVideoDecoderFactory()
-            DecoderMode.HARDWARE -> LowLatencyHardwareOnlyVideoDecoderFactory(sharedEglContext)
-            DecoderMode.AUTO -> LowLatencyDefaultVideoDecoderFactory(sharedEglContext)
+            DecoderMode.HARDWARE, DecoderMode.AUTO -> LowLatencyDefaultVideoDecoderFactory(sharedEglContext)
         }
         val connectionFactory = PeerConnectionFactory.builder()
             .setOptions(PeerConnectionFactory.Options())

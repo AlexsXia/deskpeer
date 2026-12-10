@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -13,17 +14,19 @@ import (
 const (
 	// Engage FFmpeg background Lanczos downscaling (4:2:0 and 4:4:4) before
 	// MyGo's synchronous main-thread halveInto() threshold (shrink >= 2.0).
-	prescaleEngageShrink    = 1.95
-	prescaleDisengageShrink = 1.75
-	prescaleSafetyShrink    = 1.90
-	prescaleMinChangeRatio  = 0.12
-	prescaleMinSide         = 64
-	prescaleSyncDebounce    = 350 * time.Millisecond
-	displayScaleCacheTTL    = 500 * time.Millisecond
-	displayPanelCacheTTL    = 2 * time.Second
-	videoDrawIdleTimeout    = 250 * time.Millisecond
-	actualEdgePanBand       = 0.10
-	actualEdgePanMaxStep    = 0.04
+	prescaleEngageShrink           = 1.95
+	prescaleDisengageShrink        = 1.75
+	softwareHighResEngageShrink    = 1.35
+	softwareHighResDisengageShrink = 1.20
+	prescaleSafetyShrink           = 1.90
+	prescaleMinChangeRatio         = 0.12
+	prescaleMinSide                = 64
+	prescaleSyncDebounce           = 350 * time.Millisecond
+	displayScaleCacheTTL           = 500 * time.Millisecond
+	displayPanelCacheTTL           = 2 * time.Second
+	videoDrawIdleTimeout           = 250 * time.Millisecond
+	actualEdgePanBand              = 0.10
+	actualEdgePanMaxStep           = 0.04
 )
 
 func evenClampInt(v, lo, hi int) int {
@@ -52,6 +55,10 @@ func evenClampInt(v, lo, hi int) int {
 // physical shrink approaches 2.0x. Hysteresis prevents rapid FFmpeg restarts
 // during interactive window resizing.
 func computePrescaleTarget(srcW, srcH, physW, physH, prevOutW, prevOutH, fitMode int) (outW, outH int, prescaled bool) {
+	return computePrescaleTargetForStream(srcW, srcH, physW, physH, prevOutW, prevOutH, fitMode, false)
+}
+
+func computePrescaleTargetForStream(srcW, srcH, physW, physH, prevOutW, prevOutH, fitMode int, softwareHighRes bool) (outW, outH int, prescaled bool) {
 	if srcW <= 0 || srcH <= 0 {
 		return srcW, srcH, false
 	}
@@ -70,13 +77,19 @@ func computePrescaleTarget(srcW, srcH, physW, physH, prevOutW, prevOutH, fitMode
 	if drawW <= 0 || drawH <= 0 {
 		return srcW, srcH, false
 	}
+	engageShrink := prescaleEngageShrink
+	disengageShrink := prescaleDisengageShrink
+	if softwareHighRes && int64(srcW)*int64(srcH) > 1920*1080 {
+		engageShrink = softwareHighResEngageShrink
+		disengageShrink = softwareHighResDisengageShrink
+	}
 	shrink := math.Min(float64(srcW)/drawW, float64(srcH)/drawH)
 	wasPrescaled := prevOutW > 0 && prevOutH > 0 && (prevOutW < srcW || prevOutH < srcH)
 	if wasPrescaled {
-		if shrink <= prescaleDisengageShrink {
+		if shrink <= disengageShrink {
 			return srcW, srcH, false
 		}
-	} else if shrink < prescaleEngageShrink {
+	} else if shrink < engageShrink {
 		return srcW, srcH, false
 	}
 
@@ -142,6 +155,24 @@ func (cs *controllerSession) displayScaleFactor() float64 {
 	return scale
 }
 
+func (cs *controllerSession) isSoftwareDecodeStreamLocked() bool {
+	codec := cs.activeVideoCodec
+	if isRouteBNativeOnlyCodec(codec) {
+		return false
+	}
+	if cs.videoChroma444Active.Load() || normalizeDesktopDecoderMode(cs.decoderMode) == desktopDecoderModeSoftware || cs.hardwareDecodeBlocked[codec] {
+		return true
+	}
+	if cs.videoDecoderStarted {
+		return strings.TrimSpace(cs.videoDecoderHardware) == "" && strings.TrimSpace(cs.nativeMediaBackendSnapshot()) == ""
+	}
+	desktopVideoCodecsMu.Lock()
+	loaded := desktopVideoCodecsLoaded
+	hw := desktopHardwareDevices[codec]
+	desktopVideoCodecsMu.Unlock()
+	return loaded && strings.TrimSpace(hw) == ""
+}
+
 func (cs *controllerSession) desiredDecoderOutputSizeLocked(srcW, srcH int) (int, int) {
 	if srcW <= 0 || srcH <= 0 {
 		return srcW, srcH
@@ -149,10 +180,11 @@ func (cs *controllerSession) desiredDecoderOutputSizeLocked(srcW, srcH int) (int
 	physW := int(cs.viewportPhysW.Load())
 	physH := int(cs.viewportPhysH.Load())
 	fitMode := int(cs.fitModeAtomic.Load())
-	outW, outH, _ := computePrescaleTarget(
+	outW, outH, _ := computePrescaleTargetForStream(
 		srcW, srcH, physW, physH,
 		cs.videoDecoderOutWidth, cs.videoDecoderOutHeight,
 		fitMode,
+		cs.isSoftwareDecodeStreamLocked(),
 	)
 	return outW, outH
 }

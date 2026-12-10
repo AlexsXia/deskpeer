@@ -586,22 +586,15 @@ fun QualitySheet(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                val displayCodecs = remember(availableCodecs) {
-                    val negotiated = availableCodecs.filter { it.isRtp }.distinct()
-                    if (negotiated.isNotEmpty()) {
-                        negotiated
-                    } else {
-                        listOf(VideoCodec.HEVC, VideoCodec.AV1, VideoCodec.H264, VideoCodec.VP9, VideoCodec.VP8)
-                    }
+                val displayCodecs = remember {
+                    listOf(VideoCodec.AV1, VideoCodec.HEVC, VideoCodec.H264, VideoCodec.VP9, VideoCodec.VP8)
                 }
+                val selectedCodec = if (quality.codec.isRtp) quality.codec else activeCodec
+                val hasUnavailableCodec = availableCodecs.isNotEmpty() && displayCodecs.any { it !in availableCodecs }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    SheetChip(
-                        stringResource(R.string.quality_codec_auto),
-                        quality.codec == VideoCodec.AUTO,
-                    ) { onCodec(VideoCodec.AUTO) }
                     displayCodecs.forEach { codec ->
                         val label = when (codec) {
                             VideoCodec.HEVC -> "HEVC"
@@ -609,14 +602,23 @@ fun QualitySheet(
                             VideoCodec.H264 -> "H.264"
                             VideoCodec.VP9 -> stringResource(R.string.quality_codec_vp9)
                             VideoCodec.VP8 -> stringResource(R.string.quality_codec_vp8)
-                            VideoCodec.AUTO -> stringResource(R.string.quality_codec_auto)
+                            VideoCodec.AUTO -> "AV1"
                         }
+                        val isSupported = availableCodecs.isEmpty() || codec in availableCodecs
                         SheetChip(
                             label,
-                            quality.codec == codec,
-                            enabled = codec in availableCodecs,
+                            selectedCodec == codec && isSupported,
+                            enabled = isSupported,
                         ) { onCodec(codec) }
                     }
+                }
+                if (hasUnavailableCodec) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.quality_codec_disabled_hint),
+                        color = sp.stageMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 Spacer(Modifier.height(18.dp))
                 Row(

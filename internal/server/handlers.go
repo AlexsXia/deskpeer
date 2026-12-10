@@ -458,7 +458,7 @@ func (s *Server) handleUpdatePreferences(w http.ResponseWriter, r *http.Request)
 		}
 		if req.DefaultCodec != nil {
 			dc := strings.ToLower(strings.TrimSpace(*req.DefaultCodec))
-			if dc != "auto" && dc != "vp8" && dc != "vp9" && dc != "av1" {
+			if dc != "auto" && dc != "av1" && dc != "hevc" && dc != "h264" && dc != "vp9" && dc != "vp8" {
 				badCode, badMsg = "invalid_default_codec", "unsupported default video codec"
 				return errInvalidPreferenceField
 			}
@@ -605,8 +605,8 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.PreferredCodec != nil {
 		c := strings.ToLower(strings.TrimSpace(*req.PreferredCodec))
-		if c != "" && c != "auto" && c != "vp8" && c != "vp9" && c != "av1" {
-			writeError(w, http.StatusBadRequest, "invalid_request", "preferred_codec must be auto, vp8, vp9, or av1")
+		if c != "" && c != "auto" && c != "av1" && c != "hevc" && c != "h264" && c != "vp9" && c != "vp8" {
+			writeError(w, http.StatusBadRequest, "invalid_request", "preferred_codec must be av1, hevc, h264, vp9, vp8, or auto")
 			return
 		}
 	}

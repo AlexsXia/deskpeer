@@ -22,7 +22,7 @@ final class DeskPeerVideoDecoderFactory: NSObject, RTCVideoDecoderFactory {
     private var isBackgrounded = false
     private let activeDecoders = NSHashTable<VideoToolboxStreamDecoder>.weakObjects()
 
-    init(mode: DecoderMode = .auto) {
+    init(mode: DecoderMode = .hardware) {
         self.mode = mode
         super.init()
     }
@@ -48,21 +48,14 @@ final class DeskPeerVideoDecoderFactory: NSObject, RTCVideoDecoderFactory {
     }
 
     func supportedCodecs() -> [RTCVideoCodecInfo] {
-        let supported = baseFactory.supportedCodecs()
-        guard mode == .hardware else { return supported }
-        return supported.filter { Self.isHardwareSupported($0) }
+        baseFactory.supportedCodecs()
     }
 
     func createDecoder(_ info: RTCVideoCodecInfo) -> RTCVideoDecoder? {
         switch mode {
         case .software:
             return baseFactory.createDecoder(info)
-        case .hardware:
-            if let custom = makeHardwareDecoder(info) {
-                return custom
-            }
-            return Self.isNativeBaseHardwareCodec(info) ? baseFactory.createDecoder(info) : nil
-        case .auto:
+        case .hardware, .auto:
             let fallback = baseFactory.createDecoder(info)
             guard let primary = makeHardwareDecoder(info) else { return fallback }
             return fallback.map { DeskPeerFallbackVideoDecoder(primary: primary, fallback: $0) } ?? primary

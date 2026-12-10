@@ -61,6 +61,9 @@ func (cs *controllerSession) applyEncoderSpeedChoice(idx int) {
 	if cs == nil {
 		return
 	}
+	if disabled, _ := cs.encoderSpeedUIState(); disabled {
+		return
+	}
 	idx = clampSegmentedIndex(idx, len(desktopEncoderSpeedChoices))
 	chosen := desktopEncoderSpeedChoices[idx]
 	if cs.encoderSpeed == chosen {
@@ -80,16 +83,28 @@ func (cs *controllerSession) renderSessionEncoderSpeedSection(c *ui.Context, p p
 		return
 	}
 	selectedIdx := desktopEncoderSpeedIndex(cs.encoderSpeed)
+	disabled, hint := cs.encoderSpeedUIState()
+	labels := desktopEncoderSpeedOptionLabels()
+	opts := make([]sessionChoiceOption, len(labels))
+	for i, lbl := range labels {
+		opts[i] = sessionChoiceOption{
+			Label:    lbl,
+			Disabled: disabled,
+			Tooltip:  hint,
+		}
+	}
 	sessionSettingInlineRow(c, p, "Encoder speed", func() {
-		sessionChoiceBar(
+		sessionChoiceBarOptions(
 			c, p,
-			desktopEncoderSpeedOptionLabels(),
+			opts,
 			selectedIdx,
-			tr("Auto picks by the remote computer's CPU and steps down if encoding can't keep up."),
+			hint,
 			cs.applyEncoderSpeedChoice,
 		)
 	})
-	if cs.encoderSpeed == "" {
+	if disabled && hint != "" {
+		ui.Text(c, hint).FontSize(10).LineHeight(1.3).TextColor(p.TextMuted)
+	} else if cs.encoderSpeed == "" {
 		if active := cs.activeEncoderSpeedLabel(); active != "" {
 			ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Grow(1)

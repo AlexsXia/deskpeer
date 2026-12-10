@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -388,6 +389,14 @@ func sessionPopoverToggleRow(c *ui.Context, p palette, title, subtitle, shortcut
 }
 
 func sessionChoiceBar(c *ui.Context, p palette, labels []string, selectedIdx int, tooltip string, onSelect func(int)) ui.Element {
+	opts := make([]sessionChoiceOption, len(labels))
+	for i, lbl := range labels {
+		opts[i] = sessionChoiceOption{Label: lbl}
+	}
+	return sessionChoiceBarOptions(c, p, opts, selectedIdx, tooltip, onSelect)
+}
+
+func sessionChoiceBarOptions(c *ui.Context, p palette, options []sessionChoiceOption, selectedIdx int, tooltip string, onSelect func(int)) ui.Element {
 	trackBG := p.TopBarBG
 	if p.Dark {
 		trackBG = p.WindowBG
@@ -404,12 +413,17 @@ func sessionChoiceBar(c *ui.Context, p palette, labels []string, selectedIdx int
 	if tooltip != "" {
 		row.Tooltip(tooltip)
 	}
-	groupKey := "12t-choice:" + tooltip + ":" + strings.Join(labels, "|")
+	var keyParts []string
+	for _, opt := range options {
+		keyParts = append(keyParts, opt.Label)
+	}
+	groupKey := "12t-choice:" + strings.Join(keyParts, "|")
 	row.Children(func() {
-		for idx, rawLabel := range labels {
+		for idx, rawOpt := range options {
 			i := idx
-			lbl := rawLabel
-			active := i == selectedIdx
+			opt := rawOpt
+			lbl := opt.Label
+			active := i == selectedIdx && !opt.Disabled
 			flexWeight := float32(1)
 			if len([]rune(lbl)) > 10 {
 				flexWeight = 1.8
@@ -423,8 +437,16 @@ func sessionChoiceBar(c *ui.Context, p palette, labels []string, selectedIdx int
 				Padding(0, 6).
 				Radius(6).
 				Center()
+			if opt.Disabled {
+				btn.Disabled(true).Opacity(0.45)
+			}
+			if opt.Tooltip != "" {
+				btn.Tooltip(opt.Tooltip)
+			}
 			fg := p.TextMuted
-			if active {
+			if opt.Disabled {
+				fg = p.TextMuted
+			} else if active {
 				fg = p.AccentText
 			} else if btn.Pressed() {
 				btn.Background(p.SurfacePressed)
@@ -434,7 +456,7 @@ func sessionChoiceBar(c *ui.Context, p palette, labels []string, selectedIdx int
 				fg = p.Text
 			}
 			apply12TMatchedItemZ(btn, active)
-			apply12TButtonMotion(c, btn, false)
+			apply12TButtonMotion(c, btn, opt.Disabled)
 			btn.Children(func() {
 				if active {
 					render12TMatchedThumb(c, groupKey, 6, p.Accent, p.AccentBorder, false)
@@ -443,7 +465,7 @@ func sessionChoiceBar(c *ui.Context, p palette, labels []string, selectedIdx int
 					ui.Text(c, lbl).FontSize(11).FontWeight(600).TextColor(fg).SingleLine()
 				})
 			})
-			if btn.Clicked() && onSelect != nil {
+			if btn.Clicked() && !opt.Disabled && onSelect != nil {
 				onSelect(i)
 			}
 		}
@@ -642,24 +664,18 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 
 				if len(cs.resolutionPresets) > 0 {
 					sessionSettingCard(c, p, func() {
-						choices := cs.videoCodecChoicesSnapshot()
-						if len(choices) > 1 {
+						codecOpts, _, selectedCodecIdx, codecHint := cs.codecUIState()
+						if len(codecOpts) > 0 {
 							sessionSettingInlineRow(c, p, "Codec", func() {
-								labels := make([]string, len(choices))
-								for index, codec := range choices {
-									if codec == protocol.VideoCodecAuto {
-										labels[index] = tr("Auto")
-										continue
-									}
-									labels[index] = strings.ToUpper(string(codec))
-								}
-								selectedIdx := cs.clampedVideoCodecIndex(len(labels))
-								sessionChoiceBar(
-									c, p, labels, selectedIdx,
-									tr("Auto selects AV1 → VP9 → VP8 by device support. Select a codec explicitly to switch live."),
+								sessionChoiceBarOptions(
+									c, p, codecOpts, selectedCodecIdx,
+									codecHint,
 									cs.applyVideoCodecChoice,
 								)
 							})
+							if codecHint != "" {
+								ui.Text(c, codecHint).FontSize(10).LineHeight(1.3).TextColor(p.TextMuted)
+							}
 						}
 						cs.renderSessionDecoderSection(c, p)
 						cs.renderSessionEncoderSpeedSection(c, p)
@@ -668,14 +684,10 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 					sessionSettingCard(c, p, func() {
 						cs.renderSessionBitrateSection(c, p)
 						ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-						relaySharp := cs.sharpTextDisabledForRelay()
-						sharpSub := "Full-chroma VP9 for crisp text on P2P."
-						if relaySharp {
-							sharpSub = "Disabled on TURN relay"
-						}
+						sharpOn, sharpDisabled, sharpSub := cs.sharpText444UIState()
 						sessionCardToggleRow(
 							c, p, "Sharp Text (4:4:4)", sharpSub,
-							cs.effectiveSharpText444(), relaySharp,
+							sharpOn, sharpDisabled,
 							cs.toggleSharpText444,
 						)
 					})
@@ -1040,23 +1052,34 @@ func (cs *controllerSession) reconcileVideoCodecIndex(activeCodec protocol.Video
 		cs.setVideoCodecIndex(0)
 		return
 	}
-	if cs.preferredVideoCodec != "" && cs.preferredVideoCodec != protocol.VideoCodecAuto {
+	target := normalizePreferredVideoCodec(cs.preferredVideoCodec)
+	if activeCodec != "" && activeCodec != protocol.VideoCodecAuto {
+		if !slices.Contains(choices, target) && slices.Contains(choices, activeCodec) {
+			target = activeCodec
+		}
+	}
+	for index, choice := range choices {
+		if choice == target {
+			cs.preferredVideoCodec = target
+			cs.setVideoCodecIndex(index)
+			return
+		}
+	}
+	if activeCodec != "" && activeCodec != protocol.VideoCodecAuto {
 		for index, choice := range choices {
-			if choice == cs.preferredVideoCodec {
+			if choice == activeCodec {
+				cs.preferredVideoCodec = activeCodec
 				cs.setVideoCodecIndex(index)
 				return
 			}
 		}
-		if activeCodec != "" && activeCodec != protocol.VideoCodecAuto {
-			for index, choice := range choices {
-				if choice == activeCodec {
-					cs.preferredVideoCodec = activeCodec
-					cs.setVideoCodecIndex(index)
-					return
-				}
-			}
+	}
+	for index, choice := range choices {
+		if choice != "" && choice != protocol.VideoCodecAuto {
+			cs.preferredVideoCodec = choice
+			cs.setVideoCodecIndex(index)
+			return
 		}
-		cs.preferredVideoCodec = protocol.VideoCodecAuto
 	}
 	cs.setVideoCodecIndex(0)
 }

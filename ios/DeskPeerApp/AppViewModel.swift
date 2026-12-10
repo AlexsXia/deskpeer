@@ -435,7 +435,8 @@ final class AppViewModel: ObservableObject {
         self.recentCodes = store.loadRecentCodes()
         self.themePreset = Self.normalizeThemePreset(store.themePreset(defaultPreset: "12t"))
         self.colorMode = store.colorMode(defaultMode: "system")
-        self.preferredCodec = store.preferredCodec(defaultCodec: "auto")
+        let rawCodec = store.preferredCodec(defaultCodec: "av1").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.preferredCodec = (rawCodec.isEmpty || rawCodec == "auto") ? "av1" : rawCodec
         self.encoderSpeed = EncoderSpeed.fromWire(store.encoderSpeed())
         self.defaultTurn = store.defaultTurn()
         self.preferredTurnNode = store.preferredTurnNode()
@@ -445,8 +446,8 @@ final class AppViewModel: ObservableObject {
         self.defaultPointerMode = store.defaultPointerMode()
         let hardwareCodecs = DeskPeerVideoDecoderFactory.hardwareSupportedCodecs()
         self.hardwareDecodeCodecs = hardwareCodecs
-        let storedDecoderMode = store.decoderMode(defaultMode: .auto)
-        self.decoderMode = storedDecoderMode == .hardware && hardwareCodecs.isEmpty ? .auto : storedDecoderMode
+        let storedDecoderMode = store.decoderMode(defaultMode: .hardware)
+        self.decoderMode = storedDecoderMode == .hardware && hardwareCodecs.isEmpty ? .software : storedDecoderMode
         BackgroundIpaDownloader.shared.setEventHandler { [weak self] event in
             Task { @MainActor [weak self] in
                 self?.handleBackgroundDownloadEvent(event)
@@ -464,7 +465,7 @@ final class AppViewModel: ObservableObject {
     }
 
     var decoderModeChoices: [DecoderMode] {
-        DecoderMode.allCases.filter { $0 != .hardware || !hardwareDecodeCodecs.isEmpty }
+        DecoderMode.uiChoices
     }
 
     var palette: DeskPeerPalette {
@@ -1310,7 +1311,7 @@ final class AppViewModel: ObservableObject {
                 guest: false,
                 forceTurn: effectiveForceTurn,
                 decoderMode: decoderMode,
-                preferredCodec: VideoCodec.fromWire(preferredCodec) ?? .auto,
+                preferredCodec: (VideoCodec.fromWire(preferredCodec).flatMap { $0 == .auto ? nil : $0 }) ?? .av1,
                 maxBitrateKbps: bitrateCapMbps > 0 ? bitrateCapMbps * 1000 : 0,
                 initialEncoderSpeed: encoderSpeed,
                 requestedPermissions: permissions,
@@ -1400,7 +1401,7 @@ final class AppViewModel: ObservableObject {
                 guest: true,
                 forceTurn: forceTurn,
                 decoderMode: decoderMode,
-                preferredCodec: VideoCodec.fromWire(preferredCodec) ?? .auto,
+                preferredCodec: (VideoCodec.fromWire(preferredCodec).flatMap { $0 == .auto ? nil : $0 }) ?? .av1,
                 maxBitrateKbps: bitrateCapMbps > 0 ? bitrateCapMbps * 1000 : 0,
                 initialEncoderSpeed: encoderSpeed,
                 requestedPermissions: permissions,
@@ -1778,7 +1779,8 @@ final class AppViewModel: ObservableObject {
             store.setColorMode(mode)
         }
         if !prefs.defaultCodec.isEmpty {
-            let codec = prefs.defaultCodec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let raw = prefs.defaultCodec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let codec = (raw.isEmpty || raw == "auto") ? "av1" : raw
             preferredCodec = codec
             store.setPreferredCodec(codec)
         }

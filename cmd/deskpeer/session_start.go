@@ -181,10 +181,8 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 	}
 	requestedPerms.Screen = true
 
-	initialCodec := preferredCodec
-	if initialCodec == "" {
-		initialCodec = protocol.VideoCodecAuto
-	}
+	initialCodec := normalizePreferredVideoCodec(preferredCodec)
+	initialCodecIdx := uiVideoCodecIndex(initialCodec)
 	initialMonitor := -1
 	if requestedMonitor > 0 {
 		initialMonitor = requestedMonitor
@@ -200,7 +198,7 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 		unattendedPIN: pin, userID: userID, startedAt: started, initialShellID: initialShellID, connectCancel: connectCancel,
 		status: initialStatus, agent: newSessionAgentStateForKind(sessionKind), term: newSessionTerminalStateForKind(sessionKind, initialShellID),
 		fileMgr:         newSessionFileManager(sessionKind == protocol.SessionKindFiles),
-		selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto},
+		selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: initialCodecIdx, videoCodecChoices: allDesktopUIVideoCodecs(),
 		preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto,
 		videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver),
 		videoFrames: make(chan *decodedVideoFrame, 2), videoFree: make(chan []byte, 6),
@@ -429,6 +427,7 @@ func (a *app) dialSessionTab(
 				for attempt := 0; attempt < 10; attempt++ {
 					pair, pairErr := peer.SelectedCandidatePair()
 					if pairErr == nil && pair != nil && pair.Local != nil && pair.Remote != nil {
+						cs.wanDirectActive.Store(isWANDirectCandidatePair(pair))
 						label := pair.Local.Typ.String() + " ↔ " + pair.Remote.Typ.String()
 						cs.mu.Lock()
 						cs.pathLabel = label

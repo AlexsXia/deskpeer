@@ -73,6 +73,11 @@ func (cs *controllerSession) attachVideoTrack(track *webrtc.TrackRemote, receive
 	if startRTCP {
 		go cs.readVideoRTCP(receiver)
 	}
+	if cs.peer != nil {
+		if pair, err := cs.peer.SelectedCandidatePair(); err == nil && pair != nil {
+			cs.wanDirectActive.Store(isWANDirectCandidatePair(pair))
+		}
+	}
 	go cs.syncVideoDecoder()
 }
 
@@ -105,11 +110,11 @@ func (cs *controllerSession) maybeStartVideoDecoder() {
 
 func (cs *controllerSession) syncVideoDecoderLocked() {
 	for {
+		eval := cs.evaluateActiveDecoderState()
 		cs.mu.Lock()
 		closed := cs.closed.Load()
 		fallback := cs.videoFallbackPending.Load()
 		codec := cs.activeVideoCodec
-		mode := cs.decoderMode
 		transport := cs.videoTransport
 		width, height := cs.videoSettings.Width, cs.videoSettings.Height
 		chroma444 := cs.videoChroma444Active.Load()
@@ -118,7 +123,8 @@ func (cs *controllerSession) syncVideoDecoderLocked() {
 		running := cs.videoDecoderStarted
 		matches := running &&
 			cs.videoDecoderCodec == codec &&
-			cs.videoDecoderMode == mode &&
+			cs.videoDecoderMode == eval.EffectiveMode &&
+			cs.videoDecoderHardware == eval.HardwareDevice &&
 			cs.videoDecoderTransport == transport &&
 			cs.videoDecoderWidth == width &&
 			cs.videoDecoderHeight == height &&
@@ -153,38 +159,46 @@ func (cs *controllerSession) startVideoDecoderLocked() {
 		cs.mu.Unlock()
 		return
 	}
-	mode := normalizeDesktopDecoderMode(cs.decoderMode)
-	blocked := cs.hardwareDecodeBlocked[codec]
+	userMode := normalizeDesktopDecoderMode(cs.decoderMode)
+	blocked := cs.hardwareDecodeBlocked[codec] || cs.isNativeDecodeBlocked(codec)
 	chroma444 := cs.videoChroma444Active.Load()
 	cs.mu.Unlock()
+
 	hardwareDevice := ""
 	hardwareAvailable := false
-	switch {
-	case codec == protocol.VideoCodecHEVC && chroma444:
-		if mode != desktopDecoderModeSoftware && !blocked {
+	if userMode != desktopDecoderModeSoftware && !blocked {
+		switch {
+		case codec == protocol.VideoCodecHEVC && chroma444:
 			hardwareDevice, hardwareAvailable = desktopHEVC444DecodeDevice()
-		}
-	case codec == protocol.VideoCodecH264 || codec == protocol.VideoCodecHEVC:
-		if mode != desktopDecoderModeSoftware && !blocked && !chroma444 {
-			hardwareDevice, hardwareAvailable = desktopHardwareDecodeDevice(codec)
-		}
-	default:
-		// FFmpeg hardware decode paths (d3d11va/videotoolbox/vaapi/dxva2) target
-		// 4:2:0 NV12 surfaces; 4:4:4 royalty-free streams (VP9) use FFmpeg SW.
-		if mode != desktopDecoderModeSoftware && !blocked && !chroma444 {
-			hardwareDevice, hardwareAvailable = desktopHardwareDecodeDevice(codec)
+		case codec == protocol.VideoCodecH264 || codec == protocol.VideoCodecHEVC:
+			if !chroma444 {
+				hardwareDevice, hardwareAvailable = desktopHardwareDecodeDevice(codec)
+			}
+		default:
+			if !chroma444 {
+				hardwareDevice, hardwareAvailable = desktopHardwareDecodeDevice(codec)
+			}
 		}
 	}
-	hardwareDevice, allowStart := resolveDesktopDecoderBackendForStream(runtime.GOOS, mode, codec, blocked, chroma444, hardwareDevice, hardwareAvailable)
+	eval := evaluateDesktopDecoderForCodec(userMode, codec, chroma444, blocked, hardwareDevice, hardwareAvailable)
+	hardwareDevice = eval.HardwareDevice
+	allowStart := eval.AllowStart
+	effectiveMode := eval.EffectiveMode
+
 	cs.mu.Lock()
 	track = cs.videoTracks[codec]
-	if cs.closed.Load() || cs.videoFallbackPending.Load() || cs.bgVideoPaused.Load() || cs.videoDecoderStarted || track == nil || cs.activeVideoCodec != codec || normalizeDesktopDecoderMode(cs.decoderMode) != mode || cs.videoChroma444Active.Load() != chroma444 || cs.videoSettings.Width <= 0 || cs.videoSettings.Height <= 0 {
+	if cs.closed.Load() || cs.videoFallbackPending.Load() || cs.bgVideoPaused.Load() || cs.videoDecoderStarted || track == nil || cs.activeVideoCodec != codec || normalizeDesktopDecoderMode(cs.decoderMode) != userMode || cs.videoChroma444Active.Load() != chroma444 || cs.videoSettings.Width <= 0 || cs.videoSettings.Height <= 0 {
 		cs.mu.Unlock()
 		return
 	}
 	if !allowStart {
 		cs.mu.Unlock()
-		cs.switchHardwareModeToAuto(fmt.Sprintf(tr("%s hardware decoding is unavailable; switched decoder mode to Auto."), strings.ToUpper(string(codec))), false)
+		if isRouteBNativeOnlyCodec(codec) {
+			cs.markNativeDecodeBlocked(codec)
+			cs.triggerNativeOnlyCodecFallback(cs.videoDecoderGeneration, codec, eval.Hint)
+			return
+		}
+		cs.switchHardwareModeToAuto(eval.Hint, false)
 		return
 	}
 	cs.remoteVideoTrack = track
@@ -197,7 +211,7 @@ func (cs *controllerSession) startVideoDecoderLocked() {
 	cs.videoDecoderGeneration = generation
 	cs.videoDecoderStarted = true
 	cs.videoDecoderCodec = codec
-	cs.videoDecoderMode = mode
+	cs.videoDecoderMode = effectiveMode
 	cs.videoDecoderHardware = hardwareDevice
 	cs.videoDecoderTransport = cs.videoTransport
 	cs.videoDecoderWidth = width
@@ -575,7 +589,7 @@ func (cs *controllerSession) tryHardwareDecoderFallback(generation uint64, codec
 	}
 	log.Printf("session %s %s hardware decoder failed; falling back to software: %s", cs.id, codec, detail)
 	if mode == desktopDecoderModeHardware {
-		cs.switchHardwareModeToAuto(fmt.Sprintf(tr("%s hardware decoder failed; switched decoder mode to Auto."), strings.ToUpper(string(codec))), true)
+		cs.switchHardwareModeToAuto(fmt.Sprintf(tr("%s hardware decoding failed in this session; using software decoding."), codecDisplayLabel(codec)), true)
 		return true
 	}
 	cs.setVideoStatus(fmt.Sprintf(tr("%s hardware decoder unavailable; using software."), strings.ToUpper(string(codec))))
@@ -729,8 +743,9 @@ func (cs *controllerSession) feedVideoRTPStream(
 		}
 	}
 	reorderTimeout := func() time.Duration {
-		return videoReorderTimeoutForNetwork(
+		return videoReorderTimeoutForPath(
 			cs.videoRelayActive.Load(),
+			cs.wanDirectActive.Load(),
 			time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond,
 			time.Duration(cs.measuredJitterMicros.Load())*time.Microsecond,
 		)
@@ -935,6 +950,17 @@ func videoReorderTimeout(relay bool) time.Duration {
 
 func videoReorderTimeoutForRTT(relay bool, rtt time.Duration) time.Duration {
 	return videoReorderTimeoutForNetwork(relay, rtt, 0)
+}
+
+func videoReorderTimeoutForPath(relay, wanDirect bool, rtt, jitter time.Duration) time.Duration {
+	if !relay && wanDirect && rtt <= 0 && jitter <= 0 {
+		// Cross-ISP WAN P2P sessions (srflx/prflx) start with unmeasured RTT/jitter
+		// before the first RTCP report arrives; 140ms gives two NACK round-trips so
+		// Frame 0 keyframe bursts do not time out at 50ms into a startup 0fps stall
+		// while adding zero latency to in-order packet delivery.
+		return 140 * time.Millisecond
+	}
+	return videoReorderTimeoutForNetwork(relay, rtt, jitter)
 }
 
 func videoReorderTimeoutForNetwork(relay bool, rtt, jitter time.Duration) time.Duration {
@@ -1641,8 +1667,9 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 		}
 	}
 	reorderTimeout := func() time.Duration {
-		return videoReorderTimeoutForNetwork(
+		return videoReorderTimeoutForPath(
 			cs.videoRelayActive.Load(),
+			cs.wanDirectActive.Load(),
 			time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond,
 			time.Duration(cs.measuredJitterMicros.Load())*time.Microsecond,
 		)

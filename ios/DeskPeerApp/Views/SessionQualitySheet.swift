@@ -43,19 +43,8 @@ struct SessionQualitySheet: View {
     @Environment(\.dismiss) private var dismiss
 
     private var codecs: [(VideoCodec, String)] {
-        let negotiated = negotiatedCodecs.filter { $0.isRtp }
-        let ordered = negotiated.isEmpty ? [VideoCodec.hevc, .av1, .h264, .vp9, .vp8] : negotiated
-        var seen = Set<VideoCodec>()
-        var uniqueOrdered: [VideoCodec] = []
-        for codec in ordered where seen.insert(codec).inserted {
-            uniqueOrdered.append(codec)
-        }
-        let autoSummary = uniqueOrdered.map(\.hudLabel).joined(separator: " / ")
-        var items: [(VideoCodec, String)] = [(.auto, "自动 (\(autoSummary))")]
-        for codec in uniqueOrdered {
-            items.append((codec, codecLabel(for: codec)))
-        }
-        return items
+        let all: [VideoCodec] = [.av1, .hevc, .h264, .vp9, .vp8]
+        return all.map { ($0, codecLabel(for: $0)) }
     }
 
     private func codecLabel(for codec: VideoCodec) -> String {
@@ -118,11 +107,12 @@ struct SessionQualitySheet: View {
                             }
                         }
 
-                        sectionHeading("编码偏好")
+                        sectionHeading("编码格式")
+                        let activeOrSelected = selectedCodec.isRtp ? selectedCodec : activeCodec
                         VStack(spacing: 8) {
                             ForEach(codecs, id: \.0.rawValue) { codec, label in
-                                let available = (codec == .auto || negotiatedCodecs.contains(codec))
-                                let selected = selectedCodec == codec
+                                let available = negotiatedCodecs.isEmpty || negotiatedCodecs.contains(codec)
+                                let selected = activeOrSelected == codec && available
                                 Button {
                                     onSelectCodec(codec)
                                 } label: {
@@ -153,6 +143,11 @@ struct SessionQualitySheet: View {
                                 .opacity(available ? 1 : 0.45)
                                 .accessibilityAddTraits(selected ? .isSelected : [])
                             }
+                        }
+                        if !negotiatedCodecs.isEmpty && codecs.contains(where: { !negotiatedCodecs.contains($0.0) }) {
+                            Text("置灰的编码格式表示本机或远端被控设备暂不支持该硬件/编码能力。")
+                                .font(.caption)
+                                .foregroundColor(p.stageMuted)
                         }
 
                         encoderSpeedSection

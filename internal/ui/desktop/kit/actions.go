@@ -219,9 +219,11 @@ func IconKeycap(c *ui.Context, tok styles.Tokens, ic icons.Name, label string, s
 
 // SegmentItem describes a single option inside a SegmentedGroove control.
 type SegmentItem struct {
-	Label string
-	Icon  icons.Name
-	Badge string
+	Label    string
+	Icon     icons.Name
+	Badge    string
+	Disabled bool
+	Tooltip  string
 }
 
 func segmentGroupKey(items []SegmentItem, pill bool) string {
@@ -291,12 +293,20 @@ func SegmentedGroove(
 			} else {
 				seg.Shrink(0)
 			}
-			motion.ApplyTactilePose(seg, false, seg.Pressed(), reduceMotion)
+			if it.Disabled {
+				seg.Disabled(true).Opacity(0.45)
+			}
+			if it.Tooltip != "" {
+				seg.Tooltip(it.Tooltip)
+			}
+			motion.ApplyTactilePose(seg, false, !it.Disabled && seg.Pressed(), reduceMotion)
 			// Keep one font weight for every state: a bolder selected label changes
 			// segment widths and makes tabs shift sideways (LESSONS L-020).
 			fg := tok.ColorTextSecondary
 			const weight = 600
-			if selected || seg.Hovered() {
+			if it.Disabled {
+				fg = tok.ColorTextMuted
+			} else if selected || seg.Hovered() {
 				fg = tok.ColorTextPrimary
 			}
 			seg.Children(func() {
@@ -330,7 +340,7 @@ func SegmentedGroove(
 					}
 				})
 			})
-			if seg.Clicked() && onSelect != nil {
+			if seg.Clicked() && !it.Disabled && onSelect != nil {
 				onSelect(i)
 			}
 		}

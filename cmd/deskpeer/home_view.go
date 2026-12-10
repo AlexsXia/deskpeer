@@ -413,10 +413,10 @@ func (a *app) workbenchTargetStage(c *ui.Context, p palette, device client.Devic
 	}
 	codecBadge := strings.ToUpper(strings.TrimSpace(device.PreferredCodec))
 	if codecBadge == "" || codecBadge == "AUTO" {
-		codecBadge = strings.ToUpper(strings.TrimSpace(a.accountPrefs.DefaultCodec))
+		codecBadge = strings.ToUpper(normalizePreferredCodecName(a.accountPrefs.DefaultCodec))
 	}
-	if codecBadge == "" {
-		codecBadge = "AUTO"
+	if codecBadge == "H264" {
+		codecBadge = "H.264"
 	}
 	preview, hasPreview := a.devicePreview(device.ID)
 	liveList := a.sessionsForDevice(device.ID)

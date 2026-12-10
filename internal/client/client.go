@@ -121,7 +121,7 @@ func DefaultAccountPreferences() AccountPreferences {
 		ThemePreset:           "12t",
 		ColorMode:             "system",
 		Language:              "system",
-		DefaultCodec:          "auto",
+		DefaultCodec:          "av1",
 		BitrateCapMbps:        0,
 		DefaultTurn:           false,
 		AutoLockOnDisconnect:  false,
@@ -619,7 +619,7 @@ func (c *Client) UpdatePreferences(ctx context.Context, prefs AccountPreferences
 	}
 	var httpErr *HTTPError
 	if errors.As(err, &httpErr) && httpErr.Status == http.StatusBadRequest &&
-		(httpErr.Code == "invalid_request" || httpErr.Code == "invalid_bitrate_cap" || httpErr.Code == "invalid_theme_preset") {
+		(httpErr.Code == "invalid_request" || httpErr.Code == "invalid_bitrate_cap" || httpErr.Code == "invalid_theme_preset" || httpErr.Code == "invalid_default_codec") {
 		legacyCap := prefs.BitrateCapMbps
 		if legacyCap <= 0 {
 			legacyCap = 24
@@ -632,10 +632,14 @@ func (c *Client) UpdatePreferences(ctx context.Context, prefs AccountPreferences
 		if httpErr.Code == "invalid_theme_preset" || (legacyPreset != "12t" && legacyPreset != "classic") {
 			legacyPreset = "12t"
 		}
+		legacyCodec := prefs.DefaultCodec
+		if httpErr.Code == "invalid_default_codec" || (legacyCodec != "av1" && legacyCodec != "vp9" && legacyCodec != "vp8" && legacyCodec != "auto") {
+			legacyCodec = "av1"
+		}
 		legacyBody := legacyUpdatePreferencesBody{
 			ThemePreset:           legacyPreset,
 			ColorMode:             prefs.ColorMode,
-			DefaultCodec:          prefs.DefaultCodec,
+			DefaultCodec:          legacyCodec,
 			BitrateCapMbps:        legacyCap,
 			DefaultTurn:           prefs.DefaultTurn,
 			DefaultAllowClipboard: prefs.DefaultAllowClipboard,
@@ -644,6 +648,9 @@ func (c *Client) UpdatePreferences(ctx context.Context, prefs AccountPreferences
 		if retryErr := c.doJSON(ctx, http.MethodPut, "/api/v1/account/preferences", c.AccessToken(), legacyBody, &resp); retryErr == nil {
 			if strings.TrimSpace(prefs.ThemePreset) != "" && legacyPreset != prefs.ThemePreset {
 				resp.Preferences.ThemePreset = prefs.ThemePreset
+			}
+			if strings.TrimSpace(prefs.DefaultCodec) != "" && legacyCodec != prefs.DefaultCodec {
+				resp.Preferences.DefaultCodec = prefs.DefaultCodec
 			}
 			if strings.TrimSpace(prefs.Language) != "" {
 				resp.Preferences.Language = prefs.Language

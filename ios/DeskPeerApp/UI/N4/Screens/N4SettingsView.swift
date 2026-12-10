@@ -121,19 +121,22 @@ struct N4SettingsView: View {
                     Text(L10n.t("解码方式"))
                         .font(.system(size: N4TokensGen.textSm, weight: .semibold))
                         .foregroundStyle(n4.textPrimary)
-                    Text(L10n.t("硬件模式只协商本机真实枚举到 VideoToolbox 硬解且 profile 受支持的 AV1/VP9；VP8 始终为软件解码。若当前码流 profile/分辨率不支持，请切回自动或软件。"))
+                    Text(L10n.t("默认启用硬件解码；对于本机芯片暂不支持硬解的编码格式将自动使用软件解码。"))
                         .font(.system(size: N4TokensGen.textXs))
                         .foregroundStyle(n4.textMuted)
                     Spacer().frame(height: N4TokensGen.spaceS2)
                     let decoderModes = vm.decoderModeChoices
+                    let disabledDecoderIndices: Set<Int> = vm.hardwareDecodeCodecs.isEmpty ? [0] : []
+                    let effectiveDecoderMode: DecoderMode = (vm.decoderMode == .software || vm.hardwareDecodeCodecs.isEmpty) ? .software : .hardware
                     N4SegmentedRow(
                         items: decoderModes.map(decoderModeLabel),
-                        selectedIndex: decoderModes.firstIndex(of: vm.decoderMode) ?? 0
+                        selectedIndex: decoderModes.firstIndex(of: effectiveDecoderMode) ?? 0,
+                        disabledIndices: disabledDecoderIndices
                     ) { idx in
                         vm.setDecoderMode(decoderModes[idx])
                     }
                     if vm.hardwareDecodeCodecs.isEmpty {
-                        Text(L10n.t("本机未枚举到 AV1/VP9 硬件解码器，仅显示自动与软件。"))
+                        Text(L10n.t("本机未检测到可用的 VideoToolbox 硬件解码器，当前使用软件解码。"))
                             .font(.system(size: N4TokensGen.textXs))
                             .foregroundStyle(n4.textMuted)
                     }

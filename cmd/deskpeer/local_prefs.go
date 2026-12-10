@@ -191,9 +191,7 @@ func normalizeLocalPrefs(p LocalUIPrefs) LocalUIPrefs {
 	if strings.TrimSpace(p.AccountPrefs.ColorMode) == "" {
 		p.AccountPrefs.ColorMode = ResolveThemePreset(p.AccountPrefs.ThemePreset).DefaultAppearance
 	}
-	if strings.TrimSpace(p.AccountPrefs.DefaultCodec) == "" {
-		p.AccountPrefs.DefaultCodec = "auto"
-	}
+	p.AccountPrefs.DefaultCodec = normalizePreferredCodecName(p.AccountPrefs.DefaultCodec)
 	if p.AccountPrefs.BitrateCapMbps <= 0 {
 		p.AccountPrefs.BitrateCapMbps = 0
 	} else if p.AccountPrefs.BitrateCapMbps < 4 {

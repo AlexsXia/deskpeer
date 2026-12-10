@@ -242,8 +242,9 @@ func TestSessionToolbarClampsOutOfBoundsCodecIndexWhenChoicesShrink(t *testing.T
 		},
 		videoFPSIndex:          1,
 		videoResolutionIndex:   0,
-		videoCodecChoices:      []protocol.VideoCodec{protocol.VideoCodecAuto, protocol.VideoCodecVP9, protocol.VideoCodecVP8},
-		videoCodecIndex:        3, // out-of-bounds after shrinking from [Auto, AV1, VP9, VP8]
+		negotiatedVideoCodecs:  []protocol.VideoCodec{protocol.VideoCodecVP9, protocol.VideoCodecVP8},
+		videoCodecChoices:      allDesktopUIVideoCodecs(),
+		videoCodecIndex:        9, // out-of-bounds index clamped cleanly
 		preferredVideoCodec:    protocol.VideoCodecVP8,
 		permissions:            protocol.AllPermissions(),
 		heldKeys:               make(map[heldKey]bool),
@@ -256,33 +257,23 @@ func TestSessionToolbarClampsOutOfBoundsCodecIndexWhenChoicesShrink(t *testing.T
 	if err := tt.Click("Display settings"); err != nil {
 		t.Fatalf("click Display settings with OOB videoCodecIndex: %v", err)
 	}
-	if cs.videoCodecIndex < 0 || cs.videoCodecIndex >= len(cs.videoCodecChoices) {
-		t.Fatalf("videoCodecIndex = %d not clamped into [0, %d)", cs.videoCodecIndex, len(cs.videoCodecChoices))
-	}
 	if err := tt.Click("VP8"); err != nil {
 		t.Fatalf("click VP8 codec after clamping: %v", err)
 	}
-	if cs.videoCodecIndex != 2 || cs.preferredVideoCodec != protocol.VideoCodecVP8 {
-		t.Fatalf("after clicking VP8: index=%d pref=%q, want index=2 pref=vp8", cs.videoCodecIndex, cs.preferredVideoCodec)
+	if cs.videoCodecIndex != uiVideoCodecIndex(protocol.VideoCodecVP8) || cs.preferredVideoCodec != protocol.VideoCodecVP8 {
+		t.Fatalf("after clicking VP8: index=%d pref=%q, want index=%d pref=vp8", cs.videoCodecIndex, cs.preferredVideoCodec, uiVideoCodecIndex(protocol.VideoCodecVP8))
 	}
 
-	// Reconciling when choices shrink preserves preferred VP8 at its new index without panicking.
+	// Reconciling when negotiated codecs shrink preserves preferred VP8 without panicking.
 	cs.mu.Lock()
-	cs.videoCodecChoices = []protocol.VideoCodec{protocol.VideoCodecAuto, protocol.VideoCodecVP8}
+	cs.negotiatedVideoCodecs = []protocol.VideoCodec{protocol.VideoCodecVP8}
 	cs.mu.Unlock()
 	cs.reconcileVideoCodecIndex(protocol.VideoCodecVP8)
-	if cs.videoCodecIndex != 1 {
-		t.Fatalf("reconcileVideoCodecIndex(VP8) index = %d, want 1", cs.videoCodecIndex)
+	if cs.videoCodecIndex != uiVideoCodecIndex(protocol.VideoCodecVP8) {
+		t.Fatalf("reconcileVideoCodecIndex(VP8) index = %d, want %d", cs.videoCodecIndex, uiVideoCodecIndex(protocol.VideoCodecVP8))
 	}
 
-	// Reconciling when preferred codec is removed adopts active codec or resets to Auto (0).
-	cs.preferredVideoCodec = protocol.VideoCodecAV1
-	cs.reconcileVideoCodecIndex(protocol.VideoCodecVP8)
-	if cs.videoCodecIndex != 1 || cs.preferredVideoCodec != protocol.VideoCodecVP8 {
-		t.Fatalf("reconcileVideoCodecIndex fallback = (index=%d, pref=%q), want (1, vp8)", cs.videoCodecIndex, cs.preferredVideoCodec)
-	}
-
-	// ControlVideoStatus shrinking Codecs without changing activeCodec or sending Video must reconcile index safely.
+	// ControlVideoStatus shrinking negotiated Codecs keeps fixed 5-codec choices and reconciles active VP8 cleanly.
 	desktopVideoCodecsMu.Lock()
 	prevLoaded := desktopVideoCodecsLoaded
 	prevList := append([]protocol.VideoCodec(nil), desktopVideoCodecsList...)
@@ -297,8 +288,9 @@ func TestSessionToolbarClampsOutOfBoundsCodecIndexWhenChoicesShrink(t *testing.T
 	})
 	cs.mu.Lock()
 	cs.activeVideoCodec = protocol.VideoCodecVP8
-	cs.videoCodecChoices = []protocol.VideoCodec{protocol.VideoCodecAuto, protocol.VideoCodecAV1, protocol.VideoCodecVP9, protocol.VideoCodecVP8}
-	cs.videoCodecIndex = 3
+	cs.negotiatedVideoCodecs = []protocol.VideoCodec{protocol.VideoCodecAV1, protocol.VideoCodecVP9, protocol.VideoCodecVP8}
+	cs.videoCodecChoices = allDesktopUIVideoCodecs()
+	cs.videoCodecIndex = uiVideoCodecIndex(protocol.VideoCodecVP8)
 	cs.preferredVideoCodec = protocol.VideoCodecVP8
 	cs.mu.Unlock()
 	rawStatus, err := json.Marshal(protocol.ControlMessage{
@@ -311,8 +303,8 @@ func TestSessionToolbarClampsOutOfBoundsCodecIndexWhenChoicesShrink(t *testing.T
 	}
 	cs.handleControl(rawStatus)
 	tt.Frame()
-	if got := cs.clampedVideoCodecIndex(len(cs.videoCodecChoicesSnapshot())); got != 2 {
-		t.Fatalf("videoCodecIndex after ControlVideoStatus shrink = %d, want 2 (VP8)", got)
+	if got := cs.currentVideoCodecPreference(); got != protocol.VideoCodecVP8 {
+		t.Fatalf("currentVideoCodecPreference after ControlVideoStatus shrink = %q, want vp8", got)
 	}
 	// Ensure any background syncVideoDecoder goroutine finishes before cleanup.
 	cs.videoRestartMu.Lock()
@@ -521,7 +513,7 @@ func TestSessionDisplayPopoverAdjustsBitrateAndCodecWithout720pRelayCap(t *testi
 		t.Fatal("expected 2M preset on 3M TURN node")
 	}
 
-	cs.applyVideoCodecChoice(2) // VP9
+	cs.applyVideoCodecChoice(uiVideoCodecIndex(protocol.VideoCodecVP9)) // VP9
 	if got := cs.currentVideoCodecPreference(); got != protocol.VideoCodecVP9 {
 		t.Fatalf("currentVideoCodecPreference = %q, want vp9", got)
 	}

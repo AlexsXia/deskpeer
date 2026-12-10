@@ -423,13 +423,15 @@ func (a *app) toggleOSAutostart(enable bool) {
 }
 
 func codecIndex(codec string) int {
-	switch strings.ToLower(strings.TrimSpace(codec)) {
-	case "vp8":
+	switch normalizePreferredCodecName(codec) {
+	case "hevc":
 		return 1
-	case "vp9":
+	case "h264":
 		return 2
-	case "av1":
+	case "vp9":
 		return 3
+	case "vp8":
+		return 4
 	default:
 		return 0
 	}
@@ -438,13 +440,15 @@ func codecIndex(codec string) int {
 func codecNameForIdx(idx int) string {
 	switch idx {
 	case 1:
-		return "vp8"
+		return "hevc"
 	case 2:
-		return "vp9"
+		return "h264"
 	case 3:
-		return "av1"
+		return "vp9"
+	case 4:
+		return "vp8"
 	default:
-		return "auto"
+		return "av1"
 	}
 }
 

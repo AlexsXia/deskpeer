@@ -86,7 +86,7 @@ data class AppUiState(
     val notice: String? = null,
     val serverUrl: String = "",
     val forceTurn: Boolean = false,
-    val decoderMode: DecoderMode = DecoderMode.AUTO,
+    val decoderMode: DecoderMode = DecoderMode.HARDWARE,
     val hardwareDecodeCodecs: Set<VideoCodec> = emptySet(),
     val accountPreferences: AccountPreferences = AccountPreferences(),
     val signalRttMs: Long? = null,
@@ -126,7 +126,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val initialDecoderMode: DecoderMode = DecoderMode.fromPref(
         preferences.getString("decoder_mode", null),
         preferences.getBoolean("force_software_decode", false),
-    ).let { if (it == DecoderMode.HARDWARE && hardwareDecodeCodecs.isEmpty()) DecoderMode.AUTO else it }
+    ).let { if (it == DecoderMode.HARDWARE && hardwareDecodeCodecs.isEmpty()) DecoderMode.SOFTWARE else it }
 
     private val initialAccountPrefs = secureStore.loadAccountPreferences()
 
@@ -1299,7 +1299,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             themePreset = normalizedPreset,
             language = AppLanguage.normalize(prefs.language),
             colorMode = resolvedColorMode,
-            defaultCodec = prefs.defaultCodec.trim().lowercase().ifBlank { "auto" },
+            defaultCodec = prefs.defaultCodec.trim().lowercase().let {
+                if (it.isBlank() || it == "auto") "av1" else it
+            },
             bitrateCapMbps = if (prefs.bitrateCapMbps <= 0) 0 else prefs.bitrateCapMbps.coerceIn(4, 10_000),
         )
         applyAccountPreferences(normalized, fromServer = false)
@@ -1703,7 +1705,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         lastSessionForceTurn = forceTurnOverride
         lastSessionKind = normalizedKind
         SessionForegroundService.start(app, target.name)
-        val preferredCodec = VideoCodec.fromWire(_uiState.value.accountPreferences.defaultCodec) ?: VideoCodec.AUTO
+        val preferredCodec = VideoCodec.fromWire(_uiState.value.accountPreferences.defaultCodec)
+            ?.takeIf { it != VideoCodec.AUTO }
+            ?: VideoCodec.AV1
         val maxBitrateKbps = _uiState.value.accountPreferences.bitrateCapMbps.let { if (it > 0) it * 1000 else 0 }
         val initialEncoderSpeed = top.syngnat.deskpeer.core.session.EncoderSpeed.fromWire(
             preferences.getString(top.syngnat.deskpeer.core.session.EncoderSpeed.PREF_KEY, null),
