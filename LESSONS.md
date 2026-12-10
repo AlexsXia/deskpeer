@@ -846,8 +846,8 @@
 
 ### L-084 macOS 全屏窗口不得直接 Hide/Close，必须先退出全屏再隐藏或关闭
 
-- **规则**：`cmd/deskpeer` 中任何会隐藏或销毁窗口的路径（关闭到托盘、首次关闭选择托盘、关闭远控会话窗、关闭全部标签、会话失败回收窗口）必须经 `runAfterLeavingFullscreen(win, action)`：若窗口仍处于原生全屏，先 `SetFullScreen(false)`，等 `OnLeaveFullScreen`（上限 `2s` 兜底，且同一窗口转场期间防重入）后再在主线程执行 `Hide()` / `Destroy()`；会话窗关闭与清理时同步呼叫 `reconcileFullscreenChrome(false)` 复位全屏顶栏隐藏状态。
-- **原因**：AppKit 只有在窗口完成退出全屏转场时才回收它占用的全屏 Space；窗口在转场前被隐藏或销毁，Space 会留在桌面上，表现为“留一个空页面容器 / 黑色全屏空间”。MyGo `internal/darwin/window.go` 的 `Close()`（`send(w.win, "close")`）与 `Hide()`（`orderOut:`）都不做全屏判断，框架层不会兜底。
-- **证据**：2026-12-08 PR #67（`@DurianPancake` 实机复现，`/Applications/DeskPeer.app` v0.0.70，macOS 26.2）：全屏后再关闭，桌面残留黑色全屏空间；回归单测见 `cmd/deskpeer/window_fullscreen_action_test.go`（`TestRunAfterLeavingFullscreenWaitsForLeaveEventBeforeRunningAction`、`TestRunAfterLeavingFullscreenFallsBackAfterGraceTimeout`、`TestRunAfterLeavingFullscreenDeduplicatesConcurrentRequestsForSameWindow`、`TestCloseAllSessionsResetsFullscreenChromeState`）。
+- **规则**：`cmd/deskpeer` 中任何会隐藏或销毁窗口的路径（关闭到托盘、首次关闭选择托盘、关闭远控会话窗、关闭全部标签、会话失败回收窗口）必须经 `runAfterLeavingFullscreen(win, action)`：非全屏时同步直跑 `action`（不得经 `Window.Update` 引入异步延迟或多余重绘），全屏时先 `SetFullScreen(false)`、等 `OnLeaveFullScreen`（上限 `2s` 兜底，且同窗口防重入）后再经 `mygo.RunOnMain` 切回主线程执行；全屏主窗延迟隐藏前必须复核 `quitting`/`hostApprovalOpen`/`closeToTray`/`mainWinShowSeq`，防止退全屏期间弹出的审批或重新唤起的主窗被误藏；全屏单标签会话窗在 `OnClose` 中必须立即 `CompareAndSwap(win, nil)` 摘除并结束会话再退全屏销毁，且 `OnClosed`/`OnFocus`/`OnBlur` 不得覆写已替换的新会话窗口状态。
+- **原因**：AppKit 只有在窗口完成退出全屏转场时才回收它占用的全屏 Space；窗口在转场前被隐藏或销毁，Space 会留在桌面上，表现为“留一个空页面容器 / 黑色全屏空间”。同时退全屏转场约持续 `~0.5s`，若不提前摘除垂死 `sessionWin` 或不校核主窗唤起序号，会在动画期内引发新会话被旧窗误杀、旧窗 `OnClosed` 误重置新窗全屏顶栏状态或延迟隐藏吞掉审批框等竞态。
+- **证据**：2026-12-08 PR #67（`@DurianPancake` 实机复现，`/Applications/DeskPeer.app` v0.0.70，macOS 26.2）及 2026-12-10 PR #79 CR 跟进修复；回归单测见 `cmd/deskpeer/window_fullscreen_action_test.go`。
 - **Seen**：1×（2026-12-08）
-- **正确做法**：新增窗口隐藏/销毁入口时统一走 `runAfterLeavingFullscreen`（涉及 UI 状态/托盘时经 `a.update(...)` 切回主线程）；真机验收覆盖“主窗全屏 → 关闭到托盘”与“远控窗全屏 → 断开/关闭”两条路径，确认不残留空的全屏 Space。
+- **正确做法**：新增窗口隐藏/销毁入口时统一走 `runAfterLeavingFullscreen`（依赖 `mygo.RunOnMain` 在异步退出全屏后切回主线程），对延迟隐藏校验窗口唤起序号与审批态，对延迟销毁先摘除全局窗口指针后再退全屏；真机验收覆盖“主窗全屏 → 关闭到托盘”与“远控窗全屏 → 断开/关闭”两条路径。
