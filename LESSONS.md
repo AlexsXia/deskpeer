@@ -1160,3 +1160,11 @@
 - **证据**：2026-12-11 `xcodebuild` 报 `SettingsView.swift:102:49: error: argument 'padding' must precede argument 'highlighted'`；把 `highlighted` 提到 `DeskPeerCard.init` 的 `padding` 之前后 `BUILD SUCCEEDED`。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：迁移前用 `rg 'Wrapper\\('` 盘点单行/多行调用形态；共享组件 init 优先兼容原包装的常用标签顺序；按钮/字段等多行调用用括号平衡脚本或逐处编辑，并在替换后立即编译。
+
+### L-112 批量改写包装调用时，参数名要按“目标组件”映射，不能沿用包装自己的字段名
+
+- **规则**：把主题包装批量替换为共享组件时，先为每个包装列出「包装参数 → 目标参数」映射表，再写改写脚本；不同包装即使语义相同，目标参数名也可能不同（如 `N4PrimaryButton(text=)` → 共享 `Button(label=)`，而 `N4SectionLabel(text=)` → 共享 `SectionLabel(text=)`）。脚本跑完后必须先看一遍 `git diff` 或对目标参数名做一次 `rg` 校验，再编译。
+- **原因**：本轮用一个通用改写器把 `text` 统一改成 `label`，结果 6 个 `N4SectionLabel` 站点生成 `DesignSectionLabel(label = ...)`，共享 `SectionLabel` 的形参却是 `text`，会在编译期报错；同时 `N4StatusPill(fg=/bg=)` 这类下一批目标也与 `StatusPill(foregroundColor=/backgroundColor=)` 不同，沿用旧名同样会错。
+- **证据**：2026-12-11 Android N4 按钮/分组标题批次，替换后 `rg 'DesignSectionLabel' -A2` 显示 `label = stringResource(R.string.recent_codes_title)`；改为 `text =` 后 `bash gradlew :app:compileDebugKotlin` 通过。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：改写脚本以每个包装单独的参数映射函数实现；替换后固定执行 `rg '<目标组件>\(' -A3` 抽查参数名，并立即编译；不要用一个全局字段改名函数覆盖所有包装。
