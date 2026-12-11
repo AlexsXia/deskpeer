@@ -99,6 +99,25 @@ private struct RootContentView: View {
         vm.activeSessionEngine != nil
     }
 
+    /// Manual visual-acceptance hook: open the component gallery with
+    /// `--theme-gallery --gallery-preset <12t|n4|minimal> --gallery-dark 0|1`.
+    private var galleryLaunch: (preset: String, dark: Bool, bottom: Bool, middle: Bool)? {
+        let args = ProcessInfo.processInfo.arguments
+        guard args.contains("--theme-gallery") else { return nil }
+        func value(_ name: String) -> String? {
+            guard let index = args.firstIndex(of: name), args.indices.contains(index + 1) else {
+                return nil
+            }
+            return args[index + 1]
+        }
+        return (
+            preset: value("--gallery-preset") ?? "12t",
+            dark: value("--gallery-dark") == "1",
+            bottom: args.contains("--gallery-bottom"),
+            middle: args.contains("--gallery-middle")
+        )
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             if let engine = vm.activeSessionEngine {
@@ -289,6 +308,17 @@ private struct RootContentView: View {
             }
         }
         .animation(N4Motion.snappy(reduced: reducedMotion), value: vm.toastMessage)
+        .overlay {
+            if let gallery = galleryLaunch {
+                ThemeGalleryView(
+                    preset: gallery.preset,
+                    dark: gallery.dark,
+                    scrollToBottom: gallery.bottom,
+                    scrollToMiddle: gallery.middle
+                )
+                .ignoresSafeArea()
+            }
+        }
         .environment(\.deskPeerPalette, p)
         .environment(\.n4Palette, n4)
         .environment(\.deskPeerThemeStyle, themeStyle)
