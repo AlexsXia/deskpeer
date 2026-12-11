@@ -6,7 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,8 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Smartphone
@@ -24,14 +21,12 @@ import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -39,64 +34,8 @@ import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
-import top.syngnat.deskpeer.ui.design.DeskPeerThemeStyle
-import top.syngnat.deskpeer.ui.design.SurfaceRole
-import top.syngnat.deskpeer.ui.design.TextStyleRole
-import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
-
-@Composable
-fun MinimalTextField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    isError: Boolean = false,
-    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    keyboardActions: KeyboardActions = KeyboardActions.Default,
-    visualTransformation: VisualTransformation = VisualTransformation.None,
-    trailingIcon: (@Composable () -> Unit)? = null,
-    minLines: Int = 1,
-    maxLines: Int = 1,
-) {
-    val p = LocalDeskPeerPalette.current
-    val theme = remember(p.id, p.dark) { DeskPeerThemeStyle.resolve(p.id, p.dark) }
-    val focusedSurface = theme.surface(SurfaceRole.Groove).copy(
-        border = p.accent,
-        borderEnd = p.accent,
-        hoverBorder = p.accent,
-        hoverBorderEnd = p.accent,
-        borderStops = emptyList(),
-        hoverBorderStops = emptyList(),
-        borderWidth = 1.dp,
-        hoverBorderWidth = 1.dp,
-    )
-    DesignField(
-        value = value,
-        onChange = onValueChange,
-        theme = theme,
-        modifier = modifier.fillMaxWidth(),
-        placeholder = placeholder,
-        hasError = isError,
-        disabled = !enabled,
-        minHeight = 56.dp,
-        singleLine = maxLines == 1,
-        minLines = minLines,
-        maxLines = maxLines,
-        visualTransformation = visualTransformation,
-        keyboardOptions = keyboardOptions,
-        keyboardActions = keyboardActions,
-        trailingIcon = trailingIcon,
-        textStyle = TextStyleRole(15.sp, FontWeight.Normal),
-        placeholderStyle = TextStyleRole(14.sp, FontWeight.Normal),
-        contentPaddingHorizontal = 16.dp,
-        contentPaddingVertical = 16.dp,
-        disabledTextColor = p.textMuted,
-        focusedSurface = focusedSurface,
-    )
-}
 
 @Composable
 fun MinimalAvatar(label: String, size: Dp = 56.dp) {

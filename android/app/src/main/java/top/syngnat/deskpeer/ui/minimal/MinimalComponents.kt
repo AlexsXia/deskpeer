@@ -3,7 +3,6 @@ package top.syngnat.deskpeer.ui.minimal
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,47 +15,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.ui.design.DeskPeerThemeStyle
-import top.syngnat.deskpeer.ui.design.SurfaceRole
-import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
-import top.syngnat.deskpeer.ui.design.components.ButtonVariant
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
-
-@Composable
-fun MinimalCard(
-    modifier: Modifier = Modifier,
-    padding: Dp = 16.dp,
-    background: Color? = null,
-    borderColor: Color? = null,
-    radius: Dp = 16.dp,
-    onClick: (() -> Unit)? = null,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    val p = LocalDeskPeerPalette.current
-    val theme = remember(p.id, p.dark) { DeskPeerThemeStyle.resolve(p.id, p.dark) }
-    DesignCard(
-        theme = theme,
-        modifier = modifier,
-        padding = padding,
-        gap = 0.dp,
-        radius = radius,
-        fill = background ?: p.surface,
-        borderColor = borderColor ?: p.border,
-        fillWidth = false,
-        showRipple = true,
-        showFocusRing = false,
-        onClick = onClick,
-        content = content,
-    )
-}
 
 @Composable
 fun MinimalSectionHeader(
@@ -104,55 +70,6 @@ fun MinimalSectionHeader(
             )
         }
     }
-}
-
-@Composable
-fun MinimalIconButton(
-    icon: ImageVector,
-    contentDescription: String,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    val p = LocalDeskPeerPalette.current
-    val theme = remember(p.id, p.dark) { DeskPeerThemeStyle.resolve(p.id, p.dark) }
-    val base = theme.surface(SurfaceRole.Keycap)
-    val fill = p.surface
-    val border = p.border
-    val surface = base.copy(
-        fill = fill,
-        fillEnd = fill,
-        hoverFill = fill,
-        hoverFillEnd = fill,
-        border = border,
-        borderEnd = border,
-        hoverBorder = border,
-        hoverBorderEnd = border,
-        borderStops = emptyList(),
-        hoverBorderStops = emptyList(),
-        borderWidth = 1.dp,
-        hoverBorderWidth = 1.dp,
-    )
-    DesignButton(
-        label = "",
-        theme = theme,
-        onClick = onClick,
-        modifier = modifier,
-        variant = ButtonVariant.Secondary,
-        icon = icon,
-        height = 38.dp,
-        paddingHorizontal = 10.dp,
-        paddingVertical = 10.dp,
-        radius = theme.radii.pill,
-        iconSize = 18.dp,
-        disabled = !enabled,
-        disabledAlpha = 1f,
-        focusRing = false,
-        surfaceOverride = surface,
-        foregroundColor = if (enabled) p.textSecondary else p.textMuted,
-        contentDescription = contentDescription,
-        iconOnly = true,
-    )
 }
 
 @Composable

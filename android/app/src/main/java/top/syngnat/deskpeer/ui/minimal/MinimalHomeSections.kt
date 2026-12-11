@@ -53,6 +53,7 @@ import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
@@ -137,7 +138,7 @@ internal fun MinimalHero(device: Device, onClick: () -> Unit) {
 @Composable
 internal fun MinimalEmptyHero(onOpenAssist: () -> Unit, onRefresh: () -> Unit) {
     val p = LocalDeskPeerPalette.current
-    MinimalCard(Modifier.fillMaxWidth(), padding = 24.dp) {
+    DesignCard(modifier = Modifier.fillMaxWidth(), padding = 24.dp) {
         Text(
             text = stringResource(R.string.minimal_empty_hero_title),
             color = p.textPrimary,

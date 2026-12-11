@@ -50,6 +50,19 @@ data class SectionLabelRecipe(
     val paddingBottom: Dp? = null,
 )
 
+/** Recipe for the base shared card; Hero/Inset keep their semantic defaults. */
+@Immutable
+data class CardRecipe(
+    val padding: Dp? = null,
+    val gap: Dp? = null,
+    val radius: Dp? = null,
+    val fill: Color? = null,
+    val borderColor: Color? = null,
+    val fillWidth: Boolean? = null,
+    val showRipple: Boolean? = null,
+    val showFocusRing: Boolean? = null,
+)
+
 /** Recipe for the shared status pill; colors stay per call site. */
 @Immutable
 data class StatusPillRecipe(
@@ -77,6 +90,9 @@ data class FieldRecipe(
     val minHeight: Dp? = null,
     val labelGap: Dp? = null,
     val labelPaddingStart: Dp? = null,
+    val textStyle: TextStyleRole? = null,
+    val placeholderStyle: TextStyleRole? = null,
+    val contentPaddingHorizontal: Dp? = null,
     val contentPaddingVertical: Dp? = null,
     val errorBorderWidth: Dp? = null,
     val disabledTextColor: Color? = null,
@@ -170,6 +186,7 @@ data class ThemeComponentRecipes(
     val buttonSecondary: ButtonRecipe = ButtonRecipe(),
     val buttonDanger: ButtonRecipe = ButtonRecipe(),
     val buttonDangerSolid: ButtonRecipe = ButtonRecipe(),
+    val cardBase: CardRecipe = CardRecipe(),
     val sectionLabel: SectionLabelRecipe = SectionLabelRecipe(),
     val statusPill: StatusPillRecipe = StatusPillRecipe(),
     val segmented: SegmentedRecipe = SegmentedRecipe(),

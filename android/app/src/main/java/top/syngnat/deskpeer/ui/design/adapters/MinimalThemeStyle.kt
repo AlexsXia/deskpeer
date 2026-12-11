@@ -7,7 +7,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.ui.design.BottomBarRecipe
 import top.syngnat.deskpeer.ui.design.ButtonRecipe
+import top.syngnat.deskpeer.ui.design.CardRecipe
 import top.syngnat.deskpeer.ui.design.ChipRecipe
+import top.syngnat.deskpeer.ui.design.FieldRecipe
 import top.syngnat.deskpeer.ui.design.MaterialKind
 import top.syngnat.deskpeer.ui.design.StatusPillRecipe
 import top.syngnat.deskpeer.ui.design.SurfaceStyle
@@ -78,11 +80,36 @@ object MinimalThemeStyle {
                     foreground = colors.textPrimary,
                     disabledForeground = colors.textMuted,
                 ),
+                cardBase = CardRecipe(
+                    gap = 0.dp,
+                    radius = 16.dp,
+                    fillWidth = false,
+                    showRipple = true,
+                    showFocusRing = false,
+                ),
                 statusPill = StatusPillRecipe(
                     horizontalPadding = 10.dp,
                     dotSpacing = 5.dp,
                     dotSize = 6.dp,
                     labelWeight = FontWeight.Medium,
+                ),
+                field = FieldRecipe(
+                    minHeight = 56.dp,
+                    contentPaddingHorizontal = 16.dp,
+                    contentPaddingVertical = 16.dp,
+                    textStyle = TextStyleRole(15.sp, FontWeight.Normal),
+                    placeholderStyle = TextStyleRole(14.sp, FontWeight.Normal),
+                    disabledTextColor = colors.textMuted,
+                    focusedSurface = surfaceSet.groove.copy(
+                        border = colors.accent,
+                        borderEnd = colors.accent,
+                        hoverBorder = colors.accent,
+                        hoverBorderEnd = colors.accent,
+                        borderStops = emptyList(),
+                        hoverBorderStops = emptyList(),
+                        borderWidth = 1.dp,
+                        hoverBorderWidth = 1.dp,
+                    ),
                 ),
                 chip = ChipRecipe(
                     minHeight = 38.dp,

@@ -57,6 +57,7 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @Composable
@@ -106,8 +107,8 @@ fun MinimalMeScreen(
         )
         Spacer(Modifier.height(16.dp))
 
-        MinimalCard(
-            Modifier.fillMaxWidth(),
+        DesignCard(
+            modifier = Modifier.fillMaxWidth(),
             padding = 16.dp,
             onClick = {
                 if (loggedIn) {
@@ -148,7 +149,7 @@ fun MinimalMeScreen(
         }
 
         Spacer(Modifier.height(12.dp))
-        MinimalCard(Modifier.fillMaxWidth(), padding = 16.dp) {
+        DesignCard(modifier = Modifier.fillMaxWidth(), padding = 16.dp) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 MinimalStat(
                     value = deviceCount.toString(),
