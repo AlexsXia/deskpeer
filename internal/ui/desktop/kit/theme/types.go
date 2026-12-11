@@ -39,6 +39,7 @@ type ButtonOpts struct {
 	PadX              float32
 	Radius            float32
 	FontSize          float32
+	FontWeight        int
 	IconSize          float32
 	Foreground        ui.Color
 	HoverForeground   ui.Color
@@ -53,6 +54,7 @@ type ButtonOpts struct {
 	NoHoverPose       bool
 	NoHoverSurface    bool
 	NoPressedSurface  bool
+	NoPressPose       bool
 	NoDisabledOpacity bool
 }
 

@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/privacycurtain"
+	"syngnat.top/deskpeer/internal/ui/desktop/kit/theme"
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
@@ -614,6 +615,49 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 }
 
 func hostOverlayActionButton(c *ui.Context, p palette, label string, active, danger, disabled bool, onClick func()) ui.Element {
+	if p.PresetID == PresetIDN4 {
+		return legacyHostOverlayActionButton(c, p, label, active, danger, disabled, onClick)
+	}
+	fg := p.Text
+	border := p.Border
+	pressed := ui.Color{}
+	if active {
+		fg = p.AccentText
+		border = p.AccentBorder
+	}
+	if danger {
+		fg = p.Danger
+		border = p.DangerBorder
+		pressed = p.SurfacePressed
+	}
+	if c.Preferences().HighContrast {
+		border = p.ControlBorder
+		if active {
+			border = p.AccentBorder
+		} else if danger {
+			border = p.Danger
+		}
+	}
+	return theme.Button(c, p.themeStyle(p.PresetID), tr(label), theme.ButtonTool, theme.ButtonOpts{
+		Height:            36,
+		PadX:              12,
+		Radius:            9,
+		FontSize:          13,
+		FontWeight:        600,
+		Foreground:        fg,
+		PressedBackground: pressed,
+		BorderColor:       border,
+		BorderWidth:       1,
+		Active:            active,
+		Danger:            danger,
+		Disabled:          disabled,
+		NoHoverSurface:    danger,
+		NoPressPose:       true,
+		NoDisabledOpacity: true,
+	}, onClick)
+}
+
+func legacyHostOverlayActionButton(c *ui.Context, p palette, label string, active, danger, disabled bool, onClick func()) ui.Element {
 	translated := tr(label)
 	btn := ui.ButtonBase(c).
 		Label(translated).

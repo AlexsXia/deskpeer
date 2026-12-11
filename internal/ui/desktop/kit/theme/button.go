@@ -75,6 +75,9 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 	if opts.PadX > 0 {
 		padX = opts.PadX
 	}
+	if opts.FontWeight > 0 {
+		weight = opts.FontWeight
+	}
 	r := opts.Radius
 	if r <= 0 {
 		r = st.Radius(defaultRadius)
@@ -114,8 +117,10 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 			btn.Opacity(motion.DisabledOpacity)
 		}
 	} else {
-		hovered := btn.Hovered() && !opts.NoHoverPose
-		motion.ApplyTactilePose(btn, hovered, btn.Pressed(), opts.ReduceMotion)
+		if !opts.NoPressPose {
+			hovered := btn.Hovered() && !opts.NoHoverPose
+			motion.ApplyTactilePose(btn, hovered, btn.Pressed(), opts.ReduceMotion)
+		}
 		motion.ApplySurfaceTransition(btn, opts.ReduceMotion)
 	}
 
