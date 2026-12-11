@@ -410,6 +410,7 @@ func flatSegmented(c *ui.Context, p palette, selected *int, accessibleLabel stri
 	}
 	opts := theme.SegmentedOpts{
 		FullWidth:         fullWidth,
+		MinWidthZero:      true,
 		AutoHeight:        true,
 		PadV:              4,
 		PadH:              4,

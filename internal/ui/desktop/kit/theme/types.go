@@ -74,6 +74,7 @@ type SegmentItem struct {
 type SegmentedOpts struct {
 	FullWidth         bool
 	Pill              bool
+	MinWidthZero      bool
 	ReduceMotion      bool
 	AutoHeight        bool
 	Height            float32
