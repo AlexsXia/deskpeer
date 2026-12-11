@@ -872,6 +872,10 @@ ios/DeskPeerApp/UI/
   - 共享 `Button` 的几何/文字/动效参数改为可空并由配方回退，新增配方驱动的按压缩放/位移、轻触反馈、禁用时隐藏阴影与 `LocalThemeStyle` 默认主题；新增共享 `SectionLabel`，配方承载字号/字重与内边距。
   - 删除 `N4PrimaryButton`/`N4SecondaryButton`/`N4SectionLabel` 包装；19 个文件（含 `MainActivity` 锁屏）约 99 处改为 `DesignButton`/`DesignSectionLabel` 直调，`enabled` 转为 `disabled = !(...)`，`danger = true` 转为 `ButtonVariant.Danger`。
   - 验证：`bash gradlew :app:compileDebugKotlin` 通过；完整测试/lint 在批次末尾统一执行。
+- 第七批 Android 页面层直调（N4 状态胶囊）：
+  - 新增 `StatusPillRecipe`（水平/垂直内边距、圆点间距/尺寸、字重、前景描边透明度）并纳入 `ThemeComponentRecipes`；共享 `StatusPill` 的 `theme` 默认读取 `LocalThemeStyle.current`，几何/描边参数改为配方回退。
+  - N4 适配器下发 S3 内边距、6/7dp 圆点、SemiBold 字重与 0.22f 前景描边；删除 `N4StatusPill`，24 个页面共 33 处改为 `DesignStatusPill` 直调，无 `dotColor` 的站点显式 `dot = false` 保持原无圆点外观。
+  - 验证：`bash gradlew :app:compileDebugKotlin` 通过；完整测试/lint 在批次末尾统一执行。
 
 ### 12.5 PR 6（iOS 组件层，已完成）
 
@@ -926,7 +930,7 @@ ios/DeskPeerApp/UI/
 
 - 页面级（screens）迁移：N4、极简与 12T 页面均已直调共享组件并删除主题包装；N4 仅剩 `N4BottomBar` 页面壳与 `N4SessionKindPicker` 页面私有布局，12T/极简仅剩页面私有布局。
 - 桌面通用叶子与绘制件已全部迁移（含 `BrandMark`、`IconWell`）；桌面仅剩页面私有布局，无待迁移的通用组件。
-- Android N4 剩余包装直调：`N4StatusPill`、`N4SegmentedRow`、`N4TextField`、`N4ToggleSwitch`/`N4ToggleRow`、`N4Slider`，以及 `N4Background`/`N4BrandMark`/`N4Stage*` 等页面壳组件；iOS 侧通用叶子已全部直调。
+- Android N4 剩余包装直调：`N4SegmentedRow`、`N4TextField`、`N4ToggleSwitch`/`N4ToggleRow`、`N4Slider`，以及 `N4Background`/`N4BrandMark`/`N4Stage*` 等页面壳组件；iOS 侧通用叶子已全部直调。
 - 移动端剩余为页面私有布局、Android N4 包装直调与 12T/极简页面包装收敛。
 - 移动端 N4 页面壳与共享 section（PR 8+）。
 - 三端 18 组合 gallery 截图验收；移动端暂无持久化 UI 测试目标（iOS 设计层仅做了临时可执行验证 + `xcodebuild` 编译验证）。

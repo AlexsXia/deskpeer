@@ -43,7 +43,6 @@ import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVarian
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4Slider
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.kit.N4TextField
 import top.syngnat.deskpeer.ui.n4.kit.N4ToggleRow
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
@@ -51,6 +50,7 @@ import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 /**
  * M01-4 & M07-2: N4 Ceramic Light / Dark Settings screen.
@@ -163,10 +163,11 @@ fun N4SettingsScreen(
                             fontSize = N4TokensGen.TextXs,
                         )
                     }
-                    N4StatusPill(
+                    DesignStatusPill(
                         text = stringResource(if (uiState.loggedIn) R.string.settings_signed_in else R.string.settings_role_guest),
-                        fg = if (uiState.loggedIn) n4.success else n4.textMuted,
-                        bg = if (uiState.loggedIn) n4.successSoft else n4.grooveStart,
+                        foregroundColor = if (uiState.loggedIn) n4.success else n4.textMuted,
+                        backgroundColor = if (uiState.loggedIn) n4.successSoft else n4.grooveStart,
+                        dot = false,
                     )
                 }
                 if (!uiState.loggedIn) {

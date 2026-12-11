@@ -5,6 +5,7 @@ import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.ui.design.ButtonRecipe
 import top.syngnat.deskpeer.ui.design.SectionLabelRecipe
 import top.syngnat.deskpeer.ui.design.ShadowStyle
+import top.syngnat.deskpeer.ui.design.StatusPillRecipe
 import top.syngnat.deskpeer.ui.design.TextStyleRole
 import top.syngnat.deskpeer.ui.design.ThemeComponentRecipes
 import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
@@ -59,6 +60,13 @@ internal fun n4ComponentRecipes(dark: Boolean): ThemeComponentRecipes {
         sectionLabel = SectionLabelRecipe(
             textStyle = TextStyleRole(t.TextXs, FontWeight.SemiBold),
             paddingBottom = t.SpaceS2,
+        ),
+        statusPill = StatusPillRecipe(
+            horizontalPadding = t.SpaceS3,
+            dotSpacing = 6.dp,
+            dotSize = 7.dp,
+            labelWeight = FontWeight.SemiBold,
+            borderForegroundAlpha = 0.22f,
         ),
     )
 }

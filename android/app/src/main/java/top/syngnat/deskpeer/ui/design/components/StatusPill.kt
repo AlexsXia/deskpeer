@@ -20,6 +20,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import top.syngnat.deskpeer.ui.design.LocalThemeStyle
 import top.syngnat.deskpeer.ui.design.ThemeStyle
 import top.syngnat.deskpeer.ui.design.ToneRole
 
@@ -30,7 +31,7 @@ import top.syngnat.deskpeer.ui.design.ToneRole
 @Composable
 fun StatusPill(
     text: String,
-    theme: ThemeStyle,
+    theme: ThemeStyle = LocalThemeStyle.current,
     modifier: Modifier = Modifier,
     tone: ToneRole = ToneRole.Neutral,
     dot: Boolean = true,
@@ -39,36 +40,45 @@ fun StatusPill(
     foregroundColor: Color? = null,
     dotColor: Color? = null,
     horizontalPadding: Dp? = null,
+    verticalPadding: Dp? = null,
     dotSpacing: Dp? = null,
-    dotSize: Dp = 6.dp,
-    labelWeight: FontWeight = FontWeight.SemiBold,
+    dotSize: Dp? = null,
+    labelWeight: FontWeight? = null,
     labelLineHeight: TextUnit = TextUnit.Unspecified,
     labelSoftWrap: Boolean = true,
 ) {
     val palette = theme.tone(tone)
+    val recipe = theme.components.statusPill
+    val foreground = foregroundColor ?: palette.fg
+    val border = borderColor
+        ?: recipe.borderForegroundAlpha?.let { foreground.copy(alpha = it) }
+        ?: palette.border
     val shape = RoundedCornerShape(theme.radii.pill)
     Row(
         modifier = modifier
             .clip(shape)
             .background(backgroundColor ?: palette.bg)
-            .border(1.dp, borderColor ?: palette.border, shape)
-            .padding(horizontal = horizontalPadding ?: theme.spacing.sm, vertical = 5.dp),
+            .border(1.dp, border, shape)
+            .padding(
+                horizontal = horizontalPadding ?: recipe.horizontalPadding ?: theme.spacing.sm,
+                vertical = verticalPadding ?: recipe.verticalPadding ?: 5.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(dotSpacing ?: theme.spacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(dotSpacing ?: recipe.dotSpacing ?: theme.spacing.xs),
     ) {
         if (dot) {
             Box(
                 modifier = Modifier
-                    .size(dotSize)
+                    .size(dotSize ?: recipe.dotSize ?: 6.dp)
                     .clip(CircleShape)
                     .background(dotColor ?: palette.dot),
             )
         }
         Text(
             text = text,
-            color = foregroundColor ?: palette.fg,
+            color = foreground,
             fontSize = theme.text.caption.size,
-            fontWeight = labelWeight,
+            fontWeight = labelWeight ?: recipe.labelWeight ?: FontWeight.SemiBold,
             lineHeight = labelLineHeight,
             maxLines = 1,
             softWrap = labelSoftWrap,

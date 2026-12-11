@@ -56,7 +56,6 @@ import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVarian
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
 import top.syngnat.deskpeer.ui.n4.kit.N4BrandMark
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.kit.N4TextField
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
@@ -64,6 +63,7 @@ import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -144,12 +144,12 @@ fun N4WelcomeScreen(
                 val rttText = uiState.signalRttMs?.let {
                     ApiClient.formatRttBadge(it, uiState.signalEdgePop)
                 } ?: stringResource(R.string.signal_offline)
-                N4StatusPill(
+                DesignStatusPill(
                     text = rttText,
-                    fg = if (uiState.signalRttMs != null) n4.success else n4.textMuted,
-                    bg = if (uiState.signalRttMs != null) n4.successSoft else n4.grooveStart,
-                    dotColor = if (uiState.signalRttMs != null) n4.successIndicator else n4.textMuted,
+                    foregroundColor = if (uiState.signalRttMs != null) n4.success else n4.textMuted,
+                    backgroundColor = if (uiState.signalRttMs != null) n4.successSoft else n4.grooveStart,
                     modifier = Modifier.clickable { showServerSheet = true },
+                    dotColor = if (uiState.signalRttMs != null) n4.successIndicator else n4.textMuted,
                 )
             }
 

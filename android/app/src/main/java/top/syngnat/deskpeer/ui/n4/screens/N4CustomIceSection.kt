@@ -48,7 +48,6 @@ import top.syngnat.deskpeer.core.session.shouldShowCustomIceActions
 import top.syngnat.deskpeer.core.session.shouldShowCustomIceFields
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.kit.N4TextField
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
@@ -57,6 +56,7 @@ import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @Composable
 fun N4CustomIceSection(
@@ -106,10 +106,11 @@ fun N4CustomIceSection(
                 text = stringResource(R.string.custom_ice_title),
                 modifier = Modifier.weight(1f),
             )
-            N4StatusPill(
+            DesignStatusPill(
                 text = savedModeLabel,
-                fg = if (savedMode == CustomIceConstants.MODE_OFF) n4.textMuted else n4.focusRing,
-                bg = if (savedMode == CustomIceConstants.MODE_OFF) n4.grooveStart else n4.focusRing.copy(alpha = 0.14f),
+                foregroundColor = if (savedMode == CustomIceConstants.MODE_OFF) n4.textMuted else n4.focusRing,
+                backgroundColor = if (savedMode == CustomIceConstants.MODE_OFF) n4.grooveStart else n4.focusRing.copy(alpha = 0.14f),
+                dot = false,
             )
         }
         Text(stringResource(R.string.custom_ice_subtitle), color = n4.textMuted, fontSize = N4TokensGen.TextXs)

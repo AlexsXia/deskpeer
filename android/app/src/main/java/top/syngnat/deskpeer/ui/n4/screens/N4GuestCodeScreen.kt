@@ -63,7 +63,6 @@ import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.kit.N4TextField
 import top.syngnat.deskpeer.ui.n4.kit.N4ToggleSwitch
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
@@ -73,6 +72,7 @@ import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 /**
  * M01-3: Native OS numeric keyboard input + 3x3 ceramic code slots + 1-tap Paste/Clear +
@@ -124,10 +124,11 @@ fun N4GuestCodeScreen(
                     fontSize = N4TokensGen.TextLg,
                     fontWeight = FontWeight.Bold,
                 )
-                N4StatusPill(
+                DesignStatusPill(
                     text = stringResource(if (connectMode == 0) R.string.guest_eyebrow else R.string.guest_eyebrow_unattended),
-                    fg = n4.textPrimary,
-                    bg = n4.keycapStart,
+                    foregroundColor = n4.textPrimary,
+                    backgroundColor = n4.keycapStart,
+                    dot = false,
                 )
             }
             Text(
