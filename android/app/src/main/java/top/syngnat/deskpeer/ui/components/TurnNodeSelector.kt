@@ -39,6 +39,7 @@ import top.syngnat.deskpeer.core.model.TurnNodeInfo
 import top.syngnat.deskpeer.core.session.TurnNodeProbeResult
 import top.syngnat.deskpeer.core.session.buildDisplayTurnNodes
 import top.syngnat.deskpeer.core.session.normalizeTurnHost
+import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @Composable
@@ -85,7 +86,7 @@ fun TurnNodeSelectorSection(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (inSession) {
-                SectionLabel(stringResource(R.string.turn_node_title), Modifier.weight(1f))
+                DesignSectionLabel(stringResource(R.string.turn_node_title), modifier = Modifier.weight(1f))
             } else {
                 Text(
                     text = stringResource(R.string.turn_node_title),

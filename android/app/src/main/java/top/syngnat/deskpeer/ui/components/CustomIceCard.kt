@@ -63,6 +63,7 @@ import top.syngnat.deskpeer.core.session.prepareCustomIceSubmit
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 
 @Composable
 fun CustomIceCard(
@@ -166,7 +167,7 @@ fun CustomIceCard(
 
         if (draftNodes.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
-            SectionLabel(stringResource(R.string.custom_ice_nodes_heading))
+            DesignSectionLabel(stringResource(R.string.custom_ice_nodes_heading))
             Spacer(Modifier.height(6.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 draftNodes.forEach { node ->

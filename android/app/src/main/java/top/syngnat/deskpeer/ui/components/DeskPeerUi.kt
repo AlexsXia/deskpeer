@@ -289,18 +289,6 @@ fun StatusPill(
 }
 
 @Composable
-fun SectionLabel(text: String, modifier: Modifier = Modifier) {
-    val p = LocalDeskPeerPalette.current
-    Text(
-        text = text,
-        modifier = modifier,
-        color = p.textMuted,
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.SemiBold,
-    )
-}
-
-@Composable
 fun BootScreen(message: String) {
     val p = LocalDeskPeerPalette.current
     DesignScreenBackground(applyBottomInsets = true) {
