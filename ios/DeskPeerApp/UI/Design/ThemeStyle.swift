@@ -202,141 +202,6 @@ struct DeskPeerTonePalette: Sendable {
     let dot: Color
 }
 
-// MARK: - Component recipes
-
-enum DeskPeerForegroundRole: Sendable {
-    case onPrimary
-    case textPrimary
-    case danger
-    case accent
-}
-
-struct DeskPeerPressSpring: Sendable {
-    let stiffness: Double
-    let damping: Double
-}
-
-struct DeskPeerButtonRecipe: Sendable {
-    let surfaceRole: DeskPeerSurfaceRole
-    let foreground: DeskPeerForegroundRole
-    let height: CGFloat
-    let paddingX: CGFloat
-    let gap: CGFloat
-    let radius: CGFloat
-    let iconSize: CGFloat
-    let textRole: DeskPeerTextRole
-    let fontWeight: Int
-    /// Interaction defaults so pages can call the shared button directly.
-    var textMinimumScale: CGFloat = 0.85
-    var loadingScale: CGFloat = 0.82
-    var disabledHidesShadow: Bool = false
-    var pressScale: CGFloat = 1
-    var pressOffsetY: CGFloat = 0
-    var pressRespectsReduceMotion: Bool = true
-    var pressSpring: DeskPeerPressSpring? = nil
-    var pressReducedTime: Double? = nil
-    var hapticOnTap: Bool = false
-}
-
-struct DeskPeerFieldRecipe: Sendable {
-    let height: CGFloat
-    let paddingX: CGFloat
-    let gap: CGFloat
-    let radius: CGFloat
-}
-
-struct DeskPeerSegmentedRecipe: Sendable {
-    enum Kind: Sendable {
-        case thumb
-        case chips
-        case groove
-    }
-
-    let kind: Kind
-    let trackHeight: CGFloat
-    let itemHeight: CGFloat
-    let trackPadding: CGFloat
-    let gap: CGFloat
-    let radius: CGFloat
-    let itemRadius: CGFloat
-    let itemPaddingX: CGFloat
-    let textRole: DeskPeerTextRole
-    let fontWeight: Int
-}
-
-struct DeskPeerPillRecipe: Sendable {
-    let paddingX: CGFloat
-    let paddingY: CGFloat
-    let dotSize: CGFloat
-    let textRole: DeskPeerTextRole
-    let fontWeight: Int
-}
-
-struct DeskPeerRowRecipe: Sendable {
-    let paddingV: CGFloat
-    let paddingH: CGFloat
-    let gap: CGFloat
-    let radius: CGFloat
-    let iconSize: CGFloat
-    let iconBox: CGFloat
-}
-
-struct DeskPeerBarRecipe: Sendable {
-    enum Kind: Sendable {
-        case flat
-        case floating
-    }
-
-    let kind: Kind
-    let height: CGFloat
-    let paddingX: CGFloat
-    let paddingY: CGFloat
-    let itemSpacing: CGFloat
-    let itemHeight: CGFloat
-    let itemPaddingV: CGFloat
-    let iconSize: CGFloat
-    let radius: CGFloat
-    let selectedForeground: DeskPeerForegroundRole
-    let showsIndicator: Bool
-    let textSize: CGFloat
-    let selectedTextWeight: Int
-    let unselectedTextWeight: Int
-    let selectedIconWeight: Int
-    let unselectedIconWeight: Int
-    let pressScale: CGFloat
-    let pressOffsetY: CGFloat
-    let pressOpacity: Double
-}
-
-struct DeskPeerModalRecipe: Sendable {
-    let maxWidth: CGFloat
-    let padding: CGFloat
-    let radius: CGFloat
-}
-
-struct DeskPeerComponentRecipes: Sendable {
-    let primaryButton: DeskPeerButtonRecipe
-    let secondaryButton: DeskPeerButtonRecipe
-    let dangerButton: DeskPeerButtonRecipe
-    let dangerSolidButton: DeskPeerButtonRecipe
-    let field: DeskPeerFieldRecipe
-    let segmented: DeskPeerSegmentedRecipe
-    let pill: DeskPeerPillRecipe
-    let row: DeskPeerRowRecipe
-    let bar: DeskPeerBarRecipe
-    let modal: DeskPeerModalRecipe
-    let cardBasePadding: CGFloat
-    let cardHeroPadding: CGFloat
-    let cardInsetPadding: CGFloat
-    let toastPaddingX: CGFloat
-    let toastPaddingY: CGFloat
-    let toastDotSize: CGFloat
-    let toggleWidth: CGFloat
-    let toggleHeight: CGFloat
-    let toggleKnob: CGFloat
-    let disabledOpacity: Double
-}
-
 // MARK: - Theme style
 
 /// Boundary between shared SwiftUI components and a visual theme. Components
@@ -371,6 +236,7 @@ struct DeskPeerThemeStyle: Sendable {
         switch role {
         case .onPrimary: return colors.textOnPrimary
         case .textPrimary: return colors.textPrimary
+        case .textMuted: return colors.textMuted
         case .danger: return colors.danger
         case .accent: return colors.accent
         }

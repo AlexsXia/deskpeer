@@ -69,12 +69,13 @@ struct N4UpdateProxyCard: View {
     var body: some View {
         DeskPeerCard(padding: N4TokensGen.spaceS4) {
             HStack(spacing: 8) {
-                N4SectionLabel(text: L10n.t("更新下载代理"))
+                DeskPeerSectionLabel(text: L10n.t("更新下载代理"))
                 Spacer(minLength: 6)
-                N4StatusPill(
-                    text: savedBadgeText,
-                    fg: vm.updateProxy.mode == UpdateProxyConfig.modeManual ? n4.focusRing : n4.textMuted,
-                    bg: n4.grooveStart
+                DeskPeerStatusPill(
+                    label: savedBadgeText,
+                    showDot: false,
+                    foreground: vm.updateProxy.mode == UpdateProxyConfig.modeManual ? n4.focusRing : n4.textMuted,
+                    background: n4.grooveStart
                 )
             }
             Text(L10n.t("仅用于检查更新与下载安装包，不影响信令与远控连接。"))
@@ -82,9 +83,10 @@ struct N4UpdateProxyCard: View {
                 .foregroundStyle(n4.textMuted)
             Spacer().frame(height: N4TokensGen.spaceS3)
 
-            N4SegmentedRow(
-                items: [L10n.t("跟随系统"), L10n.t("直连"), L10n.t("手动代理")],
-                selectedIndex: modes.firstIndex(of: mode) ?? 0
+            DeskPeerSegmented(
+                items: [L10n.t("跟随系统"), L10n.t("直连"), L10n.t("手动代理")]
+                    .map { DeskPeerSegmentItem($0) },
+                selected: modes.firstIndex(of: mode) ?? 0
             ) { idx in
                 mode = modes[idx]
                 if mode != UpdateProxyConfig.modeManual {
@@ -98,9 +100,9 @@ struct N4UpdateProxyCard: View {
 
             if mode == UpdateProxyConfig.modeManual {
                 Spacer().frame(height: N4TokensGen.spaceS3)
-                N4SegmentedRow(
-                    items: ["HTTP", "SOCKS5"],
-                    selectedIndex: schemes.firstIndex(of: scheme) ?? 0
+                DeskPeerSegmented(
+                    items: ["HTTP", "SOCKS5"].map { DeskPeerSegmentItem($0) },
+                    selected: schemes.firstIndex(of: scheme) ?? 0
                 ) { idx in
                     scheme = schemes[idx]
                 }

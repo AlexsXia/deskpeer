@@ -44,9 +44,10 @@ struct N4HomeView: View {
                 }
                 let onlineCount = vm.devices.filter { !$0.isWoLRelay && $0.online }.count
                 let favCount = vm.devices.filter(\.favorite).count
-                N4SegmentedRow(
-                    items: [L10n.f("全部 (%ld)", vm.devices.count), L10n.f("在线 (%ld)", onlineCount), L10n.f("常用 (%ld)", favCount)],
-                    selectedIndex: filterTab
+                DeskPeerSegmented(
+                    items: [L10n.f("全部 (%ld)", vm.devices.count), L10n.f("在线 (%ld)", onlineCount), L10n.f("常用 (%ld)", favCount)]
+                        .map { DeskPeerSegmentItem($0) },
+                    selected: filterTab
                 ) { filterTab = $0 }
 
                 if filteredDevices.isEmpty {
@@ -97,10 +98,11 @@ struct N4HomeView: View {
                 .foregroundStyle(n4.textPrimary)
             Spacer()
             let rtt = vm.signalRTTMs.map { ApiClient.formatRttBadge(rttMs: $0, edgePop: vm.signalEdgePop) } ?? L10n.t("未连接")
-            N4StatusPill(
-                text: rtt,
-                fg: vm.signalRTTMs != nil ? n4.success : n4.textMuted,
-                bg: vm.signalRTTMs != nil ? n4.successSoft : n4.grooveStart,
+            DeskPeerStatusPill(
+                label: rtt,
+                showDot: true,
+                foreground: vm.signalRTTMs != nil ? n4.success : n4.textMuted,
+                background: vm.signalRTTMs != nil ? n4.successSoft : n4.grooveStart,
                 dotColor: vm.signalRTTMs != nil ? n4.successIndicator : n4.textMuted
             )
             Button { showQrScanner = true } label: {
@@ -194,10 +196,11 @@ struct N4HomeView: View {
                         : (device.online ? L10n.t("连接") : (canWake ? L10n.t("唤醒") : L10n.t("离线"))))
                 let pillActive = device.isRemoteControllable && (device.online || canWake)
                 let passiveOnline = !device.isRemoteControllable && device.online
-                N4StatusPill(
-                    text: pillTitle,
-                    fg: pillActive ? n4.textOnPrimary : (passiveOnline ? n4.success : n4.textMuted),
-                    bg: pillActive ? n4.primaryStart : (passiveOnline ? n4.successSoft : n4.grooveStart),
+                DeskPeerStatusPill(
+                    label: pillTitle,
+                    showDot: passiveOnline,
+                    foreground: pillActive ? n4.textOnPrimary : (passiveOnline ? n4.success : n4.textMuted),
+                    background: pillActive ? n4.primaryStart : (passiveOnline ? n4.successSoft : n4.grooveStart),
                     dotColor: passiveOnline ? n4.successIndicator : nil
                 )
             }
@@ -260,7 +263,7 @@ private struct N4ConnectionPrepSheet: View {
                         action: onWake
                     )
                 } else {
-                N4SectionLabel(text: L10n.t("会话模式"))
+                DeskPeerSectionLabel(text: L10n.t("会话模式"))
                 N4SessionKindPicker(selection: $sessionKind)
 
                 if sessionKind == .files {
@@ -293,10 +296,11 @@ private struct N4ConnectionPrepSheet: View {
                 }
 
                 if sessionKind == .desktop {
-                    N4SectionLabel(text: L10n.t("默认指针模式"))
-                    N4SegmentedRow(
-                        items: [L10n.t("虚拟鼠标指针"), L10n.t("屏幕直接触控")],
-                        selectedIndex: vm.defaultPointerMode == "virtual_mouse" ? 0 : 1
+                    DeskPeerSectionLabel(text: L10n.t("默认指针模式"))
+                    DeskPeerSegmented(
+                        items: [L10n.t("虚拟鼠标指针"), L10n.t("屏幕直接触控")]
+                            .map { DeskPeerSegmentItem($0) },
+                        selected: vm.defaultPointerMode == "virtual_mouse" ? 0 : 1
                     ) { idx in
                         vm.setDefaultPointerMode(idx == 0 ? "virtual_mouse" : "direct_touch")
                     }

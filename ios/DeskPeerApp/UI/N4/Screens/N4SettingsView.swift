@@ -34,10 +34,11 @@ struct N4SettingsView: View {
                                 .foregroundStyle(n4.textMuted)
                         }
                         Spacer()
-                        N4StatusPill(
-                            text: vm.user != nil ? L10n.t("已登录") : L10n.t("未登录"),
-                            fg: vm.user != nil ? n4.success : n4.textMuted,
-                            bg: vm.user != nil ? n4.successSoft : n4.grooveStart
+                        DeskPeerStatusPill(
+                            label: vm.user != nil ? L10n.t("已登录") : L10n.t("未登录"),
+                            showDot: false,
+                            foreground: vm.user != nil ? n4.success : n4.textMuted,
+                            background: vm.user != nil ? n4.successSoft : n4.grooveStart
                         )
                     }
                     if vm.user == nil {
@@ -48,19 +49,21 @@ struct N4SettingsView: View {
 
                 // 2. Theme & ColorMode Sync
                 DeskPeerCard(padding: N4TokensGen.spaceS4) {
-                    N4SectionLabel(text: L10n.t("主题与外观模式（账号同步）"))
+                    DeskPeerSectionLabel(text: L10n.t("主题与外观模式（账号同步）"))
                     let presets = ["n4", "12t", "minimal"]
-                    N4SegmentedRow(
-                        items: [L10n.t("N4 瓷感"), "12T", L10n.t("极简")],
-                        selectedIndex: presets.firstIndex(of: vm.themePreset.lowercased()) ?? 1
+                    DeskPeerSegmented(
+                        items: [L10n.t("N4 瓷感"), "12T", L10n.t("极简")]
+                            .map { DeskPeerSegmentItem($0) },
+                        selected: presets.firstIndex(of: vm.themePreset.lowercased()) ?? 1
                     ) { idx in
                         Task { await vm.setThemePreset(presets[idx]) }
                     }
                     Spacer().frame(height: N4TokensGen.spaceS2)
                     let modes = ["light", "dark", "system"]
-                    N4SegmentedRow(
-                        items: [L10n.t("浅色"), L10n.t("深色"), L10n.t("跟随系统")],
-                        selectedIndex: modes.firstIndex(of: vm.colorMode.lowercased()) ?? 0
+                    DeskPeerSegmented(
+                        items: [L10n.t("浅色"), L10n.t("深色"), L10n.t("跟随系统")]
+                            .map { DeskPeerSegmentItem($0) },
+                        selected: modes.firstIndex(of: vm.colorMode.lowercased()) ?? 0
                     ) { idx in
                         Task { await vm.setColorMode(modes[idx]) }
                     }
@@ -70,14 +73,15 @@ struct N4SettingsView: View {
 
                 // 3. Pointer, Codec & Connection
                 DeskPeerCard(padding: N4TokensGen.spaceS4) {
-                    N4SectionLabel(text: L10n.t("控制与画质默认项"))
+                    DeskPeerSectionLabel(text: L10n.t("控制与画质默认项"))
                     Text(L10n.t("默认指针模式"))
                         .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                         .foregroundStyle(n4.textSecondary)
                     Spacer().frame(height: 6)
-                    N4SegmentedRow(
-                        items: [L10n.t("虚拟鼠标"), L10n.t("直接触控")],
-                        selectedIndex: vm.defaultPointerMode == "virtual_mouse" ? 0 : 1
+                    DeskPeerSegmented(
+                        items: [L10n.t("虚拟鼠标"), L10n.t("直接触控")]
+                            .map { DeskPeerSegmentItem($0) },
+                        selected: vm.defaultPointerMode == "virtual_mouse" ? 0 : 1
                     ) { idx in
                         vm.setDefaultPointerMode(idx == 0 ? "virtual_mouse" : "direct_touch")
                     }
@@ -128,9 +132,9 @@ struct N4SettingsView: View {
                     let decoderModes = vm.decoderModeChoices
                     let disabledDecoderIndices: Set<Int> = vm.hardwareDecodeCodecs.isEmpty ? [0] : []
                     let effectiveDecoderMode: DecoderMode = (vm.decoderMode == .software || vm.hardwareDecodeCodecs.isEmpty) ? .software : .hardware
-                    N4SegmentedRow(
-                        items: decoderModes.map(decoderModeLabel),
-                        selectedIndex: decoderModes.firstIndex(of: effectiveDecoderMode) ?? 0,
+                    DeskPeerSegmented(
+                        items: decoderModes.map(decoderModeLabel).map { DeskPeerSegmentItem($0) },
+                        selected: decoderModes.firstIndex(of: effectiveDecoderMode) ?? 0,
                         disabledIndices: disabledDecoderIndices
                     ) { idx in
                         vm.setDecoderMode(decoderModes[idx])
@@ -155,7 +159,7 @@ struct N4SettingsView: View {
                 // 4. Desktop QR Approval
                 if vm.user != nil {
                     DeskPeerCard(padding: N4TokensGen.spaceS4) {
-                        N4SectionLabel(text: L10n.t("桌面端扫码授权登录"))
+                        DeskPeerSectionLabel(text: L10n.t("桌面端扫码授权登录"))
                         DeskPeerButton(label: L10n.t("扫一扫授权登录"), icon: "qrcode.viewfinder", disabled: vm.isBusy) {
                             showQrSheet = true
                         }
@@ -184,7 +188,7 @@ struct N4SettingsView: View {
 
                 // 6. Server & Updates
                 DeskPeerCard(padding: N4TokensGen.spaceS4) {
-                    N4SectionLabel(text: L10n.t("信令服务器与更新"))
+                    DeskPeerSectionLabel(text: L10n.t("信令服务器与更新"))
                     N4FieldBox(label: L10n.t("服务器地址"), focused: focusedField == .server) {
                         TextField(L10n.t("默认官方节点"), text: $serverInput)
                             .textInputAutocapitalization(.never)

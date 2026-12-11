@@ -308,10 +308,22 @@ extension DeskPeerThemeStyle {
             segmented: DeskPeerSegmentedRecipe(
                 kind: .groove, trackHeight: 44, itemHeight: 36, trackPadding: 4,
                 gap: 2, radius: N4TokensGen.radiusMd, itemRadius: N4TokensGen.radiusSm,
-                itemPaddingX: 8, textRole: .label, fontWeight: 600
+                itemPaddingX: 8, textRole: .label, fontWeight: 600,
+                disabledOpacity: 0.45, highlightOnHover: false,
+                selectionSpring: DeskPeerPressSpring(
+                    stiffness: N4MotionTokensGen.snappyStiffness,
+                    damping: N4MotionTokensGen.snappyDamping
+                ),
+                selectionReducedTime: N4MotionTokensGen.reducedFadeSeconds,
+                hapticOnSelect: true
             ),
             pill: DeskPeerPillRecipe(
-                paddingX: 12, paddingY: 5, dotSize: 7, textRole: .caption, fontWeight: 600
+                paddingX: 12, paddingY: 5, dotSize: 7, textRole: .caption, fontWeight: 600,
+                borderForegroundOpacity: 0.22, spacing: 6, fixedSize: false
+            ),
+            sectionLabel: DeskPeerSectionLabelRecipe(
+                textRole: .caption, fontWeight: 600, foreground: .textMuted,
+                leadingPadding: 4, bottomPadding: 4
             ),
             row: DeskPeerRowRecipe(
                 paddingV: 12, paddingH: 14, gap: 12, radius: N4TokensGen.radiusLg,

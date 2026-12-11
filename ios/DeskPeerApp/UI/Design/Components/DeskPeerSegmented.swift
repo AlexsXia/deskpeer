@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct DeskPeerSegmentItem: Sendable {
     let label: String
@@ -27,12 +28,28 @@ struct DeskPeerSegmented: View {
     let selected: Int
     var disabledIndices: Set<Int> = []
     var disabledOpacity: Double?
-    var highlightOnHover: Bool = true
+    var highlightOnHover: Bool?
     var selectionAnimation: Animation?
     let onSelect: (Int) -> Void
 
     private var recipe: DeskPeerSegmentedRecipe {
         theme.recipes.segmented
+    }
+
+    private var resolvedHighlightOnHover: Bool {
+        highlightOnHover ?? recipe.highlightOnHover
+    }
+
+    private var resolvedDisabledOpacity: Double {
+        disabledOpacity ?? recipe.disabledOpacity
+    }
+
+    private var resolvedSelectionAnimation: Animation? {
+        if let selectionAnimation { return selectionAnimation }
+        if reduceMotion, let reducedTime = recipe.selectionReducedTime {
+            return .easeOut(duration: reducedTime)
+        }
+        return recipe.selectionSpring.map(DeskPeerMotion.spring)
     }
 
     private var textStyle: DeskPeerTextStyle {
@@ -74,7 +91,7 @@ struct DeskPeerSegmented: View {
                     DeskPeerSurface(
                         role: .thumb,
                         radius: recipe.itemRadius,
-                        state: (highlightOnHover && hoveredIndex == index) ? .hovered : []
+                        state: (resolvedHighlightOnHover && hoveredIndex == index) ? .hovered : []
                     ) {
                         Color.clear
                     }
@@ -101,9 +118,9 @@ struct DeskPeerSegmented: View {
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
-        .opacity(isDisabled ? (disabledOpacity ?? theme.recipes.disabledOpacity) : 1)
+        .opacity(isDisabled ? resolvedDisabledOpacity : 1)
         .onHover { inside in
-            guard highlightOnHover else { return }
+            guard resolvedHighlightOnHover else { return }
             hoveredIndex = inside ? index : (hoveredIndex == index ? nil : hoveredIndex)
         }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -142,7 +159,7 @@ struct DeskPeerSegmented: View {
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
-        .opacity(isDisabled ? (disabledOpacity ?? theme.recipes.disabledOpacity) : 1)
+        .opacity(isDisabled ? resolvedDisabledOpacity : 1)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -160,7 +177,7 @@ struct DeskPeerSegmented: View {
 
     private func segmentForeground(index: Int, selected: Bool, disabled: Bool) -> Color {
         if disabled { return theme.colors.textMuted }
-        let hovered = highlightOnHover && hoveredIndex == index
+        let hovered = resolvedHighlightOnHover && hoveredIndex == index
         return (selected || hovered) ? theme.colors.textPrimary : theme.colors.textMuted
     }
 
@@ -170,7 +187,10 @@ struct DeskPeerSegmented: View {
 
     private func select(_ index: Int, disabled: Bool) {
         guard !disabled, index != selected else { return }
-        withAnimation(selectionAnimation ?? DeskPeerMotion.selection(reduced: reduceMotion)) {
+        if recipe.hapticOnSelect {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+        withAnimation(resolvedSelectionAnimation ?? DeskPeerMotion.selection(reduced: reduceMotion)) {
             onSelect(index)
         }
     }
