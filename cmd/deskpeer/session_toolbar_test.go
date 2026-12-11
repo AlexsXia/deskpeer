@@ -56,6 +56,50 @@ func TestCompactSessionMetaFormatting(t *testing.T) {
 	}
 }
 
+func TestCompactSessionMetaAppendsRTT(t *testing.T) {
+	cs := &controllerSession{
+		resolutionPresets:    []protocol.ResolutionPreset{{Name: "1080p", Width: 1920, Height: 1080}},
+		videoFPSIndex:        1,
+		videoResolutionIndex: 0,
+		pathLabel:            "srflx ↔ srflx",
+	}
+	cs.measuredRTTMicros.Store(0)
+	if got := compactSessionMeta(cs); got != "1080p · 60fps · P2P" {
+		t.Fatalf("compactSessionMeta(no RTT yet) = %q, want no latency segment", got)
+	}
+
+	cs.measuredRTTMicros.Store(34_400)
+	if got := compactSessionMeta(cs); got != "1080p · 60fps · P2P · RTT 34ms" {
+		t.Fatalf("compactSessionMeta(34.4ms) = %q, want %q", got, "1080p · 60fps · P2P · RTT 34ms")
+	}
+	// The label must refresh when only the latency changes; otherwise the top
+	// bar keeps showing the first measured value forever.
+	cs.measuredRTTMicros.Store(41_200)
+	if got := compactSessionMeta(cs); got != "1080p · 60fps · P2P · RTT 41ms" {
+		t.Fatalf("compactSessionMeta(41.2ms) = %q, want %q", got, "1080p · 60fps · P2P · RTT 41ms")
+	}
+}
+
+func TestCompactSessionRTTMillis(t *testing.T) {
+	cases := []struct {
+		micros int64
+		want   int
+	}{
+		{0, 0},
+		{-5, 0},
+		{200, 0},
+		{499, 0},
+		{500, 1},
+		{34_400, 34},
+		{34_600, 35},
+	}
+	for _, tc := range cases {
+		if got := compactSessionRTTMillis(tc.micros); got != tc.want {
+			t.Errorf("compactSessionRTTMillis(%d) = %d, want %d", tc.micros, got, tc.want)
+		}
+	}
+}
+
 func TestSessionToolbarPopoversAndCompactLayout(t *testing.T) {
 	prevLocale := appLocale
 	prevChosen := appChosenLocale
