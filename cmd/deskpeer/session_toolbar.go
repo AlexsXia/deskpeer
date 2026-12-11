@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -31,6 +32,7 @@ type sessionToolbarCache struct {
 	metaFPS       int
 	metaChroma444 bool
 	metaTransport uint8 // 0=none, 1=P2P, 2=TURN
+	metaRTTMs     int
 	metaText      string
 }
 
@@ -118,6 +120,7 @@ func compactSessionMeta(cs *controllerSession) string {
 		}
 	}
 	chroma444 := cs.videoChroma444Active.Load()
+	rttMs := compactSessionRTTMillis(cs.measuredRTTMicros.Load())
 	var transport uint8
 	if cs.forceRelay || cs.videoRelayActive.Load() {
 		transport = 2
@@ -153,7 +156,8 @@ func compactSessionMeta(cs *controllerSession) string {
 		cs.toolbarCache.metaHeight == height &&
 		cs.toolbarCache.metaFPS == fps &&
 		cs.toolbarCache.metaChroma444 == chroma444 &&
-		cs.toolbarCache.metaTransport == transport {
+		cs.toolbarCache.metaTransport == transport &&
+		cs.toolbarCache.metaRTTMs == rttMs {
 		return cs.toolbarCache.metaText
 	}
 	var parts []string
@@ -172,14 +176,32 @@ func compactSessionMeta(cs *controllerSession) string {
 	case 2:
 		parts = append(parts, "TURN")
 	}
+	if rttMs > 0 {
+		parts = append(parts, "RTT "+strconv.Itoa(rttMs)+"ms")
+	}
 	text := strings.Join(parts, " · ")
 	cs.toolbarCache.metaValid = true
 	cs.toolbarCache.metaHeight = height
 	cs.toolbarCache.metaFPS = fps
 	cs.toolbarCache.metaChroma444 = chroma444
 	cs.toolbarCache.metaTransport = transport
+	cs.toolbarCache.metaRTTMs = rttMs
 	cs.toolbarCache.metaText = text
 	return text
+}
+
+// compactSessionRTTMillis rounds the measured ICE round-trip time to whole
+// milliseconds and ignores the zero value telemetry reports before the first
+// candidate pair succeeds, so the top bar never shows a bogus 0 ms.
+func compactSessionRTTMillis(micros int64) int {
+	if micros <= 0 {
+		return 0
+	}
+	ms := int((micros + 500) / 1000)
+	if ms < 1 {
+		return 0
+	}
+	return ms
 }
 
 func sessionCompactPillButton(
