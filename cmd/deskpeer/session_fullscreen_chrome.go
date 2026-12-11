@@ -438,7 +438,7 @@ func sessionSideMenuButton(
 				if main != "" {
 					ui.Text(c, "·").FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
 				}
-				ui.Text(c, rtt).FontSize(12).FontWeight(600).TextColor(rttToneColor(p, parseCompactRTTMillis(rtt))).SingleLine()
+				ui.Text(c, localizedRTTLabel(rtt)).FontSize(12).FontWeight(600).TextColor(rttToneColor(p, parseCompactRTTMillis(rtt))).SingleLine()
 			}
 		}
 		if trailing != nil {

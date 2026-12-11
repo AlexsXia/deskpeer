@@ -5,6 +5,41 @@ import (
 	"testing"
 )
 
+func TestLocalizedRTTLabelFollowsLocale(t *testing.T) {
+	origLocale := appLocale
+	t.Cleanup(func() { appLocale = origLocale })
+
+	appLocale = func() string { return "zh-Hans" }
+	if got := localizedRTTLabel("RTT 14ms"); got != "延迟 14ms" {
+		t.Errorf("localizedRTTLabel(zh, RTT 14ms) = %q, want %q", got, "延迟 14ms")
+	}
+
+	appLocale = func() string { return "en" }
+	if got := localizedRTTLabel("RTT 14ms"); got != "RTT 14ms" {
+		t.Errorf("localizedRTTLabel(en, RTT 14ms) = %q, want unchanged", got)
+	}
+	// A bare label (no measured latency yet) must not produce a trailing space.
+	if got := localizedRTTLabel("RTT"); got != "RTT" {
+		t.Errorf("localizedRTTLabel(en, RTT) = %q, want %q", got, "RTT")
+	}
+}
+
+// The compact meta string is parsed by splitCompactRTT/parseCompactRTTMillis and
+// must stay ASCII inside uibridge.SessionState; only the rendered label is
+// localized, otherwise a zh locale would break the latency bucket.
+func TestCompactMetaStaysAsciiForParsing(t *testing.T) {
+	if strings.ContainsAny(compactRTTSuffix, "延迟") {
+		t.Fatalf("compactRTTSuffix must stay ASCII, got %q", compactRTTSuffix)
+	}
+	origLocale := appLocale
+	t.Cleanup(func() { appLocale = origLocale })
+	appLocale = func() string { return "zh-Hans" }
+	main, rtt, ok := splitCompactRTT("1440p · 2fps · P2P · RTT 10ms")
+	if !ok || rtt != "RTT 10ms" || parseCompactRTTMillis(rtt) != 10 {
+		t.Fatalf("split/parse under zh locale = (%q, %q, %v), want ASCII parsing to survive", main, rtt, ok)
+	}
+}
+
 func TestSplitCompactRTT(t *testing.T) {
 	main, rtt, ok := splitCompactRTT("1440p · 30fps · P2P · RTT 14ms")
 	if !ok || main != "1440p · 30fps · P2P" || rtt != "RTT 14ms" {

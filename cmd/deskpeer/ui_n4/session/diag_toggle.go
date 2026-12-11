@@ -48,11 +48,21 @@ func renderDesktopDiagToggle(c *ui.Context, tok styles.Tokens, label string, st 
 		ui.Icon(c, icons.SVG(icons.Activity)).Size(float32(icons.SizeSM), float32(icons.SizeSM)).TextColor(fg)
 		ui.Text(c, main).FontSize(styles.TextSM).FontWeight(500).TextColor(fg).SingleLine()
 		ui.Text(c, "·").FontSize(styles.TextSM).FontWeight(500).TextColor(fg).SingleLine()
-		ui.Text(c, rtt).FontSize(styles.TextSM).FontWeight(600).TextColor(compactRTTStyleTone(tok, st.CompactRTTRange, active)).SingleLine()
+		ui.Text(c, localizedN4RTTLabel(act, rtt)).FontSize(styles.TextSM).FontWeight(600).TextColor(compactRTTStyleTone(tok, st.CompactRTTRange, active)).SingleLine()
 	})
 	if btn.Clicked() && act.ToggleDiagnostics != nil {
 		act.ToggleDiagnostics()
 	}
+}
+
+// localizedN4RTTLabel replaces only the ASCII "RTT" word so the number and unit
+// stay identical while the label follows the session locale.
+func localizedN4RTTLabel(act uibridge.SessionActions, segment string) string {
+	value := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(segment), "RTT"))
+	if value == "" {
+		return act.Translate("RTT")
+	}
+	return act.Translate("RTT") + " " + value
 }
 
 // splitCompactMetaLabel cuts "1440p · 30fps · P2P · RTT 14ms" into the transport
