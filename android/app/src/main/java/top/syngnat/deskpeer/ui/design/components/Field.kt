@@ -2,7 +2,6 @@ package top.syngnat.deskpeer.ui.design.components
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -203,12 +202,5 @@ private fun OutlinedField(
             disabledTextColor = colors.textMuted,
         ),
     )
-    if (error != null) {
-        Text(
-            text = error,
-            color = colors.danger,
-            fontSize = theme.text.caption.size,
-            modifier = Modifier.padding(start = theme.spacing.xs),
-        )
-    }
+    FieldErrorText(error, theme)
 }

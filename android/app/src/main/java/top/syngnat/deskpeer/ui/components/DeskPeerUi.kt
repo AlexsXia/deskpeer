@@ -1,10 +1,5 @@
 package top.syngnat.deskpeer.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,9 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
-import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
-import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @Composable
@@ -103,24 +96,6 @@ fun BrandLockup(
                 )
             }
         }
-    }
-}
-
-@Composable
-fun FieldError(text: String?) {
-    val p = LocalDeskPeerPalette.current
-    val reduced = rememberN4ReducedMotion()
-    AnimatedVisibility(
-        visible = !text.isNullOrBlank(),
-        enter = fadeIn(N4Motion.feedbackTween(reduced)) + expandVertically(N4Motion.softSpring(reduced)),
-        exit = fadeOut(N4Motion.feedbackTween(reduced)) + shrinkVertically(N4Motion.feedbackTween(reduced)),
-    ) {
-        Text(
-            text = text.orEmpty(),
-            color = p.danger,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.padding(top = 6.dp, start = 4.dp),
-        )
     }
 }
 

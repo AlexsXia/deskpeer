@@ -78,7 +78,6 @@ import top.syngnat.deskpeer.ui.components.BrandLockup
 import top.syngnat.deskpeer.ui.design.components.BottomBar as DesignBottomBar
 import top.syngnat.deskpeer.ui.design.components.BottomBarItem
 import top.syngnat.deskpeer.ui.design.components.Field as DesignField
-import top.syngnat.deskpeer.ui.components.FieldError
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
@@ -711,8 +710,8 @@ private fun ConnectionSheet(
                     label = stringResource(R.string.label_unattended_pin),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     hasError = pinError != null,
+                    error = pinError?.let { stringResource(R.string.error_pin_length) },
                 )
-                FieldError(pinError?.let { stringResource(R.string.error_pin_length) })
                 Spacer(Modifier.height(8.dp))
                 Text(stringResource(R.string.helper_unattended_pin), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(16.dp))

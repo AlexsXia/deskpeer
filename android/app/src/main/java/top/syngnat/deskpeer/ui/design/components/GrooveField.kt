@@ -160,13 +160,6 @@ internal fun GrooveField(
                 )
             },
         )
-        if (error != null) {
-            Text(
-                text = error,
-                color = theme.colors.danger,
-                fontSize = caption.size,
-                modifier = Modifier.padding(start = theme.spacing.xs),
-            )
-        }
+        FieldErrorText(error, theme)
     }
 }
