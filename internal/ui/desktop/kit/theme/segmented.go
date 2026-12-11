@@ -98,7 +98,10 @@ func Segmented(c *ui.Context, st styles.ThemeStyle, items []SegmentItem, activeI
 				seg.ZIndex(2)
 			}
 			if opts.FullWidth {
-				seg.Grow(1).MinWidth(0)
+				seg.Grow(1)
+				if opts.MinWidthZero {
+					seg.MinWidth(0)
+				}
 			} else {
 				seg.Shrink(0)
 			}
