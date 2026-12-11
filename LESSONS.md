@@ -1032,3 +1032,11 @@
 - **证据**：2026-12-11 本机 `~/Library/Application Support/DeskPeer/managed-agent.log`（会话 `59b1dbcc9fac6f020eb67f3352b1568c`，07:22:48–07:23:34 四次重启 + `adaptive video bitrate scale=72 ceiling=72`）、用户会话诊断（RTT 12.4ms / Jitter 10.84ms / Loss 0.00% / Inbound 0.00 Mbps / 0 fps）；新增回归测试 `TestSoftwarePLIStormRestartIsCooldownBounded`（首次风暴重启、冷却内两次风暴不重启、冷却后允许重启）、`TestConsecutivePLIStormsStepDownBitrateEvenWithZeroRTCPLoss`（冷却内仍逐级降档 100→70→52）、`TestRequestKeyframeTriggersFastNativeForceIDRWithRateLimit`（原生路径不受软件冷却影响）；移动端 Android `SessionOrientationTest.rotationLockFreezesCurrentOrientationAndUnlocksBackToSensor` 与 iOS `DeskPeerCoreTests` / `DeskPeerCoreVerify` 的 `withRotationLock` 断言。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：任何一个"补帧 → 重启 → 仍丢帧"的反馈环都必须先限流重启、再靠码率与周期 GOP 自愈；跨端交互能力（输入法、光标、剪贴板）必须先在协议层确认有推送源，再写客户端 UI 反应；平台没有直接 API 的开关（iOS 旋转锁）用"收窄掩码"实现而不是伪造几何请求。
+
+### L-102 iOS 16 部署目标下禁止使用 iOS 17+ 的 SwiftUI `onChange(of:) { old, new in }` 双参数闭包；`swiftc -parse` 不能替代 `xcodebuild` 的可用性校验
+
+- **规则**：`ios/project.yml` 的 `deploymentTarget.iOS = "16.0"`（含 `DeskPeerCore` SwiftPM 包）未升级前，任何 SwiftUI 视图只允许使用**单参数**的 `.onChange(of:) { newValue in … }`；`.onChange(of:) { oldValue, newValue in … }`、`onChange(of:initial:_:)` 等 iOS 17 起才有的重载一律禁止。新增此类用法必须由 `internal/repoguard/ios_availability_test.go` 的 `TestIOSAppUsesIOS16CompatibleOnChange` 拦下；升级部署目标时必须同步删除该守卫并复跑 `ios` job。
+- **原因**：`tools/verify-local.sh` 的 `[ios] swiftc -parse DeskPeerApp` 只做**语法**解析，不解析 SDK 的 availability 元数据，因此在仅装 CommandLineTools 的 Mac 上，iOS 17+ API 会“本地全绿、CI 必挂”；而 `xcodebuild -destination 'generic/platform=iOS'` 会直接报 `error: 'onChange(of:initial:_:)' is only available in iOS 17.0 or newer`，并让 `CI Gate` 整体失败、自动合并被阻塞。
+- **证据**：2026-12-11 PR #94 `ci` run `48677003564` 的 `ios` job（`149617675769`）在 `Verify unsigned iOS app build` 步骤 `Process completed with exit code 65`，日志唯一编译错误为 `ios/DeskPeerApp/Views/SessionView.swift:115:10: error: 'onChange(of:initial:_:)' is only available in iOS 17.0 or newer`；同一提交的 `bash tools/verify-local.sh --all` 与 `swiftc -parse` 全部通过。新增守卫后，把该行改回 `{ _, shape in }` 立即得到 `ios/DeskPeerApp/Views/SessionView.swift:117 uses .onChange(of:) { old, new in }, which needs iOS 17+`。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：跨端可用性差异（iOS 部署目标、Android minSdk、Windows 版本）必须在**本机可执行的静态守卫**里固化，而不是依赖只有 CI 才装的完整 SDK；本地 `-parse` 类检查只当作“语法拼写检查”，不当作 API 兼容性证据。
