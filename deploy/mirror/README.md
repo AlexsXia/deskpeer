@@ -66,3 +66,18 @@ curl -sI https://47.112.134.33:8443/Syngnat/deskpeer-updates/releases/latest/dow
 curl -s -o /dev/null -w '%{http_code} %{size_download}\n' -r 0-1048575 \
   https://47.112.134.33:8443/Syngnat/deskpeer/releases/download/v0.1.8/deskpeer-android-0.1.8-arm64-v8a.apk                  # 206 1048576
 ```
+
+## TURN（同一台机器）
+
+Alibaba-ShenZhen 同时是 TURN 节点（coturn 4.6.1，200 Mbps / 不限流量）：
+
+```
+turn:47.112.134.33:3478?transport=udp
+turn:47.112.134.33:3478?transport=tcp
+```
+
+- `static-auth-secret` 必须与信令服 `DESKPEER_TURN_SECRET` 一致（当前复用广州节点同一密钥）。
+- 需要在阿里云安全组放行 **UDP 3478** 与 **UDP 49000-49500**（TCP 3478 可同时放行）；
+  放行后可用 STUN 绑定自测：`python3 -c "..."` 见 `docs/self-hosting.md`。
+- 信令服侧：`DESKPEER_TURN_LABELS` 增加 `47.112.134.33=深圳 (200M)`，
+  `DESKPEER_TURN_MAX_KBPS` 增加 `47.112.134.33=200000`。
