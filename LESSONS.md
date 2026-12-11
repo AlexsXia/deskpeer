@@ -1110,3 +1110,13 @@
 - **证据**：2026-12-11 PR（`feat/low-latency-pipeline`）：`session_low_latency_test.go` 断言低延迟 14 ms RTT 下重排超时 ≤25 ms、且两种模式下 34.3/39.26 ms 抖动场景必须仍 >108.6 ms；`TestReorderTimeoutColdStartFloorSurvivesLowLatency` 锁定 140 ms 冷启动地板与 relay 分支不受预设影响；`TestPlayoutHalfIntervalPresentIsOptIn` 锁定半间隔上屏仅在预设下生效且不得清空 pending；`TestRawFramePacerDamageDrivenReleasesFreshFramesImmediately` 锁定 interval/3 下限与默认闸门不变。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：先加计时再调参；把“省下的毫秒”写成与场景绑定的可证伪断言；默认路径保持字节级不变，用一枚预设开关同时切换 P1/P2/P3，避免半新半旧地混合时序策略。
+### L-111 生成器/手写 UI 文件先按 400 行与 150 行门禁拆文件；禁止对整目录执行 `gofmt -w`
+
+- **规则**：
+  1. 新增 UI 代码或生成器逻辑前先做行数预算：单文件 ≤400 行、单函数 ≤150 行。超限时按职责拆文件（例如 `motion_schema.go`、`artifacts.go`），不得靠压缩空行/合并语句规避；移动端 `ui/design`、`UI/Design` 同样受 `internal/repoguard/mobile_design_test.go` 约束。
+  2. 只对本次实际改动的 Go 文件执行 `gofmt -w`；严禁 `gofmt -w internal/... cmd/...` 这类整目录格式化。提交前用 `git diff --stat` 检查是否出现无关文件的纯格式 diff，发现后从 `HEAD^` 恢复这些文件再重新提交/amend。
+  3. 设计层守卫扫描源码前先剥离行注释，避免注释里的主题名（如 `N4`）被当作代码引用误报。
+- **原因**：本次主题组件化中，`internal/uispec/schema.go` 增至 466 行、`emit_mobile.go` 增至 413 行，直接被仓库 UI 行数门禁拦下；同时一次 `gofmt -w internal/ui/desktop cmd/deskpeer` 把 43 个未改动文件的字段对齐全部重排，产生巨大噪声 diff，必须 revert 后 amend 才恢复可评审状态。移动端守卫最初未剥离注释，把组件注释中的“N4”误判为跨主题引用。
+- **证据**：2026-12-11 `feat/theme-componentization-all` 分支：`go test ./internal/repoguard` 报 `schema.go: 466 lines exceeds 400-line UI file limit`、`emit_mobile.go: 413 lines`；`gofmt -w` 后 `git diff --stat` 显示 43 个无关文件，恢复并 amend 为 `05f5aea`；`TestMobileDesignLayerIsolation` 在剥离 `//` 注释后通过。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：行数门禁是设计约束而不是事后补丁信号；格式化只作用于“我改过的文件”，提交前先读 `git diff --stat` 再决定 stage。
