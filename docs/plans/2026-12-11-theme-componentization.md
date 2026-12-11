@@ -762,6 +762,14 @@ ios/DeskPeerApp/UI/
 - 模式：浅色 / 深色；
 - 共 18 个组合；每个 PR 只要求覆盖受影响页面/组件，但组件 gallery 必须覆盖全部 18 个组合。
 
+验收结果（2026-12-11，本 PR）：
+
+- 桌面 6 组合：`DESKPEER_UI_SNAPSHOT_DIR` headless 快照；N4 由既有 `TestSnapshotN4Components` 覆盖，12T/极简由新增 `internal/ui/desktop/kit/theme/snapshot_test.go` 的 `TestSnapshotFlatThemes` 覆盖。
+- Android 6 组合：新增仪器化测试 `ThemeGalleryVisualTest`，在 Android 16 模拟器（1080×1920 @420dpi）上为每个组合截取 top/middle/bottom 三屏，共 18 张；`connectedDebugAndroidTest` 1/1 通过。
+- iOS 6 组合：`ThemeGalleryView` 经临时 Mac Catalyst 宿主真窗口 `UIWindow.drawHierarchy` 截图，每个组合 top/middle/bottom 三屏，共 18 张；`ImageRenderer` 离屏模式无法正确渲染 UIKit `TextField`，故改用真窗口。`ThemeGalleryView` 增加 `scrollToBottom`/`scrollToMiddle`/`scrollable` 验收钩子，`DeskPeerApp` 增加 `--theme-gallery` 等启动参数。
+- 人工复核三端各主题浅/深色下按钮、卡片、输入框、分段、状态胶囊、菜单行与底栏渲染一致、无裁切；截图仅为本机验收产物，不入库。
+- 范围说明：视觉验收在模拟器/离屏宿主完成，未覆盖真机；iOS 因本机未安装模拟器 runtime，使用 Catalyst 宿主。
+
 ### 10.3 完成标准
 
 - 共享组件中没有 `themePreset`/`isN4`/`isMinimal` 分支；
@@ -1000,7 +1008,7 @@ ios/DeskPeerApp/UI/
 - Android N4 通用输入与控件包装已全部直调（含 `N4Slider` 与 `N4BottomBar`，`N4Inputs.kt`/`N4Controls.kt` 已删除）；极简表示层包装已全部收敛（`MinimalPillButton`/`MinimalStatusPill`/`MinimalChip`/`MinimalCard`/`MinimalIconButton`/`MinimalTextField` 已删除，新增共享 `Chip`/`CardRecipe`/`FieldRecipe` 扩展），仅剩 `MinimalSectionHeader`/`MinimalQuickChip`/`MinimalAvatar`/`MinimalDeviceRow` 页面私有布局；页面背景壳已统一为共享 `ScreenBackground`（`N4Background`/`PaperBackground` 已删除）；12T 主/次按钮、分组标题、状态胶囊、面板、底栏、描边输入框与字段错误文案包装已删除并直调共享 `Button`/`SectionLabel`/`StatusPill(tint)`/`Card`/`BottomBar`/`Field(outlined)`；仅剩 `TopBackBar`/`DeskPeerMark`/`BrandLockup`/`BootScreen` 等 12T 应用外壳与 `N4BrandMark`/`N4Stage*` 等 N4 页面私有布局；iOS 侧通用叶子已全部直调。
 - 移动端主题包装已全部收敛；本 PR 范围内仅剩页面私有布局与应用外壳，不再有待删除的主题包装。
 - 移动端 N4 页面壳与共享 section（PR 8+）。
-- 三端 18 组合 gallery 截图验收；移动端暂无持久化 UI 测试目标（iOS 设计层仅做了临时可执行验证 + `xcodebuild` 编译验证）。
+- 三端 18 组合 gallery 截图验收已完成（方法、产物与范围见 10.2）；Android 新增仪器化 gallery 测试，iOS 仍以启动参数打开 gallery 做人工截图，未新增 UI test target。
 
 ---
 
