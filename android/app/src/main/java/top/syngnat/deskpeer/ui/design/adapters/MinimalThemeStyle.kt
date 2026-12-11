@@ -6,7 +6,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.ui.design.BottomBarRecipe
+import top.syngnat.deskpeer.ui.design.ButtonRecipe
 import top.syngnat.deskpeer.ui.design.MaterialKind
+import top.syngnat.deskpeer.ui.design.StatusPillRecipe
 import top.syngnat.deskpeer.ui.design.SurfaceStyle
 import top.syngnat.deskpeer.ui.design.TextStyleRole
 import top.syngnat.deskpeer.ui.design.ThemeColors
@@ -15,6 +17,7 @@ import top.syngnat.deskpeer.ui.design.ThemeRadii
 import top.syngnat.deskpeer.ui.design.ThemeSpacing
 import top.syngnat.deskpeer.ui.design.ThemeStyle
 import top.syngnat.deskpeer.ui.design.ThemeSurfaces
+import top.syngnat.deskpeer.ui.design.components.ButtonLoadingMode
 import top.syngnat.deskpeer.ui.design.tokens.MinimalTokensGen
 
 /** Adapter for the flat minimal (Minimal Blue) preset. */
@@ -23,6 +26,34 @@ object MinimalThemeStyle {
         val t = MinimalTokensGen
         val colors = colors(dark, highContrast)
         val radii = ThemeRadii(t.RadiusXs, t.RadiusSm, t.RadiusMd, t.RadiusLg, t.RadiusXl, t.RadiusPill)
+        val pillButton = ButtonRecipe(
+            minHeight = 44.dp,
+            paddingHorizontal = 18.dp,
+            paddingVertical = 10.dp,
+            textStyle = TextStyleRole(13.sp, FontWeight.SemiBold),
+            iconSize = 16.dp,
+            gap = 7.dp,
+            loadingSize = 16.dp,
+            loadingMode = ButtonLoadingMode.Inline,
+            disabledAlpha = 1f,
+            focusRing = false,
+        )
+        val surfaceSet = surfaces(dark, radii)
+        val secondarySurface = surfaceSet.keycap.copy(
+            fill = colors.surface,
+            fillEnd = colors.surface,
+            hoverFill = colors.surface,
+            hoverFillEnd = colors.surface,
+            border = colors.border,
+            borderEnd = colors.border,
+            hoverBorder = colors.border,
+            hoverBorderEnd = colors.border,
+            borderStops = emptyList(),
+            hoverBorderStops = emptyList(),
+            borderWidth = 1.dp,
+            hoverBorderWidth = 1.dp,
+            content = colors.textPrimary,
+        )
         return ThemeStyle(
             id = t.PRESET_ID,
             dark = dark,
@@ -37,9 +68,21 @@ object MinimalThemeStyle {
             ),
             spacing = ThemeSpacing(t.SpaceXS, t.SpaceSM, t.SpaceMD, t.SpaceLG, t.SpaceXL),
             radii = radii,
-            surfaces = surfaces(dark, radii),
+            surfaces = surfaceSet,
             tones = flatTones(colors),
             components = ThemeComponentRecipes(
+                buttonPrimary = pillButton.copy(disabledFillAlpha = 0.35f),
+                buttonSecondary = pillButton.copy(
+                    surface = secondarySurface,
+                    foreground = colors.textPrimary,
+                    disabledForeground = colors.textMuted,
+                ),
+                statusPill = StatusPillRecipe(
+                    horizontalPadding = 10.dp,
+                    dotSpacing = 5.dp,
+                    dotSize = 6.dp,
+                    labelWeight = FontWeight.Medium,
+                ),
                 bottomBar = BottomBarRecipe(
                     floating = false,
                     containerColor = colors.surface,
