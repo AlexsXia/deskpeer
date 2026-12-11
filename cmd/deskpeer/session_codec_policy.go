@@ -162,8 +162,14 @@ func cachedLocalCodecSupportForUI(codec protocol.VideoCodec) (supported bool, kn
 	}
 }
 
-func (cs *controllerSession) codecUnavailableReason(codec protocol.VideoCodec, _ []protocol.VideoCodec, agentCodecs []protocol.VideoCodec) string {
+func (cs *controllerSession) codecUnavailableReason(codec protocol.VideoCodec, negotiated, agentCodecs []protocol.VideoCodec) string {
+	if len(negotiated) == 0 {
+		return ""
+	}
 	blocked := cs.isNativeDecodeBlocked(codec)
+	if protocol.VideoCodecSupported(codec, negotiated) && !blocked {
+		return ""
+	}
 	label := codecDisplayLabel(codec)
 	if blocked {
 		return trf("%s native hardware decoding failed in this session.", label)
