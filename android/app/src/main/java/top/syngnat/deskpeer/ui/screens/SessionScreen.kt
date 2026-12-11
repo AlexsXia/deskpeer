@@ -196,6 +196,14 @@ fun SessionScreen(
     var dockTouchSeq by remember { mutableIntStateOf(0) }
     val viewport = remember(engine) { SessionViewportState() }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
+    // Measured heights of the landscape HUD rails. In landscape a 16:9 remote
+    // desktop normalised into a short viewport has no top/bottom letterbox to
+    // spare, so an overlay rail covers real remote content — the macOS Dock sat
+    // behind the tool rail and could not be tapped at all. While the rails are
+    // open in landscape the video is inset between them instead of underneath
+    // them; the heights are measured so the inset matches the real chrome.
+    var topHudHeightPx by remember { mutableIntStateOf(0) }
+    var bottomRailHeightPx by remember { mutableIntStateOf(0) }
 
     BackHandler {
         when {
@@ -329,10 +337,23 @@ fun SessionScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(p.videoCanvasBg)
-            .onSizeChanged { stageSize = it },
+            .background(p.videoCanvasBg),
     ) {
+        // In landscape the rails are real chrome, not letterbox decoration: a
+        // 16:9 desktop fitted into a short viewport fills the full width, so an
+        // overlay rail hides remote content (the macOS Dock was unreachable).
+        // Inset the interactive stage between the measured rails instead, so
+        // everything the rails would have covered stays visible and tappable.
+        val landscapeRailInset = effectiveLandscape && controlsVisible && !showInlineKeyboard
+        val railInsetTop = if (landscapeRailInset && topHudHeightPx > 0) with(density) { topHudHeightPx.toDp() } else 0.dp
+        val railInsetBottom = if (landscapeRailInset && bottomRailHeightPx > 0) with(density) { bottomRailHeightPx.toDp() } else 0.dp
         if (engine != null && state.phase == SessionPhase.CONNECTED) {
+          Box(
+              modifier = Modifier
+                  .fillMaxSize()
+                  .padding(top = railInsetTop, bottom = railInsetBottom)
+                  .onSizeChanged { stageSize = it },
+          ) {
             VideoStage(
                 engine = engine,
                 viewport = viewport,
@@ -437,6 +458,7 @@ fun SessionScreen(
                 controlsVisible = controlsVisible,
                 modifier = Modifier.align(Alignment.BottomEnd),
             )
+          }
         }
 
         if (state.phase == SessionPhase.CONNECTED) {
@@ -560,7 +582,9 @@ fun SessionScreen(
                 exit = fadeOut(N4Motion.hudSlideTween(reducedMotion)) + slideOutVertically(N4Motion.hudSlideTween(reducedMotion)) { -it / 2 },
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
-                SessionTopHud(viewModel = viewModel, onDisconnect = onExit)
+                Box(Modifier.onSizeChanged { topHudHeightPx = it.height }) {
+                    SessionTopHud(viewModel = viewModel, onDisconnect = onExit)
+                }
             }
 
             AnimatedVisibility(
@@ -569,7 +593,12 @@ fun SessionScreen(
                 exit = fadeOut(N4Motion.hudSlideTween(reducedMotion)) + slideOutVertically(N4Motion.hudSlideTween(reducedMotion)) { it / 2 },
                 modifier = Modifier.align(Alignment.BottomCenter),
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                // Measured so the landscape stage inset matches the real rail
+                // height; the quick-key strip is part of that band.
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.onSizeChanged { bottomRailHeightPx = it.height },
+                ) {
                     if (engine != null && state.permissions.keyboard) {
                         Row(
                             modifier = Modifier

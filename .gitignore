@@ -17,6 +17,11 @@ Thumbs.db
 /work/
 /*.exe
 /deskpeer
+# Local `go build ./cmd/deskpeer-agent` output at the repo root (the Go module
+# directory) must never be committed: it is a 100+ MB darwin/arm64 binary.
+/deskpeer-agent
+/deskpeer
+
 /resources/windows-amd64/deskpeer-agent.exe
 /resources/windows-arm64/deskpeer-agent.exe
 /resources/windows-amd64/deskpeer-service.exe

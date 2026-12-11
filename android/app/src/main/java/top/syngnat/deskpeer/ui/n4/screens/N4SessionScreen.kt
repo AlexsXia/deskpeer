@@ -163,6 +163,8 @@ fun N4SessionScreen(
     val effectiveLandscape = orientation.isEffectivelyLandscape(LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE)
     val showPortraitDeckNow = state.phase == SessionPhase.CONNECTED && !effectiveLandscape && portraitSplitDeck && state.permissions.mouse && !showKeyboard
     val showVirtualCursor = pointerMode.isVirtualMouse || showPortraitDeckNow
+    val railInsetTop = if (effectiveLandscape && controlsVisible && !showKeyboard) 46.dp else 0.dp // rails are chrome, not letterbox
+    val railInsetBottom = if (effectiveLandscape && controlsVisible && !showKeyboard) 124.dp else 0.dp
     LaunchedEffect(showVirtualCursor, engine) {
         engine?.setHideRemoteCursor(showVirtualCursor)
         if (showVirtualCursor && engine != null) {
@@ -172,7 +174,7 @@ fun N4SessionScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize().background(n4.videoCanvasBg)) {
-        Box(modifier = Modifier.fillMaxWidth().weight(1f).onSizeChanged { stageSize = it }) {
+        Box(modifier = Modifier.fillMaxWidth().weight(1f).padding(top = railInsetTop, bottom = railInsetBottom).onSizeChanged { stageSize = it }) {
             if (engine != null && state.phase == SessionPhase.CONNECTED) {
                 N4VideoSurface(engine = engine, viewport = viewport, targetFps = state.quality.fps)
                 RemoteGestureLayer(

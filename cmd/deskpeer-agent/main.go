@@ -376,6 +376,9 @@ type liveSession struct {
 	pliStormCount          int
 	lastPLIStormAt         time.Time
 	lastSoftwareKeyframeAt time.Time
+	// softwareBitrateGate paces software-encoder FFmpeg restarts caused by
+	// ABR scale steps (see rtcpSoftwareBitrateRestartCooldown).
+	softwareBitrateGate    softwareBitrateRestartGate
 	videoRTP               atomic.Bool
 	videoFrameSent         atomic.Bool
 	videoFramesSent        atomic.Uint64

@@ -1040,3 +1040,27 @@
 - **证据**：2026-12-11 PR #94 `ci` run `48677003564` 的 `ios` job（`149617675769`）在 `Verify unsigned iOS app build` 步骤 `Process completed with exit code 65`，日志唯一编译错误为 `ios/DeskPeerApp/Views/SessionView.swift:115:10: error: 'onChange(of:initial:_:)' is only available in iOS 17.0 or newer`；同一提交的 `bash tools/verify-local.sh --all` 与 `swiftc -parse` 全部通过。新增守卫后，把该行改回 `{ _, shape in }` 立即得到 `ios/DeskPeerApp/Views/SessionView.swift:117 uses .onChange(of:) { old, new in }, which needs iOS 17+`。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：跨端可用性差异（iOS 部署目标、Android minSdk、Windows 版本）必须在**本机可执行的静态守卫**里固化，而不是依赖只有 CI 才装的完整 SDK；本地 `-parse` 类检查只当作“语法拼写检查”，不当作 API 兼容性证据。
+
+### L-103 持有 `sync.Mutex` 时禁止回调可能重入同一把锁的函数；RTCP/ABR 状态更新与 `requestVideoReconfigure` 必须分离
+
+- **规则**：`adjustVideoBitrate` 等 RTCP/ABR 路径只允许在 `s.bitrateMu` 内**修改状态并算出决策**，一旦要触发 `requestVideoReconfigure()` / `requestUrgentVideoReconfigure()` / `sendVideoPolicy()`（它们会经 `tryApplyNativeDynamicBitrate → syncNativeIntraRefresh → desiredNativeIntraRefreshFrames` 再取 `s.bitrateMu`），必须先解锁再调用。任何“持锁 → 调用会读同一把锁的公共方法”的写法都要改成「闭包内加锁计算、返回决策；闭包外记录日志/触发重启」。新增此类路径必须配一条带超时的回归测试（`go func` + `select { case <-done: case <-time.After(5s): t.Fatal(...) }`），因为自死锁在 CI 里表现为整包超时而不是断言语义错误。
+- **原因**：`sync.Mutex` 不可重入。`adjustVideoBitrate` 旧代码在持锁状态下调用 `requestVideoReconfigure()`，原生编码器路径会回到 `desiredNativeIntraRefreshFrames()` 再次 `Lock()`，于是 RTCP 读取协程永久阻塞；其后 RTP pacer 与写帧队列都堵在这把锁上，画面直接停在 0 fps，而主机日志里的编码器仍然“健康运行”、`loss_percent` 甚至为 0——这正是用户反复报的“突然 0fps”最难解释的一种：没有任何错误日志。
+- **证据**：2026-12-11 本地用真实代码路径复现（`cmd/deskpeer-agent/video_bitrate_deadlock_test.go`）：旧代码 `--- FAIL: TestNativeAdaptiveBitrateDoesNotDeadlockOnBitrateMutex (5.32s) ... adjustVideoBitrate deadlocked while re-entering s.bitrateMu (permanent 0 fps freeze)`；改为闭包内加锁后同测试 0.15s 通过，`go test -count=1 -race` 亦通过；同期现场日志（会话 `59b1dbcc9fac6f020eb67f3352b1568c`、`00:15:29`–`00:16:03`）显示 ABR 连续降档期间编码器反复重启。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：把“状态机更新”和“触发副作用”在锁的边界上一次切开；对任何持锁回调都问一句“它会不会走回这把锁”。跨协程可观察的副作用（重启、发策略、打日志）一律放到临界区之外。
+
+### L-104 限流必须用「尾部合并」而不是「丢弃」：被抑制的那次变更必须在冷却到期时补发，否则状态永远停在旧值
+
+- **规则**：任何“每 N 秒最多执行一次”的重活限流（典型：软件编码器改码率/重启、FFmpeg 重配、批量上传触发），被抑制的请求**不得直接 `return` 丢弃**，必须合并成**一次尾部补发（trailing edge）**：记录 `lastRunAt`，冷却内的请求只计算 `remaining = cooldown - (now - lastRunAt)` 并挂一个 `time.AfterFunc(remaining, flush)`；`flush` 重新读取最新期望状态再执行。由于窗口内每个请求的到期时刻都等于 `lastRunAt + cooldown`，同一窗口只需**一个**定时器，重复请求直接复用它。新增该模式必须配一条双向断言测试：①冷却内不立即执行；②冷却到期后补发确实执行且携带最终值。
+- **原因**：我曾用最简单的“冷却内跳过重启”实现秒级限流，测试立刻暴露致命缺陷——ABR 在冷却窗口内降到新码率后再无新事件，弥补动作永不发生，编码器会**永久停在旧（过高）码率**，比原本的重启风暴更糟：画面持续被拥塞挤压而不再有任何自愈机会。限流的目的应是“减少执行次数”，绝不能变成“让变更丢失”。
+- **证据**：2026-12-11 现场日志会话 `59b1dbcc9fac6f020eb67f3352b1568c` 段 `00:15:29`–`00:16:03`（34 秒内 6 次 `video encoder started codec=av1 encoder=libsvtav1`，`scale 50→43→21→12→6→3`）；先实现的“丢弃式”限流被 `TestSoftwareBitrateRestartCoalescesInsideCooldownAndStillApplies` 直接判失败（把实现改回丢弃后报 `coalesced bitrate change never applied after the cooldown (encoder stuck at the old bitrate)`），改为尾部合并后同测试通过且突发 20 次请求只产生 1 次重启。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：限流器只回答“现在能不能执行”；不能执行时由调用方/限流器负责**预约**一次补发，并在补发时读取最新状态而不是回放旧参数——这样既能压住重启风暴，又保证最终一致性。
+
+### L-105 横屏会话的工具栏/顶栏是「实体 chrome」而不是黑边装饰：16:9 桌面铺满宽度时禁止用浮层压在画面上，必须按实测栏高收缩交互舞台
+
+- **规则**：当远端画面在横屏视口中**铺满宽度**（`scale = min(w/W, h/H)` 取到宽度比，如 1920×1080 进 1024×466）时，上下没有可借用黑边，顶栏与工具栏会直接盖住真实远端内容。此时只要控件栏处于展开状态（且未进入键盘模式），交互舞台必须按栏的**实际高度**内缩（`padding(top=实测顶栏, bottom=实测底栏)`），并让 `stageSize` 跟随内缩后的舞台测量，保证手势归一化坐标与光标换算仍对齐；栏收起后立即恢复满屏。禁止把固定 dp 的“估算高度”当作长期方案，也禁止用“压低透明度/加模糊”掩盖遮挡。
+- **原因**：竖屏时 16:9 画面多有余量、黑边在上下面，浮层恰好压在黑边上看不出来；横屏后同一浮层压的是 macOS Dock / 任务栏 / 远端应用按钮，用户实际表现是“点不到、切不了程序”（本次反馈原话：“发现没办法切程序呢挡住了”“上下都有被挡住”“竖屏能操作”）。这与 `L-028`（布局稳定）不矛盾：内缩只发生在控件栏展开的显式状态，收起即恢复，且高度用实测值避免跳动。
+- **证据**：2026-12-11 用户 Android 横屏实机截图两张（1024 宽横屏：顶栏 `P2P · 43ms` 与底部快捷键行 + 工具条同时压住画面，远端 Dock 不可点；同设备竖屏可正常操作）。修复后 12T 用 `onSizeChanged` 实测顶/底栏高度内缩舞台，N4 与 iOS（12T/N4）采用同一规则；Android `compileDebugKotlin` + `testDebugUnitTest`、`TestMobileN4DirectoriesCleanWhenPresent`（N4 文件仍 ≤400 行）与 iOS `swiftc -parse` 均通过。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：任何“浮层压在视频上”的会话 HUD，都先在目标视口比例下算一遍是否存在黑边可借；没有黑边就必须内缩舞台并同步 `stageSize`，同时保持“展开才内缩、收起即恢复”。

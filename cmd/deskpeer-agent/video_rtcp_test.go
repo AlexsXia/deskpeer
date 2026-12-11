@@ -46,6 +46,7 @@ func TestNextVideoBitrateScale(t *testing.T) {
 }
 
 func TestBitrateAdaptationWaitsForFirstFrameAndSustainedLoss(t *testing.T) {
+	disableSoftwareBitrateRestartGate(t)
 	session := &liveSession{videoChanged: make(chan struct{}, 1)}
 	session.videoBitrateScale.Store(100)
 
@@ -99,6 +100,7 @@ func TestBitrateAdaptationWaitsForFirstFrameAndSustainedLoss(t *testing.T) {
 }
 
 func TestBitrateAdaptationResetsStreakAndEnforcesCooldown(t *testing.T) {
+	disableSoftwareBitrateRestartGate(t)
 	session := &liveSession{videoChanged: make(chan struct{}, 1)}
 	session.videoBitrateScale.Store(100)
 	session.videoFrameSent.Store(true)
@@ -163,6 +165,7 @@ func TestBitrateAdaptationResetsStreakAndEnforcesCooldown(t *testing.T) {
 }
 
 func TestDeadbandReportsHoldHighLossStreakAndClearLowLossStreak(t *testing.T) {
+	disableSoftwareBitrateRestartGate(t)
 	session := &liveSession{videoChanged: make(chan struct{}, 2)}
 	session.videoBitrateScale.Store(100)
 	session.videoFrameSent.Store(true)
@@ -198,6 +201,7 @@ func TestDeadbandReportsHoldHighLossStreakAndClearLowLossStreak(t *testing.T) {
 }
 
 func TestAdaptiveBitrateCeilingPreventsSawtoothOscillation(t *testing.T) {
+	disableSoftwareBitrateRestartGate(t)
 	session := &liveSession{videoChanged: make(chan struct{}, 8)}
 	session.videoBitrateScale.Store(100)
 	session.videoFrameSent.Store(true)
@@ -359,6 +363,7 @@ func TestReceiverReportFractionLostFiltersByActiveSSRC(t *testing.T) {
 }
 
 func TestHighBitrateFastBackoffAndPLIStormStepDown(t *testing.T) {
+	disableSoftwareBitrateRestartGate(t)
 	session := &liveSession{videoChanged: make(chan struct{}, 2)}
 	session.videoBitrateScale.Store(100)
 	session.videoFrameSent.Store(true)
@@ -441,6 +446,7 @@ func TestHighBitrateFastBackoffAndPLIStormStepDown(t *testing.T) {
 }
 
 func TestHighBitratePLIStormRequiresRecentLossToHalveScale(t *testing.T) {
+	disableSoftwareBitrateRestartGate(t)
 	newHighSession := func() *liveSession {
 		s := &liveSession{videoChanged: make(chan struct{}, 2)}
 		s.videoBitrateScale.Store(100)
@@ -496,6 +502,7 @@ func TestHighBitratePLIStormRequiresRecentLossToHalveScale(t *testing.T) {
 }
 
 func TestAdaptiveBitrateCeilingProbeExponentialBackoff(t *testing.T) {
+	disableSoftwareBitrateRestartGate(t)
 	s := &liveSession{videoChanged: make(chan struct{}, 16)}
 	s.videoBitrateScale.Store(100)
 	s.videoFrameSent.Store(true)

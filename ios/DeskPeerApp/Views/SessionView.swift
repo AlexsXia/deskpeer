@@ -283,6 +283,11 @@ struct SessionView: View {
                 }
             )
             .ignoresSafeArea()
+            // Landscape rails are opaque chrome over a full-width 16:9 desktop:
+            // reserve their band so remote content (e.g. the macOS Dock) stays
+            // visible and tappable instead of hiding under the tool rail.
+            .padding(.top, isLandscape && controlsVisible ? 56 : 0)
+            .padding(.bottom, isLandscape && controlsVisible ? 120 : 0)
 
             if state.permissions.keyboard {
                 SystemImeBridgeField(

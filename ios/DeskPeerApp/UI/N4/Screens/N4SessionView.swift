@@ -208,6 +208,9 @@ struct N4SessionView: View {
                 }
             )
             .ignoresSafeArea()
+            // Landscape rails cover a full-width 16:9 desktop; reserve the band.
+            .padding(.top, isLandscape && controlsVisible ? 56 : 0)
+            .padding(.bottom, isLandscape && controlsVisible ? 120 : 0)
             if chrome.permissions.keyboard {
                 SystemImeBridgeField(
                     isFocused: $keyboardOpen,
