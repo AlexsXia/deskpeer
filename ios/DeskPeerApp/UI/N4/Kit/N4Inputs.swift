@@ -117,68 +117,33 @@ struct N4Slider: View {
     var step: Double = 0.1
     var onStage: Bool = false
     var onEditingFinished: (() -> Void)? = nil
-    @State private var dragging = false
 
     var body: some View {
-        let span = max(range.upperBound - range.lowerBound, 0.001)
-        let ratio = min(max((value - range.lowerBound) / span, 0.0), 1.0)
-        let midRatio = min(max((midValue - range.lowerBound) / span, 0.0), 1.0)
-        let safeStep = max(step, 0.01)
-        let thumbD: CGFloat = dragging ? 22 : 18
-        let trackBg = onStage ? n4.stageRaised : n4.grooveStart
-        let trackBorder = onStage ? n4.stageBorder : n4.divider
-        let activeFill = onStage ? n4.stageAccent : n4.primaryStart
-        let thumbFill = (onStage && n4.dark) ? n4.stageText : n4.thumbStart
-        let haloColor = onStage ? n4.stageAccent : n4.focusRing
-
-        GeometryReader { geo in
-            let pad: CGFloat = 12
-            let trackW = max(geo.size.width - pad * 2, 1)
-            let thumbX = pad + trackW * CGFloat(ratio)
-            let midX = pad + trackW * CGFloat(midRatio)
-
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(trackBg)
-                    .overlay(Capsule().stroke(trackBorder, lineWidth: 1))
-                    .frame(width: trackW, height: 6)
-                    .offset(x: pad)
-
-                Capsule()
-                    .fill(activeFill)
-                    .frame(width: max(trackW * CGFloat(ratio), 0), height: 6)
-                    .offset(x: pad)
-
-                RoundedRectangle(cornerRadius: 1)
-                    .fill(onStage ? n4.stageMuted : n4.textMuted)
-                    .frame(width: 2, height: 12)
-                    .offset(x: midX - 1)
-
-                Circle()
-                    .fill(thumbFill)
-                    .overlay(Circle().stroke(haloColor, lineWidth: 2))
-                    .shadow(color: n4.cardDrop, radius: 4, x: 0, y: 2)
-                    .frame(width: thumbD, height: thumbD)
-                    .offset(x: thumbX - thumbD / 2)
-                    .animation(N4Motion.snappy(reduced: reducedMotion), value: dragging)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { g in
-                        dragging = true
-                        let frac = min(max((Double(g.location.x - pad)) / Double(trackW), 0.0), 1.0)
-                        let raw = range.lowerBound + frac * span
-                        let snapped = (raw / safeStep).rounded() * safeStep
-                        value = min(max(snapped, range.lowerBound), range.upperBound)
-                    }
-                    .onEnded { _ in
-                        dragging = false
-                        onEditingFinished?()
-                    }
-            )
-        }
-        .frame(height: 34)
+        DeskPeerSlider(
+            value: $value,
+            range: range,
+            midValue: midValue,
+            step: step,
+            style: DeskPeerSliderStyle(
+                height: 34,
+                trackHeight: 6,
+                horizontalPadding: 12,
+                trackFill: onStage ? n4.stageRaised : n4.grooveStart,
+                trackBorder: onStage ? n4.stageBorder : n4.divider,
+                trackBorderWidth: 1,
+                activeFill: onStage ? n4.stageAccent : n4.primaryStart,
+                notchColor: onStage ? n4.stageMuted : n4.textMuted,
+                notchWidth: 2,
+                notchHeight: 12,
+                thumbFill: (onStage && n4.dark) ? n4.stageText : n4.thumbStart,
+                thumbBorder: onStage ? n4.stageAccent : n4.focusRing,
+                thumbBorderWidth: 2,
+                thumbShadow: DeskPeerShadow(color: n4.cardDrop, radius: 4, x: 0, y: 2),
+                thumbRestDiameter: 18,
+                thumbActiveDiameter: 22
+            ),
+            animation: N4Motion.snappy(reduced: reducedMotion),
+            onEditingFinished: onEditingFinished
+        )
     }
 }

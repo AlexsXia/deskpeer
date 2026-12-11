@@ -1,56 +1,15 @@
 package top.syngnat.deskpeer.ui.n4.kit
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.LocalTextStyle
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.ui.design.DeskPeerThemeStyle
 import top.syngnat.deskpeer.ui.design.ShadowStyle
@@ -58,6 +17,8 @@ import top.syngnat.deskpeer.ui.design.SurfaceRole
 import top.syngnat.deskpeer.ui.design.SurfaceStyle
 import top.syngnat.deskpeer.ui.design.TextStyleRole
 import top.syngnat.deskpeer.ui.design.components.Field as DesignField
+import top.syngnat.deskpeer.ui.design.components.Slider as DesignSlider
+import top.syngnat.deskpeer.ui.design.components.SliderStyle
 import top.syngnat.deskpeer.ui.design.components.ToggleRow as DesignToggleRow
 import top.syngnat.deskpeer.ui.design.components.ToggleSwitch as DesignToggleSwitch
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
@@ -65,9 +26,6 @@ import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
-import top.syngnat.deskpeer.ui.n4.styles.n4DropShadow
-import top.syngnat.deskpeer.ui.n4.styles.n4GrooveInset
-import kotlin.math.roundToInt
 
 /**
  * Tactile N4 recessed ceramic text input with carved inner shadow and smooth 2dp focus ring.
@@ -198,84 +156,34 @@ fun N4Slider(
 ) {
     val n4 = LocalN4Palette.current
     val reduced = rememberN4ReducedMotion()
-    var dragging by remember { mutableStateOf(false) }
-    val thumbR by animateDpAsState(if (dragging) 11.dp else 9.dp, N4Motion.snappySpring(reduced), label = "n4_sl_r")
-    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.001f)
-    val ratio = ((value - valueRange.start) / span).coerceIn(0f, 1f)
-    val midRatio = ((midValue - valueRange.start) / span).coerceIn(0f, 1f)
-    val safeStep = step.coerceAtLeast(0.01f)
-    val currentOnValueChange by rememberUpdatedState(onValueChange)
-    val currentOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
-
-    fun updateAt(x: Float, width: Float, padPx: Float) {
-        val usable = (width - padPx * 2f).coerceAtLeast(1f)
-        val frac = ((x - padPx) / usable).coerceIn(0f, 1f)
-        val raw = valueRange.start + frac * span
-        val snapped = (raw / safeStep).roundToInt() * safeStep
-        currentOnValueChange(snapped.coerceIn(valueRange.start, valueRange.endInclusive))
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(36.dp)
-            .pointerInput(valueRange, safeStep) {
-                val padPx = 12.dp.toPx()
-                detectTapGestures { offset ->
-                    updateAt(offset.x, size.width.toFloat(), padPx)
-                    currentOnValueChangeFinished()
-                }
-            }
-            .pointerInput(valueRange, safeStep) {
-                val padPx = 12.dp.toPx()
-                detectHorizontalDragGestures(
-                    onDragStart = { dragging = true },
-                    onDragEnd = { dragging = false; currentOnValueChangeFinished() },
-                    onDragCancel = { dragging = false; currentOnValueChangeFinished() },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        updateAt(change.position.x, size.width.toFloat(), padPx)
-                    },
-                )
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        val trackBg = if (onStage) n4.stageRaised else n4.grooveStart
-        val trackBorder = if (onStage) n4.stageBorder else n4.divider
-        val activeFill = if (onStage) n4.stageAccent else n4.primaryStart
-        val notchColor = if (onStage) n4.stageMuted else n4.textMuted
-        val thumbFill = if (onStage && n4.dark) n4.stageText else n4.thumbStart
-        val haloColor = if (onStage) n4.stageAccent else n4.focusRing
-        Canvas(modifier = Modifier.fillMaxWidth().height(32.dp)) {
-            val padX = 12.dp.toPx()
-            val trackW = (size.width - padX * 2f).coerceAtLeast(1f)
-            val trackH = 6.dp.toPx()
-            val cy = size.height * 0.5f
-            val trackTop = cy - trackH * 0.5f
-            val cr = CornerRadius(trackH * 0.5f, trackH * 0.5f)
-            val thumbX = padX + trackW * ratio
-            val midX = padX + trackW * midRatio
-
-            // Carved groove track
-            drawRoundRect(trackBg, Offset(padX, trackTop), Size(trackW, trackH), cr)
-            drawRoundRect(trackBorder, Offset(padX, trackTop), Size(trackW, trackH), cr, style = Stroke(1.dp.toPx()))
-
-            // Active fill
-            val fillW = (thumbX - padX).coerceAtLeast(0f)
-            if (fillW > 0f) {
-                drawRoundRect(activeFill, Offset(padX, trackTop), Size(fillW, trackH), cr)
-            }
-
-            // Midpoint ceramic notch
-            drawRoundRect(notchColor, Offset(midX - 1.dp.toPx(), cy - 6.dp.toPx()), Size(2.dp.toPx(), 12.dp.toPx()), CornerRadius(1.dp.toPx()))
-
-            // Porcelain thumb with subtle shadow + focus halo
-            val rPx = thumbR.toPx()
-            drawCircle(n4.cardDrop, radius = rPx + 1.5.dp.toPx(), center = Offset(thumbX, cy + 1.5.dp.toPx()))
-            drawCircle(thumbFill, radius = rPx, center = Offset(thumbX, cy))
-            drawCircle(haloColor, radius = rPx, center = Offset(thumbX, cy), style = Stroke(2.dp.toPx()))
-        }
-    }
+    val theme = remember(n4.dark) { DeskPeerThemeStyle.resolve(N4TokensGen.PRESET_ID, n4.dark) }
+    DesignSlider(
+        value = value,
+        onValueChange = onValueChange,
+        onValueChangeFinished = onValueChangeFinished,
+        theme = theme,
+        modifier = modifier,
+        valueRange = valueRange,
+        midValue = midValue,
+        step = step,
+        style = SliderStyle(
+            height = 36.dp,
+            trackHeight = 6.dp,
+            horizontalPadding = 12.dp,
+            trackFill = if (onStage) n4.stageRaised else n4.grooveStart,
+            trackBorder = if (onStage) n4.stageBorder else n4.divider,
+            trackBorderWidth = 1.dp,
+            activeFill = if (onStage) n4.stageAccent else n4.primaryStart,
+            notchColor = if (onStage) n4.stageMuted else n4.textMuted,
+            thumbFill = if (onStage && n4.dark) n4.stageText else n4.thumbStart,
+            thumbBorder = if (onStage) n4.stageAccent else n4.focusRing,
+            thumbBorderWidth = 2.dp,
+            thumbShadow = ShadowStyle(color = n4.cardDrop, offsetY = 1.5.dp, spread = 1.5.dp, blur = 0.dp),
+            thumbRestRadius = 9.dp,
+            thumbActiveRadius = 11.dp,
+            thumbRadiusAnimationSpec = N4Motion.snappySpring(reduced),
+        ),
+    )
 }
 
 @Composable

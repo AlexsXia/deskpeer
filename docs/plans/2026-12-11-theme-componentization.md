@@ -858,6 +858,11 @@ ios/DeskPeerApp/UI/
   - `Button` 增加 `minHeight`、文字角色、图标尺寸/间距、loading 尺寸、禁用透明度、外部 `InteractionSource` 与按压阴影插值；`themeSurface` 支持按压阴影动画与独立 `themeShadow`；`Segmented` 改为滑动拇指并支持 inactive 颜色与动画覆盖；`ToggleSwitch` 公开并支持表面/旋钮/边框/阴影/动画覆盖，`ToggleRow` 增加无表面模式、内边距与文字样式覆盖。
   - `N4PrimaryButton`/`N4SecondaryButton` 迁移为共享 `Button` 薄包装，保留 N4 弹性按压、触感、阴影收紧与 0.42 禁用透明度；`N4SegmentedRow` 迁移到共享 `Segmented`（N4 弹簧、haptic、textMuted 未选中色）；`N4ToggleSwitch`/`N4ToggleRow` 迁移到共享 `ToggleSwitch`/`ToggleRow`（onStage 调色板、groove inset、knob 阴影与弹簧）；`N4TextField` 迁移到共享 `Field`（trailing icon、可视变换、键盘参数、N4 焦点/错误边框与 46dp 高度）。
   - 验证：`bash gradlew :app:compileDebugKotlin :app:testDebugUnitTest` 与 `:app:lintDebug` 通过。
+- 第四批 Android 极简与 N4 收尾迁移：
+  - 新增共享 `Slider`：语义 surface 默认配方、可覆盖轨道/活动段/刻度/拇指颜色与渐变、拇指半径动画、按压/拖动/点击与进度无障碍语义。
+  - `BottomBar` 增加悬浮/贴底两种布局、容器与选中药丸表面覆盖、滑动脉丸动画、分隔线、选中/未选中颜色与字重、图标尺寸与单元格几何覆盖；共享 `Button` 增加 `surfaceOverride`/`foregroundColor`/`iconOnly`/`contentDescription`/`role`/`isSelected` 与 inline loading。
+  - `MinimalPillButton`/`MinimalIconButton`/`MinimalChip`/`MinimalQuickChip`/`MinimalTextField`/`MinimalBottomBar` 全部改为共享组件薄包装；`N4Slider`/`N4BottomBar` 改为共享 `Slider`/`BottomBar` 薄包装（N4 倒角、阴影、弹簧与 canvas 背景由 wrapper 覆盖）。
+  - 验证：`bash gradlew :app:compileDebugKotlin :app:testDebugUnitTest` 与 `:app:lintDebug` 通过。
 
 ### 12.5 PR 6（iOS 组件层，已完成）
 
@@ -875,12 +880,17 @@ ios/DeskPeerApp/UI/
   - `N4ToggleSwitch` 改为共享开关的薄包装，保留 46×26 轨道、onStage 调色板、20px 旋钮、thumbDrop 阴影、N4 弹簧与轻触反馈；`N4ToggleRow` 复用迁移后的开关。
   - 新增共享 `DeskPeerFieldChrome`（标签 + groove 表面 + 任意内容，支持焦点/错误样式覆盖与内容内边距）；`N4FieldBox` 改为薄包装，用 N4 chamfer 焦点/错误边框覆盖。
   - 验证：xcodebuild `BUILD SUCCEEDED`；`go test ./internal/repoguard` 通过。
+- 第四批 iOS 滑块与极简收尾迁移：
+  - 新增共享 `DeskPeerSlider` 与 `DeskPeerSliderStyle`：语义 surface 默认配方，支持轨道/活动段/刻度/拇指颜色与渐变覆盖、拇指直径动画与可达性调整。
+  - `N4Slider` 改为共享滑块的薄包装，保留 N4 舞台/常规两套调色板、34pt 高度、6pt 轨厚、12pt 边距、蓝环拇指与 cardDrop 阴影。
+  - `MinimalIconButton`/`MinimalQuickChip` 改为共享 `DeskPeerButton`/`DeskPeerCard` 薄包装，保留 38pt 圆形图标按钮、16pt 图标与 68pt 快捷瓦片。
+  - 新增文件通过 `xcodegen generate` 纳入工程；`xcodebuild` 输出 `BUILD SUCCEEDED`。
 
 ### 12.6 待完成
 
 - 页面级（screens）迁移：三端 kit 包装已统一到共享组件，但页面仍直接调用各 kit 的包装函数；下一步在页面层逐步替换为 `ui/design` / `UI/Design` / `kit/theme` 直调并删除重复包装（PR 8+）。
 - 桌面通用叶子与绘制件已全部迁移（含 `BrandMark`、`IconWell`）；桌面仅剩页面私有布局，无待迁移的通用组件。
-- 移动端剩余叶子：Android 的 `MinimalPillButton`/`MinimalIconButton`/`MinimalChip`/`MinimalQuickChip`/`MinimalTextField`/`MinimalBottomBar` 与 N4 `N4Slider`/`N4BottomBar`；iOS 的 `N4Slider`。
+- 移动端通用叶子已全部迁移（含极简按钮/图标按钮/胶囊/快捷瓦片/输入框/底栏与 N4 滑块/底栏）；剩余仅为页面私有布局与页面层直调改造。
 - 移动端 N4 页面壳与共享 section（PR 8+）。
 - 三端 18 组合 gallery 截图验收；移动端暂无持久化 UI 测试目标（iOS 设计层仅做了临时可执行验证 + `xcodebuild` 编译验证）。
 

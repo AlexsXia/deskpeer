@@ -1,61 +1,35 @@
 package top.syngnat.deskpeer.ui.minimal
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Computer
-import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.QrCodeScanner
-import androidx.compose.material.icons.outlined.Smartphone
-import androidx.compose.material.icons.outlined.Star
-import androidx.compose.material.icons.outlined.StarOutline
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import top.syngnat.deskpeer.R
-import top.syngnat.deskpeer.core.model.Device
-import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.design.DeskPeerThemeStyle
+import top.syngnat.deskpeer.ui.design.SurfaceRole
+import top.syngnat.deskpeer.ui.design.TextStyleRole
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonLoadingMode
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
@@ -147,46 +121,55 @@ fun MinimalPillButton(
     onClick: () -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
-    val shape = CircleShape
-    val background = when {
+    val theme = remember(p.id, p.dark) { DeskPeerThemeStyle.resolve(p.id, p.dark) }
+    val fill = when {
         !filled -> p.surface
         enabled -> p.accent
         else -> p.accent.copy(alpha = 0.35f)
     }
+    val border = if (filled) Color.Transparent else p.border
     val foreground = when {
         !filled -> if (enabled) p.textPrimary else p.textMuted
         else -> p.accentText
     }
-    var box = modifier
-        .defaultMinSize(minHeight = 44.dp)
-        .clip(shape)
-        .background(background)
-    if (!filled) {
-        box = box.border(1.dp, p.border, shape)
-    }
-    Row(
-        box.clickable(enabled = enabled && !loading, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        if (loading) {
-            CircularProgressIndicator(Modifier.size(16.dp), color = foreground, strokeWidth = 2.dp)
-        } else if (icon != null) {
-            Icon(icon, contentDescription = null, tint = foreground, modifier = Modifier.size(16.dp))
-        }
-        if (loading || icon != null) {
-            Spacer(Modifier.size(7.dp))
-        }
-        Text(
-            text = text,
-            color = foreground,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+    val surface = theme.surface(if (filled) SurfaceRole.Primary else SurfaceRole.Keycap).copy(
+        fill = fill,
+        fillEnd = fill,
+        hoverFill = fill,
+        hoverFillEnd = fill,
+        border = border,
+        borderEnd = border,
+        hoverBorder = border,
+        hoverBorderEnd = border,
+        borderStops = emptyList(),
+        hoverBorderStops = emptyList(),
+        borderWidth = if (filled) 0.dp else 1.dp,
+        hoverBorderWidth = if (filled) 0.dp else 1.dp,
+        content = foreground,
+    )
+    DesignButton(
+        label = text,
+        theme = theme,
+        onClick = onClick,
+        modifier = modifier,
+        variant = if (filled) ButtonVariant.Primary else ButtonVariant.Secondary,
+        icon = icon,
+        minHeight = 44.dp,
+        paddingHorizontal = 18.dp,
+        paddingVertical = 10.dp,
+        radius = theme.radii.pill,
+        textStyle = TextStyleRole(13.sp, FontWeight.SemiBold),
+        iconSize = 16.dp,
+        gap = 7.dp,
+        disabled = !enabled,
+        loading = loading,
+        loadingSize = 16.dp,
+        loadingMode = ButtonLoadingMode.Inline,
+        disabledAlpha = 1f,
+        focusRing = false,
+        surfaceOverride = surface,
+        foregroundColor = foreground,
+    )
 }
 
 @Composable
@@ -198,22 +181,44 @@ fun MinimalIconButton(
     onClick: () -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
-    Box(
-        modifier
-            .size(38.dp)
-            .clip(CircleShape)
-            .background(p.surface)
-            .border(1.dp, p.border, CircleShape)
-            .clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            icon,
-            contentDescription = contentDescription,
-            tint = if (enabled) p.textSecondary else p.textMuted,
-            modifier = Modifier.size(18.dp),
-        )
-    }
+    val theme = remember(p.id, p.dark) { DeskPeerThemeStyle.resolve(p.id, p.dark) }
+    val base = theme.surface(SurfaceRole.Keycap)
+    val fill = p.surface
+    val border = p.border
+    val surface = base.copy(
+        fill = fill,
+        fillEnd = fill,
+        hoverFill = fill,
+        hoverFillEnd = fill,
+        border = border,
+        borderEnd = border,
+        hoverBorder = border,
+        hoverBorderEnd = border,
+        borderStops = emptyList(),
+        hoverBorderStops = emptyList(),
+        borderWidth = 1.dp,
+        hoverBorderWidth = 1.dp,
+    )
+    DesignButton(
+        label = "",
+        theme = theme,
+        onClick = onClick,
+        modifier = modifier,
+        variant = ButtonVariant.Secondary,
+        icon = icon,
+        height = 38.dp,
+        paddingHorizontal = 10.dp,
+        paddingVertical = 10.dp,
+        radius = theme.radii.pill,
+        iconSize = 18.dp,
+        disabled = !enabled,
+        disabledAlpha = 1f,
+        focusRing = false,
+        surfaceOverride = surface,
+        foregroundColor = if (enabled) p.textSecondary else p.textMuted,
+        contentDescription = contentDescription,
+        iconOnly = true,
+    )
 }
 
 @Composable
@@ -250,25 +255,42 @@ fun MinimalChip(
     onClick: () -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
-    Box(
-        modifier
-            .defaultMinSize(minHeight = 38.dp)
-            .clip(CircleShape)
-            .background(if (selected) p.accentSoft else p.surfaceAlt)
-            .border(1.dp, if (selected) p.accentBorder else p.border, CircleShape)
-            .clickable(role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            color = if (selected) p.accent else p.textSecondary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+    val theme = remember(p.id, p.dark) { DeskPeerThemeStyle.resolve(p.id, p.dark) }
+    val fill = if (selected) p.accentSoft else p.surfaceAlt
+    val border = if (selected) p.accentBorder else p.border
+    val foreground = if (selected) p.accent else p.textSecondary
+    val surface = theme.surface(SurfaceRole.Keycap).copy(
+        fill = fill,
+        fillEnd = fill,
+        hoverFill = fill,
+        hoverFillEnd = fill,
+        border = border,
+        borderEnd = border,
+        hoverBorder = border,
+        hoverBorderEnd = border,
+        borderStops = emptyList(),
+        hoverBorderStops = emptyList(),
+        borderWidth = 1.dp,
+        hoverBorderWidth = 1.dp,
+        content = foreground,
+    )
+    DesignButton(
+        label = text,
+        theme = theme,
+        onClick = onClick,
+        modifier = modifier,
+        variant = ButtonVariant.Secondary,
+        minHeight = 38.dp,
+        paddingHorizontal = 12.dp,
+        paddingVertical = 8.dp,
+        radius = theme.radii.pill,
+        textStyle = TextStyleRole(12.sp, FontWeight.SemiBold),
+        focusRing = false,
+        surfaceOverride = surface,
+        foregroundColor = foreground,
+        role = Role.Tab,
+        isSelected = selected,
+    )
 }
 
 @Composable
@@ -279,27 +301,39 @@ fun MinimalQuickChip(
     onClick: () -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
-    Column(
-        modifier
-            .height(68.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(p.surface)
-            .border(1.dp, p.border, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+    val theme = remember(p.id, p.dark) { DeskPeerThemeStyle.resolve(p.id, p.dark) }
+    DesignCard(
+        theme = theme,
+        modifier = modifier,
+        padding = 0.dp,
+        gap = 0.dp,
+        radius = 14.dp,
+        fill = p.surface,
+        borderColor = p.border,
+        fillWidth = false,
+        showRipple = true,
+        showFocusRing = false,
+        onClick = onClick,
     ) {
-        Icon(icon, contentDescription = null, tint = p.accent, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.size(5.dp))
-        Text(
-            text = label,
-            color = p.textPrimary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(
+            Modifier
+                .height(68.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = p.accent, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.size(5.dp))
+            Text(
+                text = label,
+                color = p.textPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

@@ -11,9 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -31,20 +29,15 @@ import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarOutline
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,6 +47,12 @@ import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
+import top.syngnat.deskpeer.ui.design.DeskPeerThemeStyle
+import top.syngnat.deskpeer.ui.design.SurfaceRole
+import top.syngnat.deskpeer.ui.design.TextStyleRole
+import top.syngnat.deskpeer.ui.design.components.BottomBar as DesignBottomBar
+import top.syngnat.deskpeer.ui.design.components.BottomBarItem
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @Composable
@@ -72,37 +71,39 @@ fun MinimalTextField(
     maxLines: Int = 1,
 ) {
     val p = LocalDeskPeerPalette.current
-    OutlinedTextField(
+    val theme = remember(p.id, p.dark) { DeskPeerThemeStyle.resolve(p.id, p.dark) }
+    val focusedSurface = theme.surface(SurfaceRole.Groove).copy(
+        border = p.accent,
+        borderEnd = p.accent,
+        hoverBorder = p.accent,
+        hoverBorderEnd = p.accent,
+        borderStops = emptyList(),
+        hoverBorderStops = emptyList(),
+        borderWidth = 1.dp,
+        hoverBorderWidth = 1.dp,
+    )
+    DesignField(
         value = value,
-        onValueChange = onValueChange,
+        onChange = onValueChange,
+        theme = theme,
         modifier = modifier.fillMaxWidth(),
-        enabled = enabled,
-        isError = isError,
-        placeholder = {
-            Text(placeholder, color = p.textMuted, fontSize = 14.sp)
-        },
+        placeholder = placeholder,
+        hasError = isError,
+        disabled = !enabled,
+        minHeight = 56.dp,
         singleLine = maxLines == 1,
         minLines = minLines,
         maxLines = maxLines,
+        visualTransformation = visualTransformation,
         keyboardOptions = keyboardOptions,
         keyboardActions = keyboardActions,
-        visualTransformation = visualTransformation,
         trailingIcon = trailingIcon,
-        shape = RoundedCornerShape(12.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = p.surfaceAlt,
-            unfocusedContainerColor = p.surfaceAlt,
-            disabledContainerColor = p.surfaceAlt,
-            errorContainerColor = p.surfaceAlt,
-            focusedBorderColor = p.accent,
-            unfocusedBorderColor = Color.Transparent,
-            disabledBorderColor = Color.Transparent,
-            errorBorderColor = p.danger,
-            cursorColor = p.accent,
-            focusedTextColor = p.textPrimary,
-            unfocusedTextColor = p.textPrimary,
-            disabledTextColor = p.textMuted,
-        ),
+        textStyle = TextStyleRole(15.sp, FontWeight.Normal),
+        placeholderStyle = TextStyleRole(14.sp, FontWeight.Normal),
+        contentPaddingHorizontal = 16.dp,
+        contentPaddingVertical = 16.dp,
+        disabledTextColor = p.textMuted,
+        focusedSurface = focusedSurface,
     )
 }
 
@@ -233,47 +234,46 @@ fun MinimalBottomBar(
     onSelect: (MinimalTab) -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
+    val theme = remember(p.id, p.dark) { DeskPeerThemeStyle.resolve(p.id, p.dark) }
     val items = listOf(
-        Triple(MinimalTab.DEVICES, stringResource(R.string.home_greeting), Icons.Outlined.Devices),
-        Triple(MinimalTab.ASSIST, stringResource(R.string.minimal_tab_assist), Icons.Outlined.QrCodeScanner),
-        Triple(MinimalTab.ME, stringResource(R.string.minimal_tab_me), Icons.Outlined.Person),
+        BottomBarItem(
+            id = MinimalTab.DEVICES.name,
+            label = stringResource(R.string.home_greeting),
+            icon = Icons.Outlined.Devices,
+        ),
+        BottomBarItem(
+            id = MinimalTab.ASSIST.name,
+            label = stringResource(R.string.minimal_tab_assist),
+            icon = Icons.Outlined.QrCodeScanner,
+        ),
+        BottomBarItem(
+            id = MinimalTab.ME.name,
+            label = stringResource(R.string.minimal_tab_me),
+            icon = Icons.Outlined.Person,
+        ),
     )
-    Column(Modifier.fillMaxWidth().background(p.surface)) {
-        HorizontalDivider(color = p.border, thickness = 1.dp)
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-        ) {
-            items.forEach { (tab, label, icon) ->
-                val active = tab == selected
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 52.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(role = Role.Tab) { onSelect(tab) }
-                        .padding(vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Icon(
-                        icon,
-                        contentDescription = label,
-                        tint = if (active) p.accent else p.textMuted,
-                        modifier = Modifier.size(21.dp),
-                    )
-                    Spacer(Modifier.size(2.dp))
-                    Text(
-                        text = label,
-                        color = if (active) p.accent else p.textMuted,
-                        fontSize = 12.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-    }
+    DesignBottomBar(
+        items = items,
+        selectedId = selected.name,
+        onSelect = { id -> onSelect(MinimalTab.valueOf(id)) },
+        theme = theme,
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(p.surface)
+            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)),
+        showDivider = true,
+        containerColor = p.surface,
+        dividerColor = p.border,
+        selectedColor = p.accent,
+        inactiveColor = p.textMuted,
+        iconSize = 21.dp,
+        labelStyle = TextStyleRole(12.sp, FontWeight.Medium),
+        selectedLabelWeight = FontWeight.SemiBold,
+        unselectedLabelWeight = FontWeight.Medium,
+        itemMinHeight = 52.dp,
+        itemPaddingVertical = 6.dp,
+        horizontalPadding = 8.dp,
+        verticalPadding = 4.dp,
+        showThumb = false,
+    )
 }

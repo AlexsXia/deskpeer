@@ -23,6 +23,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -34,6 +37,15 @@ import top.syngnat.deskpeer.ui.design.TextStyleRole
 import top.syngnat.deskpeer.ui.design.ThemeStyle
 
 enum class ButtonVariant { Primary, Secondary, Danger, DangerSolid }
+
+/** How a loading indicator relates to the label. */
+enum class ButtonLoadingMode {
+    /** Spinner centered over a width-preserving, hidden label. */
+    Overlay,
+
+    /** Spinner replaces the leading icon while the label stays visible. */
+    Inline,
+}
 
 private data class ButtonLook(
     val surface: SurfaceStyle,
@@ -85,6 +97,7 @@ fun Button(
     disabled: Boolean = false,
     loading: Boolean = false,
     loadingSize: Dp = 20.dp,
+    loadingMode: ButtonLoadingMode = ButtonLoadingMode.Overlay,
     fullWidth: Boolean = false,
     disabledAlpha: Float = DISABLED_ALPHA,
     interactionSource: MutableInteractionSource? = null,
@@ -92,8 +105,16 @@ fun Button(
     pressedShadowSpec: FiniteAnimationSpec<Float>? = null,
     shadowsEnabled: Boolean = true,
     focusRing: Boolean = true,
+    surfaceOverride: SurfaceStyle? = null,
+    foregroundColor: Color? = null,
+    contentDescription: String? = null,
+    iconOnly: Boolean = false,
+    role: Role = Role.Button,
+    isSelected: Boolean? = null,
 ) {
     val look = buttonLook(theme, variant)
+    val surface = surfaceOverride ?: look.surface
+    val foreground = foregroundColor ?: look.foreground
     val resolvedInteraction = interactionSource ?: remember { MutableInteractionSource() }
     val state = rememberInteractionUiState(resolvedInteraction)
     val labelRole = textStyle ?: if (variant == ButtonVariant.Primary || variant == ButtonVariant.Secondary) {
@@ -116,12 +137,12 @@ fun Button(
     container = container
         .alpha(if (disabled) disabledAlpha else 1f)
         .themeSurface(
-            style = look.surface,
+            style = surface,
             theme = theme,
             hovered = state.hovered,
             pressed = state.pressed,
             focused = state.focused && focusRing,
-            cornerRadius = radius ?: look.surface.radius,
+            cornerRadius = radius ?: surface.radius,
             pressedShadows = pressedShadows,
             pressedShadowSpec = pressedShadowSpec,
             shadowsEnabled = shadowsEnabled,
@@ -130,31 +151,47 @@ fun Button(
             interactionSource = resolvedInteraction,
             indication = null,
             enabled = enabled,
-            role = Role.Button,
+            role = role,
             onClick = onClick,
         )
         .padding(horizontal = padH, vertical = padV)
+    val desc = contentDescription
+    if (desc != null || isSelected != null) {
+        container = container.semantics {
+            if (desc != null) this.contentDescription = desc
+            if (isSelected != null) this.selected = isSelected == true
+        }
+    }
     Box(
         modifier = container,
         contentAlignment = Alignment.Center,
     ) {
         Row(
-            modifier = Modifier.alpha(if (loading) 0f else 1f),
+            modifier = Modifier.alpha(if (loading && loadingMode == ButtonLoadingMode.Overlay) 0f else 1f),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            if (icon != null) {
-                Icon(icon, contentDescription = null, tint = look.foreground, modifier = Modifier.size(iconSize))
+            if (loading && loadingMode == ButtonLoadingMode.Inline) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(loadingSize),
+                    color = foreground,
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.size(iconGap))
+            } else if (icon != null) {
+                Icon(icon, contentDescription = null, tint = foreground, modifier = Modifier.size(iconSize))
                 Spacer(Modifier.size(iconGap))
             }
-            Text(
-                text = label,
-                color = look.foreground,
-                fontSize = labelRole.size,
-                fontWeight = labelWeight,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (!iconOnly) {
+                Text(
+                    text = label,
+                    color = foreground,
+                    fontSize = labelRole.size,
+                    fontWeight = labelWeight,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             if (trailingIcon != null) {
                 Spacer(Modifier.size(iconGap))
                 Icon(
@@ -165,10 +202,10 @@ fun Button(
                 )
             }
         }
-        if (loading) {
+        if (loading && loadingMode == ButtonLoadingMode.Overlay) {
             CircularProgressIndicator(
                 modifier = Modifier.size(loadingSize),
-                color = look.foreground,
+                color = foreground,
                 strokeWidth = 2.dp,
             )
         }
