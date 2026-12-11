@@ -27,7 +27,7 @@ import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.update.UpdateProxyConfig
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
-import top.syngnat.deskpeer.ui.n4.kit.N4TextField
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
@@ -134,24 +134,24 @@ internal fun N4UpdateProxySection(
                 onSelect = { idx -> scheme = schemeKeys[idx] },
             )
             Spacer(Modifier.height(N4TokensGen.SpaceS2))
-            N4TextField(
+            DesignField(
                 value = address,
-                onValueChange = { address = it },
+                onChange = { address = it },
                 label = stringResource(R.string.update_proxy_address_label),
                 placeholder = stringResource(R.string.update_proxy_address_placeholder),
-                isError = !error.isNullOrBlank(),
+                hasError = !error.isNullOrBlank(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
             Spacer(Modifier.height(N4TokensGen.SpaceS2))
-            N4TextField(
+            DesignField(
                 value = username,
-                onValueChange = { username = it },
+                onChange = { username = it },
                 label = stringResource(R.string.update_proxy_username_label),
             )
             Spacer(Modifier.height(N4TokensGen.SpaceS2))
-            N4TextField(
+            DesignField(
                 value = password,
-                onValueChange = { password = it },
+                onChange = { password = it },
                 label = stringResource(R.string.update_proxy_password_label),
                 visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {

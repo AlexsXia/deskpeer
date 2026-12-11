@@ -880,6 +880,10 @@ ios/DeskPeerApp/UI/
   - 新增 `SegmentedRecipe`（高度、全宽、未选中颜色、选择弹簧、轻触反馈）并纳入 `ThemeComponentRecipes`；共享 `Segmented` 的 `theme` 默认读取 `LocalThemeStyle.current`，`height`/`fullWidth` 改为配方回退，选择动画由配方弹簧 + 减弱动效驱动，选中项变化时按配方触发轻触反馈。
   - N4 适配器下发 44dp 高度、textMuted 未选中色、snappy 选择弹簧与触感；删除 `N4SegmentedRow`，12 个页面 16 处改为 `DesignSegmented` 直调，字符串列表统一包装为 `SegmentItem(label = ...)`。
   - 验证：`bash gradlew :app:compileDebugKotlin` 通过；完整测试/lint 在批次末尾统一执行。
+- 第九批 Android 页面层直调（N4 输入框）：
+  - 新增 `FieldRecipe`（最小高度、标签间距/缩进、纵向内边距、错误边框宽度、禁用文字色、焦点表面，以及空白标签与占位符回退开关）并纳入 `ThemeComponentRecipes`；N4 groove 焦点表面抽成 `N4ThemeStyle.focusedGrooveSurface`，与配方共用同一倒角与宽度；共享 `Field` 的 `theme` 默认读取 `LocalThemeStyle.current`，上述参数改为配方回退，并在 N4 下把空白标签视为 null、占位符回退到标签。
+  - N4 适配器下发 0dp 最小高度、5dp 标签间距、2dp 标签缩进、11dp 纵向内边距、focusWidth 错误边框、textMuted 禁用色与 chamferFocus 焦点表面；删除 `N4TextField`，9 个页面 22 处改为 `DesignField` 直调（`onValueChange`→`onChange`、`isError`→`hasError`、`enabled = !x`→`disabled = x`，唯一的位置参数调用改为具名参数）。
+  - 验证：`bash gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug` 通过（307 个测试、0 失败）；`go test ./internal/repoguard -count=1`、`go test ./...`、`go vet ./...`、`go run ./tools/gen-ui-spec -target all -check` 全部通过。
 
 ### 12.5 PR 6（iOS 组件层，已完成）
 
@@ -934,7 +938,7 @@ ios/DeskPeerApp/UI/
 
 - 页面级（screens）迁移：N4、极简与 12T 页面均已直调共享组件并删除主题包装；N4 仅剩 `N4BottomBar` 页面壳与 `N4SessionKindPicker` 页面私有布局，12T/极简仅剩页面私有布局。
 - 桌面通用叶子与绘制件已全部迁移（含 `BrandMark`、`IconWell`）；桌面仅剩页面私有布局，无待迁移的通用组件。
-- Android N4 剩余包装直调：`N4TextField`、`N4ToggleSwitch`/`N4ToggleRow`、`N4Slider`，以及 `N4Background`/`N4BrandMark`/`N4Stage*` 等页面壳组件；iOS 侧通用叶子已全部直调。
+- Android N4 剩余包装直调：`N4ToggleSwitch`/`N4ToggleRow`、`N4Slider`，以及 `N4Background`/`N4BrandMark`/`N4Stage*` 等页面壳组件；iOS 侧通用叶子已全部直调。
 - 移动端剩余为页面私有布局、Android N4 包装直调与 12T/极简页面包装收敛。
 - 移动端 N4 页面壳与共享 section（PR 8+）。
 - 三端 18 组合 gallery 截图验收；移动端暂无持久化 UI 测试目标（iOS 设计层仅做了临时可执行验证 + `xcodebuild` 编译验证）。

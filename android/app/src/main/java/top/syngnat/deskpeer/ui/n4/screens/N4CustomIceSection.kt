@@ -47,7 +47,7 @@ import top.syngnat.deskpeer.core.session.prepareCustomIceSubmit
 import top.syngnat.deskpeer.core.session.shouldShowCustomIceActions
 import top.syngnat.deskpeer.core.session.shouldShowCustomIceFields
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
-import top.syngnat.deskpeer.ui.n4.kit.N4TextField
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
@@ -245,12 +245,12 @@ private fun N4CustomIceConfigFields(
         )
 
         Spacer(Modifier.height(N4TokensGen.SpaceS3))
-        N4TextField(
+        DesignField(
             value = stunText,
-            onValueChange = onStunChange,
+            onChange = onStunChange,
             label = stringResource(R.string.custom_ice_stun_label),
             placeholder = stringResource(R.string.custom_ice_stun_placeholder),
-            enabled = !saving,
+            disabled = saving,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
         )
         Spacer(Modifier.height(N4TokensGen.SpaceS1))

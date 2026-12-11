@@ -3,6 +3,7 @@ package top.syngnat.deskpeer.ui.design.adapters
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.ui.design.ButtonRecipe
+import top.syngnat.deskpeer.ui.design.FieldRecipe
 import top.syngnat.deskpeer.ui.design.SectionLabelRecipe
 import top.syngnat.deskpeer.ui.design.SegmentedRecipe
 import top.syngnat.deskpeer.ui.design.ShadowStyle
@@ -74,6 +75,17 @@ internal fun n4ComponentRecipes(dark: Boolean): ThemeComponentRecipes {
             inactiveColor = pick(dark, t.LightTextMuted, t.DarkTextMuted),
             selectionStiffness = N4MotionTokensGen.SNAPPY_STIFFNESS,
             hapticOnSelect = true,
+        ),
+        field = FieldRecipe(
+            minHeight = 0.dp,
+            labelGap = 5.dp,
+            labelPaddingStart = 2.dp,
+            contentPaddingVertical = 11.dp,
+            errorBorderWidth = t.ChamferFocusRingWidth,
+            disabledTextColor = pick(dark, t.LightTextMuted, t.DarkTextMuted),
+            focusedSurface = N4ThemeStyle.focusedGrooveSurface(dark),
+            placeholderFromLabel = true,
+            blankLabelAsNull = true,
         ),
     )
 }

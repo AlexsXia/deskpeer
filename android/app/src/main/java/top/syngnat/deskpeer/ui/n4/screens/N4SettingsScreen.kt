@@ -42,7 +42,7 @@ import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
 import top.syngnat.deskpeer.ui.n4.kit.N4Slider
-import top.syngnat.deskpeer.ui.n4.kit.N4TextField
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.n4.kit.N4ToggleRow
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
@@ -302,11 +302,11 @@ fun N4SettingsScreen(
                         variant = DesignButtonVariant.Primary,
                     )
                     Spacer(Modifier.height(N4TokensGen.SpaceS2))
-                    N4TextField(
+                    DesignField(
                         value = qrInput,
-                        onValueChange = { qrInput = it },
+                        onChange = { qrInput = it },
                         label = stringResource(R.string.settings_qr_approve_hint),
-                        enabled = !uiState.busy,
+                        disabled = uiState.busy,
                     )
                     Spacer(Modifier.height(N4TokensGen.SpaceS2))
                     DesignButton(
@@ -323,9 +323,9 @@ fun N4SettingsScreen(
                 DesignSectionLabel(
                     text = stringResource(R.string.settings_server),
                 )
-                N4TextField(
+                DesignField(
                     value = server,
-                    onValueChange = { server = it },
+                    onChange = { server = it },
                     label = stringResource(R.string.label_server_url),
                     placeholder = stringResource(R.string.default_server_label),
                 )
