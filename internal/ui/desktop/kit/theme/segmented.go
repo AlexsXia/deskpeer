@@ -35,28 +35,76 @@ func Segmented(c *ui.Context, st styles.ThemeStyle, items []SegmentItem, activeI
 		r = st.Radius(styles.RadiusRolePill)
 		itemR = st.Radius(styles.RadiusRolePill)
 	}
+	if opts.TrackRadius > 0 {
+		r = opts.TrackRadius
+	}
+	if opts.ItemRadius > 0 {
+		itemR = opts.ItemRadius
+	}
+	padV, padH, gap := float32(3), float32(4), float32(3)
+	if opts.PadV > 0 {
+		padV = opts.PadV
+	}
+	if opts.PadH > 0 {
+		padH = opts.PadH
+	}
+	if opts.Gap > 0 {
+		gap = opts.Gap
+	}
 	groupKey := segmentGroupKey(items, opts.Pill)
 	track := ui.Row(c).
-		Height(36).
-		Padding(3, 4).
-		Gap(3).
+		Padding(padV, padH).
+		Gap(gap).
 		Radius(r).
 		AlignItems(ui.Center)
+	if opts.Height > 0 {
+		track.Height(opts.Height)
+	} else if !opts.AutoHeight {
+		track.Height(36)
+	}
 	if opts.FullWidth {
 		track.WidthPercent(100)
 	} else {
 		track.Shrink(0)
 	}
 	track = st.ApplySurface(track, styles.RoleGroove, styles.SurfaceState{})
+	if opts.TrackBackground != (ui.Color{}) {
+		track.Background(opts.TrackBackground)
+	}
+	if opts.NoTrackBorder {
+		track.Border(0, ui.Color{})
+	} else if opts.TrackBorderColor != (ui.Color{}) {
+		track.Border(1, opts.TrackBorderColor)
+	}
+	itemH := float32(28)
+	if opts.ItemHeight > 0 {
+		itemH = opts.ItemHeight
+	}
+	itemPadX := float32(12)
+	if opts.ItemPadX > 0 {
+		itemPadX = opts.ItemPadX
+	}
+	fontSize := st.FontSize(styles.TextRoleLabel)
+	if opts.FontSize > 0 {
+		fontSize = opts.FontSize
+	}
+	weight := 600
+	if opts.FontWeight > 0 {
+		weight = opts.FontWeight
+	}
 	track.Children(func() {
 		for idx, it := range items {
 			i := idx
 			selected := i == activeIdx
+			a11y := it.Label
+			if it.A11yLabel != "" {
+				a11y = it.A11yLabel
+			}
 			seg := ui.ButtonBase(c).
 				Key(i).
-				Label(it.Label).
-				Height(28).
-				Padding(0, 12).
+				Label(a11y).
+				Height(itemH).
+				Padding(0, itemPadX).
 				Radius(itemR).
 				Center()
 			if selected {
@@ -65,7 +113,7 @@ func Segmented(c *ui.Context, st styles.ThemeStyle, items []SegmentItem, activeI
 				seg.ZIndex(2)
 			}
 			if opts.FullWidth {
-				seg.Grow(1)
+				seg.Grow(1).MinWidth(0)
 			} else {
 				seg.Shrink(0)
 			}
@@ -78,11 +126,21 @@ func Segmented(c *ui.Context, st styles.ThemeStyle, items []SegmentItem, activeI
 			}
 			motion.ApplyTactilePose(seg, false, !it.Disabled && seg.Pressed(), opts.ReduceMotion)
 			fg := st.Color(styles.ColorTextSecondary)
-			const weight = 600
+			if opts.InactiveColor != (ui.Color{}) {
+				fg = opts.InactiveColor
+			}
 			if it.Disabled {
 				fg = st.Color(styles.ColorTextMuted)
 			} else if selected || seg.Hovered() {
 				fg = st.Color(styles.ColorTextPrimary)
+			}
+			if !selected && !it.Disabled {
+				if seg.Pressed() && opts.PressedBackground != (ui.Color{}) {
+					seg.Background(opts.PressedBackground)
+					fg = st.Color(styles.ColorTextPrimary)
+				} else if seg.Hovered() && opts.HoverBackground != (ui.Color{}) {
+					seg.Background(opts.HoverBackground)
+				}
 			}
 			seg.Children(func() {
 				if selected {
@@ -92,13 +150,16 @@ func Segmented(c *ui.Context, st styles.ThemeStyle, items []SegmentItem, activeI
 						Radius(itemR).
 						PassThrough()
 					st.ApplySurface(thumb, styles.RoleThumb, styles.SurfaceState{Hovered: seg.Hovered()})
+					if opts.ThumbBorderColor != (ui.Color{}) {
+						thumb.Border(1, opts.ThumbBorderColor)
+					}
 					motion.ApplyMatchedThumb(thumb, groupKey, opts.ReduceMotion)
 				}
 				ui.Row(c).Gap(6).AlignItems(ui.Center).ZIndex(1).Children(func() {
 					if it.Icon != 0 {
 						ui.Icon(c, icons.SVG(it.Icon)).Size(float32(icons.SizeSM), float32(icons.SizeSM)).TextColor(fg)
 					}
-					ui.Text(c, it.Label).FontSize(st.FontSize(styles.TextRoleLabel)).FontWeight(weight).TextColor(fg).SingleLine()
+					ui.Text(c, it.Label).FontSize(fontSize).FontWeight(weight).TextColor(fg).SingleLine()
 					if it.Badge != "" {
 						badgeBG := st.Color(styles.ColorKeycap)
 						badgeFG := st.Color(styles.ColorTextSecondary)

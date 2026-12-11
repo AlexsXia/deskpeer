@@ -62,19 +62,38 @@ type ButtonOpts struct {
 
 // SegmentItem describes a single option inside a Segmented control.
 type SegmentItem struct {
-	Label    string
-	Icon     icons.Name
-	Badge    string
-	Disabled bool
-	Tooltip  string
+	Label     string
+	A11yLabel string
+	Icon      icons.Name
+	Badge     string
+	Disabled  bool
+	Tooltip   string
 }
 
 // SegmentedOpts controls track layout and selection behavior.
 type SegmentedOpts struct {
-	FullWidth    bool
-	Pill         bool
-	ReduceMotion bool
-	OnSelect     func(int)
+	FullWidth         bool
+	Pill              bool
+	ReduceMotion      bool
+	AutoHeight        bool
+	Height            float32
+	PadV              float32
+	PadH              float32
+	Gap               float32
+	ItemHeight        float32
+	ItemPadX          float32
+	ItemRadius        float32
+	TrackRadius       float32
+	FontSize          float32
+	FontWeight        int
+	InactiveColor     ui.Color
+	HoverBackground   ui.Color
+	PressedBackground ui.Color
+	NoTrackBorder     bool
+	TrackBackground   ui.Color
+	TrackBorderColor  ui.Color
+	ThumbBorderColor  ui.Color
+	OnSelect          func(int)
 }
 
 // TextFieldOpts configures a recessed text input.
