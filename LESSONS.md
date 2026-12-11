@@ -1168,3 +1168,11 @@
 - **证据**：2026-12-11 Android N4 按钮/分组标题批次，替换后 `rg 'DesignSectionLabel' -A2` 显示 `label = stringResource(R.string.recent_codes_title)`；改为 `text =` 后 `bash gradlew :app:compileDebugKotlin` 通过。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：改写脚本以每个包装单独的参数映射函数实现；替换后固定执行 `rg '<目标组件>\(' -A3` 抽查参数名，并立即编译；不要用一个全局字段改名函数覆盖所有包装。
+
+### L-113 包装里“由可选参数是否为空决定行为”的语义，直调共享组件时必须显式还原
+
+- **规则**：迁移包装到共享组件前，除了核对默认值与几何，还要逐个检查包装中由 `param != null`、`param.isNotEmpty()` 等推导出的行为开关。共享组件不会继承这层推导，必须在调用点显式传参；本批 `N4StatusPill` 的 `dot = dotColor != null` 就是典型，迁移后无 `dotColor` 的 30 个站点必须补 `dot = false`，否则会多出默认圆点。
+- **原因**：`N4StatusPill` 只在调用方传入 `dotColor` 时显示圆点；共享 `StatusPill` 的 `dot` 默认是 `true`，圆点颜色会回退到主题 tone。若只映射 `fg/bg/dotColor` 三个具名参数，大多数站点的视觉会从“无圆点胶囊”变成“带圆点胶囊”，而编译器不会提示。
+- **证据**：2026-12-11 Android N4 状态胶囊批次，改写后 `dotColor` 仅 3 处、`dot = false` 30 处；33 个调用点与迁移前 `N4StatusPill` 的圆点数量一一对应。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：改写脚本按包装实现列出「派生行为」清单，并在目标调用中显式写出（如 `dot = dotColor != null` 或对无颜色站点写 `dot = false`）；替换后统计关键参数的站点数与原包装语义对齐。
