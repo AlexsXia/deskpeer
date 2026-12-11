@@ -70,8 +70,12 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 		}
 	} else {
 		if !opts.NoPressPose {
-			hovered := btn.Hovered() && !opts.NoHoverPose
-			motion.ApplyTactilePose(btn, hovered, btn.Pressed(), opts.ReduceMotion)
+			if opts.CompactPress {
+				motion.ApplyCompactPressPose(btn, btn.Pressed(), opts.ReduceMotion)
+			} else {
+				hovered := btn.Hovered() && !opts.NoHoverPose
+				motion.ApplyTactilePose(btn, hovered, btn.Pressed(), opts.ReduceMotion)
+			}
 		}
 		motion.ApplySurfaceTransition(btn, opts.ReduceMotion)
 	}

@@ -50,6 +50,7 @@ type ButtonOpts struct {
 	Danger            bool
 	IconOnly          bool
 	NoPadding         bool
+	CompactPress      bool
 	Disabled          bool
 	FullWidth         bool
 	ReduceMotion      bool
@@ -102,15 +103,58 @@ type TextFieldOpts struct {
 	Label       string
 	Placeholder string
 	Icon        icons.Name
+	IconSVG     *ui.SVG
 	Height      float32
 	Password    bool
 	ShowSecret  *bool
+	ShowToggle  bool
 	MaxLength   int
 	Disabled    bool
 	HasError    bool
 	AutoFocus   bool
+	Autofill    ui.AutofillKind
 	OnChange    func(string)
 	OnSubmit    func()
+	// Value binds the input to the caller's string so edits persist.
+	Value *string
+	// AfterChange runs before OnChange and can reformat the bound value
+	// (for example caret-aware input masks) through the live input element.
+	AfterChange func(in ui.Element, value *string)
+	// SelectionCaret/SelectionPending restore the caret after a reformat.
+	SelectionCaret   *int
+	SelectionPending *bool
+	// Trailing adds an optional trailing control (clear button and so on).
+	Trailing func(c *ui.Context)
+
+	// Visual overrides; zero values keep the theme defaults.
+	Radius           float32
+	PadLeft          float32
+	PadRight         float32
+	Gap              float32
+	Background       ui.Color
+	BorderColor      ui.Color
+	BorderWidth      float32
+	FocusBorderColor ui.Color
+	FocusGlow        ui.Color
+	ErrorBorderColor ui.Color
+	ErrorGlow        ui.Color
+	IconSize         float32
+	IconColor        ui.Color
+	IconFocusColor   ui.Color
+	TextColor        ui.Color
+	PlaceholderColor ui.Color
+	FontSize         float32
+	ReduceMotion     bool
+
+	// Password reveal toggle overrides. ToggleSize > 0 switches the toggle to
+	// the shared ghost button with these geometry and color values.
+	ToggleSize         float32
+	ToggleRadius       float32
+	ToggleIconSize     float32
+	ToggleShowLabel    string
+	ToggleHideLabel    string
+	ToggleForeground   ui.Color
+	ToggleCompactPress bool
 }
 
 // CardVariant selects the surface depth used by a card.
@@ -134,6 +178,21 @@ type CardOpts struct {
 	AlignStart bool
 }
 
+// SwitchPillOpts overrides the visual-only switch pill used inside rows.
+type SwitchPillOpts struct {
+	OnBackground    ui.Color
+	OnBorder        ui.Color
+	OffBackground   ui.Color
+	OffBorder       ui.Color
+	KnobOn          ui.Color
+	KnobOff         ui.Color
+	KnobBorder      ui.Color
+	KnobBorderWidth float32
+	NoKnobBorder    bool
+	DisabledAsOff   bool
+	ReduceMotion    bool
+}
+
 // ToggleRowOpts configures a switch row with title and optional description.
 type ToggleRowOpts struct {
 	Title        string
@@ -142,6 +201,26 @@ type ToggleRowOpts struct {
 	Disabled     bool
 	ReduceMotion bool
 	OnToggle     func(bool)
+
+	// Visual overrides; zero values keep the theme defaults.
+	PadV               float32
+	PadH               float32
+	Gap                float32
+	Radius             float32
+	Background         ui.Color
+	ActiveBackground   ui.Color
+	HoverBackground    ui.Color
+	BorderColor        ui.Color
+	ActiveBorderColor  ui.Color
+	BorderWidth        float32
+	TitleFontSize      float32
+	TitleWeight        int
+	TitleColor         ui.Color
+	DisabledTitleColor ui.Color
+	SubtitleFontSize   float32
+	SubtitleColor      ui.Color
+	DisabledOpacity    float32
+	Switch             SwitchPillOpts
 }
 
 // ListRowOpts controls list-row padding, radius and interaction state.
@@ -174,6 +253,31 @@ type ModalOpts struct {
 // ToastOpts configures the semantic tone of a toast pill.
 type ToastOpts struct {
 	Tone styles.Tone
+
+	// Key overrides the motion identity; the default is derived from text.
+	Key      string
+	Top      float32
+	MaxWidth float32
+	PadV     float32
+	PadH     float32
+	Gap      float32
+	Radius   float32
+	// NoSurface skips the themed modal surface so callers can paint an exact
+	// background/border/shadow recipe.
+	NoSurface    bool
+	Background   ui.Color
+	BorderColor  ui.Color
+	BorderWidth  float32
+	ShadowX      float32
+	ShadowY      float32
+	ShadowBlur   float32
+	ShadowSpread float32
+	ShadowColor  ui.Color
+	DotColor     ui.Color
+	DotRadius    float32
+	TextColor    ui.Color
+	FontSize     float32
+	FontWeight   int
 }
 
 // MenuRowOpts configures one navigation row with an optional sliding thumb.

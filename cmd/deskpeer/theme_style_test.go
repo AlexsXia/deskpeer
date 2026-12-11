@@ -189,7 +189,111 @@ func TestFlatLeavesMatchLegacyRendering(t *testing.T) {
 		})
 		assertSameImage(t, current, legacy)
 	})
+	fields := []struct {
+		name string
+		opts textInputOptions
+	}{
+		{"text-input", textInputOptions{Label: "Email", Placeholder: "name@example.com", Icon: icons.SVG(icons.Mail)}},
+		{"text-input-error", textInputOptions{Label: "Email", Placeholder: "name@example.com", HasError: true}},
+		{"text-input-disabled", textInputOptions{Label: "Email", Placeholder: "name@example.com", Disabled: true}},
+		{"text-input-focused", textInputOptions{Label: "Email", Placeholder: "name@example.com", AutoFocus: true}},
+		{"text-input-error-focused", textInputOptions{Label: "Email", Placeholder: "name@example.com", HasError: true, AutoFocus: true}},
+	}
+	for _, tc := range fields {
+		t.Run(tc.name, func(t *testing.T) {
+			current := renderLeaf(t, p, func(c *ui.Context) {
+				v := "alex@example.com"
+				textInputField(c, p, &v, tc.opts)
+			})
+			legacy := renderLeaf(t, p, func(c *ui.Context) {
+				v := "alex@example.com"
+				legacyTextInputField(c, p, &v, tc.opts)
+			})
+			assertSameImage(t, current, legacy)
+		})
+	}
+	passwords := []struct {
+		name string
+		show *bool
+	}{
+		{"password-hidden", nil},
+		{"password-masked", boolPtr(false)},
+		{"password-shown", boolPtr(true)},
+	}
+	for _, tc := range passwords {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := passwordInputOptions{Label: "Password", Placeholder: "Password", Show: tc.show}
+			current := renderLeaf(t, p, func(c *ui.Context) {
+				v := "hunter2"
+				passwordInputField(c, p, &v, opts)
+			})
+			legacy := renderLeaf(t, p, func(c *ui.Context) {
+				v := "hunter2"
+				legacyPasswordInputField(c, p, &v, opts)
+			})
+			assertSameImage(t, current, legacy)
+		})
+	}
+	for _, query := range []string{"", "laptop"} {
+		t.Run("search-"+query, func(t *testing.T) {
+			current := renderLeaf(t, p, func(c *ui.Context) {
+				q := query
+				craftedSearchFieldFocus(c, p, &q, "Search devices", "Search devices…", true)
+			})
+			legacy := renderLeaf(t, p, func(c *ui.Context) {
+				q := query
+				legacyCraftedSearchFieldFocus(c, p, &q, "Search devices", "Search devices…", true)
+			})
+			assertSameImage(t, current, legacy)
+		})
+	}
+	for _, tc := range []struct {
+		name     string
+		on       bool
+		disabled bool
+	}{
+		{"toggle-off", false, false},
+		{"toggle-on", true, false},
+		{"toggle-disabled-off", false, true},
+		{"toggle-disabled-on", true, true},
+	} {
+		t.Run("pill-"+tc.name, func(t *testing.T) {
+			current := renderLeaf(t, p, func(c *ui.Context) {
+				togglePill(c, p, tc.on, tc.disabled)
+			})
+			legacy := renderLeaf(t, p, func(c *ui.Context) {
+				legacyTogglePill(c, p, tc.on, tc.disabled)
+			})
+			assertSameImage(t, current, legacy)
+		})
+		t.Run("row-"+tc.name, func(t *testing.T) {
+			current := renderLeaf(t, p, func(c *ui.Context) {
+				on := tc.on
+				compactToggleRowDisabled(c, p, "Privacy Curtain", "Cover local displays while controlled.", &on, tc.disabled, nil)
+			})
+			legacy := renderLeaf(t, p, func(c *ui.Context) {
+				on := tc.on
+				legacyCompactToggleRowDisabled(c, p, "Privacy Curtain", "Cover local displays while controlled.", &on, tc.disabled, nil)
+			})
+			assertSameImage(t, current, legacy)
+		})
+	}
+	for _, tone := range []badgeTone{badgeNeutral, badgeSuccess, badgeDanger} {
+		t.Run(fmt.Sprintf("toast-%d", tone), func(t *testing.T) {
+			current := renderLeaf(t, p, func(c *ui.Context) {
+				a := &app{toastText: "Copied to clipboard", toastTone: tone}
+				a.toastOverlay(c, p)
+			})
+			legacy := renderLeaf(t, p, func(c *ui.Context) {
+				a := &app{toastText: "Copied to clipboard", toastTone: tone}
+				a.legacyToastOverlay(c, p)
+			})
+			assertSameImage(t, current, legacy)
+		})
+	}
 }
+
+func boolPtr(v bool) *bool { return &v }
 
 func renderLeaf(t *testing.T, p palette, fn func(*ui.Context)) image.Image {
 	t.Helper()
@@ -205,13 +309,28 @@ func assertSameImage(t *testing.T, got, want image.Image) {
 	if got.Bounds() != want.Bounds() {
 		t.Fatalf("bounds = %v, want %v", got.Bounds(), want.Bounds())
 	}
+	var count int
+	minX, minY := got.Bounds().Max.X, got.Bounds().Max.Y
+	maxX, maxY := got.Bounds().Min.X, got.Bounds().Min.Y
+	var firstX, firstY int
 	for y := got.Bounds().Min.Y; y < got.Bounds().Max.Y; y++ {
 		for x := got.Bounds().Min.X; x < got.Bounds().Max.X; x++ {
 			gr, gg, gb, ga := got.At(x, y).RGBA()
 			wr, wg, wb, wa := want.At(x, y).RGBA()
 			if gr != wr || gg != wg || gb != wb || ga != wa {
-				t.Fatalf("pixel (%d,%d) = %04x%04x%04x%04x, want %04x%04x%04x%04x", x, y, gr, gg, gb, ga, wr, wg, wb, wa)
+				if count == 0 {
+					firstX, firstY = x, y
+				}
+				count++
+				minX, minY = min(minX, x), min(minY, y)
+				maxX, maxY = max(maxX, x), max(maxY, y)
 			}
 		}
+	}
+	if count > 0 {
+		gr, gg, gb, ga := got.At(firstX, firstY).RGBA()
+		wr, wg, wb, wa := want.At(firstX, firstY).RGBA()
+		t.Fatalf("%d pixels differ in [%d,%d]-[%d,%d]; first (%d,%d) = %04x%04x%04x%04x, want %04x%04x%04x%04x",
+			count, minX, minY, maxX, maxY, firstX, firstY, gr, gg, gb, ga, wr, wg, wb, wa)
 	}
 }

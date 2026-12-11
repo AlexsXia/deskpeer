@@ -1120,3 +1120,11 @@
 - **证据**：2026-12-11 `feat/theme-componentization-all` 分支：`go test ./internal/repoguard` 报 `schema.go: 466 lines exceeds 400-line UI file limit`、`emit_mobile.go: 413 lines`；`gofmt -w` 后 `git diff --stat` 显示 43 个无关文件，恢复并 amend 为 `05f5aea`；`TestMobileDesignLayerIsolation` 在剥离 `//` 注释后通过。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：行数门禁是设计约束而不是事后补丁信号；格式化只作用于“我改过的文件”，提交前先读 `git diff --stat` 再决定 stage。
+
+### L-107 迁移纯图标按钮到共享 `Button` 时必须显式 `IconOnly`；`Label()` 在 legacy 只做无障碍，在共享组件会变成可见文字
+
+- **规则**：把 `ui.ButtonBase(...).Label(...)` 的纯图标按钮（密码显隐、搜索清除、toolbar icon 等）迁移到 `theme.Button` 时，必须设 `IconOnly: true`（或传空 label）。像素对照测试要显式覆盖纯图标按钮；当差异只落在图标附近时，先分别渲染“图标本身”和“空按钮”，再对比整按钮，避免把文字渲染误判为几何偏移。
+- **原因**：legacy MyGo `ButtonBase.Label()` 仅作为无障碍标签，不绘制文字；共享 `Button` 为了普通按钮的文案显示，会在 label 非空时插入 `ui.Text`。迁移时只传了 `ButtonOpts.Icon`，导致密码框的“Show password”和搜索框的“Clear search”被画进 28×28/22×22 的按钮里，图标被挤偏；表面看起来像 1px 布局差异。
+- **证据**：2026-12-11 `TestFlatLeavesMatchLegacyRendering/password-*` 与 `search-laptop` 分别报 84–189 个像素差异，范围集中在 `[425,34]–[458,46]`；单独渲染图标完全一致、空按钮也仅差 label 文字区域。补 `IconOnly: true` 后全部逐像素通过。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：共享组件的 a11y label 与可见文案必须分离；纯图标按钮一律 `IconOnly`，并在迁移清单里把“有图标但无文案”的按钮单独列为一类测试。

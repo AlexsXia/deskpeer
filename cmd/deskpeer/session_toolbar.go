@@ -415,7 +415,7 @@ func sessionPopoverToggleRow(c *ui.Context, p palette, title, subtitle, shortcut
 					tText(c, subtitle).FontSize(10.5).LineHeight(1.3).TextColor(p.TextMuted)
 				}
 			})
-			renderLegacyTogglePill(c, p, on, disabled)
+			togglePill(c, p, on, disabled)
 		})
 	})
 	if btn.Clicked() && !disabled && onToggle != nil {
@@ -548,7 +548,7 @@ func sessionCardToggleRow(c *ui.Context, p palette, title, subtitle string, on, 
 					tText(c, subtitle).FontSize(10).LineHeight(1.25).TextColor(p.TextMuted)
 				}
 			})
-			renderLegacyTogglePill(c, p, on, disabled)
+			togglePill(c, p, on, disabled)
 		})
 	})
 	if btn.Clicked() && !disabled && onToggle != nil {
