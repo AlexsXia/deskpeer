@@ -817,14 +817,19 @@ ios/DeskPeerApp/UI/
   - iOS：`UI/Design/Tokens/TwelveTTokensGen.swift`、`MinimalTokensGen.swift`。
 - 新增 `ColorSwitchKnob` 语义角色；`TestLoadAndEmitAllTargets` 覆盖 12 个生成产物，新增 `TestFlatPresetsCoverSemanticRoles`。
 
-### 12.3 PR 4（桌面部分已完成）
+### 12.3 PR 4（桌面，已完成）
 
 - 第二批共享组件：`ToggleSwitch`、`ToggleRow`、`ListRow`、`BottomBar`、`Modal`、`Toast`；N4 的 `kit.ToggleSwitch`、`ToggleRow`、`ListRow`、`BottomDock`、`ModalOverlay`、`ToastOverlay` 改为薄包装。
 - `kit/theme.BackdropColor` 按 `ThemeStyle.Dark()` 复用 N4 的 0.42/0.68 遮罩透明度；N4 快照仍逐字节一致。
 - 新增 `palette.themeStyle` 适配器与 `app.currentThemeStyle`，12T/极简 palette 可渲染共享组件；`elevatedCard` 已迁移到 `theme.Card`，桌面 `cmd/deskpeer` 测试通过。
 - `Button` 增加字体/图标/内边距/宽度/前景覆盖、`NoHoverPose`、`NoDisabledOpacity` 与 pressed 表面；`primaryButton`、`secondaryButton`、`toolbarButton`、`toolbarIconButton` 已迁移，12T 的 36/34/28 高度、12/12.5 字号、15px 图标、hover/pressed 颜色与“hover 不缩放”行为保持不变。
 - 新增 `ColorSwitchKnob`、`RoleSecondary`、`RoleGhost` 语义角色与 `FlatSurfaceStyle.PressedBackground`，生成器同步输出 pressed token；N4 快照仍逐字节一致。
-- 尚未迁移的桌面叶子：`sessionToolButton`、legacy segmented、text/password input、legacy toggle pill、toast/error banner。它们仍有 12T 专用几何与动效，需要按页面声明视觉调整后再迁移。
+- 第二批桌面叶子迁移（12T/极简走共享 kit，N4 保留 legacy 分支以保证陶瓷质感）：
+  - `sessionToolButton`（约 50 处调用）、`dangerButton`、`filterChip`、`errorBanner`、`flatSegmented`（21 处）迁移到 `theme.Button` / `theme.Card` / `theme.Segmented`；新增 `ButtonTool`、`ButtonChip`、`CardDanger` 变体与 `ButtonOpts`/`SegmentedOpts` 几何、前景、边框、pressed 覆盖。
+  - 主机浮层 `hostOverlayActionButton`、`hostOverlayIconButton` 迁移到 `theme.Button`；后者使用 `IconOnly` + `NoPadding` 保持 32×32 命中区与 16px 图标。
+  - `cmd/deskpeer/components_legacy_12t.go` 保留原 12T 渲染函数，供 N4 分支与像素对照测试使用；`components.go` 从 988 行降到 819 行（上限 940）。
+  - 新增 `TestFlatLeavesMatchLegacyRendering`：对上述叶子的 normal/hover/pressed/disabled 状态做共享组件与 legacy 渲染的逐像素比较，全部一致；N4 light/dark 快照仍逐字节一致。
+- 尚未迁移的桌面叶子：`textInputField`/`passwordInputField`（含格式化与选区行为）、`compactToggleRowDisabled` 的 legacy 开关胶囊、`toastOverlay`、`topNavTab`/徽标等页面私有件。它们仍有 12T 专用几何与动效，需要按页面声明视觉调整后再迁移。
 
 ### 12.4 PR 5（Android 组件层，已完成）
 
@@ -832,7 +837,11 @@ ios/DeskPeerApp/UI/
 - 三个 token 适配器：`TwelveTThemeStyle`、`MinimalThemeStyle`、`N4ThemeStyle`；N4 复用 `N4TokensGen` 的渐变/倒角/阴影/镜面高光与既有 N4 几何，12T/极简只读生成 token，不写裸色值。
 - 共享组件：`Surface`、`Button`、`Card`、`Field`、`Segmented`、`StatusPill`、`MenuRow`、`ToggleRow`、`ListRow`、`BottomBar`、`Modal`、`Toast`，以及 `ThemeGallery`/`ThemeGalleryPreviews`（6 个 @Preview，覆盖 12T/极简/N4 × 浅/深）。
 - `DeskPeerTheme` 根提供器已注入 `DeskPeerDesignTheme`，现有页面无需改动即可读取 `LocalThemeStyle`；现有 N4/minimal/screens 页面与视觉未迁移、未改变。
-- 验证：`bash gradlew :app:compileDebugKotlin`、`bash gradlew :app:testDebugUnitTest`（307 个测试、0 失败，其中 `ThemeStyleTest` 8 个）。
+- 第二批页面叶子迁移：
+  - `MinimalCard`、`MinimalStatusPill`、N4 `N4HeroCard`/`N4RaisedCard`/`N4StatusPill`、12T `StatusPill` 改为共享 `Card`/`StatusPill` 的薄包装，用显式调色板参数保持原视觉。
+  - `Card` 增加 `fill`、`borderColor`、`fillWidth`、`showRipple`、`showFocusRing`、`contentModifier` 迁移覆盖；`StatusPill` 增加前景/背景/边框/圆点/间距/字重覆盖。
+  - `Surface` 绘制顺序修正为 fill → content → inset → specular，与 N4 kit 一致。
+- 验证：`bash gradlew :app:compileDebugKotlin :app:testDebugUnitTest`（307 个测试、0 失败；一次 `NatProbeTest` 偶发失败重跑通过）、`:app:lintDebug` 通过。
 
 ### 12.5 PR 6（iOS 组件层，已完成）
 
@@ -840,13 +849,18 @@ ios/DeskPeerApp/UI/
 - 三个 token 适配器：`ThemeStyleTwelveT`、`ThemeStyleMinimal`、`ThemeStyleN4`；N4 复用 `N4TokensGen` 与既有 N4 kit 的 48/44 按钮高度、13/18/24 圆角、46×26 开关、渐变/倒角/镜面高光配方。
 - 11 个共享 SwiftUI 组件：`DeskPeerButton`、`DeskPeerCard`、`DeskPeerField`、`DeskPeerSegmented`、`DeskPeerStatusPill`、`DeskPeerMenuRow`、`DeskPeerToggleRow`、`DeskPeerListRow`、`DeskPeerBottomBarView`、`DeskPeerModal`、`DeskPeerToast`。
 - `RootContentView` 已注入 `\.deskPeerThemeStyle` 环境值；现有页面与视觉未迁移、未改变。
-- 验证：`xcodebuild ... -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build` → `BUILD SUCCEEDED`；token 解析临时可执行程序覆盖 5 种 preset × 浅/深 × 高对比度并通过；`go test ./internal/repoguard` 通过。
+- 第二批页面叶子迁移（14 个文件）：
+  - `MinimalComponents.swift`（`MinimalCard`/`MinimalPillButton`/`MinimalChip`/`MinimalStatusPill`/`MinimalFieldBox`/`MinimalBottomBar`）、`DeskPeerComponents.swift`（`PaperPanel`/`PrimaryActionButton`/`SecondaryActionButton`/`StatusPill`/`OptionPillChip`/`DeskPeerFieldBox`）、`N4Surfaces.swift`（`N4HeroCard`/`N4RaisedCard`/`N4PrimaryButton`/`N4SecondaryButton`/`N4SegmentedRow`/`N4StatusPill`/`N4BottomBar`）改为共享组件薄包装，仅保留主题配方覆盖。
+  - `DeskPeerSurface` 增加 `styleOverride`/`decorOpacity`/`shadowsEnabled`；`DeskPeerButton` 增加 inline/overlay loading、图标/尺寸/前景/表面覆盖、禁用填充透明度与阴影抑制、按压缩放/位移参数；`DeskPeerCard` 增加圆角/表面覆盖与内容裁剪；`DeskPeerStatusPill` 增加字体/颜色/边框/圆点/间距覆盖；`DeskPeerSegmented` 增加禁用透明度、hover 开关与选中动画覆盖；`DeskPeerBottomBarView` 增加每项几何/颜色/分隔线/背景与 matched geometry 覆盖。
+  - `ThemeStyle` 增加底栏 recipe；12T 根视图删除私有 `DeskPeerBottomBar` 实现，改用共享底栏并保留安全区表面；`AppTab` 增加 `navigationID` 映射。
+- 验证：`xcodebuild -project ios/DeskPeer.xcodeproj -scheme DeskPeer -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/deskpeer-derived-data CODE_SIGNING_ALLOWED=NO build` → `BUILD SUCCEEDED`；`go test ./internal/repoguard` 通过。
 
 ### 12.6 待完成
 
-- 12T/极简页面壳与剩余叶子组件迁移：Android/iOS 现有页面尚未改为调用 `ui/design`、`UI/Design` 共享组件；桌面仍有 `sessionToolButton`、legacy segmented、text/password input、legacy toggle pill、toast/error banner。
-- 移动端 N4 包装迁移与共享 section（PR 8+）。
-- 三端 18 组合 gallery 截图验收；移动端暂无持久化 UI 测试目标（iOS 设计层仅做了临时可执行验证）。
+- 页面级（screens）迁移：三端 kit 包装已统一到共享组件，但页面仍直接调用各 kit 的包装函数；下一步在页面层逐步替换为 `ui/design` / `UI/Design` / `kit/theme` 直调并删除重复包装（PR 8+）。
+- 桌面剩余叶子：`textInputField`/`passwordInputField`（含格式化与选区）、`compactToggleRowDisabled` 的 legacy 开关胶囊、`toastOverlay`、`topNavTab`/徽标。
+- 移动端 N4 页面壳与共享 section（PR 8+）。
+- 三端 18 组合 gallery 截图验收；移动端暂无持久化 UI 测试目标（iOS 设计层仅做了临时可执行验证 + `xcodebuild` 编译验证）。
 
 ---
 
