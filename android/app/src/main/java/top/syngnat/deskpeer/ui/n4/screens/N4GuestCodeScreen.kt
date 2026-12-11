@@ -61,7 +61,7 @@ import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
-import top.syngnat.deskpeer.ui.n4.kit.N4Background
+import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.design.components.ToggleSwitch as DesignToggleSwitch
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
@@ -104,7 +104,7 @@ fun N4GuestCodeScreen(
 
     val canSubmit = digits.length == 9 && (connectMode == 0 || unattendedPin.length == 6) && !uiState.busy
 
-    N4Background(applyBottomInsets = applyBottomInsets) {
+    DesignScreenBackground(applyBottomInsets = applyBottomInsets) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

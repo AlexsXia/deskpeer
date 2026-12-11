@@ -913,6 +913,10 @@ ios/DeskPeerApp/UI/
   - `FieldRecipe` 增加文字/占位样式与横向内容内边距，共享 `Field` 按配方回退；极简适配器下发卡片 16dp 圆角/零间距/水波纹/无焦点环，输入框 56dp 高度、16dp 内边距、15/14sp 排版、textMuted 禁用色与 accent 焦点描边。
   - 删除 `MinimalCard`/`MinimalIconButton`/`MinimalTextField`，5 个极简文件 16 处改为 `DesignCard`/`DesignButton`/`DesignField` 直调（`onValueChange`→`onChange`、`enabled = !x`→`disabled = x`、`isError`→`hasError`）；`MinimalSectionHeader`/`MinimalQuickChip`/`MinimalAvatar`/`MinimalDeviceRow` 保留为极简页面私有布局。
   - 验证：`bash gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug` 通过（307 个测试、0 失败）；`go test ./internal/repoguard -count=1`、`go test ./...`、`go vet ./...`、`go run ./tools/gen-ui-spec -target all -check` 全部通过。
+- 第十六批 Android 页面层直调（共享页面背景）：
+  - 新增共享 `ScreenBackground`：读取 `LocalThemeStyle.current` 的 canvas 色，统一状态栏安全区与可选底部导航栏安全区，替代各主题各自的页面背景壳。
+  - 删除 `N4Background`（整个 `N4Surfaces.kt`）与 12T `PaperBackground`；4 个 N4 页面、4 个 12T 页面与 `BootScreen` 共 9 处改为 `DesignScreenBackground` 直调，N4/12T canvas 色与原先 `n4.canvasBg`/`p.bg` 同源。
+  - 验证：`bash gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug` 通过（307 个测试、0 失败）；`go test ./internal/repoguard -count=1`、`go test ./...`、`go vet ./...`、`go run ./tools/gen-ui-spec -target all -check` 全部通过。
 
 ### 12.5 PR 6（iOS 组件层，已完成）
 
@@ -967,7 +971,7 @@ ios/DeskPeerApp/UI/
 
 - 页面级（screens）迁移：N4、极简与 12T 页面均已直调共享组件并删除主题包装；N4 仅剩 `N4SessionKindPicker` 页面私有布局，12T/极简仅剩页面私有布局。
 - 桌面通用叶子与绘制件已全部迁移（含 `BrandMark`、`IconWell`）；桌面仅剩页面私有布局，无待迁移的通用组件。
-- Android N4 通用输入与控件包装已全部直调（含 `N4Slider` 与 `N4BottomBar`，`N4Inputs.kt`/`N4Controls.kt` 已删除）；极简表示层包装已全部收敛（`MinimalPillButton`/`MinimalStatusPill`/`MinimalChip`/`MinimalCard`/`MinimalIconButton`/`MinimalTextField` 已删除，新增共享 `Chip`/`CardRecipe`/`FieldRecipe` 扩展），仅剩 `MinimalSectionHeader`/`MinimalQuickChip`/`MinimalAvatar`/`MinimalDeviceRow` 页面私有布局；剩余 `N4Background`/`N4BrandMark`/`N4Stage*` 页面壳；iOS 侧通用叶子已全部直调。
+- Android N4 通用输入与控件包装已全部直调（含 `N4Slider` 与 `N4BottomBar`，`N4Inputs.kt`/`N4Controls.kt` 已删除）；极简表示层包装已全部收敛（`MinimalPillButton`/`MinimalStatusPill`/`MinimalChip`/`MinimalCard`/`MinimalIconButton`/`MinimalTextField` 已删除，新增共享 `Chip`/`CardRecipe`/`FieldRecipe` 扩展），仅剩 `MinimalSectionHeader`/`MinimalQuickChip`/`MinimalAvatar`/`MinimalDeviceRow` 页面私有布局；页面背景壳已统一为共享 `ScreenBackground`（`N4Background`/`PaperBackground` 已删除）；剩余 `N4BrandMark`/`N4Stage*` 等 N4 页面私有布局；iOS 侧通用叶子已全部直调。
 - 移动端剩余为页面私有布局、Android N4 包装直调与 12T/极简页面包装收敛。
 - 移动端 N4 页面壳与共享 section（PR 8+）。
 - 三端 18 组合 gallery 截图验收；移动端暂无持久化 UI 测试目标（iOS 设计层仅做了临时可执行验证 + `xcodebuild` 编译验证）。

@@ -67,7 +67,7 @@ import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.ui.components.BrandLockup
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.FieldError
-import top.syngnat.deskpeer.ui.components.PaperBackground
+import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.components.PaperPanel
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.SecondaryActionButton
@@ -123,7 +123,7 @@ fun WelcomeScreen(
         if (mode == AuthMode.LOGIN) onLogin(email.trim(), password) else onRegister(email.trim(), password)
     }
 
-    PaperBackground(applyBottomInsets = applyBottomInsets) {
+    DesignScreenBackground(applyBottomInsets = applyBottomInsets) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

@@ -20,18 +20,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -69,34 +63,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.ui.design.DeskPeerThemeStyle
+import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
-
-@Composable
-fun PaperBackground(
-    modifier: Modifier = Modifier,
-    applyBottomInsets: Boolean = true,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    val p = LocalDeskPeerPalette.current
-    Box(modifier.fillMaxSize().background(p.bg)) {
-        val baseModifier = Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
-        val columnModifier = if (applyBottomInsets) {
-            baseModifier.windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
-        } else {
-            baseModifier
-        }
-        Column(
-            modifier = columnModifier,
-            content = content,
-        )
-    }
-}
 
 @Composable
 fun DeskPeerMark(size: Dp = 44.dp, modifier: Modifier = Modifier) {
@@ -474,7 +446,7 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
 @Composable
 fun BootScreen(message: String) {
     val p = LocalDeskPeerPalette.current
-    PaperBackground {
+    DesignScreenBackground(applyBottomInsets = true) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
