@@ -1,0 +1,77 @@
+package main
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// compactRTTSuffix separates the trailing latency segment ("RTT 14ms") from the
+// compact session meta string so the top bar can paint it with a健康度 color
+// instead of the same neutral tone as resolution/FPS/transport.
+const compactRTTSuffix = " · RTT "
+
+// splitCompactRTT splits "1440p · 30fps · P2P · RTT 14ms" into the main label
+// and the latency segment. ok is false when the meta carries no latency yet.
+func splitCompactRTT(label string) (main, rtt string, ok bool) {
+	idx := strings.LastIndex(label, compactRTTSuffix)
+	if idx < 0 {
+		return label, "", false
+	}
+	main = label[:idx]
+	rtt = strings.TrimSpace(label[idx+len(compactRTTSuffix):])
+	if rtt == "" {
+		return label, "", false
+	}
+	return main, "RTT " + rtt, true
+}
+
+// parseCompactRTTMillis extracts the millisecond value from a "14ms" segment.
+func parseCompactRTTMillis(rtt string) int {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rtt), "RTT "))
+	trimmed = strings.TrimSuffix(trimmed, "ms")
+	ms, err := strconv.Atoi(strings.TrimSpace(trimmed))
+	if err != nil {
+		return 0
+	}
+	return ms
+}
+
+// rttToneColor maps latency to a legibility-safe semantic color: <=60 ms is
+// "direct and healthy", <=120 ms is usable but worth noticing, above that is a
+// degraded path (usually a relay detour or a congested uplink).
+func rttToneColor(p palette, ms int) ui.Color {
+	switch compactRTTRange(ms) {
+	case compactRTTGood:
+		return p.Success
+	case compactRTTWarn:
+		return p.Warning
+	case compactRTTBad:
+		return p.Danger
+	default:
+		return p.TextMuted
+	}
+}
+
+const (
+	compactRTTNone uint8 = iota
+	compactRTTGood
+	compactRTTWarn
+	compactRTTBad
+)
+
+// compactRTTRange buckets latency for both themes so the desktop 12T pill and
+// the N4 keycap paint the same threshold with their own token colors.
+func compactRTTRange(ms int) uint8 {
+	switch {
+	case ms <= 0:
+		return compactRTTNone
+	case ms <= 60:
+		return compactRTTGood
+	case ms <= 120:
+		return compactRTTWarn
+	default:
+		return compactRTTBad
+	}
+}

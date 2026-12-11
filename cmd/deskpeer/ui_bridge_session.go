@@ -378,6 +378,9 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 		st.DeviceName = tr("Remote desktop")
 	}
 	st.CompactMeta = compactSessionMeta(cs)
+	if _, rtt, ok := splitCompactRTT(st.CompactMeta); ok {
+		st.CompactRTTRange = compactRTTRange(parseCompactRTTMillis(rtt))
+	}
 	st.Connected = cs.mediaConnected.Load()
 	st.ForceRelay = cs.forceRelay
 	st.FitMode = cs.fitMode

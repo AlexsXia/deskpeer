@@ -42,6 +42,7 @@ type SessionState struct {
 	StatusText               string
 	StatusDetail             string
 	CompactMeta              string
+	CompactRTTRange          uint8 // latency bucket: 0 none, 1 good, 2 warning, 3 bad
 	Connected                bool
 	HasVideoFrame            bool
 	ViewOnly                 bool

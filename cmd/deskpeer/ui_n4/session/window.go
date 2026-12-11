@@ -55,7 +55,7 @@ func RenderWindow(
 			if st.FullscreenChromeHidden {
 				stageRadius = 0
 			}
-			stage := ui.Box(c).Key("n4-stage-"+st.Tabs.ActiveID).Grow(1).MinWidth(0).HeightPercent(100).Radius(stageRadius).Background(stageBG).Clip()
+			stage := ui.Box(c).Key("n4-stage-" + st.Tabs.ActiveID).Grow(1).MinWidth(0).HeightPercent(100).Radius(stageRadius).Background(stageBG).Clip()
 			stageKind := styles.SurfaceStage
 			if (st.Agent.Active && st.Agent.ViewMode == 0) || st.Files.Open {
 				stageKind = styles.SurfaceGroove
@@ -174,9 +174,7 @@ func renderDesktopSessionControls(c *ui.Context, tok styles.Tokens, st uibridge.
 	if diagText == "" {
 		diagText = act.Translate("Diagnostics")
 	}
-	renderToolbarToggleButton(c, tok, diagText, icons.Activity, 0, st.Diagnostics.Open, false, reduceMotion, act.ToggleDiagnostics).
-		Label(act.Translate("Diagnostics")).
-		Tooltip(act.Translate("Diagnostics"))
+	renderDesktopDiagToggle(c, tok, diagText, st, act, reduceMotion)
 
 	kit.VerticalDivider(c, tok, 16)
 
@@ -294,8 +292,8 @@ func renderDiagnosticsDrawer(c *ui.Context, tok styles.Tokens, d uibridge.Sessio
 			ui.Scroll(c).Grow(1).WidthPercent(100).MinHeight(0).Children(func() {
 				ui.Column(c).WidthPercent(100).Gap(12).Children(func() {
 					ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-						metricWell(c, tok, "RTT", fmt.Sprintf("%.1f ms", d.RTTMs), styles.ToneSuccess, reduceMotion)
-						metricWell(c, tok, "FPS", fmt.Sprintf("%.0f fps", d.FPS), styles.ToneNeutral, reduceMotion)
+						metricWell(c, tok, act.Translate("RTT"), fmt.Sprintf("%.1f ms", d.RTTMs), styles.ToneSuccess, reduceMotion)
+						metricWell(c, tok, act.Translate("FPS"), fmt.Sprintf("%.0f fps", d.FPS), styles.ToneNeutral, reduceMotion)
 					})
 					ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
 						metricWell(c, tok, act.Translate("Loss"), fmt.Sprintf("%.2f%%", d.PacketLoss), styles.ToneNeutral, reduceMotion)

@@ -265,8 +265,18 @@ func sessionCompactPillButton(
 		if icon != nil {
 			ui.Icon(c, icon).Size(13, 13).TextColor(fg)
 		}
-		if translated != "" {
-			ui.Text(c, translated).FontSize(11.5).FontWeight(500).TextColor(fg).SingleLine()
+		// The live telemetry label is "1440p · 30fps · P2P · RTT 14ms". Paint the
+		// latency segment with a health tone so a slow path is visible at a
+		// glance instead of hiding inside one neutral-colored string.
+		main, rtt, hasRTT := splitCompactRTT(translated)
+		if main != "" {
+			ui.Text(c, main).FontSize(11.5).FontWeight(500).TextColor(fg).SingleLine()
+		}
+		if hasRTT {
+			if main != "" {
+				ui.Text(c, "·").FontSize(11.5).FontWeight(500).TextColor(fg).SingleLine()
+			}
+			ui.Text(c, rtt).FontSize(11.5).FontWeight(600).TextColor(rttToneColor(p, parseCompactRTTMillis(rtt))).SingleLine()
 		}
 		if chevron {
 			ui.Icon(c, chevronDownSVG).Size(10, 10).TextColor(fg)

@@ -472,7 +472,7 @@ func diagMetricCard(c *ui.Context, p palette, label, value string, fg ui.Color) 
 	card := ui.Column(c).Grow(1).Padding(9, 10).Radius(9).Background(p.CardBG).Border(1, p.Border).Gap(2)
 	motion.ApplySurfaceTransition(card, rm)
 	card.Children(func() {
-		ui.Text(c, label).FontSize(10).TextColor(p.TextMuted)
+		ui.Text(c, tr(label)).FontSize(10).TextColor(p.TextMuted)
 		motion.ApplyNumericTransition(ui.Text(c, value).FontSize(14).FontWeight(700).TextColor(fg), rm)
 	})
 }
