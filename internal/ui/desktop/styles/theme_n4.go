@@ -157,7 +157,7 @@ func (t n4Theme) ApplySurface(el ui.Element, role SurfaceRole, state SurfaceStat
 	switch role {
 	case RolePrimary:
 		return ApplySurface(el, t.tok, SurfacePrimary, state.Hovered, state.Focused)
-	case RoleKeycap:
+	case RoleKeycap, RoleSecondary:
 		return ApplySurface(el, t.tok, SurfaceKeycap, state.Hovered, state.Focused)
 	case RoleDanger:
 		tp := ResolveTone(t.tok, ToneDanger)

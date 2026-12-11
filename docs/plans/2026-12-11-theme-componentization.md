@@ -822,7 +822,9 @@ ios/DeskPeerApp/UI/
 - 第二批共享组件：`ToggleSwitch`、`ToggleRow`、`ListRow`、`BottomBar`、`Modal`、`Toast`；N4 的 `kit.ToggleSwitch`、`ToggleRow`、`ListRow`、`BottomDock`、`ModalOverlay`、`ToastOverlay` 改为薄包装。
 - `kit/theme.BackdropColor` 按 `ThemeStyle.Dark()` 复用 N4 的 0.42/0.68 遮罩透明度；N4 快照仍逐字节一致。
 - 新增 `palette.themeStyle` 适配器与 `app.currentThemeStyle`，12T/极简 palette 可渲染共享组件；`elevatedCard` 已迁移到 `theme.Card`，桌面 `cmd/deskpeer` 测试通过。
-- 尚未迁移的桌面叶子：`primaryButton`/`secondaryButton`/toolbar 按钮、legacy segmented、text/password input、legacy toggle pill、toast/error banner。它们仍有 12T 专用几何与动效，需要按页面声明视觉调整后再迁移。
+- `Button` 增加字体/图标/内边距/宽度覆盖、`NoHoverPose`、`NoDisabledOpacity` 与 pressed 表面；`primaryButton`、`secondaryButton` 已迁移，12T 的 36/34 高度、12.5 字号、15px 图标、hover/pressed 颜色与“hover 不缩放”行为保持不变。
+- 新增 `ColorSwitchKnob`、`RoleSecondary` 语义角色与 `FlatSurfaceStyle.PressedBackground`，生成器同步输出 pressed token；N4 快照仍逐字节一致。
+- 尚未迁移的桌面叶子：`toolbarButton`/`toolbarIconButton`/`sessionToolButton`、legacy segmented、text/password input、legacy toggle pill、toast/error banner。它们仍有 12T 专用几何与动效，需要按页面声明视觉调整后再迁移。
 
 ### 12.4 待完成
 

@@ -44,11 +44,13 @@ type FlatSurface struct {
 }
 
 type FlatSurfaceColors struct {
-	Fill        string `json:"fill"`
-	Border      string `json:"border"`
-	Content     string `json:"content,omitempty"`
-	HoverFill   string `json:"hoverFill,omitempty"`
-	HoverBorder string `json:"hoverBorder,omitempty"`
+	Fill          string `json:"fill"`
+	Border        string `json:"border"`
+	Content       string `json:"content,omitempty"`
+	HoverFill     string `json:"hoverFill,omitempty"`
+	HoverBorder   string `json:"hoverBorder,omitempty"`
+	PressedFill   string `json:"pressedFill,omitempty"`
+	PressedBorder string `json:"pressedBorder,omitempty"`
 }
 
 type ThemedColor struct {
@@ -318,11 +320,13 @@ func validateFlatStyles(s *StyleSpec) error {
 		for side, c := range map[string]FlatSurfaceColors{"light": sf.Light, "dark": sf.Dark} {
 			ctx := fmt.Sprintf("flatSurfaces.%s.%s", k, side)
 			for name, val := range map[string]string{
-				"fill":        c.Fill,
-				"border":      c.Border,
-				"content":     c.Content,
-				"hoverFill":   c.HoverFill,
-				"hoverBorder": c.HoverBorder,
+				"fill":          c.Fill,
+				"border":        c.Border,
+				"content":       c.Content,
+				"hoverFill":     c.HoverFill,
+				"hoverBorder":   c.HoverBorder,
+				"pressedFill":   c.PressedFill,
+				"pressedBorder": c.PressedBorder,
 			} {
 				if val != "" {
 					if err := checkHex(ctx+"."+name, val); err != nil {

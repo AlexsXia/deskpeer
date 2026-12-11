@@ -7,12 +7,14 @@ import "github.com/egoist/mygo/ui"
 // get gradients or chamfers from a token file; their depth comes from color
 // steps and, where explicitly provided, a short shadow list.
 type FlatSurfaceStyle struct {
-	Background      ui.Color
-	HoverBackground ui.Color
-	Border          ui.Color
-	HoverBorder     ui.Color
-	BorderWidth     float32
-	Shadows         []ShadowToken
+	Background        ui.Color
+	HoverBackground   ui.Color
+	PressedBackground ui.Color
+	Border            ui.Color
+	HoverBorder       ui.Color
+	PressedBorder     ui.Color
+	BorderWidth       float32
+	Shadows           []ShadowToken
 }
 
 // FlatThemeSpec is the data a flat preset supplies to the shared kit. Missing
@@ -137,7 +139,14 @@ func (f flatTheme) ApplySurface(el ui.Element, role SurfaceRole, state SurfaceSt
 	}
 	bg := s.Background
 	border := s.Border
-	if state.Hovered {
+	if state.Pressed {
+		if s.PressedBackground != (ui.Color{}) {
+			bg = s.PressedBackground
+		}
+		if s.PressedBorder != (ui.Color{}) {
+			border = s.PressedBorder
+		}
+	} else if state.Hovered {
 		if s.HoverBackground != (ui.Color{}) {
 			bg = s.HoverBackground
 		}

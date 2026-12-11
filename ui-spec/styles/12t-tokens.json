@@ -68,14 +68,20 @@
   },
   "flatSurfaces": {
     "primary": {
-      "light": { "fill": "#4F46E5", "hoverFill": "#4338CA", "border": "#4F46E5", "content": "#FFFFFF" },
-      "dark": { "fill": "#F0A66D", "hoverFill": "#E89555", "border": "#F0A66D", "content": "#141117" },
+      "light": { "fill": "#4F46E5", "hoverFill": "#4338CA", "pressedFill": "#3730A3", "border": "#4F46E5", "content": "#FFFFFF" },
+      "dark": { "fill": "#F0A66D", "hoverFill": "#E89555", "pressedFill": "#D98A4F", "border": "#F0A66D", "content": "#141117" },
       "borderWidth": 0,
       "radius": "sm"
     },
     "keycap": {
-      "light": { "fill": "#EDE6F3", "hoverFill": "#E5DCF0", "border": "#DFD6E8", "content": "#141117" },
-      "dark": { "fill": "#241E29", "hoverFill": "#2C2533", "border": "#322938", "content": "#F6EFFA" },
+      "light": { "fill": "#EDE6F3", "hoverFill": "#E5DCF0", "pressedFill": "#DFD5EA", "border": "#DFD6E8", "content": "#141117" },
+      "dark": { "fill": "#241E29", "hoverFill": "#2C2533", "pressedFill": "#352C3D", "border": "#322938", "content": "#F6EFFA" },
+      "borderWidth": 1,
+      "radius": "sm"
+    },
+    "secondary": {
+      "light": { "fill": "#FFFFFF", "hoverFill": "#E7DFF0", "pressedFill": "#DFD5EA", "border": "#DFD6E8", "content": "#141117" },
+      "dark": { "fill": "#241E29", "hoverFill": "#2C2533", "pressedFill": "#352C3D", "border": "#322938", "content": "#F6EFFA" },
       "borderWidth": 1,
       "radius": "sm"
     },
@@ -86,8 +92,8 @@
       "radius": "sm"
     },
     "dangerSolid": {
-      "light": { "fill": "#B4233C", "hoverFill": "#9F1C33", "border": "#B4233C", "content": "#FFFFFF" },
-      "dark": { "fill": "#FB7185", "hoverFill": "#F45B73", "border": "#FB7185", "content": "#141117" },
+      "light": { "fill": "#B4233C", "hoverFill": "#9F1C33", "pressedFill": "#8A1229", "border": "#B4233C", "content": "#FFFFFF" },
+      "dark": { "fill": "#FB7185", "hoverFill": "#F45B73", "pressedFill": "#E8556C", "border": "#FB7185", "content": "#141117" },
       "borderWidth": 0,
       "radius": "sm"
     },

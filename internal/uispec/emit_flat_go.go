@@ -58,6 +58,7 @@ var flatColorBindings = []flatColorBinding{
 var flatSurfaceBindings = []flatSurfaceBinding{
 	{"primary", "RolePrimary"},
 	{"keycap", "RoleKeycap"},
+	{"secondary", "RoleSecondary"},
 	{"danger", "RoleDanger"},
 	{"dangerSolid", "RoleDangerSolid"},
 	{"card", "RoleCard"},
@@ -242,6 +243,12 @@ func writeFlatSurfaces(buf *bytes.Buffer, s *StyleSpec, lower string) {
 			}
 			if c.HoverBorder != "" {
 				fmt.Fprintf(buf, ", HoverBorder: ui.Hex(%q)", c.HoverBorder)
+			}
+			if c.PressedFill != "" {
+				fmt.Fprintf(buf, ", PressedBackground: ui.Hex(%q)", c.PressedFill)
+			}
+			if c.PressedBorder != "" {
+				fmt.Fprintf(buf, ", PressedBorder: ui.Hex(%q)", c.PressedBorder)
 			}
 			if sf.BorderWidth > 0 {
 				fmt.Fprintf(buf, ", BorderWidth: %v", sf.BorderWidth)
