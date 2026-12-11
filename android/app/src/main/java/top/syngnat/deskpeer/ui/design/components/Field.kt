@@ -41,6 +41,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.ui.design.SurfaceRole
+import top.syngnat.deskpeer.ui.design.SurfaceStyle
+import top.syngnat.deskpeer.ui.design.TextStyleRole as DesignTextStyle
 import top.syngnat.deskpeer.ui.design.ThemeStyle
 
 @Composable
@@ -54,42 +56,64 @@ fun Field(
     icon: ImageVector? = null,
     password: Boolean = false,
     error: String? = null,
+    hasError: Boolean = false,
     disabled: Boolean = false,
     onSubmit: (() -> Unit)? = null,
     minHeight: Dp = 48.dp,
+    singleLine: Boolean = true,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardOptions: KeyboardOptions? = null,
+    keyboardActions: KeyboardActions? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
+    labelStyle: DesignTextStyle? = null,
+    labelGap: Dp? = null,
+    labelPaddingStart: Dp? = null,
+    contentPaddingVertical: Dp? = null,
+    errorBorderWidth: Dp = 1.dp,
+    disabledTextColor: androidx.compose.ui.graphics.Color? = null,
+    focusedSurface: SurfaceStyle? = null,
 ) {
     val surface = theme.surface(SurfaceRole.Groove)
     val body = theme.text.body
     val caption = theme.text.caption
+    val isError = hasError || error != null
     val shape = RoundedCornerShape(surface.radius)
     val interaction = remember { MutableInteractionSource() }
     val state = rememberInteractionUiState(interaction)
     var secretVisible by remember { mutableStateOf(false) }
-    val visualTransformation = if (password && !secretVisible) {
-        PasswordVisualTransformation()
-    } else {
-        VisualTransformation.None
+    val resolvedTransformation = when {
+        password && !secretVisible -> PasswordVisualTransformation()
+        else -> visualTransformation
     }
+    val useFocusedSurface = state.focused && !isError && focusedSurface != null
     var container = modifier
         .fillMaxWidth()
         .themeSurface(
-            style = surface,
+            style = if (useFocusedSurface) focusedSurface!! else surface,
             theme = theme,
             hovered = state.hovered && !disabled,
             pressed = state.pressed && !disabled,
-            focused = state.focused && !disabled,
+            focused = state.focused && !disabled && focusedSurface == null,
         )
-    if (error != null) {
-        container = container.border(1.dp, theme.colors.danger, shape)
+    if (isError) {
+        container = container.border(errorBorderWidth, theme.colors.danger, shape)
     }
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(theme.spacing.xs)) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(labelGap ?: theme.spacing.xs),
+    ) {
         if (label != null) {
+            val labelText = labelStyle ?: caption
             Text(
                 text = label,
-                color = if (error != null) theme.colors.danger else theme.colors.textMuted,
-                fontSize = caption.size,
+                color = when {
+                    isError -> theme.colors.danger
+                    state.focused -> theme.colors.focusRing
+                    else -> theme.colors.textMuted
+                },
+                fontSize = labelText.size,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = theme.spacing.xs),
+                modifier = Modifier.padding(start = labelPaddingStart ?: theme.spacing.xs),
             )
         }
         BasicTextField(
@@ -98,25 +122,28 @@ fun Field(
             modifier = container,
             enabled = !disabled,
             interactionSource = interaction,
-            singleLine = true,
+            singleLine = singleLine,
             textStyle = TextStyle(
-                color = theme.colors.textPrimary,
+                color = if (disabled && disabledTextColor != null) disabledTextColor else theme.colors.textPrimary,
                 fontSize = body.size,
                 fontWeight = body.weight,
             ),
-            cursorBrush = SolidColor(if (error != null) theme.colors.danger else theme.colors.focusRing),
-            visualTransformation = visualTransformation,
-            keyboardOptions = KeyboardOptions(
+            cursorBrush = SolidColor(if (isError) theme.colors.danger else theme.colors.focusRing),
+            visualTransformation = resolvedTransformation,
+            keyboardOptions = keyboardOptions ?: KeyboardOptions(
                 keyboardType = if (password) KeyboardType.Password else KeyboardType.Text,
                 imeAction = if (onSubmit != null) ImeAction.Done else ImeAction.Default,
             ),
-            keyboardActions = KeyboardActions(onDone = { onSubmit?.invoke() }),
+            keyboardActions = keyboardActions ?: KeyboardActions(onDone = { onSubmit?.invoke() }),
             decorationBox = { innerTextField ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = minHeight)
-                        .padding(horizontal = theme.spacing.md, vertical = theme.spacing.sm),
+                        .padding(
+                            horizontal = theme.spacing.md,
+                            vertical = contentPaddingVertical ?: theme.spacing.sm,
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (icon != null) {
@@ -139,6 +166,10 @@ fun Field(
                             )
                         }
                         innerTextField()
+                    }
+                    if (trailingIcon != null) {
+                        Spacer(Modifier.size(theme.spacing.sm))
+                        trailingIcon()
                     }
                     if (password) {
                         Spacer(Modifier.size(theme.spacing.sm))

@@ -1,5 +1,101 @@
 import SwiftUI
 
+/// Visual-only switch shared by toggle rows and theme wrappers. Geometry,
+/// surfaces, knob colors and animation are overridable so the ceramic N4 kit
+/// keeps its spring, groove and shadow recipe.
+struct DeskPeerToggleSwitch: View {
+    @Environment(\.deskPeerThemeStyle) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var isOn: Bool
+
+    var disabled: Bool = false
+    var hovered: Bool = false
+    /// When false the track is decorative and the enclosing row owns the tap.
+    var interactive: Bool = true
+    var onChange: ((Bool) -> Void)?
+    var animation: Animation?
+    var width: CGFloat?
+    var height: CGFloat?
+    var knobSize: CGFloat?
+    var onSurfaceOverride: DeskPeerSurfaceStyle?
+    var offSurfaceOverride: DeskPeerSurfaceStyle?
+    var knobOnColor: Color?
+    var knobOffColor: Color?
+    var knobBorderOnColor: Color?
+    var knobBorderOffColor: Color?
+    var knobShadow: DeskPeerShadow?
+
+    private var trackWidth: CGFloat { width ?? theme.recipes.toggleWidth }
+    private var trackHeight: CGFloat { height ?? theme.recipes.toggleHeight }
+    private var knobDiameter: CGFloat { knobSize ?? theme.recipes.toggleKnob }
+
+    private var trackState: DeskPeerSurfaceState {
+        (hovered && !disabled && !isOn) ? .hovered : []
+    }
+
+    private var resolvedKnobFill: Color {
+        isOn ? (knobOnColor ?? theme.colors.textOnPrimary) : (knobOffColor ?? theme.colors.switchKnob)
+    }
+
+    private var resolvedKnobBorder: Color {
+        isOn ? (knobBorderOnColor ?? .clear) : (knobBorderOffColor ?? theme.colors.divider)
+    }
+
+    private var resolvedKnobShadow: DeskPeerShadow? {
+        knobShadow ?? theme.surface(.thumb).shadow
+    }
+
+    var body: some View {
+        Group {
+            if interactive {
+                Button(action: toggle) {
+                    track
+                }
+                .buttonStyle(.plain)
+                .disabled(disabled)
+            } else {
+                track
+            }
+        }
+        .opacity(disabled ? theme.recipes.disabledOpacity : 1)
+        .accessibilityValue(isOn ? "1" : "0")
+    }
+
+    private var track: some View {
+        DeskPeerSurface(
+            role: isOn ? .primary : .groove,
+            radius: theme.radii.pill,
+            state: trackState,
+            styleOverride: isOn ? onSurfaceOverride : offSurfaceOverride
+        ) {
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Color.clear
+                Circle()
+                    .fill(resolvedKnobFill)
+                    .overlay(Circle().stroke(resolvedKnobBorder, lineWidth: 1))
+                    .frame(width: knobDiameter, height: knobDiameter)
+                    .padding(3)
+                    .shadow(
+                        color: resolvedKnobShadow?.color ?? .clear,
+                        radius: resolvedKnobShadow?.radius ?? 0,
+                        x: resolvedKnobShadow?.x ?? 0,
+                        y: resolvedKnobShadow?.y ?? 0
+                    )
+            }
+            .frame(width: trackWidth, height: trackHeight)
+        }
+    }
+
+    private func toggle() {
+        guard !disabled else { return }
+        let next = !isOn
+        withAnimation(animation ?? DeskPeerMotion.selection(reduced: reduceMotion)) {
+            isOn = next
+        }
+        onChange?(next)
+    }
+}
+
 /// Switch row. The whole row is the hit target; the track uses the primary
 /// surface when on and the groove surface when off so the state is unmistakable
 /// (L-029), with the knob and colors coming from the theme.
@@ -49,7 +145,12 @@ struct DeskPeerToggleRow: View {
                         }
                     }
                     Spacer(minLength: theme.spacing.sm)
-                    toggleTrack
+                    DeskPeerToggleSwitch(
+                        isOn: $isOn,
+                        disabled: disabled,
+                        hovered: hovered,
+                        interactive: false
+                    )
                 }
                 .padding(.vertical, theme.spacing.sm)
                 .padding(.horizontal, theme.spacing.md)
@@ -66,32 +167,4 @@ struct DeskPeerToggleRow: View {
         .accessibilityValue(isOn ? "1" : "0")
     }
 
-    private var toggleTrack: some View {
-        DeskPeerSurface(
-            role: isOn ? .primary : .groove,
-            radius: theme.radii.pill,
-            state: isOn ? [] : (hovered && !disabled ? .hovered : [])
-        ) {
-            ZStack(alignment: isOn ? .trailing : .leading) {
-                Color.clear
-                Circle()
-                    .fill(isOn ? theme.colors.textOnPrimary : theme.colors.switchKnob)
-                    .overlay(
-                        Circle().stroke(
-                            isOn ? Color.clear : theme.colors.divider,
-                            lineWidth: 1
-                        )
-                    )
-                    .frame(width: theme.recipes.toggleKnob, height: theme.recipes.toggleKnob)
-                    .padding(3)
-                    .shadow(color: knobShadow.color, radius: knobShadow.radius, x: knobShadow.x, y: knobShadow.y)
-            }
-            .frame(width: theme.recipes.toggleWidth, height: theme.recipes.toggleHeight)
-        }
-    }
-
-    private var knobShadow: DeskPeerShadow {
-        theme.surface(.thumb).shadow
-            ?? DeskPeerShadow(color: .clear, radius: 0, x: 0, y: 0)
-    }
 }
