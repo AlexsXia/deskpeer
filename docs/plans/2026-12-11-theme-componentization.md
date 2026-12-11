@@ -939,6 +939,10 @@ ios/DeskPeerApp/UI/
   - `GrooveField` 与装饰行拆到 `GrooveField.kt`/`GrooveFieldDecoration.kt`，`Field.kt` 只保留公共入口与描边形态，三个文件均 ≤ 400 行、单函数 ≤ 150 行。
   - 12T `field` 配方下发 `outlined = true`、13dp 圆角；删除 `DeskPeerTextField`，8 个文件 23 处改为 `DesignField` 直调（`onValueChange`→`onChange`、`isError`→`hasError`、`enabled`→`disabled`、位置参数转具名）。
   - 验证：`bash gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug` 通过（307 个测试、0 失败）；`go test ./internal/repoguard -count=1`、`go test ./...`、`go vet ./...`、`go run ./tools/gen-ui-spec -target all -check` 全部通过。
+- 第二十二批 Android 页面层直调（12T 字段错误文案）：
+  - 新增共享 `FieldErrorText`（120ms 淡入淡出 + 260 刚度展开/120ms 收起），groove 与描边两种 `Field` 形态统一用它渲染错误文案，正文尺寸与 6dp/4dp 内边距保持原 `FieldError` 视觉。
+  - 删除 12T `FieldError`，5 处调用改为给 `DesignField` 传 `error`（`errors.*`、`pinError`、服务器地址错误），错误文案跟随字段组件一起出现/消失，页面不再单独放置。
+  - 验证：`bash gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug` 通过（307 个测试、0 失败）；`go test ./internal/repoguard -count=1`、`go test ./...`、`go vet ./...`、`go run ./tools/gen-ui-spec -target all -check` 全部通过。
 
 ### 12.5 PR 6（iOS 组件层，已完成）
 
@@ -993,7 +997,7 @@ ios/DeskPeerApp/UI/
 
 - 页面级（screens）迁移：N4、极简与 12T 页面均已直调共享组件并删除主题包装；N4 仅剩 `N4SessionKindPicker` 页面私有布局，12T/极简仅剩页面私有布局。
 - 桌面通用叶子与绘制件已全部迁移（含 `BrandMark`、`IconWell`）；桌面仅剩页面私有布局，无待迁移的通用组件。
-- Android N4 通用输入与控件包装已全部直调（含 `N4Slider` 与 `N4BottomBar`，`N4Inputs.kt`/`N4Controls.kt` 已删除）；极简表示层包装已全部收敛（`MinimalPillButton`/`MinimalStatusPill`/`MinimalChip`/`MinimalCard`/`MinimalIconButton`/`MinimalTextField` 已删除，新增共享 `Chip`/`CardRecipe`/`FieldRecipe` 扩展），仅剩 `MinimalSectionHeader`/`MinimalQuickChip`/`MinimalAvatar`/`MinimalDeviceRow` 页面私有布局；页面背景壳已统一为共享 `ScreenBackground`（`N4Background`/`PaperBackground` 已删除）；12T 主/次按钮、分组标题、状态胶囊、面板、底栏与描边输入框包装已删除并直调共享 `Button`/`SectionLabel`/`StatusPill(tint)`/`Card`/`BottomBar`/`Field(outlined)`；仅剩 `FieldError`/`TopBackBar`/`DeskPeerMark`/`BrandLockup`/`BootScreen` 等 12T 应用外壳与 `N4BrandMark`/`N4Stage*` 等 N4 页面私有布局；iOS 侧通用叶子已全部直调。
+- Android N4 通用输入与控件包装已全部直调（含 `N4Slider` 与 `N4BottomBar`，`N4Inputs.kt`/`N4Controls.kt` 已删除）；极简表示层包装已全部收敛（`MinimalPillButton`/`MinimalStatusPill`/`MinimalChip`/`MinimalCard`/`MinimalIconButton`/`MinimalTextField` 已删除，新增共享 `Chip`/`CardRecipe`/`FieldRecipe` 扩展），仅剩 `MinimalSectionHeader`/`MinimalQuickChip`/`MinimalAvatar`/`MinimalDeviceRow` 页面私有布局；页面背景壳已统一为共享 `ScreenBackground`（`N4Background`/`PaperBackground` 已删除）；12T 主/次按钮、分组标题、状态胶囊、面板、底栏、描边输入框与字段错误文案包装已删除并直调共享 `Button`/`SectionLabel`/`StatusPill(tint)`/`Card`/`BottomBar`/`Field(outlined)`；仅剩 `TopBackBar`/`DeskPeerMark`/`BrandLockup`/`BootScreen` 等 12T 应用外壳与 `N4BrandMark`/`N4Stage*` 等 N4 页面私有布局；iOS 侧通用叶子已全部直调。
 - 移动端剩余为页面私有布局、Android N4 包装直调与 12T/极简页面包装收敛。
 - 移动端 N4 页面壳与共享 section（PR 8+）。
 - 三端 18 组合 gallery 截图验收；移动端暂无持久化 UI 测试目标（iOS 设计层仅做了临时可执行验证 + `xcodebuild` 编译验证）。

@@ -66,7 +66,6 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.ui.components.BrandLockup
 import top.syngnat.deskpeer.ui.design.components.Field as DesignField
-import top.syngnat.deskpeer.ui.components.FieldError
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
@@ -162,8 +161,8 @@ fun WelcomeScreen(
                     disabled = uiState.busy,
                     hasError = errors.email != null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+                    error = errors.email?.let { authErrorText(it) },
                 )
-                FieldError(errors.email?.let { authErrorText(it) })
                 Spacer(Modifier.height(12.dp))
                 DesignField(
                     value = password,
@@ -185,8 +184,8 @@ fun WelcomeScreen(
                             )
                         }
                     },
+                    error = errors.password?.let { authErrorText(it) },
                 )
-                FieldError(errors.password?.let { authErrorText(it) })
                 if (mode == AuthMode.REGISTER) {
                     Spacer(Modifier.height(8.dp))
                     Text(stringResource(R.string.helper_password), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
@@ -199,8 +198,8 @@ fun WelcomeScreen(
                         hasError = errors.confirm != null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        error = errors.confirm?.let { authErrorText(it) },
                     )
-                    FieldError(errors.confirm?.let { authErrorText(it) })
                 }
                 Spacer(Modifier.height(18.dp))
                 DesignButton(
@@ -363,8 +362,8 @@ internal fun ServerConnectionSheet(
                 disabled = busy,
                 hasError = error != null,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                error = error,
             )
-            FieldError(error)
             Spacer(Modifier.height(8.dp))
             Text(stringResource(R.string.server_sheet_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
             if (BuildConfig.IS_DEV) {
