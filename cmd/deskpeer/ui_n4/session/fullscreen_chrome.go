@@ -2,6 +2,7 @@ package session
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -248,7 +249,14 @@ func renderN4SideMenuButton(c *ui.Context, tok styles.Tokens, text, a11yLabel st
 		if icon != 0 {
 			ui.Icon(c, icons.SVG(icon)).Size(float32(icons.SizeSM), float32(icons.SizeSM)).TextColor(fg).Shrink(0)
 		}
-		ui.Text(c, text).FontSize(styles.TextXS).FontWeight(500).TextColor(fg).SingleLine().TruncateMiddle().Grow(1)
+		// The diagnostics row carries the live "1440p · 30fps · P2P · RTT 14ms"
+		// telemetry, whose digits change every second: roll them like the drawer's
+		// metric wells. Action rows (Display, Files, Exit) keep still text so
+		// pressing them never animates (LESSONS L-028).
+		label := ui.Text(c, text).FontSize(styles.TextXS).FontWeight(500).TextColor(fg).SingleLine().TruncateMiddle().Grow(1)
+		if n4MenuShowsTelemetry(text) {
+			motion.ApplyNumericTransition(label, reduceMotion)
+		}
 		if trailing != 0 {
 			ui.Icon(c, icons.SVG(trailing)).Size(float32(icons.SizeXS), float32(icons.SizeXS)).TextColor(trailFG).Shrink(0)
 		}
@@ -257,4 +265,11 @@ func renderN4SideMenuButton(c *ui.Context, tok styles.Tokens, text, a11yLabel st
 		onClick()
 	}
 	return btn
+}
+
+// n4MenuShowsTelemetry reports whether a side-menu row carries the live
+// telemetry string ("1440p · 30fps · P2P · RTT 14ms") rather than a static
+// action label, so only the ticking row gets the odometer roll.
+func n4MenuShowsTelemetry(text string) bool {
+	return strings.Contains(text, " · ")
 }
