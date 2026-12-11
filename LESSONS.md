@@ -1176,3 +1176,11 @@
 - **证据**：2026-12-11 Android N4 状态胶囊批次，改写后 `dotColor` 仅 3 处、`dot = false` 30 处；33 个调用点与迁移前 `N4StatusPill` 的圆点数量一一对应。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：改写脚本按包装实现列出「派生行为」清单，并在目标调用中显式写出（如 `dot = dotColor != null` 或对无颜色站点写 `dot = false`）；替换后统计关键参数的站点数与原包装语义对齐。
+
+### L-114 包装与共享组件的位置参数顺序不同时，批量直调必须先转成具名参数
+
+- **规则**：把包装调用批量改成共享组件直调前，除了映射参数名，还要找出所有**位置参数**调用。包装与共享组件的形参顺序往往不同（`N4TextField(value, onValueChange, label, ...)` 对 `Field(value, onChange, theme, ...)`），直接改函数名会让第 3 个位置实参静默绑定到 `theme`，编译器只会报类型不匹配，甚至可能被同名类型掩盖。改写脚本应统一把位置参数转成具名参数后再编译。
+- **原因**：本轮 `N4TextField(editor.username, { ... }, stringResource(...), enabled = !saving)` 若只替换函数名，`label` 表达式会落到共享 `Field` 的 `theme: ThemeStyle` 上；同时 `enabled` 是包装的入参、共享组件是 `disabled`，两个陷阱叠加。
+- **证据**：2026-12-11 Android N4 输入框批次，改写脚本把该调用转为 `DesignField(value = ..., onChange = ..., label = ..., disabled = saving)`；`bash gradlew :app:compileDebugKotlin` 一次通过。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：改写器按「包装签名 → 目标签名」逐参数映射，位置参数一律补标签；替换后 `rg '<目标组件>\(' -A2` 抽查，并立即编译。
