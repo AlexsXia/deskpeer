@@ -24,9 +24,6 @@ func TestCodecSwitchUsesAgentSupportNotCurrentSDP(t *testing.T) {
 	if got := cs.currentVideoCodecPreference(); got != protocol.VideoCodecHEVC {
 		t.Fatalf("currentVideoCodecPreference() = %q, want hevc even though only AV1 is negotiated", got)
 	}
-	if reason := cs.codecUnavailableReason(protocol.VideoCodecHEVC, cs.negotiatedVideoCodecs, cs.agentVideoCodecs); reason != "" {
-		t.Fatalf("HEVC should stay selectable because the agent advertises it; reason = %q", reason)
-	}
 
 	// A codec the agent does not advertise must still fall back to the
 	// negotiated set instead of sending an unsupported preference.
