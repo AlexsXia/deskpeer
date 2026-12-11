@@ -120,6 +120,23 @@ data class SliderRecipe(
     val thumbStiffness: Float? = null,
 )
 
+/** Recipe for the shared selectable chip. */
+@Immutable
+data class ChipRecipe(
+    val minHeight: Dp? = null,
+    val paddingHorizontal: Dp? = null,
+    val paddingVertical: Dp? = null,
+    val textStyle: TextStyleRole? = null,
+    val borderWidth: Dp? = null,
+    val radius: Dp? = null,
+    val selectedFill: Color? = null,
+    val selectedBorder: Color? = null,
+    val selectedForeground: Color? = null,
+    val unselectedFill: Color? = null,
+    val unselectedBorder: Color? = null,
+    val unselectedForeground: Color? = null,
+)
+
 /** Recipe for the shared bottom navigation bar. */
 @Immutable
 data class BottomBarRecipe(
@@ -162,6 +179,7 @@ data class ThemeComponentRecipes(
     val toggleRow: ToggleRowRecipe = ToggleRowRecipe(),
     val slider: SliderRecipe = SliderRecipe(),
     val sliderStage: SliderRecipe = SliderRecipe(),
+    val chip: ChipRecipe = ChipRecipe(),
     val bottomBar: BottomBarRecipe = BottomBarRecipe(),
 ) {
     fun button(variant: ButtonVariant): ButtonRecipe = when (variant) {

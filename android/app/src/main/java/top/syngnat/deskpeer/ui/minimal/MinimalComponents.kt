@@ -18,7 +18,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -26,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.ui.design.DeskPeerThemeStyle
 import top.syngnat.deskpeer.ui.design.SurfaceRole
-import top.syngnat.deskpeer.ui.design.TextStyleRole
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
@@ -154,52 +152,6 @@ fun MinimalIconButton(
         foregroundColor = if (enabled) p.textSecondary else p.textMuted,
         contentDescription = contentDescription,
         iconOnly = true,
-    )
-}
-
-@Composable
-fun MinimalChip(
-    text: String,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val p = LocalDeskPeerPalette.current
-    val theme = remember(p.id, p.dark) { DeskPeerThemeStyle.resolve(p.id, p.dark) }
-    val fill = if (selected) p.accentSoft else p.surfaceAlt
-    val border = if (selected) p.accentBorder else p.border
-    val foreground = if (selected) p.accent else p.textSecondary
-    val surface = theme.surface(SurfaceRole.Keycap).copy(
-        fill = fill,
-        fillEnd = fill,
-        hoverFill = fill,
-        hoverFillEnd = fill,
-        border = border,
-        borderEnd = border,
-        hoverBorder = border,
-        hoverBorderEnd = border,
-        borderStops = emptyList(),
-        hoverBorderStops = emptyList(),
-        borderWidth = 1.dp,
-        hoverBorderWidth = 1.dp,
-        content = foreground,
-    )
-    DesignButton(
-        label = text,
-        theme = theme,
-        onClick = onClick,
-        modifier = modifier,
-        variant = ButtonVariant.Secondary,
-        minHeight = 38.dp,
-        paddingHorizontal = 12.dp,
-        paddingVertical = 8.dp,
-        radius = theme.radii.pill,
-        textStyle = TextStyleRole(12.sp, FontWeight.SemiBold),
-        focusRing = false,
-        surfaceOverride = surface,
-        foregroundColor = foreground,
-        role = Role.Tab,
-        isSelected = selected,
     )
 }
 

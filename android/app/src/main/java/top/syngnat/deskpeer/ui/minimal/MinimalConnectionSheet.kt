@@ -48,6 +48,7 @@ import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.Chip as DesignChip
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -125,12 +126,12 @@ fun MinimalConnectionSheet(
             )
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.session_kind_desktop),
                     selected = isDesktop,
                     modifier = Modifier.weight(1f),
                 ) { sessionKind = SessionKind.DESKTOP }
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.session_kind_files),
                     selected = isFiles,
                     modifier = Modifier.weight(1f),
@@ -138,12 +139,12 @@ fun MinimalConnectionSheet(
             }
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.session_kind_agent),
                     selected = isAgentCli,
                     modifier = Modifier.weight(1f),
                 ) { sessionKind = SessionKind.AGENT }
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.session_kind_shell),
                     selected = isRemoteShell,
                     modifier = Modifier.weight(1f),

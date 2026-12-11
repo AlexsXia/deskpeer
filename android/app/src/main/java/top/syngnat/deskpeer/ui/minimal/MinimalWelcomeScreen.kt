@@ -57,6 +57,7 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.Chip as DesignChip
 import top.syngnat.deskpeer.ui.screens.ServerConnectionSheet
 import top.syngnat.deskpeer.ui.screens.authErrorText
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
@@ -195,7 +196,7 @@ fun MinimalWelcomeScreen(
 
         MinimalCard(Modifier.fillMaxWidth(), padding = 18.dp) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.login_tab),
                     selected = !registering,
                     modifier = Modifier.weight(1f),
@@ -205,7 +206,7 @@ fun MinimalWelcomeScreen(
                     passwordError = null
                     confirmError = null
                 }
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.register_tab),
                     selected = registering,
                     modifier = Modifier.weight(1f),

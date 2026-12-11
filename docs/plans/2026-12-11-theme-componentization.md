@@ -904,6 +904,10 @@ ios/DeskPeerApp/UI/
   - 极简适配器下发 44dp 最小高度、18/10dp 内边距、13sp SemiBold、16dp 图标、7dp 间距、inline loading、0.35 禁用填充透明度与无焦点环；次级按钮表面改为 `surface`/`border` 平铺并保留 textPrimary/textMuted 前景；`StatusPillRecipe` 下发 10dp 横向内边距、5dp 圆点间距、6dp 圆点与 Medium 字重。
   - 删除 `MinimalPillButton`/`MinimalStatusPill`，6 个极简文件 9 处改为 `DesignButton`/`DesignStatusPill` 直调（`filled`→`Primary`/`Secondary`、`enabled`→`disabled = !enabled`）。
   - 验证：`bash gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug` 通过（307 个测试、0 失败）；`go test ./internal/repoguard -count=1`、`go test ./...`、`go vet ./...`、`go run ./tools/gen-ui-spec -target all -check` 全部通过。
+- 第十四批 Android 共享 chip（极简 chip 直调）：
+  - 新增共享 `Chip` 与 `ChipRecipe`（最小高度、横向/纵向内边距、文字样式、描边宽度、圆角、选中/未选中的填充/描边/前景），配方为空时回退到 accentSoft/accentBorder/accent 与 surfaceAlt/border/textSecondary；`Chip` 复用共享 `Button` 的交互与无障碍语义（`Role.Tab`、selected）。
+  - 极简适配器下发 38dp 高度、12/8dp 内边距、12sp SemiBold、1dp 描边、pill 圆角与四组选中/未选中颜色；删除 `MinimalChip`，3 个极简页面 15 处改为 `DesignChip` 直调。
+  - 验证：`bash gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug` 通过（307 个测试、0 失败）；`go test ./internal/repoguard -count=1`、`go test ./...`、`go vet ./...`、`go run ./tools/gen-ui-spec -target all -check` 全部通过。
 
 ### 12.5 PR 6（iOS 组件层，已完成）
 
@@ -958,7 +962,7 @@ ios/DeskPeerApp/UI/
 
 - 页面级（screens）迁移：N4、极简与 12T 页面均已直调共享组件并删除主题包装；N4 仅剩 `N4SessionKindPicker` 页面私有布局，12T/极简仅剩页面私有布局。
 - 桌面通用叶子与绘制件已全部迁移（含 `BrandMark`、`IconWell`）；桌面仅剩页面私有布局，无待迁移的通用组件。
-- Android N4 通用输入与控件包装已全部直调（含 `N4Slider` 与 `N4BottomBar`，`N4Inputs.kt`/`N4Controls.kt` 已删除）；极简表示层包装已开始收敛（`MinimalPillButton`/`MinimalStatusPill` 已删除）；剩余 `N4Background`/`N4BrandMark`/`N4Stage*` 页面壳与 `MinimalCard`/`MinimalIconButton`/`MinimalChip`/`MinimalTextField` 等极简包装；iOS 侧通用叶子已全部直调。
+- Android N4 通用输入与控件包装已全部直调（含 `N4Slider` 与 `N4BottomBar`，`N4Inputs.kt`/`N4Controls.kt` 已删除）；极简表示层包装已开始收敛（`MinimalPillButton`/`MinimalStatusPill`/`MinimalChip` 已删除，新增共享 `Chip`）；剩余 `N4Background`/`N4BrandMark`/`N4Stage*` 页面壳与 `MinimalCard`/`MinimalIconButton`/`MinimalTextField` 等极简包装；iOS 侧通用叶子已全部直调。
 - 移动端剩余为页面私有布局、Android N4 包装直调与 12T/极简页面包装收敛。
 - 移动端 N4 页面壳与共享 section（PR 8+）。
 - 三端 18 组合 gallery 截图验收；移动端暂无持久化 UI 测试目标（iOS 设计层仅做了临时可执行验证 + `xcodebuild` 编译验证）。
