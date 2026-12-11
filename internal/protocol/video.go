@@ -51,6 +51,12 @@ type VideoSettings struct {
 	// actually used ("quality", "balanced", "fast"); omitted for encoders
 	// without speed levels.
 	EncoderSpeedActive string `json:"encoder_speed_active,omitempty"`
+	// LowLatency asks the agent for the aggressive latency profile (P1-P3 of
+	// the latency plan): damage-driven capture with only an interval/3 floor,
+	// a healthy-P2P reorder timeout of max(25ms, 1.2*rtt+3*jitter), and a
+	// playout queue that presents once half an interval has elapsed. Omitted
+	// keeps today's balanced behavior, so older peers are unaffected.
+	LowLatency bool `json:"low_latency,omitempty"`
 }
 
 const (

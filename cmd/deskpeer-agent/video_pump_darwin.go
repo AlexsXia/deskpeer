@@ -61,6 +61,9 @@ func pumpDarwinFramesWithSeed(ctx context.Context, stream darwinFrameStream, kee
 		return nil, cerr, cerr
 	}
 	pacer := newRawFramePacerForRefresh(keepaliveInterval, refreshHz, targetFPS)
+	if lowLatencyCaptureRequested(ctx) {
+		pacer.damageDriven = true
+	}
 	maxReadTimeoutMs := pacer.maxReadTimeoutMs(100)
 	lockMonitor := darwinLockMonitor{lastCheck: time.Now(), locked: expectedLocked, primed: true}
 

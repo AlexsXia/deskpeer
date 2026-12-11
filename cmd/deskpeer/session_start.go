@@ -206,6 +206,7 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 		textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool),
 		lastPointerX: 0.5, lastPointerY: 0.5, sharpText444: a.localPrefs.SharpText444,
 		encoderSpeed:    protocol.NormalizeEncoderSpeed(a.localPrefs.EncoderSpeed),
+		lowLatency:      a.localPrefs.LowLatency,
 		swapCmdCtrl:     resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform),
 		clipboardWakeCh: make(chan struct{}, 1), done: make(chan struct{}),
 		systemPlayer: sysPlayer, micPlayer: micPlayer, previewOwner: previewOwner,
