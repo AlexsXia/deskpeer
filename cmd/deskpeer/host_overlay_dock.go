@@ -715,6 +715,33 @@ func legacyHostOverlayActionButton(c *ui.Context, p palette, label string, activ
 }
 
 func hostOverlayIconButton(c *ui.Context, p palette, icon *ui.SVG, label string, onClick func()) {
+	if p.PresetID == PresetIDN4 {
+		legacyHostOverlayIconButton(c, p, icon, label, onClick)
+		return
+	}
+	border := p.Border
+	if c.Preferences().HighContrast {
+		border = p.ControlBorder
+	}
+	theme.Button(c, p.themeStyle(p.PresetID), tr(label), theme.ButtonTool, theme.ButtonOpts{
+		Height:            32,
+		Width:             32,
+		NoPadding:         true,
+		Radius:            8,
+		IconSVG:           icon,
+		IconSize:          16,
+		IconOnly:          true,
+		Foreground:        p.TextMuted,
+		HoverForeground:   p.Text,
+		BorderColor:       border,
+		BorderWidth:       1,
+		NoHoverPose:       true,
+		NoPressPose:       true,
+		NoDisabledOpacity: true,
+	}, onClick)
+}
+
+func legacyHostOverlayIconButton(c *ui.Context, p palette, icon *ui.SVG, label string, onClick func()) {
 	translated := tr(label)
 	btn := ui.ButtonBase(c).
 		Label(translated).

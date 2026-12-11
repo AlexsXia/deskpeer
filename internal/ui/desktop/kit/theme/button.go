@@ -75,6 +75,9 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 	if opts.PadX > 0 {
 		padX = opts.PadX
 	}
+	if opts.NoPadding {
+		padX = 0
+	}
 	if opts.FontWeight > 0 {
 		weight = opts.FontWeight
 	}
@@ -153,7 +156,7 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 		}
 		// Primary/danger always keep their label slot, matching the legacy
 		// buttons even when the label is empty; keycaps only add text when set.
-		if label != "" || variant == ButtonPrimary || variant == ButtonDanger || variant == ButtonDangerSolid {
+		if !opts.IconOnly && (label != "" || variant == ButtonPrimary || variant == ButtonDanger || variant == ButtonDangerSolid) {
 			ui.Text(c, label).FontSize(fontSize).FontWeight(weight).TextColor(fg).SingleLine()
 		}
 		if opts.TrailingIcon != 0 && (variant == ButtonPrimary || variant == ButtonSecondary) {

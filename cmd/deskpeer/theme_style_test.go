@@ -147,6 +147,15 @@ func TestFlatLeavesMatchLegacyRendering(t *testing.T) {
 			assertSameImage(t, current, legacy)
 		})
 	}
+	t.Run("host-overlay-icon", func(t *testing.T) {
+		current := renderLeaf(t, p, func(c *ui.Context) {
+			hostOverlayIconButton(c, p, icons.SVG(icons.Settings), "Settings", nil)
+		})
+		legacy := renderLeaf(t, p, func(c *ui.Context) {
+			legacyHostOverlayIconButton(c, p, icons.SVG(icons.Settings), "Settings", nil)
+		})
+		assertSameImage(t, current, legacy)
+	})
 	for _, active := range []bool{false, true} {
 		t.Run(fmt.Sprintf("filter-chip-active-%v", active), func(t *testing.T) {
 			current := renderLeaf(t, p, func(c *ui.Context) {
