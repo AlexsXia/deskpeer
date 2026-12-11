@@ -94,6 +94,19 @@ func (c *nativeVideoControl) activeFingerprint() (videoEncoderFingerprint, bool)
 	return fp, ok
 }
 
+// hasActive reports whether a native internal/media encoder owns the stream.
+// Native encoders retune bitrate in place, so callers use this to tell a cheap
+// in-process change apart from a software-encoder FFmpeg restart.
+func (c *nativeVideoControl) hasActive() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.RLock()
+	ok := c.hasFP && c.enc != nil
+	c.mu.RUnlock()
+	return ok
+}
+
 func (c *nativeVideoControl) setBitrate(bps int64, nextFP *videoEncoderFingerprint) error {
 	if c == nil {
 		return media.ErrNativeUnavailable

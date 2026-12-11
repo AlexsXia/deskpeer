@@ -1048,3 +1048,11 @@
 - **证据**：2026-12-11 本地用真实代码路径复现（`cmd/deskpeer-agent/video_bitrate_deadlock_test.go`）：旧代码 `--- FAIL: TestNativeAdaptiveBitrateDoesNotDeadlockOnBitrateMutex (5.32s) ... adjustVideoBitrate deadlocked while re-entering s.bitrateMu (permanent 0 fps freeze)`；改为闭包内加锁后同测试 0.15s 通过，`go test -count=1 -race` 亦通过；同期现场日志（会话 `59b1dbcc9fac6f020eb67f3352b1568c`、`00:15:29`–`00:16:03`）显示 ABR 连续降档期间编码器反复重启。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：把“状态机更新”和“触发副作用”在锁的边界上一次切开；对任何持锁回调都问一句“它会不会走回这把锁”。跨协程可观察的副作用（重启、发策略、打日志）一律放到临界区之外。
+
+### L-104 限流必须用「尾部合并」而不是「丢弃」：被抑制的那次变更必须在冷却到期时补发，否则状态永远停在旧值
+
+- **规则**：任何“每 N 秒最多执行一次”的重活限流（典型：软件编码器改码率/重启、FFmpeg 重配、批量上传触发），被抑制的请求**不得直接 `return` 丢弃**，必须合并成**一次尾部补发（trailing edge）**：记录 `lastRunAt`，冷却内的请求只计算 `remaining = cooldown - (now - lastRunAt)` 并挂一个 `time.AfterFunc(remaining, flush)`；`flush` 重新读取最新期望状态再执行。由于窗口内每个请求的到期时刻都等于 `lastRunAt + cooldown`，同一窗口只需**一个**定时器，重复请求直接复用它。新增该模式必须配一条双向断言测试：①冷却内不立即执行；②冷却到期后补发确实执行且携带最终值。
+- **原因**：我曾用最简单的“冷却内跳过重启”实现秒级限流，测试立刻暴露致命缺陷——ABR 在冷却窗口内降到新码率后再无新事件，弥补动作永不发生，编码器会**永久停在旧（过高）码率**，比原本的重启风暴更糟：画面持续被拥塞挤压而不再有任何自愈机会。限流的目的应是“减少执行次数”，绝不能变成“让变更丢失”。
+- **证据**：2026-12-11 现场日志会话 `59b1dbcc9fac6f020eb67f3352b1568c` 段 `00:15:29`–`00:16:03`（34 秒内 6 次 `video encoder started codec=av1 encoder=libsvtav1`，`scale 50→43→21→12→6→3`）；先实现的“丢弃式”限流被 `TestSoftwareBitrateRestartCoalescesInsideCooldownAndStillApplies` 直接判失败（把实现改回丢弃后报 `coalesced bitrate change never applied after the cooldown (encoder stuck at the old bitrate)`），改为尾部合并后同测试通过且突发 20 次请求只产生 1 次重启。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：限流器只回答“现在能不能执行”；不能执行时由调用方/限流器负责**预约**一次补发，并在补发时读取最新状态而不是回放旧参数——这样既能压住重启风暴，又保证最终一致性。

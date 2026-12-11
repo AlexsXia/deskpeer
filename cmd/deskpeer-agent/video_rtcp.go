@@ -1,6 +1,7 @@
 package main
 
 import (
+	"sync"
 	"time"
 
 	"github.com/pion/rtcp"
@@ -372,9 +373,113 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 	if s.agent != nil {
 		s.agent.log.Info("adaptive video bitrate", "fraction_lost", fractionLost, "loss_percent", loss, "scale", next, "ceiling", s.ceilingSnapshotScale())
 	}
-	// Reported outside bitrateMu: requestVideoReconfigure can re-enter it through
-	// the native encoder's dynamic-bitrate path.
+	// Reported outside bitrateMu: the native dynamic-bitrate path re-enters it.
+	s.requestBitrateChangeReconfigure()
+}
+
+// requestBitrateChangeReconfigure applies a bitrate scale change to the running
+// encoder, pacing software-encoder restarts.
+//
+// A native encoder takes the change in place (SetBitrate + ForceIDR) and is
+// called straight through. A software encoder can only retune by restarting
+// FFmpeg, and every restart emits a fresh keyframe burst, so letting a fast walk
+// down the scale ladder restart on every step turns ABR into its own packet-loss
+// source. Steps inside rtcpSoftwareBitrateRestartCooldown are therefore coalesced
+// into a single trailing restart at the deadline: the final bitrate is always
+// applied, just once instead of once per step.
+func (s *liveSession) requestBitrateChangeReconfigure() {
+	if s == nil {
+		return
+	}
+	if s.nativeCtrl.hasActive() {
+		s.requestVideoReconfigure()
+		return
+	}
+	now := time.Now()
+	applyNow, wait := s.softwareBitrateGate.admit(now, rtcpSoftwareBitrateRestartCooldown)
+	if applyNow {
+		s.requestVideoReconfigure()
+		return
+	}
+	if s.softwareBitrateGate.schedule(wait, s.flushSoftwareBitrateReconfigure) {
+		if s.agent != nil {
+			s.agent.log.Info(
+				"deferring software bitrate reconfigure until the restart cooldown ends",
+				"wait_ms", wait.Milliseconds(),
+				"cooldown_ms", rtcpSoftwareBitrateRestartCooldown.Milliseconds(),
+			)
+		}
+	}
+}
+
+// flushSoftwareBitrateReconfigure is the trailing edge of the coalesced restart:
+// it re-applies whatever scale ABR settled on while the cooldown was running.
+func (s *liveSession) flushSoftwareBitrateReconfigure() {
+	if s == nil {
+		return
+	}
+	if applyNow, _ := s.softwareBitrateGate.admit(time.Now(), rtcpSoftwareBitrateRestartCooldown); !applyNow {
+		// Another restart already landed; it carries the same scale this flush
+		// would have applied, so there is nothing left to do.
+		return
+	}
+	if s.agent != nil {
+		s.agent.log.Info("applying coalesced software bitrate reconfigure", "scale", int(s.videoBitrateScale.Load()))
+	}
 	s.requestVideoReconfigure()
+}
+
+// softwareBitrateRestartGate paces software-encoder FFmpeg restarts triggered by
+// ABR scale steps. Every step inside the window resolves to the same deadline
+// (lastRestart + cooldown), so at most one trailing restart needs to be armed and
+// an already armed timer is always the correct one.
+type softwareBitrateRestartGate struct {
+	mu    sync.Mutex
+	last  time.Time
+	timer *time.Timer
+}
+
+// admit reports whether a restart may run now. When it may not, wait is the
+// exact remaining time until it can; the caller must then schedule the trailing
+// restart instead of dropping the bitrate change.
+func (g *softwareBitrateRestartGate) admit(now time.Time, cooldown time.Duration) (applyNow bool, wait time.Duration) {
+	if g == nil {
+		return true, 0
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if cooldown <= 0 || g.last.IsZero() || now.Sub(g.last) >= cooldown {
+		g.last = now
+		return true, 0
+	}
+	remaining := cooldown - now.Sub(g.last)
+	if remaining < 0 {
+		remaining = 0
+	}
+	return false, remaining
+}
+
+// schedule arms the single trailing restart. Returns false when one is already
+// armed, in which case the existing timer covers this step.
+func (g *softwareBitrateRestartGate) schedule(wait time.Duration, fn func()) bool {
+	if g == nil || fn == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.timer != nil {
+		return false
+	}
+	if wait < 0 {
+		wait = 0
+	}
+	g.timer = time.AfterFunc(wait, func() {
+		g.mu.Lock()
+		g.timer = nil
+		g.mu.Unlock()
+		fn()
+	})
+	return true
 }
 
 // ceilingSnapshotScale reads bitrateCeilingScale under bitrateMu for logging
@@ -442,6 +547,22 @@ const (
 	// window is allowed before the stream waits for its periodic GOP instead.
 	rtcpSoftwareKeyframeRestartCooldown = 20 * time.Second
 )
+
+// rtcpSoftwareBitrateRestartCooldown bounds how often an ABR scale change may
+// restart a software encoder. It is a var, not a const, because tests assert
+// both sides of the window (immediate restart vs. one coalesced trailing
+// restart at the deadline).
+//
+// Why it exists: libsvtav1 / libvpx / libaom cannot retune a running process, so
+// every ABR step costs a full capture + FFmpeg restart and a fresh keyframe
+// burst. Field log 2026-12-11 00:15:29-00:16:03 shows six restarts in 34s as ABR
+// walked 50 -> 43 -> 21 -> 12 -> 6 -> 3, each corrective keyframe landing on an
+// already congested uplink and feeding the loss it was answering.
+//
+// Steps inside the window are not dropped: softwareBitrateRestartGate coalesces
+// them into one trailing restart at the cooldown deadline so the final bitrate
+// is always applied. Native encoders retune in place and never use this gate.
+var rtcpSoftwareBitrateRestartCooldown = 12 * time.Second
 
 func (s *liveSession) requestKeyframe() {
 	if !s.videoFrameSent.Load() {
