@@ -11,63 +11,12 @@ import (
 // Button renders a semantic button. The theme decides the material; the
 // component only describes hierarchy (primary, secondary, danger).
 func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVariant, opts ButtonOpts, onClick func()) ui.Element {
-	h := float32(38)
-	padX := float32(16)
-	gap := float32(7)
-	textRole := styles.TextRoleBody
-	weight := 600
-	fgRole := styles.ColorTextOnPrimary
-	surfaceRole := styles.RolePrimary
-	trailingSize := float32(icons.SizeSM)
-	trailingRole := styles.ColorTextOnPrimary
-	defaultRadius := styles.RadiusRoleSM
-
-	switch variant {
-	case ButtonSecondary:
-		h, padX, gap = 34, 12, 6
-		textRole, weight = styles.TextRoleLabel, 500
-		fgRole = styles.ColorTextPrimary
-		surfaceRole = styles.RoleSecondary
-		trailingSize = float32(icons.SizeXS)
-		trailingRole = styles.ColorTextMuted
-	case ButtonDanger:
-		h, padX, gap = 34, 14, 6
-		textRole, weight = styles.TextRoleLabel, 600
-		surfaceRole = styles.RoleDanger
-	case ButtonDangerSolid:
-		h, padX, gap = 34, 14, 6
-		textRole, weight = styles.TextRoleLabel, 600
-		fgRole = styles.ColorStageText
-		surfaceRole = styles.RoleDangerSolid
-	case ButtonGhost:
-		h, padX, gap = 28, 10, 5
-		textRole, weight = styles.TextRoleLabel, 500
-		fgRole = styles.ColorTextMuted
-		surfaceRole = styles.RoleGhost
-	case ButtonTool:
-		h, padX, gap = 26, 9, 0
-		textRole, weight = styles.TextRoleLabel, 500
-		fgRole = styles.ColorTextPrimary
-		surfaceRole = styles.RoleKeycap
-		if opts.Active {
-			surfaceRole = styles.RolePrimary
-			fgRole = styles.ColorAccentText
-		}
-		if opts.Danger {
-			surfaceRole = styles.RoleDanger
-			fgRole = styles.ColorDanger
-		}
-	case ButtonChip:
-		h, padX, gap = 25, 10, 0
-		textRole, weight = styles.TextRoleLabel, 600
-		fgRole = styles.ColorTextMuted
-		surfaceRole = styles.RoleKeycap
-		defaultRadius = styles.RadiusRolePill
-		if opts.Active {
-			surfaceRole = styles.RolePrimary
-			fgRole = styles.ColorAccentText
-		}
-	}
+	spec := buttonVariant(variant, opts)
+	h, padX, gap := spec.h, spec.padX, spec.gap
+	textRole, weight := spec.textRole, spec.weight
+	fgRole, surfaceRole := spec.fgRole, spec.surfaceRole
+	trailingSize, trailingRole := spec.trailingSize, spec.trailingRole
+	defaultRadius := spec.defaultRadius
 
 	if opts.Height > 0 {
 		h = opts.Height
@@ -167,4 +116,72 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 		onClick()
 	}
 	return btn
+}
+
+type buttonSpec struct {
+	h, padX, gap  float32
+	textRole      styles.TextRole
+	weight        int
+	fgRole        styles.ColorRole
+	surfaceRole   styles.SurfaceRole
+	trailingSize  float32
+	trailingRole  styles.ColorRole
+	defaultRadius styles.RadiusRole
+}
+
+func buttonVariant(variant ButtonVariant, opts ButtonOpts) buttonSpec {
+	s := buttonSpec{
+		h: 38, padX: 16, gap: 7,
+		textRole: styles.TextRoleBody, weight: 600,
+		fgRole: styles.ColorTextOnPrimary, surfaceRole: styles.RolePrimary,
+		trailingSize: float32(icons.SizeSM), trailingRole: styles.ColorTextOnPrimary,
+		defaultRadius: styles.RadiusRoleSM,
+	}
+	switch variant {
+	case ButtonSecondary:
+		s.h, s.padX, s.gap = 34, 12, 6
+		s.textRole, s.weight = styles.TextRoleLabel, 500
+		s.fgRole = styles.ColorTextPrimary
+		s.surfaceRole = styles.RoleSecondary
+		s.trailingSize = float32(icons.SizeXS)
+		s.trailingRole = styles.ColorTextMuted
+	case ButtonDanger:
+		s.h, s.padX, s.gap = 34, 14, 6
+		s.textRole, s.weight = styles.TextRoleLabel, 600
+		s.surfaceRole = styles.RoleDanger
+	case ButtonDangerSolid:
+		s.h, s.padX, s.gap = 34, 14, 6
+		s.textRole, s.weight = styles.TextRoleLabel, 600
+		s.fgRole = styles.ColorStageText
+		s.surfaceRole = styles.RoleDangerSolid
+	case ButtonGhost:
+		s.h, s.padX, s.gap = 28, 10, 5
+		s.textRole, s.weight = styles.TextRoleLabel, 500
+		s.fgRole = styles.ColorTextMuted
+		s.surfaceRole = styles.RoleGhost
+	case ButtonTool:
+		s.h, s.padX, s.gap = 26, 9, 0
+		s.textRole, s.weight = styles.TextRoleLabel, 500
+		s.fgRole = styles.ColorTextPrimary
+		s.surfaceRole = styles.RoleKeycap
+		if opts.Active {
+			s.surfaceRole = styles.RolePrimary
+			s.fgRole = styles.ColorAccentText
+		}
+		if opts.Danger {
+			s.surfaceRole = styles.RoleDanger
+			s.fgRole = styles.ColorDanger
+		}
+	case ButtonChip:
+		s.h, s.padX, s.gap = 25, 10, 0
+		s.textRole, s.weight = styles.TextRoleLabel, 600
+		s.fgRole = styles.ColorTextMuted
+		s.surfaceRole = styles.RoleKeycap
+		s.defaultRadius = styles.RadiusRolePill
+		if opts.Active {
+			s.surfaceRole = styles.RolePrimary
+			s.fgRole = styles.ColorAccentText
+		}
+	}
+	return s
 }

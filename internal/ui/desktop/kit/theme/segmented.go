@@ -76,22 +76,7 @@ func Segmented(c *ui.Context, st styles.ThemeStyle, items []SegmentItem, activeI
 	} else if opts.TrackBorderColor != (ui.Color{}) {
 		track.Border(1, opts.TrackBorderColor)
 	}
-	itemH := float32(28)
-	if opts.ItemHeight > 0 {
-		itemH = opts.ItemHeight
-	}
-	itemPadX := float32(12)
-	if opts.ItemPadX > 0 {
-		itemPadX = opts.ItemPadX
-	}
-	fontSize := st.FontSize(styles.TextRoleLabel)
-	if opts.FontSize > 0 {
-		fontSize = opts.FontSize
-	}
-	weight := 600
-	if opts.FontWeight > 0 {
-		weight = opts.FontWeight
-	}
+	itemH, itemPadX, fontSize, weight := segmentItemMetrics(st, opts)
 	track.Children(func() {
 		for idx, it := range items {
 			i := idx
@@ -182,4 +167,23 @@ func Segmented(c *ui.Context, st styles.ThemeStyle, items []SegmentItem, activeI
 		}
 	})
 	return track
+}
+
+func segmentItemMetrics(st styles.ThemeStyle, opts SegmentedOpts) (itemH, itemPadX, fontSize float32, weight int) {
+	itemH, itemPadX = 28, 12
+	if opts.ItemHeight > 0 {
+		itemH = opts.ItemHeight
+	}
+	if opts.ItemPadX > 0 {
+		itemPadX = opts.ItemPadX
+	}
+	fontSize = st.FontSize(styles.TextRoleLabel)
+	if opts.FontSize > 0 {
+		fontSize = opts.FontSize
+	}
+	weight = 600
+	if opts.FontWeight > 0 {
+		weight = opts.FontWeight
+	}
+	return itemH, itemPadX, fontSize, weight
 }
