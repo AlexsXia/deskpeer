@@ -46,9 +46,13 @@ func renderDesktopDiagToggle(c *ui.Context, tok styles.Tokens, label string, st 
 	btn.Tooltip(act.Translate("Diagnostics"))
 	styles.ApplySurface(btn, tok, kind, btn.Hovered() && !active, btn.Focused()).Children(func() {
 		ui.Icon(c, icons.SVG(icons.Activity)).Size(float32(icons.SizeSM), float32(icons.SizeSM)).TextColor(fg)
-		ui.Text(c, main).FontSize(styles.TextSM).FontWeight(500).TextColor(fg).SingleLine()
+		motion.ApplyNumericTransition(ui.Text(c, main).FontSize(styles.TextSM).FontWeight(500).TextColor(fg).SingleLine(), reduceMotion)
 		ui.Text(c, "·").FontSize(styles.TextSM).FontWeight(500).TextColor(fg).SingleLine()
-		ui.Text(c, localizedN4RTTLabel(act, rtt)).FontSize(styles.TextSM).FontWeight(600).TextColor(compactRTTStyleTone(tok, st.CompactRTTRange, active)).SingleLine()
+		// The keycap ticks resolution/FPS/path every second: roll the changing
+		// characters the same way the drawer's metric wells do, so the two read
+		// as one instrument (LESSONS L-028: only glyphs move, the keycap keeps
+		// its width).
+		motion.ApplyNumericTransition(ui.Text(c, localizedN4RTTLabel(act, rtt)).FontSize(styles.TextSM).FontWeight(600).TextColor(compactRTTStyleTone(tok, st.CompactRTTRange, active)).SingleLine(), reduceMotion)
 	})
 	if btn.Clicked() && act.ToggleDiagnostics != nil {
 		act.ToggleDiagnostics()

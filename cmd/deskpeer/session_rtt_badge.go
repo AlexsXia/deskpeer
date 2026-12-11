@@ -5,10 +5,12 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
 
 // compactRTTSuffix separates the trailing latency segment ("RTT 14ms") from the
-// compact session meta string so the top bar can paint it with a健康度 color
+// compact session meta string so the top bar can paint it with a health color
 // instead of the same neutral tone as resolution/FPS/transport.
 const compactRTTSuffix = " · RTT "
 
@@ -48,6 +50,26 @@ func localizedRTTLabel(segment string) string {
 		return tr("RTT")
 	}
 	return tr("RTT") + " " + value
+}
+
+// compactMetaIsTelemetry reports whether label is the live telemetry capsule
+// ("1440p · 30fps · P2P · RTT 14ms") rather than a static action label such as
+// "Display" or "Disconnect". Only telemetry re-renders new digits every second,
+// so only it gets the odometer roll.
+func compactMetaIsTelemetry(label string) bool {
+	return strings.Contains(label, " · ")
+}
+
+// applyCompactMetaRoll rolls the digits of a telemetry label as they change,
+// with the same numeric ContentTransition the diagnostics metric wells use
+// (LESSONS L-027: motion comes from internal/ui/desktop/motion, never from an
+// inline spring; L-028: only glyphs roll, the capsule never resizes or jumps).
+// Static action labels stay still so pressing them has no phantom motion.
+func applyCompactMetaRoll(el ui.Element, label string, reduceMotion bool) {
+	if !compactMetaIsTelemetry(label) {
+		return
+	}
+	motion.ApplyNumericTransition(el, reduceMotion)
 }
 
 // rttToneColor maps latency to a legibility-safe semantic color: <=60 ms is
