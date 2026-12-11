@@ -5,6 +5,7 @@
 ### 中文
 
 - **修复**：修复 AV1 软件编码下画面突然掉到 0 FPS 且长期不恢复的问题，现在补帧失败不会再反复重启编码器。
+- **修复**：修复自适应码率调整时可能把画面卡死在 0 FPS 的问题（内部锁重入导致采集/发送停顿）。
 - **修复**：收敛关键帧码率尖峰，大幅降低刷新关键帧时的瞬时冲击与连锁花屏。
 - **新增**：手机端远控工具栏新增旋转锁定按钮，旋转后可锁定当前方向，不再被传感器反复翻转。
 - **新增**：手机端轻触远端输入框即自动弹出本机输入法，无需先切换到键盘模式。
@@ -13,11 +14,13 @@
 #### 技术细节
 
 - AV1 软编（libsvtav1）在 PLI 风暴下每 20 秒最多重启一次，其余情况改为降码率并由周期 GOP 恢复；SVT-AV1 的 max-intra-bitrate-pct 由 800 下调到 300，避免 24 Mbps 档位关键帧瞬时冲到约 192 Mbps。
+- 自适应码率（ABR）状态更新与「触发编码器重配」彻底拆到临界区之外：`adjustVideoBitrate` 不再在持有 `bitrateMu` 时回调会重入同一把锁的路径，避免 RTCP 读取与 RTP 发送永久停摆；新增带 5s 超时的死锁回归测试。
 - 新增 cursor.shape 推送（被控端不再仅在隐藏光标时同步），手机端据此在远端文本光标出现时自动拉起 IME；旋转锁定在 Android 使用 SCREEN_ORIENTATION_LOCKED，iOS 将 supportedInterfaceOrientations 收窄到当前轴。
 
 ### English
 
 - **Fixed**: Fixed AV1 software-encoded sessions dropping to a permanent 0 FPS instead of recovering from a lost keyframe.
+- **Fixed**: Fixed adaptive bitrate updates being able to freeze the picture at 0 FPS (an internal lock re-entry stalled capture and sending).
 - **Fixed**: Capped the AV1 keyframe bitrate burst so refreshing a keyframe no longer spikes the link or cascades artefacts.
 - **New**: Added a rotation-lock button to the mobile remote tool rail, so a session stays in the orientation you chose after rotating.
 - **New**: Tapping a remote text field on mobile now raises the local keyboard immediately instead of requiring keyboard mode first.
