@@ -1,6 +1,5 @@
 package top.syngnat.deskpeer.ui.n4.kit
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
@@ -52,8 +51,6 @@ import top.syngnat.deskpeer.ui.design.ShadowStyle
 import top.syngnat.deskpeer.ui.design.TextStyleRole
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant
-import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
-import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
@@ -81,57 +78,6 @@ fun N4Background(
     Box(modifier.fillMaxSize().background(n4.canvasBg)) {
         Column(modifier = colMod, content = content)
     }
-}
-
-/**
- * Elevated focal ceramic card with Desktop-grade 3-layer shadows (ambient drop + contact drop + top specular bevel).
- */
-@Composable
-fun N4HeroCard(
-    modifier: Modifier = Modifier,
-    padding: Dp = N4TokensGen.SpaceS5,
-    animateSize: Boolean = false,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    val n4 = LocalN4Palette.current
-    val reduced = rememberN4ReducedMotion()
-    val theme = remember(n4.dark) { DeskPeerThemeStyle.resolve(N4TokensGen.PRESET_ID, n4.dark) }
-    DesignCard(
-        theme = theme,
-        modifier = modifier,
-        variant = DesignCardVariant.Hero,
-        padding = padding,
-        gap = 0.dp,
-        radius = N4TokensGen.RadiusXl,
-        contentModifier = if (animateSize) {
-            Modifier.animateContentSize(N4Motion.softSpring(reduced))
-        } else {
-            Modifier
-        },
-        content = content,
-    )
-}
-
-/**
- * Raised ceramic card with soft elevation drop shadow, top inner specular highlight, and 145° chamfer border.
- */
-@Composable
-fun N4RaisedCard(
-    modifier: Modifier = Modifier,
-    padding: Dp = N4TokensGen.SpaceS4,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    val n4 = LocalN4Palette.current
-    val theme = remember(n4.dark) { DeskPeerThemeStyle.resolve(N4TokensGen.PRESET_ID, n4.dark) }
-    DesignCard(
-        theme = theme,
-        modifier = modifier,
-        variant = DesignCardVariant.Base,
-        padding = padding,
-        gap = 0.dp,
-        radius = N4TokensGen.RadiusLg,
-        content = content,
-    )
 }
 
 /**

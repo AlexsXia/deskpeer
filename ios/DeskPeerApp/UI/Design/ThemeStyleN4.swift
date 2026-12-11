@@ -254,22 +254,55 @@ extension DeskPeerThemeStyle {
             primaryButton: DeskPeerButtonRecipe(
                 surfaceRole: .primary, foreground: .onPrimary,
                 height: 48, paddingX: 16, gap: 8, radius: N4TokensGen.radiusMd, iconSize: 15,
-                textRole: .body, fontWeight: 600
+                textRole: .body, fontWeight: 600,
+                textMinimumScale: 1, loadingScale: 1, disabledHidesShadow: true,
+                pressScale: N4MotionTokensGen.pressScale, pressOffsetY: 1.5,
+                pressRespectsReduceMotion: false,
+                pressSpring: DeskPeerPressSpring(
+                    stiffness: N4MotionTokensGen.snappyStiffness,
+                    damping: N4MotionTokensGen.snappyDamping
+                ),
+                pressReducedTime: N4MotionTokensGen.reducedFadeSeconds,
+                hapticOnTap: true
             ),
             secondaryButton: DeskPeerButtonRecipe(
                 surfaceRole: .keycap, foreground: .textPrimary,
                 height: 44, paddingX: 16, gap: 8, radius: N4TokensGen.radiusMd, iconSize: 14,
-                textRole: .body, fontWeight: 600
+                textRole: .body, fontWeight: 600,
+                textMinimumScale: 1, disabledHidesShadow: true,
+                pressScale: N4MotionTokensGen.pressScale, pressOffsetY: 1.5,
+                pressRespectsReduceMotion: false,
+                pressSpring: DeskPeerPressSpring(
+                    stiffness: N4MotionTokensGen.snappyStiffness,
+                    damping: N4MotionTokensGen.snappyDamping
+                ),
+                pressReducedTime: N4MotionTokensGen.reducedFadeSeconds
             ),
             dangerButton: DeskPeerButtonRecipe(
                 surfaceRole: .danger, foreground: .danger,
                 height: 44, paddingX: 16, gap: 8, radius: N4TokensGen.radiusMd, iconSize: 14,
-                textRole: .body, fontWeight: 600
+                textRole: .body, fontWeight: 600,
+                textMinimumScale: 1, disabledHidesShadow: true,
+                pressScale: N4MotionTokensGen.pressScale, pressOffsetY: 1.5,
+                pressRespectsReduceMotion: false,
+                pressSpring: DeskPeerPressSpring(
+                    stiffness: N4MotionTokensGen.snappyStiffness,
+                    damping: N4MotionTokensGen.snappyDamping
+                ),
+                pressReducedTime: N4MotionTokensGen.reducedFadeSeconds
             ),
             dangerSolidButton: DeskPeerButtonRecipe(
                 surfaceRole: .dangerSolid, foreground: .onPrimary,
                 height: 44, paddingX: 16, gap: 8, radius: N4TokensGen.radiusMd, iconSize: 14,
-                textRole: .body, fontWeight: 600
+                textRole: .body, fontWeight: 600,
+                textMinimumScale: 1, disabledHidesShadow: true,
+                pressScale: N4MotionTokensGen.pressScale, pressOffsetY: 1.5,
+                pressRespectsReduceMotion: false,
+                pressSpring: DeskPeerPressSpring(
+                    stiffness: N4MotionTokensGen.snappyStiffness,
+                    damping: N4MotionTokensGen.snappyDamping
+                ),
+                pressReducedTime: N4MotionTokensGen.reducedFadeSeconds
             ),
             field: DeskPeerFieldRecipe(height: 46, paddingX: 12, gap: 8, radius: N4TokensGen.radiusMd),
             segmented: DeskPeerSegmentedRecipe(

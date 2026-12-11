@@ -1136,3 +1136,11 @@
 - **证据**：2026-12-11 N4 开关/输入框/滑块迁移：`invalid redeclaration of 'DeskPeerFieldBox'`；执行 `xcodegen generate` 后 `xcodebuild ... build` 输出 `BUILD SUCCEEDED`。
 - **Seen**：2×（2026-12-11）
 - **正确做法**：iOS 设计层改动后固定执行 `xcodegen generate` → `xcodebuild`；共享组件命名先 `rg` 全目录；不要手改生成且未跟踪的 `project.pbxproj`。
+
+### L-109 删除 kit 包装函数前必须全仓搜索三端引用，包含根 Activity/App 入口与 sheet/预览
+
+- **规则**：删除任何 `N4HeroCard` 一类 kit 包装前，先用 `rg` 对**整个仓库**（不只 `screens/` 目录）搜索符号；至少覆盖根入口（Android `MainActivity`、iOS `DeskPeerApp.swift`）、弹窗/Sheet、预览与测试。编译验证必须放在删除包装之后立即执行，不能等全部页面替换完再跑。
+- **原因**：本轮删除 `N4HeroCard`/`N4RaisedCard` 时，只按 `n4/screens` 盘点调用点，漏掉 `MainActivity.kt` 的锁屏卡片；Android 编译立即报 `Unresolved reference 'N4HeroCard'`。若先改完 iOS 再统一编译，问题会被掩盖到批次末尾，增加回滚面。
+- **证据**：2026-12-11 页面层直调批次：`bash gradlew :app:compileDebugKotlin` 报 `MainActivity.kt:45:39 Unresolved reference 'N4HeroCard'` 与 `115:37`；补齐 `DesignCard` 直调后同一命令 `BUILD SUCCESSFUL`。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：包装删除按「全仓 `rg` 清单 → 逐处替换 → 立即编译」闭环；入口级文件（Activity/App/Scene）固定加入检查清单。

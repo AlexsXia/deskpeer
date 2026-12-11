@@ -1,6 +1,7 @@
 package top.syngnat.deskpeer.ui.n4.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -58,10 +59,10 @@ import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
-import top.syngnat.deskpeer.ui.n4.kit.N4HeroCard
 import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4RaisedCard
 import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
 import top.syngnat.deskpeer.ui.n4.kit.N4SectionLabel
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
@@ -135,9 +136,11 @@ fun N4GuestCodeScreen(
                 fontSize = N4TokensGen.TextSm,
             )
 
-            N4HeroCard(
+            DesignCard(
+                variant = DesignCardVariant.Hero,
                 padding = N4TokensGen.SpaceS4,
-                animateSize = true,
+                gap = 0.dp,
+                contentModifier = Modifier.animateContentSize(N4Motion.softSpring(reduced)),
             ) {
                 N4SegmentedRow(
                     items = listOf(
@@ -320,7 +323,7 @@ fun N4GuestCodeScreen(
             }
 
             if (uiState.recentGuestCodes.isNotEmpty()) {
-                N4RaisedCard(padding = N4TokensGen.SpaceS4) {
+                DesignCard(padding = N4TokensGen.SpaceS4, gap = 0.dp) {
                     N4SectionLabel(stringResource(R.string.recent_codes_title))
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),

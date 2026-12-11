@@ -50,11 +50,11 @@ import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
 import top.syngnat.deskpeer.ui.n4.kit.N4BrandMark
-import top.syngnat.deskpeer.ui.n4.kit.N4HeroCard
 import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4RaisedCard
 import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
@@ -155,7 +155,11 @@ fun N4HomeScreen(
             }
             if (filteredDevices.isEmpty()) {
                 item {
-                    N4HeroCard(padding = N4TokensGen.SpaceS5) {
+                    DesignCard(
+                        variant = DesignCardVariant.Hero,
+                        padding = N4TokensGen.SpaceS5,
+                        gap = 0.dp,
+                    ) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -282,9 +286,10 @@ private fun N4DeviceRowCard(
     onSelect: () -> Unit,
 ) {
     val n4 = LocalN4Palette.current
-    N4RaisedCard(
+    DesignCard(
         modifier = Modifier.clickable(onClick = onSelect),
         padding = N4TokensGen.SpaceS4,
+        gap = 0.dp,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),

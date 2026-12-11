@@ -46,8 +46,8 @@ import top.syngnat.deskpeer.core.session.normalizeCustomIceMode
 import top.syngnat.deskpeer.core.session.prepareCustomIceSubmit
 import top.syngnat.deskpeer.core.session.shouldShowCustomIceActions
 import top.syngnat.deskpeer.core.session.shouldShowCustomIceFields
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4RaisedCard
 import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
 import top.syngnat.deskpeer.ui.n4.kit.N4SectionLabel
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
@@ -100,7 +100,7 @@ fun N4CustomIceSection(
     val expandAnim = fadeIn(N4Motion.feedbackTween(reduced)) + expandVertically(N4Motion.softSpring(reduced))
     val collapseAnim = fadeOut(N4Motion.feedbackTween(reduced)) + shrinkVertically(N4Motion.softSpring(reduced))
 
-    N4RaisedCard(modifier = modifier, padding = N4TokensGen.SpaceS4) {
+    DesignCard(modifier = modifier, padding = N4TokensGen.SpaceS4, gap = 0.dp) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             N4SectionLabel(stringResource(R.string.custom_ice_title), modifier = Modifier.weight(1f))
             N4StatusPill(

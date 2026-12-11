@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum DeskPeerButtonVariant: String, CaseIterable, Sendable {
     case primary
@@ -33,7 +34,7 @@ struct DeskPeerButton: View {
     var radius: CGFloat?
     var iconSize: CGFloat?
     var textStyleOverride: DeskPeerTextStyle?
-    var textMinimumScale: CGFloat = 0.85
+    var textMinimumScale: CGFloat?
     var iconForeground: Color?
     var foregroundOverride: Color?
     var disabledForeground: Color?
@@ -41,14 +42,14 @@ struct DeskPeerButton: View {
     var disabledSurfaceStyle: DeskPeerSurfaceStyle?
     var disabledOpacity: Double?
     var disabledFillOpacity: Double = 1
-    var disabledHidesShadow: Bool = false
+    var disabledHidesShadow: Bool?
     var loadingMode: DeskPeerButtonLoadingMode = .overlay
-    var loadingScale: CGFloat = 0.82
+    var loadingScale: CGFloat?
     var loadingBox: CGFloat?
-    var pressScale: CGFloat = 1
-    var pressOffsetY: CGFloat = 0
+    var pressScale: CGFloat?
+    var pressOffsetY: CGFloat?
     var pressOpacity: Double = 1
-    var pressRespectsReduceMotion: Bool = true
+    var pressRespectsReduceMotion: Bool?
     var pressAnimation: Animation?
     var isSelected: Bool = false
     let action: () -> Void
@@ -75,6 +76,38 @@ struct DeskPeerButton: View {
         iconSize ?? recipe.iconSize
     }
 
+    private var resolvedTextMinimumScale: CGFloat {
+        textMinimumScale ?? recipe.textMinimumScale
+    }
+
+    private var resolvedLoadingScale: CGFloat {
+        loadingScale ?? recipe.loadingScale
+    }
+
+    private var resolvedPressScale: CGFloat {
+        pressScale ?? recipe.pressScale
+    }
+
+    private var resolvedPressOffsetY: CGFloat {
+        pressOffsetY ?? recipe.pressOffsetY
+    }
+
+    private var resolvedPressRespectsReduceMotion: Bool {
+        pressRespectsReduceMotion ?? recipe.pressRespectsReduceMotion
+    }
+
+    private var resolvedPressAnimation: Animation? {
+        if let pressAnimation { return pressAnimation }
+        if reduceMotion, let reducedTime = recipe.pressReducedTime {
+            return .easeOut(duration: reducedTime)
+        }
+        return recipe.pressSpring.map(DeskPeerMotion.spring)
+    }
+
+    private var resolvedDisabledHidesShadow: Bool {
+        disabledHidesShadow ?? recipe.disabledHidesShadow
+    }
+
     private var surfaceState: DeskPeerSurfaceState {
         var state: DeskPeerSurfaceState = []
         if hovered && !disabled && !loading { state.insert(.hovered) }
@@ -87,26 +120,31 @@ struct DeskPeerButton: View {
     }
 
     var body: some View {
-        Button(action: action) {
+        Button(action: {
+            if recipe.hapticOnTap {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+            action()
+        }) {
             DeskPeerSurface(
                 role: recipe.surfaceRole,
                 radius: radius ?? recipe.radius,
                 state: surfaceState,
                 styleOverride: disabled ? (disabledSurfaceStyle ?? surfaceStyleOverride) : surfaceStyleOverride,
                 decorOpacity: disabled ? disabledFillOpacity : 1,
-                shadowsEnabled: !(disabled && disabledHidesShadow)
+                shadowsEnabled: !(disabled && resolvedDisabledHidesShadow)
             ) {
                 labelContent
             }
         }
         .buttonStyle(
             DeskPeerPressButtonStyle(
-                scale: pressScale,
-                offsetY: pressOffsetY,
+                scale: resolvedPressScale,
+                offsetY: resolvedPressOffsetY,
                 pressedOpacity: pressOpacity,
                 reducedMotion: reduceMotion,
-                respectsReduceMotion: pressRespectsReduceMotion,
-                animation: pressAnimation
+                respectsReduceMotion: resolvedPressRespectsReduceMotion,
+                animation: resolvedPressAnimation
             )
         )
         .disabled(disabled || loading)
@@ -132,7 +170,7 @@ struct DeskPeerButton: View {
             Text(label)
                 .deskPeerFont(textStyle)
                 .lineLimit(1)
-                .minimumScaleFactor(textMinimumScale)
+                .minimumScaleFactor(resolvedTextMinimumScale)
                 .opacity(loading && loadingMode == .overlay ? 0 : 1)
             if let trailingIcon, !(loading && loadingMode == .inline) {
                 Image(systemName: trailingIcon)
@@ -155,7 +193,7 @@ struct DeskPeerButton: View {
         ProgressView()
             .progressViewStyle(.circular)
             .tint(foreground)
-            .scaleEffect(loadingScale)
+            .scaleEffect(resolvedLoadingScale)
             .frame(width: loadingBox, height: loadingBox)
     }
 }

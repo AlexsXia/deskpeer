@@ -36,8 +36,8 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.update.UpdateErrorGuide
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.core.update.classifyUpdateError
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4RaisedCard
 import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
 import top.syngnat.deskpeer.ui.n4.kit.N4SectionLabel
 import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
@@ -85,7 +85,7 @@ fun N4UpdateSection(
         else -> null
     }
 
-    N4RaisedCard(modifier = modifier, padding = N4TokensGen.SpaceS4) {
+    DesignCard(modifier = modifier, padding = N4TokensGen.SpaceS4, gap = 0.dp) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

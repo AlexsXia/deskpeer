@@ -22,7 +22,7 @@ struct N4SettingsView: View {
                     .foregroundStyle(n4.textPrimary)
 
                 // 1. Account
-                N4HeroCard(padding: N4TokensGen.spaceS4) {
+                DeskPeerCard(variant: .hero, padding: N4TokensGen.spaceS4) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(vm.user?.email ?? L10n.t("访客会话"))
@@ -42,12 +42,12 @@ struct N4SettingsView: View {
                     }
                     if vm.user == nil {
                         Spacer().frame(height: N4TokensGen.spaceS3)
-                        N4PrimaryButton(title: L10n.t("登录 / 注册账号"), action: onOpenSignIn)
+                        DeskPeerButton(label: L10n.t("登录 / 注册账号"), action: onOpenSignIn)
                     }
                 }
 
                 // 2. Theme & ColorMode Sync
-                N4RaisedCard(padding: N4TokensGen.spaceS4) {
+                DeskPeerCard(padding: N4TokensGen.spaceS4) {
                     N4SectionLabel(text: L10n.t("主题与外观模式（账号同步）"))
                     let presets = ["n4", "12t", "minimal"]
                     N4SegmentedRow(
@@ -69,7 +69,7 @@ struct N4SettingsView: View {
                 N4LanguageSection()
 
                 // 3. Pointer, Codec & Connection
-                N4RaisedCard(padding: N4TokensGen.spaceS4) {
+                DeskPeerCard(padding: N4TokensGen.spaceS4) {
                     N4SectionLabel(text: L10n.t("控制与画质默认项"))
                     Text(L10n.t("默认指针模式"))
                         .font(.system(size: N4TokensGen.textXs, weight: .semibold))
@@ -154,9 +154,9 @@ struct N4SettingsView: View {
 
                 // 4. Desktop QR Approval
                 if vm.user != nil {
-                    N4RaisedCard(padding: N4TokensGen.spaceS4) {
+                    DeskPeerCard(padding: N4TokensGen.spaceS4) {
                         N4SectionLabel(text: L10n.t("桌面端扫码授权登录"))
-                        N4PrimaryButton(title: L10n.t("扫一扫授权登录"), icon: "qrcode.viewfinder", disabled: vm.isBusy) {
+                        DeskPeerButton(label: L10n.t("扫一扫授权登录"), icon: "qrcode.viewfinder", disabled: vm.isBusy) {
                             showQrSheet = true
                         }
                         Spacer().frame(height: N4TokensGen.spaceS2)
@@ -167,7 +167,7 @@ struct N4SettingsView: View {
                                 .focused($focusedField, equals: .qr)
                         }
                         Spacer().frame(height: N4TokensGen.spaceS2)
-                        N4SecondaryButton(title: L10n.t("批准桌面端登录"), disabled: vm.isBusy || qrInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                        DeskPeerButton(label: L10n.t("批准桌面端登录"), variant: .secondary, disabled: vm.isBusy || qrInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                             let payload = qrInput
                             Task {
                                 await vm.approveQr(codeOrUri: payload)
@@ -183,7 +183,7 @@ struct N4SettingsView: View {
                 N4UpdateProxyCard()
 
                 // 6. Server & Updates
-                N4RaisedCard(padding: N4TokensGen.spaceS4) {
+                DeskPeerCard(padding: N4TokensGen.spaceS4) {
                     N4SectionLabel(text: L10n.t("信令服务器与更新"))
                     N4FieldBox(label: L10n.t("服务器地址"), focused: focusedField == .server) {
                         TextField(L10n.t("默认官方节点"), text: $serverInput)
@@ -193,10 +193,10 @@ struct N4SettingsView: View {
                     }
                     Spacer().frame(height: N4TokensGen.spaceS2)
                     HStack(spacing: N4TokensGen.spaceS2) {
-                        N4SecondaryButton(title: L10n.t("测速")) {
+                        DeskPeerButton(label: L10n.t("测速"), variant: .secondary) {
                             Task { await vm.pingServer(manual: true) }
                         }
-                        N4PrimaryButton(title: L10n.t("保存")) {
+                        DeskPeerButton(label: L10n.t("保存")) {
                             Task { await vm.updateServerURL(serverInput) }
                         }
                     }
@@ -218,8 +218,9 @@ struct N4SettingsView: View {
                         Spacer().frame(height: N4TokensGen.spaceS2)
                     }
                     if vm.updateState.available != nil || vm.updateState.errorGuide == nil {
-                        N4SecondaryButton(
-                            title: vm.updateState.available != nil ? L10n.t("查看新版本并安装") : (vm.updateState.checking ? L10n.t("检查更新中…") : L10n.t("检查更新")),
+                        DeskPeerButton(
+                            label: vm.updateState.available != nil ? L10n.t("查看新版本并安装") : (vm.updateState.checking ? L10n.t("检查更新中…") : L10n.t("检查更新")),
+                            variant: .secondary,
                             icon: "arrow.down.circle",
                             disabled: vm.updateState.checking
                         ) {
@@ -248,7 +249,7 @@ struct N4SettingsView: View {
                 }
 
                 if vm.user != nil {
-                    N4SecondaryButton(title: L10n.t("退出登录"), icon: "rectangle.portrait.and.arrow.right", danger: true) {
+                    DeskPeerButton(label: L10n.t("退出登录"), variant: .danger, icon: "rectangle.portrait.and.arrow.right") {
                         Task {
                             await vm.signOut()
                             onSignedOut()

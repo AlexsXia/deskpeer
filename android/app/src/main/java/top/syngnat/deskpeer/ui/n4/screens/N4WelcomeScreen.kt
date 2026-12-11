@@ -2,6 +2,7 @@ package top.syngnat.deskpeer.ui.n4.screens
 
 import android.util.Patterns
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -50,11 +51,11 @@ import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.net.ApiClient
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
 import top.syngnat.deskpeer.ui.n4.kit.N4BrandMark
-import top.syngnat.deskpeer.ui.n4.kit.N4HeroCard
 import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4RaisedCard
 import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
@@ -153,9 +154,11 @@ fun N4WelcomeScreen(
             }
 
             // Top-anchored auth card (L-022: switching Login/Register expands smoothly downward without clipping outer shadow)
-            N4HeroCard(
+            DesignCard(
+                variant = DesignCardVariant.Hero,
                 padding = N4TokensGen.SpaceS5,
-                animateSize = true,
+                gap = 0.dp,
+                contentModifier = Modifier.animateContentSize(N4Motion.softSpring(reduced)),
             ) {
                 Text(
                     text = stringResource(R.string.welcome_title),
@@ -262,7 +265,7 @@ fun N4WelcomeScreen(
                 )
             }
 
-            N4RaisedCard(padding = N4TokensGen.SpaceS4) {
+            DesignCard(padding = N4TokensGen.SpaceS4, gap = 0.dp) {
                 Text(
                     text = stringResource(R.string.guest_cta_title),
                     color = n4.textPrimary,
