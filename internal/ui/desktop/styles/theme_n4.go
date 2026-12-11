@@ -189,6 +189,8 @@ func (t n4Theme) ApplySurface(el ui.Element, role SurfaceRole, state SurfaceStat
 		return ApplySurface(el, t.tok, SurfaceStage, false, state.Focused)
 	case RoleModal:
 		return ApplySurface(el, t.tok, SurfaceModal, false, state.Focused)
+	case RoleGhost:
+		return el
 	}
 	return el
 }

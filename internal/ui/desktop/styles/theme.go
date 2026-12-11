@@ -94,6 +94,7 @@ const (
 	RoleStage
 	RoleModal
 	RoleSecondary
+	RoleGhost
 )
 
 // SurfaceState carries the interaction state a component wants painted.

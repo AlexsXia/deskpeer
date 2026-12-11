@@ -19,6 +19,7 @@ const (
 	ButtonSecondary
 	ButtonDanger
 	ButtonDangerSolid
+	ButtonGhost
 )
 
 // ButtonOpts customizes height, icon, disabled, and full-width behavior.
@@ -34,6 +35,8 @@ type ButtonOpts struct {
 	Radius            float32
 	FontSize          float32
 	IconSize          float32
+	Foreground        ui.Color
+	HoverForeground   ui.Color
 	Disabled          bool
 	FullWidth         bool
 	ReduceMotion      bool

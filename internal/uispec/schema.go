@@ -334,8 +334,8 @@ func validateFlatStyles(s *StyleSpec) error {
 					}
 				}
 			}
-			if c.Fill == "" {
-				return fmt.Errorf("%s.fill is required", ctx)
+			if c.Fill == "" && c.HoverFill == "" && c.PressedFill == "" {
+				return fmt.Errorf("%s needs fill, hoverFill, or pressedFill", ctx)
 			}
 		}
 		if sf.BorderWidth < 0 {

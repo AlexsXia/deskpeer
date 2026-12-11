@@ -132,49 +132,29 @@ func secondaryButton(c *ui.Context, p palette, label string, icon *ui.SVG, disab
 }
 
 func toolbarButton(c *ui.Context, p palette, label string, onClick func()) ui.Element {
-	translated := tr(label)
-	btn := ui.ButtonBase(c).Label(translated).Height(28).PaddingX(10).Radius(8).AlignItems(ui.Center).Gap(5).Shrink(0)
-	fg := p.TextMuted
-	if btn.Pressed() {
-		btn.Background(p.SurfacePressed)
-		fg = p.Text
-	} else if btn.Hovered() {
-		btn.Background(p.FlatNavHoverBG)
-		fg = p.Text
-	}
-	apply12TButtonMotion(c, btn, false)
-	btn.Children(func() {
-		ui.Text(c, translated).FontSize(12).FontWeight(500).TextColor(fg)
-	})
-	if btn.Clicked() && onClick != nil {
-		onClick()
-	}
-	return btn
+	return theme.Button(c, p.themeStyle(p.PresetID), tr(label), theme.ButtonGhost, theme.ButtonOpts{
+		Height:          28,
+		PadX:            10,
+		Radius:          8,
+		FontSize:        12,
+		Foreground:      p.TextMuted,
+		HoverForeground: p.Text,
+		NoHoverPose:     true,
+	}, onClick)
 }
 
 func toolbarIconButton(c *ui.Context, p palette, icon *ui.SVG, label string, onClick func()) ui.Element {
-	translated := tr(label)
-	btn := ui.ButtonBase(c).Label(translated).Height(28).PaddingX(10).Radius(8).AlignItems(ui.Center).Gap(5).Shrink(0)
-	fg := p.TextMuted
-	iconColor := p.TextMuted
-	if btn.Pressed() {
-		btn.Background(p.SurfacePressed)
-		fg = p.Text
-		iconColor = p.Text
-	} else if btn.Hovered() {
-		btn.Background(p.FlatNavHoverBG)
-		fg = p.Text
-		iconColor = p.Text
-	}
-	apply12TButtonMotion(c, btn, false)
-	btn.Children(func() {
-		ui.Icon(c, icon).Size(15, 15).TextColor(iconColor)
-		ui.Text(c, translated).FontSize(12).FontWeight(500).TextColor(fg)
-	})
-	if btn.Clicked() && onClick != nil {
-		onClick()
-	}
-	return btn
+	return theme.Button(c, p.themeStyle(p.PresetID), tr(label), theme.ButtonGhost, theme.ButtonOpts{
+		Height:          28,
+		PadX:            10,
+		Radius:          8,
+		FontSize:        12,
+		IconSVG:         icon,
+		IconSize:        15,
+		Foreground:      p.TextMuted,
+		HoverForeground: p.Text,
+		NoHoverPose:     true,
+	}, onClick)
 }
 
 func updateBadgeButton(c *ui.Context, p palette, label string, highlight bool, onClick func()) ui.Element {

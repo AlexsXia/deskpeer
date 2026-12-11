@@ -109,6 +109,10 @@ func (p palette) themeSurfaces() map[styles.SurfaceRole]styles.FlatSurfaceStyle 
 			Border:            p.Border,
 			BorderWidth:       1,
 		},
+		styles.RoleGhost: {
+			HoverBackground:   p.FlatNavHoverBG,
+			PressedBackground: p.SurfacePressed,
+		},
 		styles.RoleDanger: {
 			Background:  p.DangerSoft,
 			Border:      p.DangerBorder,
