@@ -68,7 +68,7 @@ import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.components.PaperPanel
-import top.syngnat.deskpeer.ui.components.SectionLabel
+import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 import top.syngnat.deskpeer.ui.components.StatusPill
 import top.syngnat.deskpeer.ui.components.TopBackBar
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
@@ -374,7 +374,7 @@ fun GuestCodeScreen(
 
             if (uiState.recentGuestCodes.isNotEmpty()) {
                 Spacer(Modifier.height(16.dp))
-                SectionLabel(stringResource(R.string.recent_codes_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
+                DesignSectionLabel(stringResource(R.string.recent_codes_title), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

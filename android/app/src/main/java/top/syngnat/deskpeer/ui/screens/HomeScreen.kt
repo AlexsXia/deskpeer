@@ -78,7 +78,7 @@ import top.syngnat.deskpeer.ui.components.FieldError
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.components.PaperPanel
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
-import top.syngnat.deskpeer.ui.components.SectionLabel
+import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 import top.syngnat.deskpeer.ui.components.StatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
@@ -259,7 +259,7 @@ fun HomeScreen(
                 }
                 Spacer(Modifier.height(14.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    SectionLabel(stringResource(R.string.label_computers))
+                    DesignSectionLabel(stringResource(R.string.label_computers))
                     Spacer(Modifier.weight(1f))
                     if (filteredDevices.isNotEmpty()) {
                         Text(
@@ -543,7 +543,7 @@ private fun ConnectionSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 22.dp, vertical = 8.dp),
         ) {
-            SectionLabel(stringResource(R.string.connection_sheet_eyebrow), Modifier.padding(bottom = 8.dp))
+            DesignSectionLabel(stringResource(R.string.connection_sheet_eyebrow), modifier = Modifier.padding(bottom = 8.dp))
             Text(
                 stringResource(R.string.connection_sheet_title, device.name),
                 color = p.textPrimary,
@@ -559,7 +559,7 @@ private fun ConnectionSheet(
                 )
             }
             Spacer(Modifier.height(12.dp))
-            SectionLabel(stringResource(R.string.session_kind_label), Modifier.padding(bottom = 6.dp))
+            DesignSectionLabel(stringResource(R.string.session_kind_label), modifier = Modifier.padding(bottom = 6.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

@@ -73,7 +73,7 @@ import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.components.PaperPanel
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
-import top.syngnat.deskpeer.ui.components.SectionLabel
+import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 import top.syngnat.deskpeer.ui.components.StatusPill
 import top.syngnat.deskpeer.ui.components.TopBackBar
 import top.syngnat.deskpeer.ui.components.UpdateDialog
@@ -159,7 +159,7 @@ fun SettingsScreen(
             Spacer(Modifier.height(18.dp))
 
             // 1. Account Identity Card
-            SectionLabel(stringResource(R.string.settings_account), Modifier.padding(start = 4.dp, bottom = 8.dp))
+            DesignSectionLabel(stringResource(R.string.settings_account), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
             PaperPanel(padding = 16.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -198,7 +198,7 @@ fun SettingsScreen(
 
             // 2. Account Theme & Layout Preset Sync Card
             Spacer(Modifier.height(18.dp))
-            SectionLabel(stringResource(R.string.settings_theme_sync_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
+            DesignSectionLabel(stringResource(R.string.settings_theme_sync_title), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
             PaperPanel(padding = 16.dp, highlighted = true) {
                 val activePreset = when (prefs.themePreset.trim().lowercase()) {
                     "n4" -> "n4"
@@ -254,7 +254,7 @@ fun SettingsScreen(
             // 3. Desktop QR Login Approver (when signed in)
             if (uiState.loggedIn) {
                 Spacer(Modifier.height(18.dp))
-                SectionLabel(stringResource(R.string.settings_qr_approve_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
+                DesignSectionLabel(stringResource(R.string.settings_qr_approve_title), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
                 PaperPanel(padding = 16.dp) {
                     Row(verticalAlignment = Alignment.Top) {
                         Icon(
@@ -298,7 +298,7 @@ fun SettingsScreen(
 
             // 4. Touch Sensitivity, Haptics & Biometric Security
             Spacer(Modifier.height(18.dp))
-            SectionLabel(stringResource(R.string.settings_touch_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
+            DesignSectionLabel(stringResource(R.string.settings_touch_title), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
             PaperPanel(padding = 16.dp) {
                 var sliderValue by remember(uiState.trackpadSensitivity) { mutableFloatStateOf(uiState.trackpadSensitivity) }
                 Text(
@@ -349,7 +349,7 @@ fun SettingsScreen(
 
             // 5. Signaling Server & Latency Ping
             Spacer(Modifier.height(18.dp))
-            SectionLabel(stringResource(R.string.settings_server), Modifier.padding(start = 4.dp, bottom = 8.dp))
+            DesignSectionLabel(stringResource(R.string.settings_server), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
             PaperPanel(padding = 16.dp) {
                 Row(verticalAlignment = Alignment.Top) {
                     Icon(
@@ -397,14 +397,14 @@ fun SettingsScreen(
 
             // 6. Media Decoder
             Spacer(Modifier.height(18.dp))
-            SectionLabel(stringResource(R.string.settings_connection), Modifier.padding(start = 4.dp, bottom = 8.dp))
+            DesignSectionLabel(stringResource(R.string.settings_connection), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
             PaperPanel(padding = 16.dp) {
                 DecoderModeSelector(uiState = uiState, onSelect = onSetDecoderMode)
             }
 
             if (uiState.loggedIn) {
                 Spacer(Modifier.height(18.dp))
-                SectionLabel(stringResource(R.string.custom_ice_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
+                DesignSectionLabel(stringResource(R.string.custom_ice_title), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
                 CustomIceCard(
                     customIce = uiState.customIce,
                     saving = uiState.customIceSaving,
@@ -417,7 +417,7 @@ fun SettingsScreen(
 
             // 7. About & Updater
             Spacer(Modifier.height(18.dp))
-            SectionLabel(stringResource(R.string.settings_about), Modifier.padding(start = 4.dp, bottom = 8.dp))
+            DesignSectionLabel(stringResource(R.string.settings_about), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
             PaperPanel(padding = 16.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     DeskPeerMark(44.dp)
@@ -454,7 +454,7 @@ fun SettingsScreen(
             }
 
             Spacer(Modifier.height(18.dp))
-            SectionLabel(stringResource(R.string.update_proxy_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
+            DesignSectionLabel(stringResource(R.string.update_proxy_title), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
             UpdateProxyCard(
                 savedConfig = uiState.updateProxy,
                 testing = uiState.updateProxyTesting,
