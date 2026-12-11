@@ -998,7 +998,7 @@ ios/DeskPeerApp/UI/
 - 页面级（screens）迁移：N4、极简与 12T 页面均已直调共享组件并删除主题包装；N4 仅剩 `N4SessionKindPicker` 页面私有布局，12T/极简仅剩页面私有布局。
 - 桌面通用叶子与绘制件已全部迁移（含 `BrandMark`、`IconWell`）；桌面仅剩页面私有布局，无待迁移的通用组件。
 - Android N4 通用输入与控件包装已全部直调（含 `N4Slider` 与 `N4BottomBar`，`N4Inputs.kt`/`N4Controls.kt` 已删除）；极简表示层包装已全部收敛（`MinimalPillButton`/`MinimalStatusPill`/`MinimalChip`/`MinimalCard`/`MinimalIconButton`/`MinimalTextField` 已删除，新增共享 `Chip`/`CardRecipe`/`FieldRecipe` 扩展），仅剩 `MinimalSectionHeader`/`MinimalQuickChip`/`MinimalAvatar`/`MinimalDeviceRow` 页面私有布局；页面背景壳已统一为共享 `ScreenBackground`（`N4Background`/`PaperBackground` 已删除）；12T 主/次按钮、分组标题、状态胶囊、面板、底栏、描边输入框与字段错误文案包装已删除并直调共享 `Button`/`SectionLabel`/`StatusPill(tint)`/`Card`/`BottomBar`/`Field(outlined)`；仅剩 `TopBackBar`/`DeskPeerMark`/`BrandLockup`/`BootScreen` 等 12T 应用外壳与 `N4BrandMark`/`N4Stage*` 等 N4 页面私有布局；iOS 侧通用叶子已全部直调。
-- 移动端剩余为页面私有布局、Android N4 包装直调与 12T/极简页面包装收敛。
+- 移动端主题包装已全部收敛；本 PR 范围内仅剩页面私有布局与应用外壳，不再有待删除的主题包装。
 - 移动端 N4 页面壳与共享 section（PR 8+）。
 - 三端 18 组合 gallery 截图验收；移动端暂无持久化 UI 测试目标（iOS 设计层仅做了临时可执行验证 + `xcodebuild` 编译验证）。
 
