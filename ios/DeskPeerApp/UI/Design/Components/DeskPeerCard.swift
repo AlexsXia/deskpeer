@@ -16,8 +16,11 @@ struct DeskPeerCard<Content: View>: View {
     var variant: DeskPeerCardVariant = .base
     var padding: CGFloat?
     var gap: CGFloat?
+    var radius: CGFloat?
     var interactive: Bool = false
     var selected: Bool = false
+    var surfaceStyle: DeskPeerSurfaceStyle?
+    var clipsContent: Bool = false
     var onTap: (() -> Void)?
     private let content: () -> Content
 
@@ -25,16 +28,22 @@ struct DeskPeerCard<Content: View>: View {
         variant: DeskPeerCardVariant = .base,
         padding: CGFloat? = nil,
         gap: CGFloat? = nil,
+        radius: CGFloat? = nil,
         interactive: Bool = false,
         selected: Bool = false,
+        surfaceStyle: DeskPeerSurfaceStyle? = nil,
+        clipsContent: Bool = false,
         onTap: (() -> Void)? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.variant = variant
         self.padding = padding
         self.gap = gap
+        self.radius = radius
         self.interactive = interactive
         self.selected = selected
+        self.surfaceStyle = surfaceStyle
+        self.clipsContent = clipsContent
         self.onTap = onTap
         self.content = content
     }
@@ -47,7 +56,8 @@ struct DeskPeerCard<Content: View>: View {
         }
     }
 
-    private var radius: CGFloat {
+    private var resolvedRadius: CGFloat {
+        if let radius { return radius }
         switch variant {
         case .base: return theme.radii.lg
         case .hero: return theme.radii.xl
@@ -87,13 +97,29 @@ struct DeskPeerCard<Content: View>: View {
     }
 
     private var surfaceView: some View {
-        DeskPeerSurface(role: role, radius: radius, state: state) {
-            VStack(alignment: .leading, spacing: gap ?? 0) {
-                content()
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(resolvedPadding)
-            .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        DeskPeerSurface(
+            role: role,
+            radius: resolvedRadius,
+            state: state,
+            styleOverride: surfaceStyle
+        ) {
+            contentStack
+        }
+    }
+
+    @ViewBuilder
+    private var contentStack: some View {
+        let stack = VStack(alignment: .leading, spacing: gap ?? 0) {
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(resolvedPadding)
+        .contentShape(RoundedRectangle(cornerRadius: resolvedRadius, style: .continuous))
+
+        if clipsContent {
+            stack.clipShape(RoundedRectangle(cornerRadius: resolvedRadius, style: .continuous))
+        } else {
+            stack
         }
     }
 }

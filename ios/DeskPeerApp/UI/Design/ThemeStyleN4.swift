@@ -285,8 +285,13 @@ extension DeskPeerThemeStyle {
                 iconSize: 18, iconBox: 40
             ),
             bar: DeskPeerBarRecipe(
-                kind: .floating, height: 46, paddingX: 16, itemHeight: 46,
-                iconSize: 17, radius: N4TokensGen.radiusXl, selectedForeground: .textPrimary
+                kind: .floating, height: 46, paddingX: 16, paddingY: 0,
+                itemSpacing: 4, itemHeight: 46, itemPaddingV: 0,
+                iconSize: 17, radius: N4TokensGen.radiusXl, selectedForeground: .textPrimary,
+                showsIndicator: false, textSize: N4TokensGen.textXs,
+                selectedTextWeight: 600, unselectedTextWeight: 600,
+                selectedIconWeight: 600, unselectedIconWeight: 600,
+                pressScale: 1, pressOffsetY: 0, pressOpacity: 1
             ),
             modal: DeskPeerModalRecipe(
                 maxWidth: 400, padding: N4TokensGen.spaceS4, radius: N4TokensGen.radiusXl

@@ -271,11 +271,16 @@ extension DeskPeerThemeStyle {
                 gap: 3, radius: 12, itemRadius: 8, itemPaddingX: 12,
                 textRole: .label, fontWeight: 600
             ),
-            pill: DeskPeerPillRecipe(paddingX: 10, paddingY: 5, dotSize: 6, textRole: .caption, fontWeight: 600),
+            pill: DeskPeerPillRecipe(paddingX: 10, paddingY: 5, dotSize: 6, textRole: .caption, fontWeight: 500),
             row: DeskPeerRowRecipe(paddingV: 11, paddingH: 12, gap: 12, radius: 14, iconSize: 17, iconBox: 38),
             bar: DeskPeerBarRecipe(
-                kind: .flat, height: 58, paddingX: 12, itemHeight: 46,
-                iconSize: 18, radius: 0, selectedForeground: .accent
+                kind: .flat, height: 58, paddingX: 12, paddingY: 6,
+                itemSpacing: 4, itemHeight: 46, itemPaddingV: 4,
+                iconSize: 18, radius: 0, selectedForeground: .accent,
+                showsIndicator: true, textSize: 11,
+                selectedTextWeight: 500, unselectedTextWeight: 500,
+                selectedIconWeight: 600, unselectedIconWeight: 400,
+                pressScale: 0.985, pressOffsetY: 0, pressOpacity: 0.92
             ),
             modal: DeskPeerModalRecipe(maxWidth: 400, padding: 18, radius: 16),
             cardBasePadding: 18,

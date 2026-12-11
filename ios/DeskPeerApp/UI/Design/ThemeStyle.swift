@@ -275,10 +275,22 @@ struct DeskPeerBarRecipe: Sendable {
     let kind: Kind
     let height: CGFloat
     let paddingX: CGFloat
+    let paddingY: CGFloat
+    let itemSpacing: CGFloat
     let itemHeight: CGFloat
+    let itemPaddingV: CGFloat
     let iconSize: CGFloat
     let radius: CGFloat
     let selectedForeground: DeskPeerForegroundRole
+    let showsIndicator: Bool
+    let textSize: CGFloat
+    let selectedTextWeight: Int
+    let unselectedTextWeight: Int
+    let selectedIconWeight: Int
+    let unselectedIconWeight: Int
+    let pressScale: CGFloat
+    let pressOffsetY: CGFloat
+    let pressOpacity: Double
 }
 
 struct DeskPeerModalRecipe: Sendable {

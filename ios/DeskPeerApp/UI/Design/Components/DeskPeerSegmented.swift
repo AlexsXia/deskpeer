@@ -26,6 +26,9 @@ struct DeskPeerSegmented: View {
     let items: [DeskPeerSegmentItem]
     let selected: Int
     var disabledIndices: Set<Int> = []
+    var disabledOpacity: Double?
+    var highlightOnHover: Bool = true
+    var selectionAnimation: Animation?
     let onSelect: (Int) -> Void
 
     private var recipe: DeskPeerSegmentedRecipe {
@@ -71,7 +74,7 @@ struct DeskPeerSegmented: View {
                     DeskPeerSurface(
                         role: .thumb,
                         radius: recipe.itemRadius,
-                        state: hoveredIndex == index ? .hovered : []
+                        state: (highlightOnHover && hoveredIndex == index) ? .hovered : []
                     ) {
                         Color.clear
                     }
@@ -98,8 +101,9 @@ struct DeskPeerSegmented: View {
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
-        .opacity(isDisabled ? theme.recipes.disabledOpacity : 1)
+        .opacity(isDisabled ? (disabledOpacity ?? theme.recipes.disabledOpacity) : 1)
         .onHover { inside in
+            guard highlightOnHover else { return }
             hoveredIndex = inside ? index : (hoveredIndex == index ? nil : hoveredIndex)
         }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -138,7 +142,7 @@ struct DeskPeerSegmented: View {
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
-        .opacity(isDisabled ? theme.recipes.disabledOpacity : 1)
+        .opacity(isDisabled ? (disabledOpacity ?? theme.recipes.disabledOpacity) : 1)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -156,7 +160,8 @@ struct DeskPeerSegmented: View {
 
     private func segmentForeground(index: Int, selected: Bool, disabled: Bool) -> Color {
         if disabled { return theme.colors.textMuted }
-        return (selected || hoveredIndex == index) ? theme.colors.textPrimary : theme.colors.textMuted
+        let hovered = highlightOnHover && hoveredIndex == index
+        return (selected || hovered) ? theme.colors.textPrimary : theme.colors.textMuted
     }
 
     private func isItemDisabled(_ index: Int, item: DeskPeerSegmentItem) -> Bool {
@@ -165,7 +170,7 @@ struct DeskPeerSegmented: View {
 
     private func select(_ index: Int, disabled: Bool) {
         guard !disabled, index != selected else { return }
-        withAnimation(DeskPeerMotion.selection(reduced: reduceMotion)) {
+        withAnimation(selectionAnimation ?? DeskPeerMotion.selection(reduced: reduceMotion)) {
             onSelect(index)
         }
     }
