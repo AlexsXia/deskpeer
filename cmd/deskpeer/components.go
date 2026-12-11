@@ -5,6 +5,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/ui/desktop/kit/theme"
 	"syngnat.top/deskpeer/internal/ui/desktop/motion"
+	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
 type badgeTone int
@@ -215,6 +216,38 @@ func updateBadgeButton(c *ui.Context, p palette, label string, highlight bool, o
 }
 
 func sessionToolButton(c *ui.Context, p palette, label string, active, danger, disabled bool, onClick func()) ui.Element {
+	if p.PresetID == PresetIDN4 {
+		return legacySessionToolButton(c, p, label, active, danger, disabled, onClick)
+	}
+	fg := p.Text
+	border := p.Border
+	if active {
+		fg = p.AccentText
+		border = p.AccentBorder
+	}
+	if danger {
+		fg = p.Danger
+		border = p.DangerBorder
+	}
+	return theme.Button(c, p.themeStyle(p.PresetID), tr(label), theme.ButtonTool, theme.ButtonOpts{
+		Height:            26,
+		PadX:              9,
+		Radius:            7,
+		FontSize:          11.5,
+		Foreground:        fg,
+		PressedBackground: p.SurfacePressed,
+		BorderColor:       border,
+		BorderWidth:       1,
+		Active:            active,
+		Danger:            danger,
+		Disabled:          disabled,
+		NoHoverPose:       true,
+		NoHoverSurface:    active || danger,
+		NoDisabledOpacity: true,
+	}, onClick)
+}
+
+func legacySessionToolButton(c *ui.Context, p palette, label string, active, danger, disabled bool, onClick func()) ui.Element {
 	translated := tr(label)
 	btn := ui.ButtonBase(c).Label(translated).Height(26).PaddingX(9).Radius(7).AlignItems(ui.Center).Shrink(0).Disabled(disabled)
 	bg := p.FlatButtonBG
@@ -716,6 +749,31 @@ func craftedSearchFieldFocus(c *ui.Context, p palette, query *string, label, pla
 }
 
 func errorBanner(c *ui.Context, p palette, title, message string) {
+	if p.PresetID == PresetIDN4 {
+		legacyErrorBanner(c, p, title, message)
+		return
+	}
+	st := p.themeStyle(p.PresetID)
+	fg := st.Color(styles.ColorDanger)
+	theme.Card(c, st, theme.CardDanger, theme.CardOpts{
+		Row:        true,
+		PadV:       10,
+		PadH:       12,
+		Gap:        8,
+		Radius:     8,
+		AlignStart: true,
+	}, func() {
+		ui.Icon(c, alertSVG).Size(15, 15).TextColor(fg)
+		ui.Column(c).Grow(1).Gap(2).Children(func() {
+			if title != "" {
+				tText(c, title).FontSize(12).FontWeight(600).TextColor(fg)
+			}
+			tText(c, message).FontSize(11.5).LineHeight(1.4).TextColor(fg)
+		})
+	})
+}
+
+func legacyErrorBanner(c *ui.Context, p palette, title, message string) {
 	ui.Row(c).
 		WidthPercent(100).
 		Gap(8).
@@ -736,6 +794,23 @@ func errorBanner(c *ui.Context, p palette, title, message string) {
 }
 
 func dangerButton(c *ui.Context, p palette, label string, icon *ui.SVG, disabled bool, onClick func()) ui.Element {
+	if p.PresetID == PresetIDN4 {
+		return legacyDangerButton(c, p, label, icon, disabled, onClick)
+	}
+	return theme.Button(c, p.themeStyle(p.PresetID), tr(label), theme.ButtonDanger, theme.ButtonOpts{
+		Height:            34,
+		PadX:              14,
+		Radius:            8,
+		FontSize:          12,
+		IconSVG:           icon,
+		IconSize:          14,
+		Disabled:          disabled,
+		NoHoverPose:       true,
+		NoDisabledOpacity: true,
+	}, onClick)
+}
+
+func legacyDangerButton(c *ui.Context, p palette, label string, icon *ui.SVG, disabled bool, onClick func()) ui.Element {
 	translated := tr(label)
 	btn := ui.ButtonBase(c).
 		Label(translated).
@@ -762,6 +837,33 @@ func dangerButton(c *ui.Context, p palette, label string, icon *ui.SVG, disabled
 }
 
 func filterChip(c *ui.Context, p palette, label string, active bool, onClick func()) ui.Element {
+	if p.PresetID == PresetIDN4 {
+		return legacyFilterChip(c, p, label, active, onClick)
+	}
+	fg := p.TextMuted
+	border := p.Border
+	if active {
+		fg = p.AccentText
+		border = p.AccentBorder
+	}
+	return theme.Button(c, p.themeStyle(p.PresetID), tr(label), theme.ButtonChip, theme.ButtonOpts{
+		Height:            25,
+		PadX:              10,
+		Radius:            999,
+		FontSize:          11,
+		Foreground:        fg,
+		HoverForeground:   p.Text,
+		BorderColor:       border,
+		BorderWidth:       1,
+		Active:            active,
+		NoHoverPose:       true,
+		NoHoverSurface:    active,
+		NoPressedSurface:  true,
+		NoDisabledOpacity: true,
+	}, onClick)
+}
+
+func legacyFilterChip(c *ui.Context, p palette, label string, active bool, onClick func()) ui.Element {
 	translated := tr(label)
 	bg := p.FlatButtonBG
 	border := p.Border
