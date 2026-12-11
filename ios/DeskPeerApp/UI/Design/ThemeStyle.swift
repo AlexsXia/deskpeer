@@ -211,6 +211,11 @@ enum DeskPeerForegroundRole: Sendable {
     case accent
 }
 
+struct DeskPeerPressSpring: Sendable {
+    let stiffness: Double
+    let damping: Double
+}
+
 struct DeskPeerButtonRecipe: Sendable {
     let surfaceRole: DeskPeerSurfaceRole
     let foreground: DeskPeerForegroundRole
@@ -221,6 +226,16 @@ struct DeskPeerButtonRecipe: Sendable {
     let iconSize: CGFloat
     let textRole: DeskPeerTextRole
     let fontWeight: Int
+    /// Interaction defaults so pages can call the shared button directly.
+    var textMinimumScale: CGFloat = 0.85
+    var loadingScale: CGFloat = 0.82
+    var disabledHidesShadow: Bool = false
+    var pressScale: CGFloat = 1
+    var pressOffsetY: CGFloat = 0
+    var pressRespectsReduceMotion: Bool = true
+    var pressSpring: DeskPeerPressSpring? = nil
+    var pressReducedTime: Double? = nil
+    var hapticOnTap: Bool = false
 }
 
 struct DeskPeerFieldRecipe: Sendable {

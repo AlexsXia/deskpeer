@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
+import top.syngnat.deskpeer.ui.design.LocalThemeStyle
 import top.syngnat.deskpeer.ui.design.SurfaceRole
 import top.syngnat.deskpeer.ui.design.SurfaceStyle
 import top.syngnat.deskpeer.ui.design.ThemeStyle
@@ -39,7 +40,7 @@ private fun cardPadding(theme: ThemeStyle, variant: CardVariant): Dp = when (var
  */
 @Composable
 fun Card(
-    theme: ThemeStyle,
+    theme: ThemeStyle = LocalThemeStyle.current,
     modifier: Modifier = Modifier,
     variant: CardVariant = CardVariant.Base,
     padding: Dp? = null,

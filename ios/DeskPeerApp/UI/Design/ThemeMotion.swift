@@ -20,4 +20,8 @@ enum DeskPeerMotion {
     static func modal(reduced: Bool) -> Animation {
         .easeOut(duration: reduced ? reducedTime : modalTime)
     }
+
+    static func spring(_ spring: DeskPeerPressSpring) -> Animation {
+        .interpolatingSpring(stiffness: spring.stiffness, damping: spring.damping)
+    }
 }

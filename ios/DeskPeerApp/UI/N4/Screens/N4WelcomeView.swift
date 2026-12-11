@@ -51,7 +51,7 @@ struct N4WelcomeView: View {
                 }
 
                 // Top-anchored auth card (L-022)
-                N4HeroCard(padding: N4TokensGen.spaceS5) {
+                DeskPeerCard(variant: .hero, padding: N4TokensGen.spaceS5) {
                     Text(modeIndex == 0 ? L10n.t("欢迎回来") : L10n.t("创建账号"))
                         .font(.system(size: N4TokensGen.textXl, weight: .bold))
                         .foregroundStyle(n4.textPrimary)
@@ -117,8 +117,8 @@ struct N4WelcomeView: View {
                     }
 
                     Spacer().frame(height: N4TokensGen.spaceS4)
-                    N4PrimaryButton(
-                        title: modeIndex == 0 ? L10n.t("登录") : L10n.t("创建账号"),
+                    DeskPeerButton(
+                        label: modeIndex == 0 ? L10n.t("登录") : L10n.t("创建账号"),
                         icon: "arrow.right",
                         loading: vm.isBusy
                     ) {
@@ -126,7 +126,7 @@ struct N4WelcomeView: View {
                     }
                 }
 
-                N4RaisedCard(padding: N4TokensGen.spaceS4) {
+                DeskPeerCard(padding: N4TokensGen.spaceS4) {
                     Text(L10n.t("已有远控码？"))
                         .font(.system(size: N4TokensGen.textMd, weight: .semibold))
                         .foregroundStyle(n4.textPrimary)
@@ -135,7 +135,7 @@ struct N4WelcomeView: View {
                         .font(.system(size: N4TokensGen.textSm))
                         .foregroundStyle(n4.textSecondary)
                     Spacer().frame(height: N4TokensGen.spaceS3)
-                    N4SecondaryButton(title: L10n.t("使用远控码连接"), icon: "qrcode.viewfinder", action: onOpenGuest)
+                    DeskPeerButton(label: L10n.t("使用远控码连接"), variant: .secondary, icon: "qrcode.viewfinder", action: onOpenGuest)
                 }
             }
             .padding(.horizontal, N4TokensGen.spaceS4)
@@ -193,10 +193,10 @@ struct N4WelcomeView: View {
                     .autocorrectionDisabled()
             }
             HStack(spacing: N4TokensGen.spaceS2) {
-                N4SecondaryButton(title: L10n.t("测速")) {
+                DeskPeerButton(label: L10n.t("测速"), variant: .secondary) {
                     Task { await vm.pingServer(manual: true) }
                 }
-                N4PrimaryButton(title: L10n.t("保存")) {
+                DeskPeerButton(label: L10n.t("保存")) {
                     Task {
                         await vm.updateServerURL(serverInput)
                         showServerSheet = false

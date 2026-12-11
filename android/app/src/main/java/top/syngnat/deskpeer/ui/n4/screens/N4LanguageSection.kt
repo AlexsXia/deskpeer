@@ -6,9 +6,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.i18n.AppLanguage
-import top.syngnat.deskpeer.ui.n4.kit.N4RaisedCard
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.n4.kit.N4SectionLabel
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
@@ -22,7 +23,7 @@ fun N4LanguageSection(
 ) {
     val n4 = LocalN4Palette.current
     val tags = listOf(AppLanguage.SYSTEM, AppLanguage.ZH_HANS, AppLanguage.EN)
-    N4RaisedCard(padding = N4TokensGen.SpaceS4) {
+    DesignCard(padding = N4TokensGen.SpaceS4, gap = 0.dp) {
         N4SectionLabel(stringResource(R.string.settings_language_title))
         N4SegmentedRow(
             items = listOf(

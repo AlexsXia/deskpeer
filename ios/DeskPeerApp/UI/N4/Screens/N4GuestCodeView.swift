@@ -53,7 +53,7 @@ struct N4GuestCodeView: View {
                     .font(.system(size: N4TokensGen.textSm))
                     .foregroundStyle(n4.textSecondary)
 
-                N4HeroCard(padding: N4TokensGen.spaceS4) {
+                DeskPeerCard(variant: .hero, padding: N4TokensGen.spaceS4) {
                     N4SegmentedRow(items: [L10n.t("人工确认"), L10n.t("无人值守 PIN")], selectedIndex: connectMode) { idx in
                         withAnimation(N4Motion.soft(reduced: reducedMotion)) {
                             connectMode = idx
@@ -75,12 +75,12 @@ struct N4GuestCodeView: View {
                     Spacer().frame(height: N4TokensGen.spaceS2)
 
                     HStack(spacing: N4TokensGen.spaceS2) {
-                        N4SecondaryButton(title: L10n.t("粘贴"), icon: "doc.on.clipboard") {
+                        DeskPeerButton(label: L10n.t("粘贴"), variant: .secondary, icon: "doc.on.clipboard") {
                             let raw = UIPasteboard.general.string ?? ""
                             let clean = RemoteCodeFormatter.normalize(raw)
                             if !clean.isEmpty { digits = clean }
                         }
-                        N4SecondaryButton(title: L10n.t("清空"), icon: "xmark.circle", disabled: digits.isEmpty && unattendedPin.isEmpty) {
+                        DeskPeerButton(label: L10n.t("清空"), variant: .secondary, icon: "xmark.circle", disabled: digits.isEmpty && unattendedPin.isEmpty) {
                             digits = ""
                             unattendedPin = ""
                         }
@@ -171,8 +171,8 @@ struct N4GuestCodeView: View {
                         case .agent, .shell: return "terminal"
                         }
                     }()
-                    N4PrimaryButton(
-                        title: primaryTitle,
+                    DeskPeerButton(
+                        label: primaryTitle,
                         icon: primaryIcon,
                         loading: vm.isBusy,
                         disabled: !canConnect
@@ -192,7 +192,7 @@ struct N4GuestCodeView: View {
                 }
 
                 if !vm.recentCodes.isEmpty {
-                    N4RaisedCard(padding: N4TokensGen.spaceS4) {
+                    DeskPeerCard(padding: N4TokensGen.spaceS4) {
                         N4SectionLabel(text: L10n.t("最近拨号记录"))
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: N4TokensGen.spaceS2) {

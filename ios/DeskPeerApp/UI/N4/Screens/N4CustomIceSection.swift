@@ -52,7 +52,7 @@ struct N4CustomIceSection: View {
     }
 
     var body: some View {
-        N4RaisedCard(padding: N4TokensGen.spaceS4) {
+        DeskPeerCard(padding: N4TokensGen.spaceS4) {
             N4SectionLabel(text: L10n.t("自建 STUN / TURN 中继（账号同步）"))
 
             Text(L10n.t("按账号加密保存自建中继节点，支持仅用自建或与官方节点合并测速。"))
@@ -113,15 +113,15 @@ struct N4CustomIceSection: View {
             if showActions {
                 Spacer().frame(height: N4TokensGen.spaceS3)
                 HStack(spacing: N4TokensGen.spaceS2) {
-                    N4SecondaryButton(title: L10n.t("恢复默认"), disabled: vm.customIceSaving) {
+                    DeskPeerButton(label: L10n.t("恢复默认"), variant: .secondary, disabled: vm.customIceSaving) {
                         localError = nil
                         focusedField = nil
                         Task {
                             if await vm.resetCustomIce() { syncFromServer(vm.customIce) }
                         }
                     }
-                    N4PrimaryButton(
-                        title: vm.customIceSaving ? L10n.t("保存并测速…") : L10n.t("保存并测速"),
+                    DeskPeerButton(
+                        label: vm.customIceSaving ? L10n.t("保存并测速…") : L10n.t("保存并测速"),
                         loading: vm.customIceSaving,
                         disabled: vm.customIceSaving
                     ) {
@@ -282,8 +282,9 @@ struct N4CustomIceSection: View {
                     .focused($focusedField, equals: .maxMbps)
             }
 
-            N4SecondaryButton(
-                title: editor.isEditing ? L10n.t("更新该节点") : L10n.t("添加到节点列表"),
+            DeskPeerButton(
+                label: editor.isEditing ? L10n.t("更新该节点") : L10n.t("添加到节点列表"),
+                variant: .secondary,
                 icon: editor.isEditing ? "checkmark.circle" : "plus.circle",
                 disabled: vm.customIceSaving || !editor.hasAddressInput
             ) {

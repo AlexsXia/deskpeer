@@ -67,7 +67,7 @@ struct N4UpdateProxyCard: View {
     }
 
     var body: some View {
-        N4RaisedCard(padding: N4TokensGen.spaceS4) {
+        DeskPeerCard(padding: N4TokensGen.spaceS4) {
             HStack(spacing: 8) {
                 N4SectionLabel(text: L10n.t("更新下载代理"))
                 Spacer(minLength: 6)
@@ -157,22 +157,23 @@ struct N4UpdateProxyCard: View {
 
             Spacer().frame(height: N4TokensGen.spaceS3)
             HStack(spacing: N4TokensGen.spaceS2) {
-                N4SecondaryButton(
-                    title: vm.updateProxyTesting ? L10n.t("测试中…") : L10n.t("测试代理"),
+                DeskPeerButton(
+                    label: vm.updateProxyTesting ? L10n.t("测试中…") : L10n.t("测试代理"),
+                    variant: .secondary,
                     disabled: vm.updateProxyTesting
                 ) {
                     vm.testUpdateProxy(draft())
                 }
                 if mode == UpdateProxyConfig.modeManual {
-                    N4PrimaryButton(
-                        title: L10n.t("保存代理"),
+                    DeskPeerButton(
+                        label: L10n.t("保存代理"),
                         disabled: vm.updateProxyTesting
                     ) {
                         vm.saveUpdateProxy(draft())
                     }
                 }
                 if mode != UpdateProxyConfig.modeSystem || vm.updateProxy.mode != UpdateProxyConfig.modeSystem || !address.isEmpty {
-                    N4SecondaryButton(title: L10n.t("恢复默认"), disabled: vm.updateProxyTesting) {
+                    DeskPeerButton(label: L10n.t("恢复默认"), variant: .secondary, disabled: vm.updateProxyTesting) {
                         vm.resetUpdateProxy()
                         loadFromSaved()
                     }

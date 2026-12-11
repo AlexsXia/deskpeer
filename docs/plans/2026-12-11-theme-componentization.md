@@ -863,6 +863,10 @@ ios/DeskPeerApp/UI/
   - `BottomBar` 增加悬浮/贴底两种布局、容器与选中药丸表面覆盖、滑动脉丸动画、分隔线、选中/未选中颜色与字重、图标尺寸与单元格几何覆盖；共享 `Button` 增加 `surfaceOverride`/`foregroundColor`/`iconOnly`/`contentDescription`/`role`/`isSelected` 与 inline loading。
   - `MinimalPillButton`/`MinimalIconButton`/`MinimalChip`/`MinimalQuickChip`/`MinimalTextField`/`MinimalBottomBar` 全部改为共享组件薄包装；`N4Slider`/`N4BottomBar` 改为共享 `Slider`/`BottomBar` 薄包装（N4 倒角、阴影、弹簧与 canvas 背景由 wrapper 覆盖）。
   - 验证：`bash gradlew :app:compileDebugKotlin :app:testDebugUnitTest` 与 `:app:lintDebug` 通过。
+- 第五批 Android 页面层直调（N4 卡片）：
+  - 共享 `Card` 的 `theme` 参数默认读取 `LocalThemeStyle.current`，页面不再自行解析 `DeskPeerThemeStyle` 即可直调。
+  - 删除 `N4HeroCard`/`N4RaisedCard` 包装；N4 页面与 `MainActivity` 锁屏共 16 处改为 `Card(variant = Hero/Base, padding = ..., gap = 0.dp)` 直调，`animateSize` 站点用 `contentModifier = Modifier.animateContentSize(N4Motion.softSpring(reduced))` 保留展开动画。
+  - 验证：`bash gradlew :app:compileDebugKotlin` 通过；完整测试/lint 在批次末尾统一执行。
 
 ### 12.5 PR 6（iOS 组件层，已完成）
 
@@ -885,12 +889,17 @@ ios/DeskPeerApp/UI/
   - `N4Slider` 改为共享滑块的薄包装，保留 N4 舞台/常规两套调色板、34pt 高度、6pt 轨厚、12pt 边距、蓝环拇指与 cardDrop 阴影。
   - `MinimalIconButton`/`MinimalQuickChip` 改为共享 `DeskPeerButton`/`DeskPeerCard` 薄包装，保留 38pt 圆形图标按钮、16pt 图标与 68pt 快捷瓦片。
   - 新增文件通过 `xcodegen generate` 纳入工程；`xcodebuild` 输出 `BUILD SUCCEEDED`。
+- 第五批 iOS 页面层直调（N4 卡片与按钮）：
+  - `DeskPeerButtonRecipe` 增加交互配方：最小文字缩放、loading 缩放、禁用隐藏阴影、按压缩放/位移/是否遵循减弱动效、按压弹簧（stiffness/damping）与轻触反馈开关；`DeskPeerMotion.spring` 由配方还原弹簧；`DeskPeerButton` 未显式传参时读取配方，并在 `hapticOnTap` 时触发 light impact。
+  - N4 四个按钮配方补齐 48/44 几何与按压配方；删除 `N4HeroCard`/`N4RaisedCard`/`N4PrimaryButton`/`N4SecondaryButton` 及未使用的 `N4TactileButtonStyle`。
+  - N4 八个页面文件共 41 处改为 `DeskPeerCard`/`DeskPeerButton` 直调（卡片保留显式 padding，按钮保留 icon/loading/disabled/danger 语义），主题由根环境注入。
+  - 验证：`xcodegen generate` + `xcodebuild ... build` → `BUILD SUCCEEDED`。
 
 ### 12.6 待完成
 
-- 页面级（screens）迁移：三端 kit 包装已统一到共享组件，但页面仍直接调用各 kit 的包装函数；下一步在页面层逐步替换为 `ui/design` / `UI/Design` / `kit/theme` 直调并删除重复包装（PR 8+）。
+- 页面级（screens）迁移已开始：N4 卡片与主/次按钮在 Android/iOS 页面均已直调共享组件并删除包装；剩余包装（N4 分段/输入框/状态胶囊/开关/滑块、极简与 12T 页面包装）需要先把选择动画、焦点边框、配色配方下沉到 `ThemeStyle`/`DeskPeerThemeStyle`，再逐项直调删除。
 - 桌面通用叶子与绘制件已全部迁移（含 `BrandMark`、`IconWell`）；桌面仅剩页面私有布局，无待迁移的通用组件。
-- 移动端通用叶子已全部迁移（含极简按钮/图标按钮/胶囊/快捷瓦片/输入框/底栏与 N4 滑块/底栏）；剩余仅为页面私有布局与页面层直调改造。
+- 移动端通用叶子已全部迁移（含极简按钮/图标按钮/胶囊/快捷瓦片/输入框/底栏与 N4 滑块/底栏）；剩余为页面私有布局、其余 N4 包装直调与 12T/极简页面包装收敛。
 - 移动端 N4 页面壳与共享 section（PR 8+）。
 - 三端 18 组合 gallery 截图验收；移动端暂无持久化 UI 测试目标（iOS 设计层仅做了临时可执行验证 + `xcodebuild` 编译验证）。
 

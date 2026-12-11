@@ -38,10 +38,10 @@ import top.syngnat.deskpeer.core.session.DecoderMode
 import top.syngnat.deskpeer.core.update.UpdateProxyConfig
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
-import top.syngnat.deskpeer.ui.n4.kit.N4HeroCard
 import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4RaisedCard
 import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
 import top.syngnat.deskpeer.ui.n4.kit.N4SectionLabel
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
@@ -138,7 +138,11 @@ fun N4SettingsScreen(
             )
 
             // 1. Account Card
-            N4HeroCard(padding = N4TokensGen.SpaceS4) {
+            DesignCard(
+                variant = DesignCardVariant.Hero,
+                padding = N4TokensGen.SpaceS4,
+                gap = 0.dp,
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -172,7 +176,7 @@ fun N4SettingsScreen(
             }
 
             // 2. Theme & Color Mode Sync Card
-            N4RaisedCard(padding = N4TokensGen.SpaceS4) {
+            DesignCard(padding = N4TokensGen.SpaceS4, gap = 0.dp) {
                 N4SectionLabel(stringResource(R.string.settings_theme_sync_title))
                 val presetKeys = listOf("n4", "12t", "minimal")
                 val presetIndex = presetKeys.indexOf(prefs.themePreset.lowercase()).let { if (it >= 0) it else 1 }
@@ -204,7 +208,7 @@ fun N4SettingsScreen(
             )
 
             // 3. Pointer, Video Codec & Connection Card
-            N4RaisedCard(padding = N4TokensGen.SpaceS4) {
+            DesignCard(padding = N4TokensGen.SpaceS4, gap = 0.dp) {
                 N4SectionLabel(stringResource(R.string.settings_touch_title))
                 Text(
                     text = stringResource(R.string.settings_default_pointer_mode),
@@ -276,7 +280,7 @@ fun N4SettingsScreen(
 
             // 4. Desktop QR Sign-in Approver
             if (uiState.loggedIn) {
-                N4RaisedCard(padding = N4TokensGen.SpaceS4) {
+                DesignCard(padding = N4TokensGen.SpaceS4, gap = 0.dp) {
                     N4SectionLabel(stringResource(R.string.settings_qr_approve_title))
                     N4PrimaryButton(
                         text = stringResource(R.string.settings_qr_scan_cta),
@@ -301,7 +305,7 @@ fun N4SettingsScreen(
             }
 
             // 5. Server Card
-            N4RaisedCard(padding = N4TokensGen.SpaceS4) {
+            DesignCard(padding = N4TokensGen.SpaceS4, gap = 0.dp) {
                 N4SectionLabel(stringResource(R.string.settings_server))
                 N4TextField(
                     value = server,

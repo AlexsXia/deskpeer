@@ -123,7 +123,7 @@ struct N4HomeView: View {
     }
 
     private var emptyStateCard: some View {
-        N4HeroCard(padding: N4TokensGen.spaceS5) {
+        DeskPeerCard(variant: .hero, padding: N4TokensGen.spaceS5) {
             VStack(spacing: N4TokensGen.spaceS2) {
                 Image(systemName: "desktopcomputer")
                     .font(.system(size: 32))
@@ -137,10 +137,10 @@ struct N4HomeView: View {
                     .multilineTextAlignment(.center)
                 Spacer().frame(height: N4TokensGen.spaceS2)
                 HStack(spacing: N4TokensGen.spaceS2) {
-                    N4SecondaryButton(title: L10n.t("刷新列表")) {
+                    DeskPeerButton(label: L10n.t("刷新列表"), variant: .secondary) {
                         Task { await vm.refreshDevicesAndPreferences() }
                     }
-                    N4PrimaryButton(title: L10n.t("输入远控码"), action: onOpenGuest)
+                    DeskPeerButton(label: L10n.t("输入远控码"), action: onOpenGuest)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -148,7 +148,7 @@ struct N4HomeView: View {
     }
 
     private func deviceCard(_ device: Device) -> some View {
-        N4RaisedCard(padding: N4TokensGen.spaceS4) {
+        DeskPeerCard(padding: N4TokensGen.spaceS4) {
             HStack(spacing: N4TokensGen.spaceS3) {
                 let badgeShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
                 let iconName = device.isWoLRelay ? "network" : (device.isMobilePlatform ? "iphone" : "desktopcomputer")
@@ -242,7 +242,7 @@ private struct N4ConnectionPrepSheet: View {
 
                 let canWakeOffline = !device.online && !device.macAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 if canWakeOffline {
-                    N4RaisedCard(padding: N4TokensGen.spaceS4) {
+                    DeskPeerCard(padding: N4TokensGen.spaceS4) {
                         VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
                             Text(L10n.t("目标电脑当前处于离线状态，可通过已绑定的局域网唤醒网关远程开机。"))
                                 .font(.system(size: N4TokensGen.textSm))
@@ -253,8 +253,8 @@ private struct N4ConnectionPrepSheet: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    N4PrimaryButton(
-                        title: L10n.t("远程唤醒电脑"),
+                    DeskPeerButton(
+                        label: L10n.t("远程唤醒电脑"),
                         icon: "power",
                         disabled: false,
                         action: onWake
@@ -327,8 +327,8 @@ private struct N4ConnectionPrepSheet: View {
                     case .agent, .shell: return "terminal"
                     }
                 }()
-                N4PrimaryButton(
-                    title: connectTitle,
+                DeskPeerButton(
+                    label: connectTitle,
                     icon: connectIcon,
                     disabled: !device.online
                 ) {

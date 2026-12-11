@@ -41,8 +41,9 @@ import top.syngnat.deskpeer.service.UpdateDownloadService
 import top.syngnat.deskpeer.ui.AppRoot
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4BrandMark
-import top.syngnat.deskpeer.ui.n4.kit.N4HeroCard
 import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
 import top.syngnat.deskpeer.ui.n4.styles.ProvideN4Theme
 import top.syngnat.deskpeer.ui.theme.DeskPeerTheme
@@ -112,7 +113,12 @@ class MainActivity : ComponentActivity() {
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (useN4) {
-                                    N4HeroCard(modifier = Modifier.widthIn(max = 336.dp).padding(24.dp), padding = 24.dp) {
+                                    DesignCard(
+                                        variant = DesignCardVariant.Hero,
+                                        modifier = Modifier.widthIn(max = 336.dp).padding(24.dp),
+                                        padding = 24.dp,
+                                        gap = 0.dp,
+                                    ) {
                                         Column(
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             verticalArrangement = Arrangement.spacedBy(10.dp),
