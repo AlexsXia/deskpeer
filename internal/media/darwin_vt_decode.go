@@ -39,6 +39,20 @@ func (s *darwinDecodedSurface) Format() PixelFormat {
 	return s.format
 }
 
+func (s *darwinDecodedSurface) ColorMetadata() (fullRange, bt601 bool) {
+	if s == nil {
+		return false, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pb == 0 {
+		return false, false
+	}
+	var full, matrix601 C.int
+	C.deskpeer_vt_pixel_buffer_color_info(s.pb, &full, &matrix601)
+	return full != 0, matrix601 != 0
+}
+
 func (s *darwinDecodedSurface) Timestamp() time.Duration {
 	if s == nil {
 		return 0

@@ -104,6 +104,14 @@ type DecodedSurface interface {
 	TextureHandle() uintptr // GPU texture handle for Direct-to-Display; 0 => CPU fallback
 }
 
+// ColorMetadataSurface is implemented by decoded surfaces that can report the
+// YCbCr range and matrix of their native pixel buffer (for example the
+// VideoToolbox CVPixelBuffer attachments). The UI fallback must use the same
+// range/matrix as the native presenter or toggling a popover changes brightness.
+type ColorMetadataSurface interface {
+	ColorMetadata() (fullRange, bt601 bool)
+}
+
 // DecoderConfig configures a native VideoDecoder instance.
 type DecoderConfig struct {
 	Codec         Codec
