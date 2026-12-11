@@ -49,7 +49,7 @@ struct DeskPeerButton: View {
     var loadingBox: CGFloat?
     var pressScale: CGFloat?
     var pressOffsetY: CGFloat?
-    var pressOpacity: Double = 1
+    var pressOpacity: Double?
     var pressRespectsReduceMotion: Bool?
     var pressAnimation: Animation?
     var isSelected: Bool = false
@@ -66,7 +66,11 @@ struct DeskPeerButton: View {
     }
 
     private var textStyle: DeskPeerTextStyle {
-        textStyleOverride ?? theme.text[recipe.textRole].weighted(recipe.fontWeight)
+        if let textStyleOverride { return textStyleOverride }
+        if let size = recipe.textSize {
+            return DeskPeerTextStyle(size: size, weight: recipe.fontWeight)
+        }
+        return theme.text[recipe.textRole].weighted(recipe.fontWeight)
     }
 
     private var foreground: Color {
@@ -109,6 +113,24 @@ struct DeskPeerButton: View {
         pressOffsetY ?? recipe.pressOffsetY
     }
 
+    private var resolvedPressOpacity: Double {
+        pressOpacity ?? recipe.pressOpacity
+    }
+
+    private var resolvedIconForeground: Color {
+        if let iconForeground { return iconForeground }
+        if let role = recipe.iconForeground { return theme.foreground(role) }
+        return foreground
+    }
+
+    private var resolvedSurfaceStyle: DeskPeerSurfaceStyle? {
+        if disabled {
+            if let disabledSurfaceStyle { return disabledSurfaceStyle }
+            if let recipeSurface = recipe.disabledSurfaceOverride { return recipeSurface }
+        }
+        return surfaceStyleOverride ?? recipe.surfaceOverride
+    }
+
     private var resolvedPressRespectsReduceMotion: Bool {
         pressRespectsReduceMotion ?? recipe.pressRespectsReduceMotion
     }
@@ -133,7 +155,7 @@ struct DeskPeerButton: View {
 
     private var overallOpacity: Double {
         guard disabled, !loading else { return 1 }
-        return disabledOpacity ?? theme.recipes.disabledOpacity
+        return disabledOpacity ?? recipe.disabledOpacity ?? theme.recipes.disabledOpacity
     }
 
     var body: some View {
@@ -147,7 +169,7 @@ struct DeskPeerButton: View {
                 role: recipe.surfaceRole,
                 radius: radius ?? recipe.radius,
                 state: surfaceState,
-                styleOverride: disabled ? (disabledSurfaceStyle ?? surfaceStyleOverride) : surfaceStyleOverride,
+                styleOverride: resolvedSurfaceStyle,
                 decorOpacity: disabled ? resolvedDisabledFillOpacity : 1,
                 shadowsEnabled: !(disabled && resolvedDisabledHidesShadow)
             ) {
@@ -158,7 +180,7 @@ struct DeskPeerButton: View {
             DeskPeerPressButtonStyle(
                 scale: resolvedPressScale,
                 offsetY: resolvedPressOffsetY,
-                pressedOpacity: pressOpacity,
+                pressedOpacity: resolvedPressOpacity,
                 reducedMotion: reduceMotion,
                 respectsReduceMotion: resolvedPressRespectsReduceMotion,
                 animation: resolvedPressAnimation
@@ -181,7 +203,7 @@ struct DeskPeerButton: View {
             } else if let icon {
                 Image(systemName: icon)
                     .font(.system(size: resolvedIconSize, weight: textStyle.fontWeight))
-                    .foregroundStyle(iconForeground ?? foreground)
+                    .foregroundStyle(resolvedIconForeground)
                     .opacity(loading ? 0 : 1)
             }
             Text(label)

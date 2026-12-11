@@ -43,7 +43,7 @@ extension DeskPeerThemeStyle {
                 content: colors.textPrimary
             ),
             tones: DeskPeerThemeTokens.tones(colors: colors),
-            recipes: twelveTRecipes()
+            recipes: twelveTRecipes(colors: colors)
         )
     }
 
@@ -243,17 +243,47 @@ extension DeskPeerThemeStyle {
         dark ? darkColor : light
     }
 
-    private static func twelveTRecipes() -> DeskPeerComponentRecipes {
-        DeskPeerComponentRecipes(
+    private static func twelveTRecipes(colors: DeskPeerThemeColors) -> DeskPeerComponentRecipes {
+        let press = DeskPeerPressSpring(stiffness: 520, damping: 38)
+        let secondarySurface = DeskPeerSurfaceStyle(
+            fill: colors.surfaceAlt,
+            border: colors.controlBorder.opacity(0.65),
+            borderWidth: 1,
+            content: colors.textPrimary
+        )
+        return DeskPeerComponentRecipes(
             primaryButton: DeskPeerButtonRecipe(
                 surfaceRole: .primary, foreground: .onPrimary,
-                height: 48, paddingX: 16, gap: 8, radius: 14, iconSize: 17,
-                textRole: .body, fontWeight: 600
+                height: 48, paddingX: 16, gap: 8, radius: 14, iconSize: 15,
+                textRole: .body, fontWeight: 600,
+                loadingScale: 0.85,
+                pressScale: 0.985,
+                pressOpacity: 0.92,
+                pressSpring: press,
+                pressReducedTime: 0.09,
+                disabledForeground: .textMuted,
+                loadingMode: .inline,
+                textSize: 14.5,
+                disabledSurfaceOverride: DeskPeerSurfaceStyle(
+                    fill: colors.surfaceAlt,
+                    border: .clear,
+                    borderWidth: 0,
+                    content: colors.textMuted
+                ),
+                disabledOpacity: 1
             ),
             secondaryButton: DeskPeerButtonRecipe(
                 surfaceRole: .keycap, foreground: .textPrimary,
-                height: 48, paddingX: 16, gap: 8, radius: 14, iconSize: 16,
-                textRole: .body, fontWeight: 500
+                height: 48, paddingX: 16, gap: 8, radius: 14, iconSize: 15,
+                textRole: .body, fontWeight: 500,
+                pressScale: 0.985,
+                pressOpacity: 0.92,
+                pressSpring: press,
+                pressReducedTime: 0.09,
+                disabledForeground: .textMuted,
+                iconForeground: .accent,
+                surfaceOverride: secondarySurface,
+                disabledOpacity: 1
             ),
             dangerButton: DeskPeerButtonRecipe(
                 surfaceRole: .danger, foreground: .danger,
@@ -265,13 +295,33 @@ extension DeskPeerThemeStyle {
                 height: 44, paddingX: 16, gap: 8, radius: 12, iconSize: 16,
                 textRole: .label, fontWeight: 600
             ),
-            field: DeskPeerFieldRecipe(height: 48, paddingX: 13, gap: 8, radius: 13),
+            field: DeskPeerFieldRecipe(
+                height: 48, paddingX: 13, gap: 8, radius: 13,
+                labelGap: 6,
+                contentMinHeight: 48,
+                chromeSurface: DeskPeerSurfaceStyle(
+                    fill: colors.surfaceAlt,
+                    border: colors.controlBorder.opacity(0.85),
+                    borderWidth: 1,
+                    content: colors.textPrimary
+                ),
+                chromeShowsState: false,
+                labelForeground: .textSecondary,
+                contentFontRole: nil,
+                contentPaddingY: 0,
+                labelLeadingPadding: 0
+            ),
             segmented: DeskPeerSegmentedRecipe(
                 kind: .thumb, trackHeight: 36, itemHeight: 28, trackPadding: 4,
                 gap: 3, radius: 12, itemRadius: 8, itemPaddingX: 12,
                 textRole: .label, fontWeight: 600
             ),
-            pill: DeskPeerPillRecipe(paddingX: 10, paddingY: 5, dotSize: 6, textRole: .caption, fontWeight: 500),
+            pill: DeskPeerPillRecipe(
+                paddingX: 10, paddingY: 5, dotSize: 6, textRole: .caption, fontWeight: 500,
+                spacing: 6,
+                tintedBackgroundOpacity: 0.14,
+                tintedBorderOpacity: 0.35
+            ),
             sectionLabel: DeskPeerSectionLabelRecipe(
                 textRole: .caption, fontWeight: 600, foreground: .textMuted,
                 leadingPadding: 0, bottomPadding: 0
@@ -296,7 +346,32 @@ extension DeskPeerThemeStyle {
             toggleWidth: 46,
             toggleHeight: 26,
             toggleKnob: 20,
-            disabledOpacity: 0.42
+            disabledOpacity: 0.42,
+            chip: DeskPeerChipRecipe(
+                height: 44, paddingX: 10, radius: 999,
+                textRole: .caption, fontWeight: 600,
+                textMinimumScale: 0.82,
+                selectedForeground: .accent,
+                selectedFill: .accentSoft,
+                selectedBorder: .accentBorder,
+                unselectedForeground: .textSecondary,
+                unselectedFill: .surface,
+                unselectedBorder: .border,
+                filledSelectedForeground: .onPrimary,
+                filledSelectedFill: .accent,
+                filledSelectedBorder: .accent,
+                disabledOpacity: 0.45,
+                selectionSpring: press,
+                selectionReducedTime: 0.09
+            ),
+            cardBaseRadius: 18,
+            cardClipsContent: true,
+            cardHighlightedSurface: DeskPeerSurfaceStyle(
+                fill: colors.surfaceAlt,
+                border: colors.accentBorder,
+                borderWidth: 1,
+                content: colors.textPrimary
+            )
         )
     }
 }

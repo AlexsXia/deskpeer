@@ -125,10 +125,12 @@ struct DeskPeerField: View {
 /// component keeps the label hierarchy consistent.
 struct DeskPeerFieldChrome<Content: View>: View {
     @Environment(\.deskPeerThemeStyle) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var label: String?
     var focused: Bool = false
     var isError: Bool = false
+    var error: String?
     /// When false the caller paints focus/error through `styleOverride`.
     var showsState: Bool = true
     var styleOverride: DeskPeerSurfaceStyle?
@@ -143,6 +145,7 @@ struct DeskPeerFieldChrome<Content: View>: View {
         label: String? = nil,
         focused: Bool = false,
         isError: Bool = false,
+        error: String? = nil,
         showsState: Bool = true,
         styleOverride: DeskPeerSurfaceStyle? = nil,
         labelStyle: DeskPeerTextStyle? = nil,
@@ -155,6 +158,7 @@ struct DeskPeerFieldChrome<Content: View>: View {
         self.label = label
         self.focused = focused
         self.isError = isError
+        self.error = error
         self.showsState = showsState
         self.styleOverride = styleOverride
         self.labelStyle = labelStyle
@@ -165,40 +169,80 @@ struct DeskPeerFieldChrome<Content: View>: View {
         self.content = content
     }
 
+    private var recipe: DeskPeerFieldRecipe {
+        theme.recipes.field
+    }
+
+    private var hasError: Bool {
+        isError || !(error ?? "").isEmpty
+    }
+
+    private var effectiveShowsState: Bool {
+        showsState && (recipe.chromeShowsState ?? true)
+    }
+
     private var surfaceState: DeskPeerSurfaceState {
-        guard showsState else { return [] }
+        guard effectiveShowsState else { return [] }
         var state: DeskPeerSurfaceState = []
         if focused { state.insert(.focused) }
-        if isError && !focused { state.insert(.error) }
+        if hasError && !focused { state.insert(.error) }
         return state
     }
 
+    private var resolvedSurfaceStyle: DeskPeerSurfaceStyle? {
+        guard var base = styleOverride ?? recipe.chromeSurface else { return styleOverride }
+        if hasError {
+            base.border = theme.colors.danger
+            base.borderGradient = []
+            base.borderWidth = max(base.borderWidth, 1)
+        }
+        return base
+    }
+
     private var labelColor: Color {
-        if isError { return theme.colors.danger }
-        return focused ? theme.colors.focusRing : theme.colors.textMuted
+        if hasError { return theme.colors.danger }
+        if focused { return theme.colors.focusRing }
+        if let role = recipe.labelForeground { return theme.foreground(role) }
+        return theme.colors.textMuted
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: labelGap ?? theme.recipes.field.labelGap ?? (theme.spacing.xs + 2)) {
+        VStack(alignment: .leading, spacing: labelGap ?? recipe.labelGap ?? (theme.spacing.xs + 2)) {
             if let label, !label.isEmpty {
                 Text(label)
                     .deskPeerFont((labelStyle ?? theme.text[.caption]).weighted(600))
                     .foregroundStyle(labelColor)
-                    .padding(.leading, 2)
+                    .padding(.leading, recipe.labelLeadingPadding ?? 2)
             }
             DeskPeerSurface(
                 role: .groove,
-                radius: theme.recipes.field.radius,
+                radius: recipe.radius,
                 state: surfaceState,
-                styleOverride: styleOverride
+                styleOverride: resolvedSurfaceStyle
             ) {
-                content()
-                    .font(.system(size: theme.text[.body].size))
+                contentView
                     .foregroundStyle(theme.colors.textPrimary)
-                    .padding(.horizontal, contentPaddingX ?? theme.recipes.field.paddingX)
-                    .padding(.vertical, contentPaddingY ?? 11)
-                    .frame(minHeight: contentMinHeight ?? theme.recipes.field.contentMinHeight ?? 0)
+                    .padding(.horizontal, contentPaddingX ?? recipe.paddingX)
+                    .padding(.vertical, contentPaddingY ?? recipe.contentPaddingY ?? 11)
+                    .frame(minHeight: contentMinHeight ?? recipe.contentMinHeight ?? 0)
             }
+            if let error, !error.isEmpty {
+                Text(error)
+                    .deskPeerFont(theme.text[.caption])
+                    .foregroundStyle(theme.colors.danger)
+                    .padding(.leading, 4)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .animation(DeskPeerMotion.feedback(reduced: reduceMotion), value: hasError)
+    }
+
+    @ViewBuilder
+    private var contentView: some View {
+        if let fontRole = recipe.contentFontRole {
+            content().font(.system(size: theme.text[fontRole].size))
+        } else {
+            content()
         }
     }
 }

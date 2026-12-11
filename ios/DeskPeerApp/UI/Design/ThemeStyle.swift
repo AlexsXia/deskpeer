@@ -253,6 +253,7 @@ struct DeskPeerThemeStyle: Sendable {
         case .accent: return colors.accent
         case .accentSoft: return colors.accentSoft
         case .accentBorder: return colors.accentBorder
+        case .surface: return colors.surface
         case .surfaceAlt: return colors.surfaceAlt
         case .border: return colors.border
         }
