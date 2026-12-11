@@ -11,6 +11,7 @@ enum DeskPeerForegroundRole: Sendable {
     case accent
     case accentSoft
     case accentBorder
+    case surface
     case surfaceAlt
     case border
 }
@@ -36,6 +37,7 @@ struct DeskPeerButtonRecipe: Sendable {
     var disabledHidesShadow: Bool = false
     var pressScale: CGFloat = 1
     var pressOffsetY: CGFloat = 0
+    var pressOpacity: Double = 1
     var pressRespectsReduceMotion: Bool = true
     var pressSpring: DeskPeerPressSpring? = nil
     var pressReducedTime: Double? = nil
@@ -44,6 +46,15 @@ struct DeskPeerButtonRecipe: Sendable {
     var disabledFillOpacity: Double = 1
     var loadingMode: DeskPeerButtonLoadingMode = .overlay
     var loadingBox: CGFloat? = nil
+    /// Explicit type size when the theme's role size is not what legacy pages
+    /// used for a specific button variant.
+    var textSize: CGFloat? = nil
+    /// Themes whose secondary buttons tint the leading icon separately.
+    var iconForeground: DeskPeerForegroundRole? = nil
+    /// Explicit surface paint when no named surface role matches.
+    var surfaceOverride: DeskPeerSurfaceStyle? = nil
+    var disabledSurfaceOverride: DeskPeerSurfaceStyle? = nil
+    var disabledOpacity: Double? = nil
 }
 
 struct DeskPeerFieldRecipe: Sendable {
@@ -53,6 +64,14 @@ struct DeskPeerFieldRecipe: Sendable {
     let radius: CGFloat
     var labelGap: CGFloat? = nil
     var contentMinHeight: CGFloat? = nil
+    /// Optional chrome paint so themed field wrappers can become direct calls.
+    var chromeSurface: DeskPeerSurfaceStyle? = nil
+    var chromeShowsState: Bool? = nil
+    var labelForeground: DeskPeerForegroundRole? = nil
+    /// Nil leaves the caller's content font untouched.
+    var contentFontRole: DeskPeerTextRole? = .body
+    var contentPaddingY: CGFloat? = nil
+    var labelLeadingPadding: CGFloat? = nil
 }
 
 struct DeskPeerSegmentedRecipe: Sendable {
@@ -90,6 +109,9 @@ struct DeskPeerPillRecipe: Sendable {
     var borderForegroundOpacity: Double? = nil
     var spacing: CGFloat? = nil
     var fixedSize: Bool = true
+    /// Tint-derived fill/border opacity for status pills driven by one color.
+    var tintedBackgroundOpacity: Double? = nil
+    var tintedBorderOpacity: Double? = nil
 }
 
 struct DeskPeerSectionLabelRecipe: Sendable {
@@ -117,6 +139,12 @@ struct DeskPeerChipRecipe: Sendable {
     var unselectedForeground: DeskPeerForegroundRole = .textSecondary
     var unselectedFill: DeskPeerForegroundRole = .surfaceAlt
     var unselectedBorder: DeskPeerForegroundRole = .border
+    var filledSelectedForeground: DeskPeerForegroundRole = .onPrimary
+    var filledSelectedFill: DeskPeerForegroundRole = .accent
+    var filledSelectedBorder: DeskPeerForegroundRole = .accent
+    var disabledOpacity: Double? = nil
+    var selectionSpring: DeskPeerPressSpring? = nil
+    var selectionReducedTime: Double? = nil
 }
 
 struct DeskPeerToggleRecipe: Sendable {
@@ -210,4 +238,8 @@ struct DeskPeerComponentRecipes: Sendable {
     var stageSlider: DeskPeerSliderStyle? = nil
     var chip: DeskPeerChipRecipe? = nil
     var iconButton: DeskPeerButtonRecipe? = nil
+    /// Card defaults so themed pages can call the shared card directly.
+    var cardBaseRadius: CGFloat? = nil
+    var cardClipsContent: Bool = false
+    var cardHighlightedSurface: DeskPeerSurfaceStyle? = nil
 }

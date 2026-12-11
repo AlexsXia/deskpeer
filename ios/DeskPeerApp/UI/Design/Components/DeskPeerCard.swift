@@ -19,20 +19,22 @@ struct DeskPeerCard<Content: View>: View {
     var radius: CGFloat?
     var interactive: Bool = false
     var selected: Bool = false
+    var highlighted: Bool = false
     var surfaceStyle: DeskPeerSurfaceStyle?
-    var clipsContent: Bool = false
+    var clipsContent: Bool?
     var onTap: (() -> Void)?
     private let content: () -> Content
 
     init(
         variant: DeskPeerCardVariant = .base,
+        highlighted: Bool = false,
         padding: CGFloat? = nil,
         gap: CGFloat? = nil,
         radius: CGFloat? = nil,
         interactive: Bool = false,
         selected: Bool = false,
         surfaceStyle: DeskPeerSurfaceStyle? = nil,
-        clipsContent: Bool = false,
+        clipsContent: Bool? = nil,
         onTap: (() -> Void)? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
@@ -42,6 +44,7 @@ struct DeskPeerCard<Content: View>: View {
         self.radius = radius
         self.interactive = interactive
         self.selected = selected
+        self.highlighted = highlighted
         self.surfaceStyle = surfaceStyle
         self.clipsContent = clipsContent
         self.onTap = onTap
@@ -59,10 +62,20 @@ struct DeskPeerCard<Content: View>: View {
     private var resolvedRadius: CGFloat {
         if let radius { return radius }
         switch variant {
-        case .base: return theme.radii.lg
+        case .base: return theme.recipes.cardBaseRadius ?? theme.radii.lg
         case .hero: return theme.radii.xl
         case .inset: return theme.radii.md
         }
+    }
+
+    private var resolvedSurfaceStyle: DeskPeerSurfaceStyle? {
+        if let surfaceStyle { return surfaceStyle }
+        guard highlighted else { return nil }
+        return theme.recipes.cardHighlightedSurface
+    }
+
+    private var resolvedClipsContent: Bool {
+        clipsContent ?? theme.recipes.cardClipsContent
     }
 
     private var resolvedPadding: CGFloat {
@@ -94,6 +107,7 @@ struct DeskPeerCard<Content: View>: View {
             hovered = interactive && inside
         }
         .animation(DeskPeerMotion.feedback(reduced: reduceMotion), value: hovered)
+        .animation(DeskPeerMotion.feedback(reduced: reduceMotion), value: highlighted)
     }
 
     private var surfaceView: some View {
@@ -101,7 +115,7 @@ struct DeskPeerCard<Content: View>: View {
             role: role,
             radius: resolvedRadius,
             state: state,
-            styleOverride: surfaceStyle
+            styleOverride: resolvedSurfaceStyle
         ) {
             contentStack
         }
@@ -116,7 +130,7 @@ struct DeskPeerCard<Content: View>: View {
         .padding(resolvedPadding)
         .contentShape(RoundedRectangle(cornerRadius: resolvedRadius, style: .continuous))
 
-        if clipsContent {
+        if resolvedClipsContent {
             stack.clipShape(RoundedRectangle(cornerRadius: resolvedRadius, style: .continuous))
         } else {
             stack

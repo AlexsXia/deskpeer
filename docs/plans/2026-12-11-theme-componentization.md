@@ -911,10 +911,15 @@ ios/DeskPeerApp/UI/
   - 删除 `MinimalCard`/`MinimalPillButton`/`MinimalIconButton`/`MinimalStatusPill`/`MinimalChip`/`MinimalFieldBox`/`MinimalToggleRow`；五个极简页面共 41 处改为 `DeskPeerCard`/`DeskPeerButton`/`DeskPeerChip`/`DeskPeerStatusPill`/`DeskPeerFieldChrome`/`DeskPeerToggleRow` 直调。
   - `MinimalSectionHeader`/`MinimalQuickChip`/`MinimalAvatar`/`MinimalDeviceRow`/`MinimalBottomBar` 保留为极简页面私有布局，不再作为共享组件包装。
   - 验证：`xcodegen generate` + `xcodebuild ... build` → `BUILD SUCCEEDED`；`go test ./internal/repoguard -count=1`、`go test ./...`、`go vet ./...`、`gen-ui-spec -check` 全部通过。
+- 第九批 iOS 12T 页面直调：
+  - `DeskPeerButtonRecipe` 增加 `pressOpacity`/`textSize`/`iconForeground`/`surfaceOverride`/`disabledSurfaceOverride`/`disabledOpacity`；`DeskPeerChipRecipe` 增加实心选中三色、禁用透明度与选择弹簧；`DeskPeerPillRecipe` 增加 tint 背景/描边透明度；`DeskPeerFieldRecipe` 增加 chrome 表面、状态开关、标签前景/缩进、内容字体与纵向内边距；`DeskPeerCard` 增加 `highlighted` 及配方圆角/裁剪；`DeskPeerStatusPill` 增加单色 `tint`。
+  - 12T 配方承载原包装全部默认值（48pt 按钮、14.5/14 字号、实心/柔和胶囊、13pt 输入框、18pt 卡片、520/38 snappy 按压弹簧、0.14/0.35 tint 胶囊）。
+  - 删除 `PaperPanel`/`PrimaryActionButton`/`SecondaryActionButton`/`StatusPill`/`SectionLabel`/`OptionPillChip`/`DeskPeerFieldBox` 与未使用的 `Tactile12TButtonStyle`；`SettingsView`/`HomeView`/`WelcomeView`/`GuestCodeView`/`UpdateProxyCard`/`UpdatePromptSheet`/`CustomIceSectionView`/`SessionView` 共 8 个页面、约 120 处改为共享组件直调；`BrandLockup` 与 `SessionKindGridPicker` 保留为 12T 页面私有布局。
+  - 验证：`xcodegen generate` + `xcodebuild ... build` → `BUILD SUCCEEDED`；`go test ./internal/repoguard -count=1`、`go test ./...`、`go vet ./...`、`gen-ui-spec -check` 全部通过。
 
 ### 12.6 待完成
 
-- 页面级（screens）迁移：N4 与极简页面已全部直调共享组件并删除主题包装；N4 仅剩 `N4BottomBar` 页面壳与 `N4SessionKindPicker` 页面私有布局，极简仅剩页面私有布局。剩余为 12T 页面包装（`PaperPanel`/`PrimaryActionButton`/`SecondaryActionButton`/`StatusPill`/`SectionLabel`/`OptionPillChip`/`DeskPeerFieldBox`）收敛。
+- 页面级（screens）迁移：N4、极简与 12T 页面均已直调共享组件并删除主题包装；N4 仅剩 `N4BottomBar` 页面壳与 `N4SessionKindPicker` 页面私有布局，12T/极简仅剩页面私有布局。
 - 桌面通用叶子与绘制件已全部迁移（含 `BrandMark`、`IconWell`）；桌面仅剩页面私有布局，无待迁移的通用组件。
 - 移动端通用叶子已全部迁移（含极简按钮/图标按钮/胶囊/快捷瓦片/输入框/底栏与 N4 滑块/底栏）；剩余为页面私有布局、其余 N4 包装直调与 12T/极简页面包装收敛。
 - 移动端 N4 页面壳与共享 section（PR 8+）。
