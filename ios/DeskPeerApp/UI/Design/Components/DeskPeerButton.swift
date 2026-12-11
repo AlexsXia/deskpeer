@@ -4,6 +4,7 @@ import UIKit
 enum DeskPeerButtonVariant: String, CaseIterable, Sendable {
     case primary
     case secondary
+    case icon
     case danger
     case dangerSolid
 }
@@ -41,9 +42,9 @@ struct DeskPeerButton: View {
     var surfaceStyleOverride: DeskPeerSurfaceStyle?
     var disabledSurfaceStyle: DeskPeerSurfaceStyle?
     var disabledOpacity: Double?
-    var disabledFillOpacity: Double = 1
+    var disabledFillOpacity: Double?
     var disabledHidesShadow: Bool?
-    var loadingMode: DeskPeerButtonLoadingMode = .overlay
+    var loadingMode: DeskPeerButtonLoadingMode?
     var loadingScale: CGFloat?
     var loadingBox: CGFloat?
     var pressScale: CGFloat?
@@ -58,6 +59,7 @@ struct DeskPeerButton: View {
         switch variant {
         case .primary: return theme.recipes.primaryButton
         case .secondary: return theme.recipes.secondaryButton
+        case .icon: return theme.recipes.iconButton ?? theme.recipes.secondaryButton
         case .danger: return theme.recipes.dangerButton
         case .dangerSolid: return theme.recipes.dangerSolidButton
         }
@@ -68,7 +70,10 @@ struct DeskPeerButton: View {
     }
 
     private var foreground: Color {
-        if disabled, let disabledForeground { return disabledForeground }
+        if disabled {
+            if let disabledForeground { return disabledForeground }
+            if let role = recipe.disabledForeground { return theme.foreground(role) }
+        }
         return foregroundOverride ?? theme.foreground(recipe.foreground)
     }
 
@@ -82,6 +87,18 @@ struct DeskPeerButton: View {
 
     private var resolvedLoadingScale: CGFloat {
         loadingScale ?? recipe.loadingScale
+    }
+
+    private var resolvedLoadingMode: DeskPeerButtonLoadingMode {
+        loadingMode ?? recipe.loadingMode
+    }
+
+    private var resolvedLoadingBox: CGFloat? {
+        loadingBox ?? recipe.loadingBox
+    }
+
+    private var resolvedDisabledFillOpacity: Double {
+        disabledFillOpacity ?? recipe.disabledFillOpacity
     }
 
     private var resolvedPressScale: CGFloat {
@@ -131,7 +148,7 @@ struct DeskPeerButton: View {
                 radius: radius ?? recipe.radius,
                 state: surfaceState,
                 styleOverride: disabled ? (disabledSurfaceStyle ?? surfaceStyleOverride) : surfaceStyleOverride,
-                decorOpacity: disabled ? disabledFillOpacity : 1,
+                decorOpacity: disabled ? resolvedDisabledFillOpacity : 1,
                 shadowsEnabled: !(disabled && resolvedDisabledHidesShadow)
             ) {
                 labelContent
@@ -159,7 +176,7 @@ struct DeskPeerButton: View {
 
     private var labelContent: some View {
         HStack(spacing: recipe.gap) {
-            if loading && loadingMode == .inline {
+            if loading && resolvedLoadingMode == .inline {
                 loadingIndicator
             } else if let icon {
                 Image(systemName: icon)
@@ -171,8 +188,8 @@ struct DeskPeerButton: View {
                 .deskPeerFont(textStyle)
                 .lineLimit(1)
                 .minimumScaleFactor(resolvedTextMinimumScale)
-                .opacity(loading && loadingMode == .overlay ? 0 : 1)
-            if let trailingIcon, !(loading && loadingMode == .inline) {
+                .opacity(loading && resolvedLoadingMode == .overlay ? 0 : 1)
+            if let trailingIcon, !(loading && resolvedLoadingMode == .inline) {
                 Image(systemName: trailingIcon)
                     .font(.system(size: max(resolvedIconSize - 2, 8), weight: textStyle.fontWeight))
                     .opacity(loading && loadingMode == .overlay ? 0 : 1)
@@ -183,7 +200,7 @@ struct DeskPeerButton: View {
         .frame(minHeight: height ?? recipe.height)
         .padding(.horizontal, padding ?? recipe.paddingX)
         .overlay {
-            if loading && loadingMode == .overlay {
+            if loading && resolvedLoadingMode == .overlay {
                 loadingIndicator
             }
         }
@@ -194,7 +211,7 @@ struct DeskPeerButton: View {
             .progressViewStyle(.circular)
             .tint(foreground)
             .scaleEffect(resolvedLoadingScale)
-            .frame(width: loadingBox, height: loadingBox)
+            .frame(width: resolvedLoadingBox, height: resolvedLoadingBox)
     }
 }
 

@@ -94,10 +94,13 @@ struct DeskPeerSurface<Content: View>: View {
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
-                    lineWidth: 2
+                    lineWidth: style.focusBorderWidth
                 )
             } else {
-                shape.stroke(theme.colors.focusRing, lineWidth: 2)
+                shape.stroke(
+                    style.focusBorder ?? theme.colors.focusRing,
+                    lineWidth: style.focusBorderWidth
+                )
             }
         } else if state.contains(.error) {
             shape.stroke(theme.colors.danger, lineWidth: 2)
