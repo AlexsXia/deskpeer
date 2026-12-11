@@ -55,7 +55,7 @@ import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
 import top.syngnat.deskpeer.ui.n4.kit.N4BrandMark
-import top.syngnat.deskpeer.ui.n4.kit.N4TextField
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
@@ -187,12 +187,12 @@ fun N4WelcomeScreen(
                 )
                 Spacer(Modifier.height(N4TokensGen.SpaceS4))
 
-                N4TextField(
+                DesignField(
                     value = email,
-                    onValueChange = { email = it; emailErr = null },
+                    onChange = { email = it; emailErr = null },
                     label = stringResource(R.string.label_email),
-                    isError = emailErr != null,
-                    enabled = !uiState.busy,
+                    hasError = emailErr != null,
+                    disabled = uiState.busy,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
                     modifier = Modifier.testTag("auth_email"),
                 )
@@ -202,12 +202,12 @@ fun N4WelcomeScreen(
                 }
                 Spacer(Modifier.height(N4TokensGen.SpaceS3))
 
-                N4TextField(
+                DesignField(
                     value = password,
-                    onValueChange = { password = it; passErr = null },
+                    onChange = { password = it; passErr = null },
                     label = stringResource(R.string.label_password),
-                    isError = passErr != null,
-                    enabled = !uiState.busy,
+                    hasError = passErr != null,
+                    disabled = uiState.busy,
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,
@@ -236,12 +236,12 @@ fun N4WelcomeScreen(
                 ) {
                     Column {
                         Spacer(Modifier.height(N4TokensGen.SpaceS3))
-                        N4TextField(
+                        DesignField(
                             value = confirm,
-                            onValueChange = { confirm = it; confirmErr = null },
+                            onChange = { confirm = it; confirmErr = null },
                             label = stringResource(R.string.label_confirm_password),
-                            isError = confirmErr != null,
-                            enabled = !uiState.busy,
+                            hasError = confirmErr != null,
+                            disabled = uiState.busy,
                             visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                         )
@@ -337,9 +337,9 @@ fun N4WelcomeScreen(
                     color = n4.textSecondary,
                     fontSize = N4TokensGen.TextSm,
                 )
-                N4TextField(
+                DesignField(
                     value = serverInput,
-                    onValueChange = { serverInput = it },
+                    onChange = { serverInput = it },
                     label = stringResource(R.string.label_server_url),
                     placeholder = stringResource(R.string.default_server_label),
                 )

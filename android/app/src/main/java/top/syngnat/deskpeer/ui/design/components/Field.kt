@@ -40,6 +40,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import top.syngnat.deskpeer.ui.design.LocalThemeStyle
 import top.syngnat.deskpeer.ui.design.SurfaceRole
 import top.syngnat.deskpeer.ui.design.SurfaceStyle
 import top.syngnat.deskpeer.ui.design.TextStyleRole as DesignTextStyle
@@ -49,7 +50,7 @@ import top.syngnat.deskpeer.ui.design.ThemeStyle
 fun Field(
     value: String,
     onChange: (String) -> Unit,
-    theme: ThemeStyle,
+    theme: ThemeStyle = LocalThemeStyle.current,
     modifier: Modifier = Modifier,
     label: String? = null,
     placeholder: String? = null,
@@ -59,7 +60,7 @@ fun Field(
     hasError: Boolean = false,
     disabled: Boolean = false,
     onSubmit: (() -> Unit)? = null,
-    minHeight: Dp = 48.dp,
+    minHeight: Dp? = null,
     singleLine: Boolean = true,
     minLines: Int = 1,
     maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
@@ -74,10 +75,11 @@ fun Field(
     labelPaddingStart: Dp? = null,
     contentPaddingHorizontal: Dp? = null,
     contentPaddingVertical: Dp? = null,
-    errorBorderWidth: Dp = 1.dp,
+    errorBorderWidth: Dp? = null,
     disabledTextColor: androidx.compose.ui.graphics.Color? = null,
     focusedSurface: SurfaceStyle? = null,
 ) {
+    val recipe = theme.components.field
     val surface = theme.surface(SurfaceRole.Groove)
     val body = theme.text.body
     val caption = theme.text.caption
@@ -90,27 +92,32 @@ fun Field(
         password && !secretVisible -> PasswordVisualTransformation()
         else -> visualTransformation
     }
-    val useFocusedSurface = state.focused && !isError && focusedSurface != null
+    val resolvedLabel = if (recipe.blankLabelAsNull) label?.takeIf { it.isNotBlank() } else label
+    val resolvedPlaceholder = placeholder ?: resolvedLabel.takeIf { recipe.placeholderFromLabel }
+    val resolvedFocusedSurface = focusedSurface ?: recipe.focusedSurface
+    val resolvedErrorBorderWidth = errorBorderWidth ?: recipe.errorBorderWidth ?: 1.dp
+    val resolvedDisabledTextColor = disabledTextColor ?: recipe.disabledTextColor
+    val useFocusedSurface = state.focused && !isError && resolvedFocusedSurface != null
     var container = modifier
         .fillMaxWidth()
         .themeSurface(
-            style = if (useFocusedSurface) focusedSurface!! else surface,
+            style = if (useFocusedSurface) resolvedFocusedSurface!! else surface,
             theme = theme,
             hovered = state.hovered && !disabled,
             pressed = state.pressed && !disabled,
-            focused = state.focused && !disabled && focusedSurface == null,
+            focused = state.focused && !disabled && resolvedFocusedSurface == null,
         )
     if (isError) {
-        container = container.border(errorBorderWidth, theme.colors.danger, shape)
+        container = container.border(resolvedErrorBorderWidth, theme.colors.danger, shape)
     }
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(labelGap ?: theme.spacing.xs),
+        verticalArrangement = Arrangement.spacedBy(labelGap ?: recipe.labelGap ?: theme.spacing.xs),
     ) {
-        if (label != null) {
+        if (resolvedLabel != null) {
             val labelText = labelStyle ?: caption
             Text(
-                text = label,
+                text = resolvedLabel,
                 color = when {
                     isError -> theme.colors.danger
                     state.focused -> theme.colors.focusRing
@@ -118,7 +125,9 @@ fun Field(
                 },
                 fontSize = labelText.size,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = labelPaddingStart ?: theme.spacing.xs),
+                modifier = Modifier.padding(
+                    start = labelPaddingStart ?: recipe.labelPaddingStart ?: theme.spacing.xs,
+                ),
             )
         }
         BasicTextField(
@@ -131,7 +140,7 @@ fun Field(
             minLines = minLines,
             maxLines = maxLines,
             textStyle = TextStyle(
-                color = if (disabled && disabledTextColor != null) disabledTextColor else theme.colors.textPrimary,
+                color = if (disabled && resolvedDisabledTextColor != null) resolvedDisabledTextColor else theme.colors.textPrimary,
                 fontSize = (textStyle ?: body).size,
                 fontWeight = (textStyle ?: body).weight,
             ),
@@ -146,10 +155,10 @@ fun Field(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = minHeight)
+                        .defaultMinSize(minHeight = minHeight ?: recipe.minHeight ?: 48.dp)
                         .padding(
                             horizontal = contentPaddingHorizontal ?: theme.spacing.md,
-                            vertical = contentPaddingVertical ?: theme.spacing.sm,
+                            vertical = contentPaddingVertical ?: recipe.contentPaddingVertical ?: theme.spacing.sm,
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -163,10 +172,10 @@ fun Field(
                         Spacer(Modifier.size(theme.spacing.sm))
                     }
                     Box(modifier = Modifier.weight(1f)) {
-                        if (value.isEmpty() && placeholder != null) {
+                        if (value.isEmpty() && resolvedPlaceholder != null) {
                             val placeholderText = placeholderStyle ?: textStyle ?: body
                             Text(
-                                text = placeholder,
+                                text = resolvedPlaceholder,
                                 color = theme.colors.textMuted,
                                 fontSize = placeholderText.size,
                                 fontWeight = placeholderText.weight,

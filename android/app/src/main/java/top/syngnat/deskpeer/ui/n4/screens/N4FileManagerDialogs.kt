@@ -17,7 +17,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.FsRoot
-import top.syngnat.deskpeer.ui.n4.kit.N4TextField
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
@@ -71,9 +71,9 @@ internal fun N4FileManagerDialogHost(
                     )
                 },
                 text = {
-                    N4TextField(
+                    DesignField(
                         value = name,
-                        onValueChange = { name = it },
+                        onChange = { name = it },
                         label = stringResource(R.string.files_dialog_folder_name_label),
                         placeholder = stringResource(R.string.files_dialog_folder_name_label),
                     )
@@ -118,9 +118,9 @@ internal fun N4FileManagerDialogHost(
                     )
                 },
                 text = {
-                    N4TextField(
+                    DesignField(
                         value = name,
-                        onValueChange = { name = it },
+                        onChange = { name = it },
                         label = stringResource(R.string.files_dialog_new_name_label),
                         placeholder = dialog.currentName,
                     )

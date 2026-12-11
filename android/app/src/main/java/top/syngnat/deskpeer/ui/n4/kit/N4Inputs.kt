@@ -1,7 +1,5 @@
 package top.syngnat.deskpeer.ui.n4.kit
 
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -9,14 +7,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.ui.design.DeskPeerThemeStyle
 import top.syngnat.deskpeer.ui.design.ShadowStyle
-import top.syngnat.deskpeer.ui.design.SurfaceRole
 import top.syngnat.deskpeer.ui.design.SurfaceStyle
 import top.syngnat.deskpeer.ui.design.TextStyleRole
-import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.design.components.Slider as DesignSlider
 import top.syngnat.deskpeer.ui.design.components.SliderStyle
 import top.syngnat.deskpeer.ui.design.components.ToggleRow as DesignToggleRow
@@ -26,53 +21,6 @@ import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
-
-/**
- * Tactile N4 recessed ceramic text input with carved inner shadow and smooth 2dp focus ring.
- */
-@Composable
-fun N4TextField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    label: String,
-    modifier: Modifier = Modifier,
-    placeholder: String? = null,
-    enabled: Boolean = true,
-    singleLine: Boolean = true,
-    isError: Boolean = false,
-    visualTransformation: VisualTransformation = VisualTransformation.None,
-    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    keyboardActions: KeyboardActions = KeyboardActions.Default,
-    trailingIcon: (@Composable () -> Unit)? = null,
-) {
-    val n4 = LocalN4Palette.current
-    val theme = remember(n4.dark) { DeskPeerThemeStyle.resolve(N4TokensGen.PRESET_ID, n4.dark) }
-    DesignField(
-        value = value,
-        onChange = onValueChange,
-        theme = theme,
-        modifier = modifier,
-        label = label.takeIf { it.isNotBlank() },
-        placeholder = placeholder ?: label.takeIf { it.isNotBlank() },
-        hasError = isError,
-        disabled = !enabled,
-        minHeight = 0.dp,
-        singleLine = singleLine,
-        visualTransformation = visualTransformation,
-        keyboardOptions = keyboardOptions,
-        keyboardActions = keyboardActions,
-        trailingIcon = trailingIcon,
-        labelGap = 5.dp,
-        labelPaddingStart = 2.dp,
-        contentPaddingVertical = 11.dp,
-        errorBorderWidth = n4.focusWidth,
-        disabledTextColor = n4.textMuted,
-        focusedSurface = theme.surface(SurfaceRole.Groove).copy(
-            borderStops = n4.chamferFocus,
-            borderWidth = n4.focusWidth,
-        ),
-    )
-}
 
 /**
  * Custom Desktop-grade N4 spring-animated obsidian/ceramic capsule toggle switch (replaces stock Material3 Switch).

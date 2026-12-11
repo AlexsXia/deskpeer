@@ -54,7 +54,7 @@ import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
 import top.syngnat.deskpeer.ui.n4.kit.N4BrandMark
-import top.syngnat.deskpeer.ui.n4.kit.N4TextField
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
@@ -134,9 +134,9 @@ fun N4HomeScreen(
                 }
             }
             item {
-                N4TextField(
+                DesignField(
                     value = searchQuery,
-                    onValueChange = { searchQuery = it },
+                    onChange = { searchQuery = it },
                     label = "",
                     placeholder = stringResource(R.string.search_devices_hint),
                 )

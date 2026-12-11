@@ -35,7 +35,7 @@ import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
-import top.syngnat.deskpeer.ui.n4.kit.N4TextField
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.n4.kit.N4ToggleRow
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
@@ -140,15 +140,15 @@ fun N4ConnectionPrepSheet(
                 N4SessionKindHintBanner(sessionKind = sessionKind)
             }
 
-            N4TextField(
+            DesignField(
                 value = pin,
-                onValueChange = { next ->
+                onChange = { next ->
                     pin = next.filter(Char::isDigit).take(6)
                     pinError = false
                 },
                 label = stringResource(R.string.label_unattended_pin),
                 placeholder = stringResource(R.string.helper_unattended_pin),
-                isError = pinError,
+                hasError = pinError,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
             )
             if (pinError) {

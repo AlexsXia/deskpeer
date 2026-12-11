@@ -64,6 +64,20 @@ data class SegmentedRecipe(
     val hapticOnSelect: Boolean = false,
 )
 
+/** Recipe for the shared text field. */
+@Immutable
+data class FieldRecipe(
+    val minHeight: Dp? = null,
+    val labelGap: Dp? = null,
+    val labelPaddingStart: Dp? = null,
+    val contentPaddingVertical: Dp? = null,
+    val errorBorderWidth: Dp? = null,
+    val disabledTextColor: Color? = null,
+    val focusedSurface: SurfaceStyle? = null,
+    val placeholderFromLabel: Boolean = false,
+    val blankLabelAsNull: Boolean = false,
+)
+
 /** Component-level recipes resolved by the active [ThemeStyle]. */
 @Immutable
 data class ThemeComponentRecipes(
@@ -74,6 +88,7 @@ data class ThemeComponentRecipes(
     val sectionLabel: SectionLabelRecipe = SectionLabelRecipe(),
     val statusPill: StatusPillRecipe = StatusPillRecipe(),
     val segmented: SegmentedRecipe = SegmentedRecipe(),
+    val field: FieldRecipe = FieldRecipe(),
 ) {
     fun button(variant: ButtonVariant): ButtonRecipe = when (variant) {
         ButtonVariant.Primary -> buttonPrimary

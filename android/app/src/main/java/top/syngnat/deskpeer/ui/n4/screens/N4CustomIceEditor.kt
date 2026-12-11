@@ -38,7 +38,7 @@ import top.syngnat.deskpeer.core.session.CUSTOM_TURN_AUTH_KEYS
 import top.syngnat.deskpeer.core.session.CustomTurnNodeDraft
 import top.syngnat.deskpeer.core.session.CustomTurnNodeEditorState
 import top.syngnat.deskpeer.core.session.formatBandwidthBadge
-import top.syngnat.deskpeer.ui.n4.kit.N4TextField
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
@@ -129,20 +129,20 @@ internal fun N4CustomNodeEditor(
             fontSize = N4TokensGen.TextXs,
             fontWeight = FontWeight.SemiBold,
         )
-        N4TextField(
+        DesignField(
             value = editor.address,
-            onValueChange = { onChange(editor.copy(address = it)) },
+            onChange = { onChange(editor.copy(address = it)) },
             label = stringResource(R.string.custom_ice_address_label),
             placeholder = stringResource(R.string.custom_ice_address_placeholder),
-            enabled = !saving,
+            disabled = saving,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
         )
-        N4TextField(
+        DesignField(
             value = editor.label,
-            onValueChange = { onChange(editor.copy(label = it)) },
+            onChange = { onChange(editor.copy(label = it)) },
             label = stringResource(R.string.custom_ice_label_label),
             placeholder = stringResource(R.string.custom_ice_label_placeholder),
-            enabled = !saving,
+            disabled = saving,
         )
         DesignSegmented(
             items = listOf(SegmentItem(label = stringResource(R.string.custom_ice_auth_secret)), SegmentItem(label = stringResource(R.string.custom_ice_auth_static))),
@@ -150,35 +150,40 @@ internal fun N4CustomNodeEditor(
             onSelect = { idx -> if (!saving) onChange(editor.copy(authType = CUSTOM_TURN_AUTH_KEYS[idx])) },
         )
         if (editor.authType == CustomIceConstants.AUTH_SECRET) {
-            N4TextField(
+            DesignField(
                 value = editor.secret,
-                onValueChange = { onChange(editor.copy(secret = it)) },
+                onChange = { onChange(editor.copy(secret = it)) },
                 label = stringResource(R.string.custom_ice_secret_label),
                 placeholder = if (editor.hasSavedSecret) stringResource(R.string.custom_ice_secret_saved_hint) else null,
-                enabled = !saving,
+                disabled = saving,
                 visualTransformation = secretVisual,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 trailingIcon = eyeIcon,
             )
         } else {
-            N4TextField(editor.username, { onChange(editor.copy(username = it)) }, stringResource(R.string.custom_ice_username_label), enabled = !saving)
-            N4TextField(
+            DesignField(
+                value = editor.username,
+                onChange = { onChange(editor.copy(username = it)) },
+                label = stringResource(R.string.custom_ice_username_label),
+                disabled = saving,
+            )
+            DesignField(
                 value = editor.password,
-                onValueChange = { onChange(editor.copy(password = it)) },
+                onChange = { onChange(editor.copy(password = it)) },
                 label = stringResource(R.string.custom_ice_password_label),
                 placeholder = if (editor.hasSavedPassword) stringResource(R.string.custom_ice_password_saved_hint) else null,
-                enabled = !saving,
+                disabled = saving,
                 visualTransformation = secretVisual,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 trailingIcon = eyeIcon,
             )
         }
-        N4TextField(
+        DesignField(
             value = editor.mbpsText,
-            onValueChange = { onChange(editor.copy(mbpsText = it)) },
+            onChange = { onChange(editor.copy(mbpsText = it)) },
             label = stringResource(R.string.custom_ice_bandwidth_label),
             placeholder = stringResource(R.string.custom_ice_bandwidth_placeholder),
-            enabled = !saving,
+            disabled = saving,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {

@@ -16,6 +16,8 @@ import top.syngnat.deskpeer.ui.design.ThemeText
 import top.syngnat.deskpeer.ui.design.ThemeTones
 import top.syngnat.deskpeer.ui.design.TextStyleRole
 import top.syngnat.deskpeer.ui.design.ToneStyle
+import top.syngnat.deskpeer.ui.n4.styles.N4DarkPalette
+import top.syngnat.deskpeer.ui.n4.styles.N4LightPalette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 
 /**
@@ -39,6 +41,17 @@ object N4ThemeStyle {
             surfaces = surfaces(dark, radii),
             tones = tones(dark, colors),
             components = n4ComponentRecipes(dark),
+        )
+    }
+
+    /** Groove surface with the focus chamfer, used by the shared text field. */
+    internal fun focusedGrooveSurface(dark: Boolean): SurfaceStyle {
+        val t = N4TokensGen
+        val radii = ThemeRadii(t.RadiusXs, t.RadiusSm, t.RadiusMd, t.RadiusLg, t.RadiusXl, t.RadiusPill)
+        val palette = if (dark) N4DarkPalette else N4LightPalette
+        return groove(dark, radii).copy(
+            borderStops = palette.chamferFocus,
+            borderWidth = palette.focusWidth,
         )
     }
 
