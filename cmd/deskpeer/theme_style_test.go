@@ -291,6 +291,80 @@ func TestFlatLeavesMatchLegacyRendering(t *testing.T) {
 			assertSameImage(t, current, legacy)
 		})
 	}
+	for _, tone := range []badgeTone{badgeNeutral, badgeSuccess, badgeAccent, badgeDanger} {
+		t.Run(fmt.Sprintf("pill-badge-%d", tone), func(t *testing.T) {
+			current := renderLeaf(t, p, func(c *ui.Context) {
+				pillBadge(c, p, "Online", tone)
+			})
+			legacy := renderLeaf(t, p, func(c *ui.Context) {
+				legacyPillBadge(c, p, "Online", tone)
+			})
+			assertSameImage(t, current, legacy)
+		})
+		t.Run(fmt.Sprintf("pill-badge-dark-%d", tone), func(t *testing.T) {
+			dp := darkPalette(false, false)
+			dp.PresetID = PresetID12T
+			current := renderLeaf(t, dp, func(c *ui.Context) {
+				pillBadge(c, dp, "Online", tone)
+			})
+			legacy := renderLeaf(t, dp, func(c *ui.Context) {
+				legacyPillBadge(c, dp, "Online", tone)
+			})
+			assertSameImage(t, current, legacy)
+		})
+	}
+	t.Run("raw-pill-badge", func(t *testing.T) {
+		text := "A very long device group name that must truncate"
+		current := renderLeaf(t, p, func(c *ui.Context) {
+			rawPillBadge(c, p, text, badgeAccent)
+		})
+		legacy := renderLeaf(t, p, func(c *ui.Context) {
+			legacyRawPillBadge(c, p, text, badgeAccent)
+		})
+		assertSameImage(t, current, legacy)
+	})
+	for _, positive := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ring-badge-%v", positive), func(t *testing.T) {
+			current := renderLeaf(t, p, func(c *ui.Context) {
+				ringStatusBadge(c, p, "Enabled", positive)
+			})
+			legacy := renderLeaf(t, p, func(c *ui.Context) {
+				legacyRingStatusBadge(c, p, "Enabled", positive)
+			})
+			assertSameImage(t, current, legacy)
+		})
+	}
+	for _, highlight := range []bool{false, true} {
+		t.Run(fmt.Sprintf("update-badge-%v", highlight), func(t *testing.T) {
+			current := renderLeaf(t, p, func(c *ui.Context) {
+				updateBadgeButton(c, p, "Update available", highlight, nil)
+			})
+			legacy := renderLeaf(t, p, func(c *ui.Context) {
+				legacyUpdateBadgeButton(c, p, "Update available", highlight, nil)
+			})
+			assertSameImage(t, current, legacy)
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		active bool
+		badge  string
+	}{
+		{"nav-tab-idle", false, ""},
+		{"nav-tab-active", true, ""},
+		{"nav-tab-badge", false, "3"},
+		{"nav-tab-active-badge", true, "3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := renderLeaf(t, p, func(c *ui.Context) {
+				topNavTab(c, p, icons.SVG(icons.Monitor), "My devices", tc.badge, tc.active, nil)
+			})
+			legacy := renderLeaf(t, p, func(c *ui.Context) {
+				legacyTopNavTab(c, p, icons.SVG(icons.Monitor), "My devices", tc.badge, tc.active, nil)
+			})
+			assertSameImage(t, current, legacy)
+		})
+	}
 }
 
 func boolPtr(v bool) *bool { return &v }

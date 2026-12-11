@@ -34,15 +34,19 @@ type ButtonOpts struct {
 	Icon              icons.Name
 	IconSVG           *ui.SVG
 	TrailingIcon      icons.Name
+	Leading           func(c *ui.Context)
 	Height            float32
 	Width             float32
 	PadX              float32
+	Gap               float32
 	Radius            float32
 	FontSize          float32
 	FontWeight        int
 	IconSize          float32
 	Foreground        ui.Color
 	HoverForeground   ui.Color
+	Background        ui.Color
+	HoverBackground   ui.Color
 	PressedBackground ui.Color
 	BorderColor       ui.Color
 	BorderWidth       float32
@@ -278,6 +282,62 @@ type ToastOpts struct {
 	TextColor    ui.Color
 	FontSize     float32
 	FontWeight   int
+}
+
+// BadgeOpts configures a compact status/badge pill.
+type BadgeOpts struct {
+	Background     ui.Color
+	TextColor      ui.Color
+	BorderColor    ui.Color
+	BorderWidth    float32
+	Height         float32
+	PadV           float32
+	PadLeft        float32
+	PadRight       float32
+	Gap            float32
+	Radius         float32
+	FontSize       float32
+	FontWeight     int
+	MaxWidth       float32
+	SingleLine     bool
+	TruncateMiddle bool
+	Leading        func(c *ui.Context)
+	NumericMotion  bool
+	ReduceMotion   bool
+}
+
+// NavTabOpts configures one top navigation tab with an optional active thumb.
+type NavTabOpts struct {
+	Label        string
+	Icon         icons.Name
+	IconSVG      *ui.SVG
+	Badge        string
+	Active       bool
+	ShowThumb    bool
+	ThumbKey     string
+	GroupKey     string
+	ReduceMotion bool
+	Height       float32
+	PadX         float32
+	Radius       float32
+	Gap          float32
+	FontSize     float32
+	FontWeight   int
+	IconSize     float32
+
+	InactiveColor         ui.Color
+	ActiveColor           ui.Color
+	ActiveIconColor       ui.Color
+	HoverBackground       ui.Color
+	PressedBackground     ui.Color
+	ThumbBackground       ui.Color
+	ThumbBorderColor      ui.Color
+	BadgeBackground       ui.Color
+	BadgeActiveBackground ui.Color
+	BadgeTextColor        ui.Color
+	BadgeActiveTextColor  ui.Color
+
+	OnClick func()
 }
 
 // MenuRowOpts configures one navigation row with an optional sliding thumb.
