@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/egoist/mygo/ui"
 
+	"syngnat.top/deskpeer/internal/ui/desktop/kit/theme"
 	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
 
@@ -67,20 +68,12 @@ func deskpeerMark(c *ui.Context, p palette, size float32) {
 }
 
 func elevatedCard(c *ui.Context, p palette, padV, padH, gap float32, build func()) ui.Element {
-	card := ui.Column(c).
-		WidthPercent(100).
-		Background(p.CardBG).
-		Border(1, p.Border).
-		Radius(10).
-		Padding(padV, padH).
-		Gap(gap).
-		Shadow(0, 1, 3, 0, p.CardShadow)
-	if p.Dark {
-		card.InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.05))
-	} else {
-		card.InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.35))
-	}
-	return card.Children(build)
+	return theme.Card(c, p.themeStyle(p.PresetID), theme.CardBase, theme.CardOpts{
+		PadV:   padV,
+		PadH:   padH,
+		Gap:    gap,
+		Radius: 10,
+	}, build)
 }
 
 func iconWell(c *ui.Context, p palette, icon *ui.SVG, size float32, accent bool) {
