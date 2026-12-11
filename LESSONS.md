@@ -1091,3 +1091,11 @@
 - **证据**：2026-12-11 PR #96 run `48691593235` 的 `test (macos-15-intel)`（job `149670540835`）在 `test and vet desktop UI package` 失败：`--- FAIL: TestQueueDragMoveUses250HzCadenceAtHighFPS (0.01s)`，同测试在 2026-12-10 `v0.1.7` 发版 attempt 1 也曾偶发失败；改为 `cs.nowFn` 假时钟后本地 0.03s 稳定通过。
 - **Seen**：2×（2026-12-10, 2026-12-11）
 - **正确做法**：时间相关断言一律“虚拟时间 + 注入时钟”；真实睡眠只用于跨进程/网络集成测试，并且必须留足数量级余量。
+
+### L-109 CI 里的 `go test` 必须显式 `-timeout`，桌面 UI/cgo 测试挂死时默认 10 分钟也不会打印可诊断堆栈
+
+- **规则**：`.github/workflows/ci.yml` 中每个 `go test` 调用都要带 `-count=1` 与显式 `-timeout`（桌面 UI 包 240s，其余按正常耗时的 3–5 倍）。任何人都不要依赖 `go test` 默认的 10 分钟：MyGo UI/cgo 用例可能卡在主线程或原生事件循环里，连 panic 超时都无法展开。
+- **原因**：macOS/Windows 的 `test and vet desktop UI package` 步骤在 2026-12-11 多次整段挂死（同一 job 40 分钟超时都未生效），CI Gate 因此永远红/黄，发版被迫停摆；没有显式 `-timeout` 时，失败既不产生可读堆栈，也不产生可重跑的“失败”状态。
+- **证据**：2026-12-11 PR #96 run `48693905167`：`test (macos-15-intel)` 自 `01:58:52Z` 起在 `test and vet desktop UI package` 停留 37+ 分钟；`ios` 的 `Verify DeskPeerCore Swift package` 自 `01:54:58Z` 起停留 41+ 分钟；两者均未按 `timeout-minutes` 及时收敛。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：CI 的 Go 测试一律显式限时；若某平台长期无法在限时内完成，再考虑拆分/降级该平台的该包用例，并单独记录决策与替代覆盖。
