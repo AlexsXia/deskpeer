@@ -1,0 +1,808 @@
+# DeskPeer 三主题统一组件化设计方案（Phase 0）
+
+- **日期**：2026-12-11
+- **代码基线**：`6dcb3c3`（`upstream/main`）
+- **适用范围**：桌面端（Go + MyGo）、Android（Kotlin + Jetpack Compose）、iOS（Swift + SwiftUI）
+- **状态**：设计稿，未开始实现；本文只定义目标、契约、迁移顺序与验收标准。
+
+---
+
+## 1. 背景与目标
+
+### 1.1 要解决的问题
+
+当前三套主题（`12t`、`n4`、`minimal`）基本是**三套页面树**，基础控件也各写一份：
+
+- 主按钮、卡片、输入框、分段控件、开关行、状态胶囊、菜单行、底栏在每端都有 2～3 份实现；
+- 连接弹窗、登录校验、终端头/软键条、文件管理顶栏、设置里的更新/ICE/TURN/解码器区块，在 N4 与 12T/极简之间重复；
+- 12T 与极简共用一套扁平 `palette`，N4 另有一套包含渐变、倒角、阴影的材质体系；
+- 每次改 UI 需要人工记得「三端 × 三主题」，容易漏。
+
+### 1.2 目标
+
+1. **一套组件契约**：同一端内，三套主题使用同一组组件 API、同一套状态与交互语义。
+2. **主题只提供样式**：主题差异通过 token + material renderer 表达，不在页面或组件里写 `if preset`。
+3. **页面壳保留变体**：Home/Settings/Session 等信息架构差异大的页面，保留 N4/12T/极简布局变体，不强并成一棵树。
+4. **新增 UI 有固定落点**：以后新增按钮/卡片/设置项时，优先复用共享组件；确需新组件时，三套主题的 token 必须同时补齐。
+5. **不改变现有行为**：主题 ID、服务端同步、深浅色逻辑、用户可见文案与现有视觉在迁移阶段保持不变，除非该 PR 明确声明是视觉调整。
+
+### 1.3 非目标
+
+- 不合并 Home/Session/Terminal/FileManager 的整页布局；
+- 不引入 WebView、跨端 UI 框架或 CSS；
+- 不修改主题 ID、wire protocol、服务端 `available_presets` 契约；
+- 不重构会话/媒体内核（WebRTC、Metal、VideoToolbox、编解码）；
+- 不在本阶段做大规模视觉改版；组件化优先保证「换实现不换外观」。
+
+---
+
+## 2. 现状结论
+
+| 维度 | 桌面 | Android | iOS |
+|---|---|---|---|
+| 主题路由 | `isN4Active()` 整树分支；极简独立页面 + 复用 12T 设置/会话 | `AppRoot` 的 `useMinimal`/`useN4` 分支 | `DeskPeerApp` 的 `useMinimal`/`useN4` 分支 |
+| 12T/极简关系 | 极简复用 12T 设置、会话、弹窗 | 极简复用 12T 设置、会话 | 极简仅 4 个独立页面，会话/终端/文件/设置回落 12T |
+| N4 | 独立 `ui_n4/`，约 1 万行 | 独立 `ui/n4/`，54 文件约 1.42 万行 | 独立 `UI/N4/`，41 文件约 0.98 万行 |
+| 调色板 | 12T/极简共用 `palette`；N4 用 `styles.Tokens` | `DeskPeerPalette` vs `N4Palette` | `DeskPeerPalette` vs `N4Palette` |
+| 基础组件 | `components.go` / `minimal_components.go` / `kit` | `DeskPeerUi.kt` / `MinimalComponents.kt` / N4 kit | `DeskPeerComponents.swift` / `MinimalComponents.swift` / N4 kit |
+
+关键判断：
+
+- **极简不是第三套完整 UI**，而是「12T 骨架 + 极简色板 + 少量独立页面」。因此 12T/极简可以先统一，成本最低。
+- **N4 是真正的分叉**：独立页面树 + 陶瓷材质。统一组件时，N4 应作为 `ceramic` material 的一种实现，而不是单独一套组件。
+- 已有跨主题复用先例：Android `QrScannerDialog`、`InlineKeyboardBar`、`N4AgentSessionScreen`；iOS `QrScannerSheet`、`UpdatePromptSheet`、`N4Motion`、虚拟鼠标/IME 底层控件；桌面 `icons` 注册表与 `n4HostOverlayPalette` 反向映射。说明「一套组件 + 多主题样式」模型成立。
+
+---
+
+## 3. 设计原则
+
+1. **组件行为固定，主题只换样式**
+   组件负责结构、交互、状态、可访问性；主题负责颜色、排版、间距、圆角、边框、材质、动效参数。
+
+2. **主题 = token + material family**
+   - `12t`、`minimal`：`flat` material；
+   - `n4`：`ceramic` material；
+   - 未来新增主题优先新增 token 集，而不是新增组件实现。
+
+3. **页面壳保留变体**
+   页面可以按主题选择不同布局壳，但页面内部的叶子组件、表单区块、状态展示必须来自共享组件层。
+
+4. **组件零业务、零文案、零全局状态**
+   共享组件只接收 props + 回调 + 已本地化字符串；不 import `*app`、`client.Device`、`uibridge`，不调用 `tr()`/`L10n.t`，不读取全局主题 store。
+
+5. **先兼容后迁移**
+   现有 N4 kit / 12T 组件 / 极简组件先保留为薄包装，内部调用共享组件；确认视觉一致后再逐步迁移页面调用点。
+
+6. **门禁先行**
+   新增共享目录必须纳入行数与裸样式检查；`ui-spec` 必须做多 preset 校验；共享组件中禁止出现 `themePreset`/`isN4`/`isMinimal` 分支。
+
+以上规则与 `LESSONS.md` 的 L-027（三端 × 三主题）、L-028（布局稳定）、L-029（视觉质感）以及 L-090/091/093/095/105（会话组件）保持一致。
+
+---
+
+## 4. 目标架构
+
+### 4.1 分层
+
+```text
+页面壳（N4 / 12T / minimal，保留布局变体）
+        ↓
+共享组件层（Button / Card / Field / Segmented / ListRow / ...）
+        ↓
+ThemeStyle（语义 token + material 描述）
+        ↓
+Material Renderer（flat / ceramic）
+        ↓
+平台原生绘制（MyGo / Compose / SwiftUI）
+```
+
+### 4.2 主题模型
+
+```text
+ThemeStyle =
+    id / dark
+  + colors（语义颜色）
+  + typography（语义字号/字重/行高）
+  + spacing / radii
+  + surfaces（每个语义表面的完整样式）
+  + components（组件 recipe，引用上述 token）
+  + material（flat | ceramic）
+  + motionProfile（standard | tactile）
+```
+
+- `flat`：纯色填充、1px 边框、轻阴影或无阴影；
+- `ceramic`：渐变填充、倒角、多层内外阴影、specular；
+- 两者共用同一 `SurfaceStyle` 数据结构和同一个 `Surface` renderer 入口，差异只体现在数据与 renderer 分支。
+
+### 4.3 组件契约
+
+组件契约平台无关，三端使用同名、同语义的组件：
+
+| 组件 | 变体 | 关键 props | 状态 |
+|---|---|---|---|
+| `Button` | primary / secondary / ghost / danger；sm / md | label、icon、trailingIcon、loading、disabled、fullWidth、onClick | default / hover / pressed / focus / disabled / loading |
+| `IconButton` | ghost / solid | icon、tooltip、disabled、onClick | 同上 |
+| `Card` | base / hero / inset / interactive | padding、gap、content | default / hover / selected / disabled |
+| `Field` | text / secure / search / textarea | label、value、placeholder、error、helper、leading/trailing、focused | default / focus / error / disabled |
+| `Segmented` | thumb / chips / groove | items、selectedIndex、disabledIndices、onSelect | default / selected / disabled |
+| `ToggleRow` | switch / checkbox | title、description、checked、disabled、onChange | default / disabled |
+| `Slider` | single / range | value、range、midValue、disabled、onChange | default / focus / disabled |
+| `StatusPill` | neutral / success / warning / danger / accent | label、dot | default |
+| `ListRow` | default / device / file | leading、title、subtitle、status、trailing、selected、onClick | default / hover / selected / disabled |
+| `MenuRow` | default | icon、label、shortcut、danger、disabled、onClick | default / hover / disabled |
+| `SectionHeader` | default | title、subtitle、action | default |
+| `BottomBar` | tabs / pills | items、selected、onSelect | default |
+| `TopBar` | default | title、back、actions、safeArea | default |
+| `Modal` | dialog / sheet / drawer | title、body、actions、size、onDismiss | open / close |
+| `Toast` | info / success / warning / danger | message、action、duration | visible |
+| `EmptyState` | default | icon、title、description、action | default |
+| `Avatar` | image / initials | source、size | default |
+
+第一轮（PR 2）先做 6 个核心组件：`Button`、`Card`、`Field`、`Segmented`、`StatusPill`、`MenuRow`；第二批（PR 4）再做 `ToggleRow`、`ListRow`、`BottomBar`、`Modal`、`Toast`。
+
+### 4.4 跨端职责
+
+- **不能共享代码**：Go/Kotlin/Swift 各自原生实现，禁止 WebView 或跨端 UI 框架。
+- **可以共享**：
+  - `ui-spec` 多主题 token JSON；
+  - 组件契约/清单（同名、同语义、同状态）；
+  - 验收矩阵与关键测试用例；
+  - 本地化 key 与图标语义名。
+
+---
+
+## 5. Token 设计
+
+### 5.1 三层 token
+
+1. **Primitive**：原始色值、字号、间距、圆角、阴影、渐变、倒角。
+2. **Semantic**：`canvasBg`、`surface`、`textPrimary`、`accent`、`danger`、`stageBg` 等语义角色。
+3. **Component**：`button.primary`、`card.hero`、`field.default`、`segmented.groove` 等 recipe，引用 primitive/semantic token。
+
+目标：页面和组件只读 semantic/component token，不出现裸色值。
+
+### 5.2 `ui-spec` schema v2（示意）
+
+```json
+{
+  "schemaVersion": 2,
+  "presetId": "minimal",
+  "nameZh": "极简",
+  "nameEn": "Minimal",
+  "material": "flat",
+  "colors": {
+    "canvasBg": { "light": "#F4F7FB", "dark": "#0B1220" },
+    "surface": { "light": "#FFFFFF", "dark": "#151D28" },
+    "textPrimary": { "light": "#18212B", "dark": "#F2F5F9" },
+    "accent": { "light": "#2961EC", "dark": "#6E9BFF" },
+    "accentText": { "light": "#FFFFFF", "dark": "#0B1220" }
+  },
+  "typography": {
+    "sansFamily": "system",
+    "monoFamily": "monospace",
+    "styles": {
+      "title": { "size": 20, "weight": 600, "lineHeight": 28 },
+      "body": { "size": 14, "weight": 400, "lineHeight": 20 },
+      "label": { "size": 12, "weight": 500, "lineHeight": 16 },
+      "caption": { "size": 12, "weight": 400, "lineHeight": 16 },
+      "mono": { "size": 12, "weight": 400, "lineHeight": 16 }
+    }
+  },
+  "spacing": { "xs": 4, "sm": 8, "md": 12, "lg": 16, "xl": 24, "xxl": 32 },
+  "radii": { "sm": 8, "md": 12, "lg": 16, "xl": 20, "pill": 999 },
+  "surfaces": {
+    "card": {
+      "kind": "flat",
+      "light": { "fill": "#FFFFFF", "border": "#E6EBF2", "content": "#18212B" },
+      "dark": { "fill": "#1B2430", "border": "#2B3645", "content": "#F2F5F9" },
+      "borderWidth": 1,
+      "radius": "lg",
+      "shadows": []
+    },
+    "buttonPrimary": {
+      "kind": "flat",
+      "light": { "fill": "#2961EC", "border": "#2961EC", "content": "#FFFFFF" },
+      "dark": { "fill": "#6E9BFF", "border": "#6E9BFF", "content": "#0B1220" },
+      "borderWidth": 0,
+      "radius": "pill",
+      "shadows": []
+    },
+    "buttonSecondary": {
+      "kind": "flat",
+      "light": { "fill": "#FFFFFF", "border": "#D8DFEA", "content": "#18212B" },
+      "dark": { "fill": "#1B2430", "border": "#2B3645", "content": "#F2F5F9" },
+      "borderWidth": 1,
+      "radius": "pill",
+      "shadows": []
+    },
+    "cardHero": {
+      "kind": "flat",
+      "light": { "fill": "#FFFFFF", "border": "#E6EBF2", "content": "#18212B" },
+      "dark": { "fill": "#1B2430", "border": "#2B3645", "content": "#F2F5F9" },
+      "borderWidth": 1,
+      "radius": "xl",
+      "shadows": []
+    }
+  },
+  "components": {
+    "button": {
+      "primary": {
+        "surface": "buttonPrimary",
+        "height": 40,
+        "paddingX": 18,
+        "gap": 8,
+        "font": "label",
+        "fontWeight": 600,
+        "iconSize": 16
+      },
+      "secondary": {
+        "surface": "buttonSecondary",
+        "height": 40,
+        "paddingX": 16,
+        "gap": 8,
+        "font": "label",
+        "fontWeight": 500,
+        "iconSize": 16
+      }
+    },
+    "card": {
+      "base": { "surface": "card", "padding": "lg", "gap": "sm" },
+      "hero": { "surface": "cardHero", "padding": "xl", "gap": "md" }
+    }
+  }
+}
+```
+
+N4 的 preset 使用 `"material": "ceramic"`，`surfaces` 保留现有 `gradient`、`chamfer`、`shadows` 描述；12T/极简使用 `"material": "flat"` 与纯色/细边框描述。
+
+### 5.3 必需 token
+
+**颜色角色**（三端一致）：
+
+`canvasBg`、`surface`、`surfaceAlt`、`surfaceHover`、`border`、`controlBorder`、`textPrimary`、`textSecondary`、`textMuted`、`textOnPrimary`、`accent`、`accentSoft`、`accentBorder`、`accentText`、`success`、`successSoft`、`warning`、`warningSoft`、`danger`、`dangerSoft`、`focusRingSolid`、`divider`、`stageBg`、`stageSurface`、`stageRaised`、`stageBorder`、`stageText`、`stageMuted`、`stageAccent`、`stageAccentText`、`stageDanger`、`videoCanvasBg`。
+
+**排版角色**：`display`、`title`、`heading`、`body`、`label`、`caption`、`mono`。
+
+**间距**：`xs`、`sm`、`md`、`lg`、`xl`、`xxl`。
+
+**圆角**：`sm`、`md`、`lg`、`xl`、`pill`。
+
+**材质**：`flat`、`ceramic`。
+
+### 5.4 生成器与兼容
+
+- `internal/uispec` 从「固定读取 `n4-tokens.json`」改为「读取 manifest 中的全部 preset」；
+- 每个 preset 生成到各端独立的 `tokens_gen` 命名空间：
+  - 桌面：`styles/n4_gen.go`、`styles/12t_gen.go`、`styles/minimal_gen.go`（文件名以实现为准）；
+  - Android：`ui/design/tokens/N4TokensGen.kt` 等；
+  - iOS：`UI/Design/Tokens/N4TokensGen.swift` 等。
+- **兼容策略**：第一阶段保留现有 N4 生成文件与 import 路径，新增文件并存；共享层通过适配器读取。等页面迁移完成后再删除旧路径，避免一次性大迁移。
+- `tools/gen-ui-spec -check` 必须覆盖所有 preset 和所有输出路径。
+
+### 5.5 Token 校验（新增门禁）
+
+1. **完整性**：每个 preset 必须包含全部必需颜色/排版/间距/圆角/材质 key。
+2. **引用有效性**：`components` 中引用的 `surface`、`font`、`radius`、`color` 必须存在。
+3. **Preset 对齐**：三套 preset 的 `components` 必须拥有相同的组件 key 与 variant key。新增一个 `button.loading` 或 `card.interactive` 时，三套 preset 必须同时补齐，否则测试失败。
+4. **生成同步**：所有生成文件与 JSON 字节级一致。
+
+第 3 条是防止「以后改 UI 漏主题」的核心门禁。
+
+---
+
+## 6. 组件设计
+
+### 6.1 组件 API 约定
+
+- 三端同名：`Button`、`Card`、`Field`、`Segmented`、`ToggleRow`、`StatusPill`、`ListRow`、`MenuRow`、`BottomBar`、`Modal`、`Toast`。
+- props 语义一致：`variant`、`size`、`disabled`、`loading`、`selected`、`icon`、`onClick`。
+- 组件不决定文案：`label`/`title`/`message` 一律由调用方传入已本地化字符串。
+- 组件不决定主题：通过 `ThemeStyle` 环境/参数读取样式；不出现 `themePreset == ...`。
+- 组件不持有业务状态：选中、展开、输入值等由页面/状态层传入。
+
+### 6.2 关键组件契约
+
+**Button**
+
+```text
+Button(
+  label: string,
+  variant: primary | secondary | ghost | danger,
+  size: sm | md,
+  icon?: IconName,
+  trailingIcon?: IconName,
+  loading?: bool,
+  disabled?: bool,
+  fullWidth?: bool,
+  onClick: () => void
+)
+```
+
+- 高度、左右 padding、圆角、字号、字重、图标尺寸全部来自 `components.button.<variant>`；
+- `loading` 时保留原宽度，内容换成 spinner，禁止宽度跳动（L-028）；
+- `disabled` 时降低透明度并禁用点击，保留原位置（L-095）；
+- hover/pressed 只改颜色/阴影，不做缩放（L-029）。
+
+**Card**
+
+```text
+Card(
+  variant: base | hero | inset | interactive,
+  padding?: SpaceRole,
+  gap?: SpaceRole,
+  selected?: bool,
+  onClick?: () => void,
+  content: () => void
+)
+```
+
+- `interactive` 才有 hover/pressed；普通卡片不响应悬停；
+- 材质由 `surface` 决定，flat 用纯色+边框，ceramic 用渐变+倒角+阴影；
+- 圆角、阴影、内边距来自 token。
+
+**Field**
+
+```text
+Field(
+  label?: string,
+  value: string,
+  placeholder?: string,
+  error?: string,
+  helper?: string,
+  secure?: bool,
+  search?: bool,
+  leading?: IconName,
+  trailing?: IconName,
+  focused?: bool,
+  disabled?: bool,
+  onChange: (string) => void
+)
+```
+
+- 错误态必须同时有颜色和文案，不能只变红；
+- 焦点环使用 `focusRingSolid`，2px 实色（L-029）；
+- 输入框高度、圆角、内边距来自 token。
+
+**Segmented**
+
+```text
+Segmented(
+  items: [{ label, icon? }],
+  selectedIndex: number,
+  variant?: thumb | chips | groove,
+  disabledIndices?: number[],
+  onSelect: (index) => void
+)
+```
+
+- `thumb`：12T 的滑动滑块；`chips`：极简的独立 chip；`groove`：N4 的凹槽+物理滑块；
+- 三者共享选择状态与键盘/焦点语义，渲染由 material renderer 决定；
+- 不可用项保留位置并置灰（L-095）。
+
+**MenuRow**
+
+```text
+MenuRow(
+  icon?: IconName,
+  label: string,
+  shortcut?: string,
+  danger?: bool,
+  disabled?: bool,
+  disabledReason?: string,
+  onClick: () => void
+)
+```
+
+- 禁用时置灰并吞掉点击，不能可点但无反应（L-091）；
+- hover 只改背景色，不做位移/缩放。
+
+**BottomBar**
+
+```text
+BottomBar(
+  items: [{ label, icon, badge? }],
+  selected: string,
+  onSelect: (id) => void
+)
+```
+
+- tab 项由页面传入，组件不关心 `MobileTab`/`MinimalTab` 的 IA 差异；
+- 安全区由页面壳处理，组件只负责栏体与选中态。
+
+### 6.3 状态与交互
+
+- 所有交互态（hover/pressed/focus/disabled/selected/loading）必须在组件契约中显式定义；
+- 布局稳定性遵循 L-028：条件显隐用显式 Key + collapse transition；高度变化用 height-follow；文本变化用 text-swap；
+- 动效遵循 L-029 与 `ui-spec/motion`：整数像素、≤120ms 的 hover、`ReduceMotion` 统一降级；
+- 焦点态必须可见；键盘操作、屏幕阅读器标签由组件提供默认值，页面可覆盖。
+
+### 6.4 文案、图标、无障碍
+
+- **文案**：组件只接收字符串，不调用 `tr()`/`L10n.t`；避免共享层依赖 `main` 或触发 i18n 门禁。
+- **图标**：组件接收平台图标标识（桌面 `icons.Name`，Android `ImageVector`/`DeskIcon`，iOS `DeskIcon`）；页面禁止内联 SVG。
+- **无障碍**：按钮/输入/开关提供 label、role、state；禁用态提供原因；对比度满足现有 N4 token 测试标准。
+
+### 6.5 主题切换
+
+- `ThemeStyle` 只在根 `ThemeProvider` 解析并注入；
+- 组件只读当前 `ThemeStyle`，不读 `themePreset`；
+- 主题切换时页面壳可以整树替换，但组件内部状态不应因主题切换被重置；需要保留的状态放在页面层并提供稳定 key；
+- `presetOverrideActive`、账号同步、自动 light 模式等现有逻辑不变。
+
+---
+
+## 7. 各端落地设计
+
+### 7.1 桌面（Go + MyGo）
+
+**新增 `ThemeStyle`（`internal/ui/desktop/styles`，PR 2 已实现）**
+
+```go
+type ThemeStyle interface {
+    ID() string
+    Dark() bool
+    Color(role ColorRole) ui.Color
+    FontSize(role TextRole) float32
+    FontWeight(role TextRole) int
+    Space(role SpaceRole) float32
+    Radius(role RadiusRole) float32
+    Tone(tone Tone) TonePalette
+    ApplySurface(el ui.Element, role SurfaceRole, state SurfaceState) ui.Element
+}
+```
+
+> 实现说明：最终接口直接暴露 `ApplySurface(el, ...)`，没有引入 `SurfaceStyle`/`Material`/`MotionProfile` 结构。MyGo 的材质由元素级方法（`LinearGradient`/`BorderLinearGradient`/`Shadow`/`InsetShadow`）组合，N4 适配器必须原样复用现有 `styles.ApplySurface` 才能保证像素不变；扁平适配器用 `FlatSurfaceStyle` 数据描述同一组语义表面。`MaterialKind`/`MotionProfile` 留到确有组件需要分主题动效时再加。
+
+**适配器**
+
+- `N4Theme(tok styles.Tokens) ThemeStyle`：语义角色映射到现有 `Tokens`，`ApplySurface` 委托给现有 `styles.ApplySurface`。
+- `NewFlatTheme(spec FlatThemeSpec) ThemeStyle`：数据驱动；`FlatSurfaceStyle` 描述纯色填充、描边、hover 覆盖和可选阴影。
+
+**共享 kit（`internal/ui/desktop/kit/theme`）**
+
+> 放在 `kit/theme` 子包，避免与现有 `kit.Card`/`kit.StatusPill` 等 N4 包装函数重名；现有 `kit` 函数签名保持不变。
+
+```go
+func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVariant, opts ButtonOpts, onClick func()) ui.Element
+func Card(c *ui.Context, st styles.ThemeStyle, variant CardVariant, opts CardOpts, fn func()) ui.Element
+func Field(c *ui.Context, st styles.ThemeStyle, value string, opts TextFieldOpts) ui.Element
+func Segmented(c *ui.Context, st styles.ThemeStyle, items []SegmentItem, activeIdx int, opts SegmentedOpts) ui.Element
+func StatusPill(c *ui.Context, st styles.ThemeStyle, text string, tone styles.Tone, withDot bool) ui.Element
+func MenuRow(c *ui.Context, st styles.ThemeStyle, opts MenuRowOpts)
+```
+
+现有 N4 函数保留为薄包装：
+
+```go
+func PrimaryButton(c *ui.Context, tok styles.Tokens, label string, opts ButtonOpts, onClick func()) ui.Element {
+    return theme.Button(c, styles.N4Theme(tok), label, theme.ButtonPrimary, opts, onClick)
+}
+```
+
+PR 2 验收结果：`DESKPEER_UI_SNAPSHOT_DIR` 快照（light/dark，覆盖 Button/Card/Hero/Groove/GrooveRow/Field/Segmented/StatusPill/MenuRow）与改造前逐字节一致；`go test ./...`、`go vet ./...`、`go test ./internal/repoguard` 通过。
+
+### 7.2 Android（Compose）
+
+**新增 `ui/design`（位于 `ui/n4` 之外）**
+
+```kotlin
+@Immutable
+data class ThemeStyle(
+    val id: String,
+    val dark: Boolean,
+    val material: MaterialKind,
+    val colors: ThemeColors,
+    val typography: ThemeTypography,
+    val spacing: ThemeSpacing,
+    val radii: ThemeRadii,
+    val surfaces: Map<SurfaceRole, SurfaceStyle>,
+    val components: ComponentStyles,
+    val motion: ThemeMotion,
+)
+
+val LocalThemeStyle = staticCompositionLocalOf<ThemeStyle> {
+    error("ThemeStyle not provided")
+}
+
+@Composable
+fun DeskPeerTheme(preset: String, colorMode: String, content: @Composable () -> Unit) {
+    val style = remember(preset, colorMode) { ThemeRegistry.resolve(preset, colorMode) }
+    CompositionLocalProvider(LocalThemeStyle provides style) {
+        MaterialTheme(...) { content() }
+    }
+}
+```
+
+**材质渲染**
+
+```kotlin
+@Composable
+fun ThemeSurface(
+    role: SurfaceRole,
+    state: SurfaceState,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    // material 分支集中在 design 层，不散落在页面
+    val style = LocalThemeStyle.current
+    when (style.material) {
+        MaterialKind.Flat -> FlatSurface(style, role, state, modifier, content)
+        MaterialKind.Ceramic -> CeramicSurface(style, role, state, modifier, content)
+    }
+}
+```
+
+- `FlatSurface`：纯色、边框、轻阴影；
+- `CeramicSurface`：渐变、倒角、多层阴影、specular（复用/迁移现有 N4 绘制逻辑）；
+- 页面只调用 `DeskButton`/`DeskCard`/`DeskField`，不直接调用 `N4PrimaryButton`（迁移期可用包装）。
+
+**兼容包装**
+
+```kotlin
+@Composable
+fun N4PrimaryButton(text: String, onClick: () -> Unit, ...) {
+    DeskButton(text = text, variant = ButtonVariant.Primary, onClick = onClick, ...)
+}
+```
+
+`ProvideN4Theme` 继续提供 `LocalN4Palette`，同时提供 `LocalThemeStyle`，避免 N4 页面一次性迁移。
+
+### 7.3 iOS（SwiftUI）
+
+**新增 `UI/Design`**
+
+```swift
+public struct ThemeStyle: Sendable {
+    public let id: String
+    public let dark: Bool
+    public let material: MaterialKind
+    public let colors: ThemeColors
+    public let typography: ThemeTypography
+    public let spacing: ThemeSpacing
+    public let radii: ThemeRadii
+    public let surfaces: [SurfaceRole: SurfaceStyle]
+    public let components: ComponentStyles
+    public let motion: ThemeMotion
+}
+
+private struct ThemeStyleKey: EnvironmentKey {
+    static let defaultValue: ThemeStyle = .preview12T
+}
+
+extension EnvironmentValues {
+    var themeStyle: ThemeStyle {
+        get { self[ThemeStyleKey.self] }
+        set { self[ThemeStyleKey.self] = newValue }
+    }
+}
+```
+
+**材质渲染**
+
+```swift
+struct ThemeSurface<Content: View>: View {
+    @Environment(\.themeStyle) private var theme
+    let role: SurfaceRole
+    let state: SurfaceState
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        switch theme.surfaces[role] {
+        case .flat(let style)?:
+            FlatSurface(style: style, state: state) { content() }
+        case .ceramic(let style)?:
+            CeramicSurface(style: style, state: state) { content() }
+        case nil:
+            EmptyView()
+        }
+    }
+}
+```
+
+- `DeskButton`、`DeskCard`、`DeskField` 等共享组件只读 `themeStyle`；
+- 现有 `N4PrimaryButton` 等保留为包装，保证 N4 页面零改动；
+- `DeskPeerPalette`/`N4Palette` 保留为数据源，由根视图映射成 `ThemeStyle`。
+
+---
+
+## 8. 目录与包边界
+
+### 8.1 桌面
+
+```text
+internal/ui/desktop/
+├── styles/
+│   ├── theme.go             # ThemeStyle 接口、语义角色、SurfaceState
+│   ├── theme_flat.go        # FlatThemeSpec / flatTheme 适配器
+│   ├── theme_n4.go          # N4Theme 适配器
+│   ├── palette.go           # 现有 N4 ApplySurface/Tone
+│   └── tokens_gen.go        # N4 生成 token
+├── kit/
+│   ├── theme/               # 共享组件（PR 2 已完成 6 个）
+│   │   ├── types.go
+│   │   ├── button.go
+│   │   ├── card.go
+│   │   ├── field.go
+│   │   ├── segmented.go
+│   │   ├── status.go
+│   │   └── menu.go
+│   ├── actions.go           # N4 包装：Primary/Keycap/Danger/Segmented + IconKeycap
+│   ├── surface.go           # N4 包装：Card/Hero/Groove/GrooveRow + 其余表面
+│   ├── inputs.go            # N4 包装：TextField + 其余输入控件
+│   ├── data.go              # N4 包装：StatusPill + 其余数据组件
+│   └── shell.go             # N4 包装：SidebarNavItem + 其余壳层
+├── icons/
+└── motion/
+```
+
+约束：
+
+- `internal/ui/desktop` 继续禁止 import 任何业务包；
+- 共享组件只接收 props/回调/字符串；
+- 每个文件 ≤400 行、函数 ≤150 行；按组件拆文件。
+
+### 8.2 Android
+
+```text
+android/.../ui/
+├── design/
+│   ├── ThemeStyle.kt
+│   ├── ThemeProvider.kt
+│   ├── tokens/              # 各 preset 生成 token
+│   ├── components/
+│   │   ├── DeskButton.kt
+│   │   ├── DeskCard.kt
+│   │   ├── DeskField.kt
+│   │   ├── DeskSegmented.kt
+│   │   ├── DeskToggleRow.kt
+│   │   ├── DeskStatusPill.kt
+│   │   ├── DeskListRow.kt
+│   │   ├── DeskMenuRow.kt
+│   │   ├── DeskBottomBar.kt
+│   │   ├── DeskModal.kt
+│   │   └── DeskToast.kt
+│   └── surface/
+│       ├── FlatSurface.kt
+│       └── CeramicSurface.kt
+├── n4/                      # 现有 N4 页面与兼容包装
+├── minimal/                 # 现有极简页面
+└── screens/                 # 现有 12T 页面
+```
+
+### 8.3 iOS
+
+```text
+ios/DeskPeerApp/UI/
+├── Design/
+│   ├── ThemeStyle.swift
+│   ├── ThemeEnvironment.swift
+│   ├── Tokens/
+│   ├── Components/
+│   │   ├── DeskButton.swift
+│   │   ├── DeskCard.swift
+│   │   ├── DeskField.swift
+│   │   ├── DeskSegmented.swift
+│   │   ├── DeskToggleRow.swift
+│   │   ├── DeskStatusPill.swift
+│   │   ├── DeskListRow.swift
+│   │   ├── DeskMenuRow.swift
+│   │   ├── DeskBottomBar.swift
+│   │   ├── DeskModal.swift
+│   │   └── DeskToast.swift
+│   └── Surfaces/
+│       ├── FlatSurface.swift
+│       └── CeramicSurface.swift
+├── N4/                      # 现有 N4 页面与兼容包装
+├── Minimal/                 # 现有极简页面
+└── ../Views/                # 现有 12T 页面
+```
+
+### 8.4 门禁调整
+
+在 `internal/repoguard/ui_architecture_test.go` 增加：
+
+1. **`TestUISpecGeneratedFilesInSync` 扩展**：覆盖所有 preset 与所有输出路径；
+2. **`TestUISpecPresetParity`**：三套 preset 的必需 token + component key 完全对齐；
+3. **`TestDesignSystemDirectoriesClean`**：`ui/design`、`UI/Design` 纳入 400 行与裸色值检查；
+4. **`TestNoThemeBranchesInDesignSystem`**：共享组件目录禁止出现 `themePreset`、`isN4`、`isMinimal`、`presetId` 条件分支；
+5. **`TestSharedComponentsDoNotImportBusiness`**：移动端 design 层禁止 import `n4`、`screens`、`minimal`；桌面沿用现有禁令。
+
+这些检查是「以后不会漏」的自动化保障，不是可选项。
+
+---
+
+## 9. 迁移计划（PR 拆分）
+
+| PR | 范围 | 视觉变化 | 风险 | 验收 |
+|---|---|---|---|---|
+| 1 | 本文档 | 无 | 低 | 设计评审通过 |
+| 2 | 桌面 `ThemeStyle` + 6 个基础组件 + N4 包装 | N4 不变 | 中 | N4 像素对比、headless 测试 |
+| 3 | `ui-spec` 多 preset schema、12T/极简 token、生成器与门禁 | 无 | 中高 | `-check`、preset parity、生成测试 |
+| 4 | 桌面 12T/极简叶子组件迁移 | 仅声明内的调整 | 中 | 三主题 gallery、三端测试 |
+| 5 | Android `ui/design` + 12T/极简叶子组件迁移 | 仅声明内的调整 | 中 | 单测、lint、截图/真机走查 |
+| 6 | iOS `UI/Design` + 12T/极简叶子组件迁移 | 仅声明内的调整 | 中 | `swift test`、`xcodebuild`、截图 |
+| 7 | N4 移动端包装迁移到共享组件 | N4 不变 | 中高 | N4 前后截图对比 |
+| 8+ | 共享 section：连接单、设置区块、终端头、文件顶栏 | 按 PR 声明 | 高 | 每个 section 的 3×2 矩阵 |
+
+阶段映射：Phase 0 = PR 1；Phase 1 = PR 2–4；Phase 2 = PR 5–7；Phase 3 = PR 8+。
+
+顺序理由：
+
+- 桌面 `kit` 已经是零业务、token 注入式，最适合做试点；
+- `ui-spec` 多 preset 是独立基础设施 PR，可与桌面试点并行；
+- 12T/极简先统一，因为极简本来就复用大量 12T 页面；
+- N4 最后迁移，用包装层保证视觉不变；
+- 会话/终端/文件管理放最后，因为文件大、回归风险高。
+
+---
+
+## 10. 测试与验收
+
+### 10.1 自动化
+
+- **桌面**：
+  - `go test ./...`、`go vet ./...`、`go test ./internal/repoguard`；
+  - `internal/ui/desktop/kit` 为每个组件渲染三套主题 × 浅/深，使用现有 headless `ui.Tester` / `tt.Image()` 做像素或尺寸断言；
+  - N4 包装层做「迁移前后图像一致」断言。
+- **Android**：
+  - `testDebugUnitTest`、`lintDebug`；
+  - `ThemeStyle`/token 解析单测；
+  - 组件 gallery 的 Compose UI 测试（可先在 `androidTest` 中做关键组件）；
+  - 截图回归暂不强制引入新依赖，先用 gallery + 真机截图。
+- **iOS**：
+  - `swift test`、`xcodebuild`；
+  - `ThemeStyle`/token 解析单测；
+  - `ThemeGalleryView`（launch argument 打开）做人工截图；
+  - 暂不新增 UI test target，避免扩大工程改动。
+
+### 10.2 视觉验收矩阵
+
+- 平台：桌面 / Android / iOS；
+- 主题：12T / N4 / 极简；
+- 模式：浅色 / 深色；
+- 共 18 个组合；每个 PR 只要求覆盖受影响页面/组件，但组件 gallery 必须覆盖全部 18 个组合。
+
+### 10.3 完成标准
+
+- 共享组件中没有 `themePreset`/`isN4`/`isMinimal` 分支；
+- 页面中没有裸色值/裸 SVG/裸阴影/裸动效（按现有门禁范围逐步扩大）；
+- 三套 preset 的 component key 完全对齐；
+- N4 包装迁移前后视觉一致（PR 2 / PR 7）；
+- 12T/极简迁移前后视觉一致，除非 PR 明确声明调整；
+- 所有现有测试与门禁通过；
+- 主题 ID、服务端同步、`presetOverrideActive` 行为不变。
+
+---
+
+## 11. 风险与开放问题
+
+### 11.1 风险
+
+| 风险 | 影响 | 缓解 |
+|---|---|---|
+| 视觉回归 | 中高 | N4 先包装后迁移；组件 gallery；前后截图 |
+| `ui-spec` schema 改动被拒 | 中 | 独立 PR；先加兼容层；与维护者提前确认 |
+| 400/150 行门禁 | 中 | 按组件拆文件；先拆大文件 |
+| 移动端 design 层失去门禁 | 中 | 新增 `TestDesignSystemDirectoriesClean` |
+| 主题切换丢状态 | 中 | 主题只在根解析；页面状态用稳定 key |
+| 文案/i18n 门禁 | 中 | 组件只接收字符串，不调用 `tr`/`L10n` |
+| 会话页回归 | 高 | 会话/终端/文件管理放最后；逐组件迁移 |
+
+### 11.2 开放问题
+
+1. `ui-spec` 是否接受多 preset schema，还是保持每个主题一个独立 JSON + manifest？
+2. 12T/极简的 token 先手写适配器，还是直接进入生成链？
+3. 12T/极简是否需要高对比度 token？如果需要，`surfaces`/`shadows` 也要补高对比度维度。
+4. 移动端共享目录命名用 `ui/design` / `UI/Design`，还是 `ui/kit` / `UI/Kit`？
+5. 首批试点页面选设置/登录（低风险）还是设备列表（收益更高）？
+6. 极简的页面壳是否逐步并入 12T 的页面壳？建议按页面单独决策，Home 可保留变体。
+
+---
+
+## 12. 附录：术语
+
+- **ThemeStyle**：主题样式对象，包含语义 token 与 material 描述。
+- **Material**：`flat`（纯色/边框/轻阴影）或 `ceramic`（渐变/倒角/多层阴影）。
+- **Component recipe**：组件样式配方，引用 token，例如 `button.primary`。
+- **Preset parity**：三套主题拥有相同的 token/component key，防止漏主题。
+- **页面壳**：Home/Settings/Session 等页面的布局与导航结构，允许按主题保留变体。
