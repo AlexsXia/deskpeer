@@ -43,6 +43,7 @@ import top.syngnat.deskpeer.ui.design.DeskPeerThemeStyle
 import top.syngnat.deskpeer.ui.design.SurfaceRole
 import top.syngnat.deskpeer.ui.design.TextStyleRole
 import top.syngnat.deskpeer.ui.design.components.Field as DesignField
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @Composable
@@ -208,11 +209,12 @@ fun MinimalDeviceRow(
             )
         }
         Spacer(Modifier.size(2.dp))
-        MinimalStatusPill(
+        DesignStatusPill(
             text = if (device.online) stringResource(R.string.device_online) else stringResource(R.string.device_offline),
             dotColor = if (device.online) p.success else p.textMuted,
-            background = if (device.online) p.successSoft else p.surfaceAlt,
-            foreground = if (device.online) p.success else p.textMuted,
+            backgroundColor = if (device.online) p.successSoft else p.surfaceAlt,
+            borderColor = p.border,
+            foregroundColor = if (device.online) p.success else p.textMuted,
         )
     }
 }

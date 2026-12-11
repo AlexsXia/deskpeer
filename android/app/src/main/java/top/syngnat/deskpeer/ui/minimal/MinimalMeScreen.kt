@@ -55,6 +55,8 @@ import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.BuildConfig
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @Composable
@@ -360,9 +362,9 @@ private fun MinimalAccountSheet(
                 )
             }
             Spacer(Modifier.height(12.dp))
-            MinimalPillButton(
-                text = stringResource(R.string.action_cancel),
-                filled = false,
+            DesignButton(
+                label = stringResource(R.string.action_cancel),
+                variant = DesignButtonVariant.Secondary,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = onDismiss,
             )

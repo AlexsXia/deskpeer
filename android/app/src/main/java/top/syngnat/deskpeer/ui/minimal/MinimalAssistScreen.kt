@@ -59,6 +59,7 @@ import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @Composable
@@ -338,15 +339,14 @@ fun MinimalAssistScreen(
                 Switch(checked = uiState.forceTurn, onCheckedChange = onSetForceTurn)
             }
             Spacer(Modifier.height(14.dp))
-            MinimalPillButton(
-                text = connectLabel,
+            DesignButton(
+                label = connectLabel,
                 icon = when {
                     isFiles -> Icons.Outlined.FolderCopy
                     !isDesktop -> Icons.Outlined.Terminal
                     else -> Icons.AutoMirrored.Outlined.ArrowForward
                 },
-                filled = true,
-                enabled = canConnect,
+                disabled = !canConnect,
                 loading = uiState.busy,
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 onClick = {

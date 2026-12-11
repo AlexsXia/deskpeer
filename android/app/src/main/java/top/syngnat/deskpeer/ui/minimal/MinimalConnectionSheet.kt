@@ -46,6 +46,8 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -232,24 +234,23 @@ fun MinimalConnectionSheet(
             }
             if (canWakeOffline) {
                 Spacer(Modifier.height(14.dp))
-                MinimalPillButton(
-                    text = stringResource(R.string.action_wake_pc),
+                DesignButton(
+                    label = stringResource(R.string.action_wake_pc),
+                    variant = DesignButtonVariant.Secondary,
                     icon = Icons.Outlined.Power,
-                    filled = false,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onWake,
                 )
             }
             Spacer(Modifier.height(14.dp))
-            MinimalPillButton(
-                text = connectLabel,
+            DesignButton(
+                label = connectLabel,
                 icon = when {
                     isFiles -> Icons.Outlined.FolderCopy
                     !isDesktop -> Icons.Outlined.Terminal
                     else -> Icons.AutoMirrored.Outlined.ArrowForward
                 },
-                filled = true,
-                enabled = device.online,
+                disabled = !device.online,
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 onClick = {
                     if (pin.isNotEmpty() && pin.length != 6) {

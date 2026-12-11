@@ -56,6 +56,7 @@ import top.syngnat.deskpeer.BuildConfig
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.screens.ServerConnectionSheet
 import top.syngnat.deskpeer.ui.screens.authErrorText
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
@@ -294,10 +295,9 @@ fun MinimalWelcomeScreen(
                 }
             }
             Spacer(Modifier.height(16.dp))
-            MinimalPillButton(
-                text = stringResource(if (registering) R.string.button_create_account else R.string.button_sign_in),
-                filled = true,
-                enabled = !uiState.busy,
+            DesignButton(
+                label = stringResource(if (registering) R.string.button_create_account else R.string.button_sign_in),
+                disabled = uiState.busy,
                 loading = uiState.busy,
                 modifier = Modifier.fillMaxWidth().height(46.dp),
                 onClick = ::submit,

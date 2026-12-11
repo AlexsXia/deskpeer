@@ -28,10 +28,8 @@ import top.syngnat.deskpeer.ui.design.DeskPeerThemeStyle
 import top.syngnat.deskpeer.ui.design.SurfaceRole
 import top.syngnat.deskpeer.ui.design.TextStyleRole
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
-import top.syngnat.deskpeer.ui.design.components.ButtonLoadingMode
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
-import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @Composable
@@ -111,68 +109,6 @@ fun MinimalSectionHeader(
 }
 
 @Composable
-fun MinimalPillButton(
-    text: String,
-    modifier: Modifier = Modifier,
-    icon: ImageVector? = null,
-    filled: Boolean = true,
-    enabled: Boolean = true,
-    loading: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val p = LocalDeskPeerPalette.current
-    val theme = remember(p.id, p.dark) { DeskPeerThemeStyle.resolve(p.id, p.dark) }
-    val fill = when {
-        !filled -> p.surface
-        enabled -> p.accent
-        else -> p.accent.copy(alpha = 0.35f)
-    }
-    val border = if (filled) Color.Transparent else p.border
-    val foreground = when {
-        !filled -> if (enabled) p.textPrimary else p.textMuted
-        else -> p.accentText
-    }
-    val surface = theme.surface(if (filled) SurfaceRole.Primary else SurfaceRole.Keycap).copy(
-        fill = fill,
-        fillEnd = fill,
-        hoverFill = fill,
-        hoverFillEnd = fill,
-        border = border,
-        borderEnd = border,
-        hoverBorder = border,
-        hoverBorderEnd = border,
-        borderStops = emptyList(),
-        hoverBorderStops = emptyList(),
-        borderWidth = if (filled) 0.dp else 1.dp,
-        hoverBorderWidth = if (filled) 0.dp else 1.dp,
-        content = foreground,
-    )
-    DesignButton(
-        label = text,
-        theme = theme,
-        onClick = onClick,
-        modifier = modifier,
-        variant = if (filled) ButtonVariant.Primary else ButtonVariant.Secondary,
-        icon = icon,
-        minHeight = 44.dp,
-        paddingHorizontal = 18.dp,
-        paddingVertical = 10.dp,
-        radius = theme.radii.pill,
-        textStyle = TextStyleRole(13.sp, FontWeight.SemiBold),
-        iconSize = 16.dp,
-        gap = 7.dp,
-        disabled = !enabled,
-        loading = loading,
-        loadingSize = 16.dp,
-        loadingMode = ButtonLoadingMode.Inline,
-        disabledAlpha = 1f,
-        focusRing = false,
-        surfaceOverride = surface,
-        foregroundColor = foreground,
-    )
-}
-
-@Composable
 fun MinimalIconButton(
     icon: ImageVector,
     contentDescription: String,
@@ -218,32 +154,6 @@ fun MinimalIconButton(
         foregroundColor = if (enabled) p.textSecondary else p.textMuted,
         contentDescription = contentDescription,
         iconOnly = true,
-    )
-}
-
-@Composable
-fun MinimalStatusPill(
-    text: String,
-    modifier: Modifier = Modifier,
-    dotColor: Color? = null,
-    background: Color? = null,
-    foreground: Color? = null,
-) {
-    val p = LocalDeskPeerPalette.current
-    val theme = remember(p.id, p.dark) { DeskPeerThemeStyle.resolve(p.id, p.dark) }
-    DesignStatusPill(
-        text = text,
-        theme = theme,
-        modifier = modifier,
-        dot = dotColor != null,
-        backgroundColor = background ?: p.surface,
-        borderColor = p.border,
-        foregroundColor = foreground ?: p.textPrimary,
-        dotColor = dotColor,
-        horizontalPadding = 10.dp,
-        dotSpacing = 5.dp,
-        dotSize = 6.dp,
-        labelWeight = FontWeight.Medium,
     )
 }
 
