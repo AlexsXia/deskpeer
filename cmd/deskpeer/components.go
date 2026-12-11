@@ -447,79 +447,53 @@ func flatSegmented(c *ui.Context, p palette, selected *int, accessibleLabel stri
 }
 
 func textInputField(c *ui.Context, p palette, value *string, opts textInputOptions) ui.Element {
+	if p.PresetID == PresetIDN4 {
+		return legacyTextInputField(c, p, value, opts)
+	}
 	h := opts.Height
 	if h <= 0 {
 		h = 40
 	}
-	box := ui.Row(c).
-		WidthPercent(100).
-		Height(h).
-		Padding(0, 10).
-		Gap(8).
-		Radius(8).
-		AlignItems(ui.Center).
-		Background(p.InputBG)
-
-	focused := box.FocusWithin()
-	border := p.ControlBorder
-	if opts.HasError {
-		border = p.Danger
-		if focused {
-			box.Shadow(0, 0, 0, 3, ui.RGBA(185, 28, 28, 0.18))
-		}
-	} else if focused {
-		border = p.AccentOnSurface
-		box.Shadow(0, 0, 0, 3, p.AccentGlow)
+	fieldOpts := theme.TextFieldOpts{
+		Label:            tr(opts.Label),
+		Placeholder:      tr(opts.Placeholder),
+		IconSVG:          opts.Icon,
+		Height:           h,
+		Radius:           8,
+		PadLeft:          10,
+		PadRight:         10,
+		MaxLength:        opts.MaxLength,
+		AutoFocus:        opts.AutoFocus,
+		Disabled:         opts.Disabled,
+		HasError:         opts.HasError,
+		Autofill:         opts.Autofill,
+		Background:       p.InputBG,
+		BorderColor:      p.ControlBorder,
+		FocusBorderColor: p.AccentOnSurface,
+		FocusGlow:        p.AccentGlow,
+		ErrorBorderColor: p.Danger,
+		ErrorGlow:        ui.RGBA(185, 28, 28, 0.18),
+		IconSize:         15,
+		IconColor:        p.TextMuted,
+		IconFocusColor:   p.AccentOnSurface,
+		PlaceholderColor: p.TextMuted,
+		ReduceMotion:     reduceMotion12T(c),
+		Value:            value,
 	}
-	box.Border(1, border)
-	apply12TSurfaceMotion(c, box)
-
-	box.Children(func() {
-		if opts.Icon != nil {
-			iconColor := p.TextMuted
-			if focused {
-				iconColor = p.AccentOnSurface
-			}
-			ui.Icon(c, opts.Icon).Size(15, 15).TextColor(iconColor)
+	if opts.Format != nil {
+		fieldOpts.AfterChange = func(in ui.Element, v *string) {
+			formatTextInputValue(in, v, opts.Format, opts.Selection)
 		}
-		in := ui.TextInputBase(c, value).
-			Grow(1).
-			HeightPercent(100).
-			FocusRing(false).
-			PlaceholderColor(p.TextMuted).
-			Disabled(opts.Disabled)
-		if opts.Label != "" {
-			in.Label(tr(opts.Label))
-		}
-		if opts.Placeholder != "" {
-			in.Placeholder(tr(opts.Placeholder))
-		}
-		if opts.Autofill != 0 {
-			in.Autofill(opts.Autofill)
-		}
-		if opts.MaxLength > 0 {
-			in.MaxLength(opts.MaxLength)
-		}
-		if opts.AutoFocus {
-			in.AutoFocus()
-		}
-		if opts.Selection != nil && opts.Selection.Pending {
-			in.SetTextSelection(opts.Selection.Caret, opts.Selection.Caret)
-			opts.Selection.Pending = false
-		}
-		if in.Changed() {
-			if opts.Format != nil {
-				formatTextInputValue(in, value, opts.Format, opts.Selection)
-			}
-			if opts.OnChange != nil {
-				opts.OnChange()
-			}
-		}
-		if in.Submitted() && opts.OnSubmit != nil {
-			opts.OnSubmit()
-		}
-	})
-	return box
+	}
+	if opts.Selection != nil {
+		fieldOpts.SelectionCaret = &opts.Selection.Caret
+		fieldOpts.SelectionPending = &opts.Selection.Pending
+	}
+	if opts.OnChange != nil {
+		fieldOpts.OnChange = func(string) { opts.OnChange() }
+	}
+	fieldOpts.OnSubmit = opts.OnSubmit
+	return theme.Field(c, p.themeStyle(p.PresetID), "", fieldOpts)
 }
 
 func formatTextInputValue(in ui.Element, value *string, format func(string, int) (string, int), selection *textInputSelection) {
@@ -536,103 +510,61 @@ func formatTextInputValue(in ui.Element, value *string, format func(string, int)
 }
 
 func passwordInputField(c *ui.Context, p palette, value *string, opts passwordInputOptions) ui.Element {
+	if p.PresetID == PresetIDN4 {
+		return legacyPasswordInputField(c, p, value, opts)
+	}
 	h := opts.Height
 	if h <= 0 {
 		h = 40
 	}
-	box := ui.Row(c).
-		WidthPercent(100).
-		Height(h).
-		Padding(0, 6, 0, 10).
-		Gap(8).
-		Radius(8).
-		AlignItems(ui.Center).
-		Background(p.InputBG)
-
-	focused := box.FocusWithin()
-	border := p.ControlBorder
-	if opts.HasError {
-		border = p.Danger
-		if focused {
-			box.Shadow(0, 0, 0, 3, ui.RGBA(185, 28, 28, 0.18))
-		}
-	} else if focused {
-		border = p.AccentOnSurface
-		box.Shadow(0, 0, 0, 3, p.AccentGlow)
+	showLabel := opts.ShowLabel
+	if showLabel == "" {
+		showLabel = "Show password"
 	}
-	box.Border(1, border)
-	apply12TSurfaceMotion(c, box)
-
-	box.Children(func() {
-		iconColor := p.TextMuted
-		if focused {
-			iconColor = p.AccentOnSurface
-		}
-		ui.Icon(c, lockSVG).Size(15, 15).TextColor(iconColor)
-
-		in := ui.TextInputBase(c, value).
-			Grow(1).
-			HeightPercent(100).
-			FocusRing(false).
-			PlaceholderColor(p.TextMuted)
-		if opts.Label != "" {
-			in.Label(tr(opts.Label))
-		}
-		if opts.Placeholder != "" {
-			in.Placeholder(tr(opts.Placeholder))
-		}
-		if opts.Autofill != 0 {
-			in.Autofill(opts.Autofill)
-		}
-		if opts.MaxLength > 0 {
-			in.MaxLength(opts.MaxLength)
-		}
-		if opts.Show != nil && !*opts.Show {
-			in.Password()
-		}
-		if in.Changed() && opts.OnChange != nil {
-			opts.OnChange()
-		}
-		if in.Submitted() && opts.OnSubmit != nil {
-			opts.OnSubmit()
-		}
-
-		showLabel := opts.ShowLabel
-		if showLabel == "" {
-			showLabel = "Show password"
-		}
-		hideLabel := opts.HideLabel
-		if hideLabel == "" {
-			hideLabel = "Hide password"
-		}
-		toggleLabel := showLabel
-		toggleIcon := eyeSVG
-		if opts.Show != nil && *opts.Show {
-			toggleLabel = hideLabel
-			toggleIcon = eyeOffSVG
-		}
-		toggleBtn := ui.ButtonBase(c).
-			Label(tr(toggleLabel)).
-			Tooltip(tr(toggleLabel)).
-			Width(28).
-			Height(28).
-			Radius(6).
-			Center().
-			Shrink(0)
-		if toggleBtn.Pressed() {
-			toggleBtn.Background(p.SurfacePressed)
-		} else if toggleBtn.Hovered() {
-			toggleBtn.Background(p.FlatNavHoverBG)
-		}
-		apply12TCompactButtonMotion(c, toggleBtn, false)
-		toggleBtn.Children(func() {
-			ui.Icon(c, toggleIcon).Size(15, 15).TextColor(p.TextMuted)
-		})
-		if toggleBtn.Clicked() && opts.Show != nil {
-			*opts.Show = !*opts.Show
-		}
-	})
-	return box
+	hideLabel := opts.HideLabel
+	if hideLabel == "" {
+		hideLabel = "Hide password"
+	}
+	fieldOpts := theme.TextFieldOpts{
+		Label:              tr(opts.Label),
+		Placeholder:        tr(opts.Placeholder),
+		IconSVG:            lockSVG,
+		Height:             h,
+		Radius:             8,
+		PadLeft:            10,
+		PadRight:           6,
+		Password:           opts.Show != nil,
+		ShowSecret:         opts.Show,
+		ShowToggle:         true,
+		MaxLength:          opts.MaxLength,
+		Disabled:           false,
+		HasError:           opts.HasError,
+		Autofill:           opts.Autofill,
+		Background:         p.InputBG,
+		BorderColor:        p.ControlBorder,
+		FocusBorderColor:   p.AccentOnSurface,
+		FocusGlow:          p.AccentGlow,
+		ErrorBorderColor:   p.Danger,
+		ErrorGlow:          ui.RGBA(185, 28, 28, 0.18),
+		IconSize:           15,
+		IconColor:          p.TextMuted,
+		IconFocusColor:     p.AccentOnSurface,
+		PlaceholderColor:   p.TextMuted,
+		ReduceMotion:       reduceMotion12T(c),
+		ToggleSize:         28,
+		ToggleRadius:       6,
+		ToggleIconSize:     15,
+		ToggleShowLabel:    tr(showLabel),
+		ToggleHideLabel:    tr(hideLabel),
+		ToggleForeground:   p.TextMuted,
+		ToggleCompactPress: true,
+		Value:              value,
+	}
+	if opts.OnChange != nil {
+		fieldOpts.OnChange = func(string) { opts.OnChange() }
+	}
+	fieldOpts.OnSubmit = opts.OnSubmit
+	return theme.Field(c, p.themeStyle(p.PresetID), "", fieldOpts)
 }
 
 func craftedSearchField(c *ui.Context, p palette, query *string, label, placeholder string) ui.Element {
@@ -640,66 +572,51 @@ func craftedSearchField(c *ui.Context, p palette, query *string, label, placehol
 }
 
 func craftedSearchFieldFocus(c *ui.Context, p palette, query *string, label, placeholder string, autoFocus bool) ui.Element {
-	box := ui.Row(c).
-		WidthPercent(100).
-		Height(34).
-		Padding(0, 6, 0, 10).
-		Gap(7).
-		Radius(8).
-		AlignItems(ui.Center).
-		Background(p.InputBG)
-
-	focused := box.FocusWithin()
-	border := p.ControlBorder
-	if focused {
-		border = p.AccentOnSurface
-		box.Shadow(0, 0, 0, 3, p.AccentGlow)
+	if p.PresetID == PresetIDN4 {
+		return legacyCraftedSearchFieldFocus(c, p, query, label, placeholder, autoFocus)
 	}
-	box.Border(1, border)
-	apply12TSurfaceMotion(c, box)
-
-	box.Children(func() {
-		iconColor := p.TextMuted
-		if focused {
-			iconColor = p.AccentOnSurface
-		}
-		ui.Icon(c, searchSVG).Size(15, 15).TextColor(iconColor)
-
-		in := ui.TextInputBase(c, query).
-			Label(tr(label)).
-			Placeholder(tr(placeholder)).
-			Grow(1).
-			HeightPercent(100).
-			FocusRing(false).
-			PlaceholderColor(p.TextMuted)
-		if autoFocus {
-			in.Focus()
-		}
-
-		if *query != "" {
-			clearBtn := ui.ButtonBase(c).
-				Label(tr("Clear search")).
-				Tooltip(tr("Clear search")).
-				Width(22).
-				Height(22).
-				Radius(5).
-				Center().
-				Shrink(0)
-			if clearBtn.Pressed() {
-				clearBtn.Background(p.SurfacePressed)
-			} else if clearBtn.Hovered() {
-				clearBtn.Background(p.FlatNavHoverBG)
-			}
-			apply12TCompactButtonMotion(c, clearBtn, false)
-			clearBtn.Children(func() {
-				ui.Icon(c, closeSVG).Size(13, 13).TextColor(p.TextMuted)
-			})
-			if clearBtn.Clicked() {
+	fieldOpts := theme.TextFieldOpts{
+		Label:            tr(label),
+		Placeholder:      tr(placeholder),
+		IconSVG:          searchSVG,
+		Height:           34,
+		Radius:           8,
+		PadLeft:          10,
+		PadRight:         6,
+		Gap:              7,
+		AutoFocus:        autoFocus,
+		Background:       p.InputBG,
+		BorderColor:      p.ControlBorder,
+		FocusBorderColor: p.AccentOnSurface,
+		FocusGlow:        p.AccentGlow,
+		IconSize:         15,
+		IconColor:        p.TextMuted,
+		IconFocusColor:   p.AccentOnSurface,
+		PlaceholderColor: p.TextMuted,
+		ReduceMotion:     reduceMotion12T(c),
+		Value:            query,
+	}
+	if *query != "" {
+		fieldOpts.Trailing = func(cc *ui.Context) {
+			theme.Button(cc, p.themeStyle(p.PresetID), tr("Clear search"), theme.ButtonGhost, theme.ButtonOpts{
+				Width:        22,
+				Height:       22,
+				Radius:       5,
+				IconSVG:      closeSVG,
+				IconSize:     13,
+				IconOnly:     true,
+				Foreground:   p.TextMuted,
+				Tooltip:      tr("Clear search"),
+				NoPadding:    true,
+				CompactPress: true,
+				ReduceMotion: reduceMotion12T(cc),
+				NoHoverPose:  true,
+			}, func() {
 				*query = ""
-			}
+			})
 		}
-	})
-	return box
+	}
+	return theme.Field(c, p.themeStyle(p.PresetID), "", fieldOpts)
 }
 
 func errorBanner(c *ui.Context, p palette, title, message string) {
@@ -775,46 +692,69 @@ func compactToggleRow(c *ui.Context, p palette, title, subtitle string, on *bool
 	compactToggleRowDisabled(c, p, title, subtitle, on, false, onToggle)
 }
 
+// togglePill renders the 12T switch pill shared by compact toggle rows.
+func togglePill(c *ui.Context, p palette, on, disabled bool) {
+	if p.PresetID == PresetIDN4 {
+		legacyTogglePill(c, p, on, disabled)
+		return
+	}
+	knobOff := p.CardBG
+	if p.Dark {
+		knobOff = p.TextMuted
+	}
+	theme.SwitchPill(c, p.themeStyle(p.PresetID), on, disabled, false, theme.SwitchPillOpts{
+		OnBackground:  p.Accent,
+		OnBorder:      p.AccentBorder,
+		OffBackground: p.Border,
+		OffBorder:     p.ControlBorder,
+		KnobOn:        p.AccentText,
+		KnobOff:       knobOff,
+		NoKnobBorder:  true,
+		DisabledAsOff: true,
+		ReduceMotion:  reduceMotion12T(c),
+	})
+}
+
 func (a *app) toastOverlay(c *ui.Context, p palette) {
+	if p.PresetID == PresetIDN4 {
+		a.legacyToastOverlay(c, p)
+		return
+	}
 	if a.toastText == "" {
 		return
 	}
 	bg := p.CardBG
 	border := p.AccentBorder
-	fg := p.AccentOnSurface
+	dot := p.AccentOnSurface
 	switch a.toastTone {
 	case badgeSuccess:
 		bg = p.SuccessSoft
 		border = p.SuccessBorder
-		fg = p.Success
+		dot = p.Success
 	case badgeDanger:
 		bg = p.DangerSoft
 		border = p.DangerBorder
-		fg = p.Danger
+		dot = p.Danger
 	}
-	topOffset := max(c.TitleBar().Height, float32(42)) + 10
-	ui.Row(c).
-		Absolute().
-		Left(0).
-		Right(0).
-		Top(topOffset).
-		Justify(ui.Center).
-		ZIndex(40).
-		PassThrough().
-		Children(func() {
-			pill := ui.Row(c).
-				MaxWidth(420).
-				Background(bg).
-				Border(1, border).
-				Radius(10).
-				Padding(8, 14).
-				Gap(8).
-				AlignItems(ui.Center).
-				Shadow(0, 6, 18, 0, p.CardShadow).
-				PassThrough()
-			motion.ApplyToastTransition(pill, "12t-toast:"+a.toastText, reduceMotion12T(c)).Children(func() {
-				ui.Box(c).Width(7).Height(7).Radius(4).Background(fg).Shrink(0)
-				ui.Text(c, a.toastText).FontSize(12).FontWeight(600).TextColor(p.Text).SingleLine()
-			})
-		})
+	theme.Toast(c, p.themeStyle(p.PresetID), a.toastText, theme.ToastOpts{
+		Key:         "12t-toast:" + a.toastText,
+		Top:         max(c.TitleBar().Height, float32(42)) + 10,
+		MaxWidth:    420,
+		PadV:        8,
+		PadH:        14,
+		Gap:         8,
+		Radius:      10,
+		NoSurface:   true,
+		Background:  bg,
+		BorderColor: border,
+		BorderWidth: 1,
+		ShadowY:     6,
+		ShadowBlur:  18,
+		ShadowColor: p.CardShadow,
+		DotColor:    dot,
+		DotRadius:   4,
+		TextColor:   p.Text,
+		FontSize:    12,
+		FontWeight:  600,
+	})
 }

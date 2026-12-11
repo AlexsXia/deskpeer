@@ -829,7 +829,12 @@ ios/DeskPeerApp/UI/
   - 主机浮层 `hostOverlayActionButton`、`hostOverlayIconButton` 迁移到 `theme.Button`；后者使用 `IconOnly` + `NoPadding` 保持 32×32 命中区与 16px 图标。
   - `cmd/deskpeer/components_legacy_12t.go` 保留原 12T 渲染函数，供 N4 分支与像素对照测试使用；`components.go` 从 988 行降到 819 行（上限 940）。
   - 新增 `TestFlatLeavesMatchLegacyRendering`：对上述叶子的 normal/hover/pressed/disabled 状态做共享组件与 legacy 渲染的逐像素比较，全部一致；N4 light/dark 快照仍逐字节一致。
-- 尚未迁移的桌面叶子：`textInputField`/`passwordInputField`（含格式化与选区行为）、`compactToggleRowDisabled` 的 legacy 开关胶囊、`toastOverlay`、`topNavTab`/徽标等页面私有件。它们仍有 12T 专用几何与动效，需要按页面声明视觉调整后再迁移。
+- 第三批桌面叶子迁移：
+  - `textInputField`、`passwordInputField`、`craftedSearchFieldFocus` 迁移到 `theme.Field`：Field 增加 `Value` 绑定、`AfterChange`（掩码格式化与光标恢复）、`SelectionCaret/SelectionPending`、图标/内边距/圆角/边框/焦点光晕/错误光晕、密码显隐按钮与 trailing 控件覆盖。
+  - `compactToggleRowDisabled`、`compactToggleSwitch` 与 session toolbar 的开关胶囊迁移到 `theme.ToggleRow` / `theme.SwitchPill`；新增开关胶囊的 on/off 背景、边框、knob、禁用态“显示为关”等覆盖。
+  - `toastOverlay` 迁移到 `theme.Toast`：支持动画 key、顶部偏移、最大宽度、内边距/圆角、精确背景/边框/阴影、圆点与文字样式覆盖。
+  - 新增测试同样覆盖 normal/masked/shown 密码框、搜索框（空/有查询）、开关胶囊 on/off/disabled、开关行与三种 toast 色调；全部与 legacy 逐像素一致。
+- 尚未迁移的桌面叶子：`topNavTab`、`updateBadgeButton`、`pillBadge`/`rawPillBadge`/`ringStatusBadge` 等页面私有件。它们仍有 12T 专用几何与动效，需要按页面声明视觉调整后再迁移。
 
 ### 12.4 PR 5（Android 组件层，已完成）
 
@@ -858,7 +863,7 @@ ios/DeskPeerApp/UI/
 ### 12.6 待完成
 
 - 页面级（screens）迁移：三端 kit 包装已统一到共享组件，但页面仍直接调用各 kit 的包装函数；下一步在页面层逐步替换为 `ui/design` / `UI/Design` / `kit/theme` 直调并删除重复包装（PR 8+）。
-- 桌面剩余叶子：`textInputField`/`passwordInputField`（含格式化与选区）、`compactToggleRowDisabled` 的 legacy 开关胶囊、`toastOverlay`、`topNavTab`/徽标。
+- 桌面剩余叶子：`topNavTab`、`updateBadgeButton`、`pillBadge`/`rawPillBadge`/`ringStatusBadge`。
 - 移动端 N4 页面壳与共享 section（PR 8+）。
 - 三端 18 组合 gallery 截图验收；移动端暂无持久化 UI 测试目标（iOS 设计层仅做了临时可执行验证 + `xcodebuild` 编译验证）。
 
