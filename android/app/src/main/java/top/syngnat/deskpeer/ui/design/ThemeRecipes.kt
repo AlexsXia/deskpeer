@@ -116,6 +116,32 @@ data class SliderRecipe(
     val thumbStiffness: Float? = null,
 )
 
+/** Recipe for the shared bottom navigation bar. */
+@Immutable
+data class BottomBarRecipe(
+    val floating: Boolean = false,
+    val height: Dp? = null,
+    val containerStyle: SurfaceStyle? = null,
+    val thumbStyle: SurfaceStyle? = null,
+    val containerColor: Color? = null,
+    val dividerColor: Color? = null,
+    val selectedColor: Color? = null,
+    val inactiveColor: Color? = null,
+    val iconSize: Dp? = null,
+    val labelStyle: TextStyleRole? = null,
+    val selectedLabelWeight: FontWeight? = null,
+    val unselectedLabelWeight: FontWeight? = null,
+    val itemMinHeight: Dp? = null,
+    val itemPaddingVertical: Dp? = null,
+    val contentPadding: Dp? = null,
+    val horizontalPadding: Dp? = null,
+    val verticalPadding: Dp? = null,
+    val showDivider: Boolean? = null,
+    val showThumb: Boolean? = null,
+    val selectionStiffness: Float? = null,
+    val hapticOnSelect: Boolean = false,
+)
+
 /** Component-level recipes resolved by the active [ThemeStyle]. */
 @Immutable
 data class ThemeComponentRecipes(
@@ -132,6 +158,7 @@ data class ThemeComponentRecipes(
     val toggleRow: ToggleRowRecipe = ToggleRowRecipe(),
     val slider: SliderRecipe = SliderRecipe(),
     val sliderStage: SliderRecipe = SliderRecipe(),
+    val bottomBar: BottomBarRecipe = BottomBarRecipe(),
 ) {
     fun button(variant: ButtonVariant): ButtonRecipe = when (variant) {
         ButtonVariant.Primary -> buttonPrimary

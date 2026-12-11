@@ -1,10 +1,16 @@
 package top.syngnat.deskpeer.ui.design.adapters
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import top.syngnat.deskpeer.ui.design.BottomBarRecipe
 import top.syngnat.deskpeer.ui.design.MaterialKind
 import top.syngnat.deskpeer.ui.design.SurfaceStyle
+import top.syngnat.deskpeer.ui.design.TextStyleRole
 import top.syngnat.deskpeer.ui.design.ThemeColors
+import top.syngnat.deskpeer.ui.design.ThemeComponentRecipes
 import top.syngnat.deskpeer.ui.design.ThemeRadii
 import top.syngnat.deskpeer.ui.design.ThemeSpacing
 import top.syngnat.deskpeer.ui.design.ThemeStyle
@@ -33,6 +39,25 @@ object MinimalThemeStyle {
             radii = radii,
             surfaces = surfaces(dark, radii),
             tones = flatTones(colors),
+            components = ThemeComponentRecipes(
+                bottomBar = BottomBarRecipe(
+                    floating = false,
+                    containerColor = colors.surface,
+                    dividerColor = colors.border,
+                    selectedColor = colors.accent,
+                    inactiveColor = colors.textMuted,
+                    iconSize = 21.dp,
+                    labelStyle = TextStyleRole(12.sp, FontWeight.Medium),
+                    selectedLabelWeight = FontWeight.SemiBold,
+                    unselectedLabelWeight = FontWeight.Medium,
+                    itemMinHeight = 52.dp,
+                    itemPaddingVertical = 6.dp,
+                    horizontalPadding = 8.dp,
+                    verticalPadding = 4.dp,
+                    showDivider = true,
+                    showThumb = false,
+                ),
+            ),
         )
     }
 
