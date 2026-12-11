@@ -188,18 +188,7 @@ extension DeskPeerThemeStyle {
                 lightHoverFill: MinimalTokensGen.surfaceListRowLightHoverFill,
                 darkHoverFill: MinimalTokensGen.surfaceListRowDarkHoverFill
             ),
-            .groove: DeskPeerThemeTokens.flatRole(
-                dark: dark,
-                lightFill: MinimalTokensGen.surfaceGrooveLightFill,
-                darkFill: MinimalTokensGen.surfaceGrooveDarkFill,
-                lightBorder: MinimalTokensGen.surfaceGrooveLightBorder,
-                darkBorder: MinimalTokensGen.surfaceGrooveDarkBorder,
-                borderWidth: MinimalTokensGen.surfaceGrooveBorderWidth,
-                lightContent: MinimalTokensGen.surfaceGrooveLightContent,
-                darkContent: MinimalTokensGen.surfaceGrooveDarkContent,
-                lightHoverFill: MinimalTokensGen.surfaceGrooveLightHoverFill,
-                darkHoverFill: MinimalTokensGen.surfaceGrooveDarkHoverFill
-            ),
+            .groove: minimalGrooveSurface(dark: dark, colors: colors),
             .thumb: DeskPeerThemeTokens.flatRole(
                 dark: dark,
                 lightFill: MinimalTokensGen.surfaceThumbLightFill,
@@ -243,17 +232,41 @@ extension DeskPeerThemeStyle {
         dark ? darkColor : light
     }
 
+    private static func minimalGrooveSurface(dark: Bool, colors: DeskPeerThemeColors) -> DeskPeerSurfaceStyle {
+        var style = DeskPeerThemeTokens.flatRole(
+            dark: dark,
+            lightFill: MinimalTokensGen.surfaceGrooveLightFill,
+            darkFill: MinimalTokensGen.surfaceGrooveDarkFill,
+            lightBorder: MinimalTokensGen.surfaceGrooveLightBorder,
+            darkBorder: MinimalTokensGen.surfaceGrooveDarkBorder,
+            borderWidth: MinimalTokensGen.surfaceGrooveBorderWidth,
+            lightContent: MinimalTokensGen.surfaceGrooveLightContent,
+            darkContent: MinimalTokensGen.surfaceGrooveDarkContent,
+            lightHoverFill: MinimalTokensGen.surfaceGrooveLightHoverFill,
+            darkHoverFill: MinimalTokensGen.surfaceGrooveDarkHoverFill
+        )
+        style.focusBorder = colors.accent
+        style.focusBorderWidth = 1
+        return style
+    }
+
     private static func minimalRecipes() -> DeskPeerComponentRecipes {
         DeskPeerComponentRecipes(
             primaryButton: DeskPeerButtonRecipe(
                 surfaceRole: .primary, foreground: .onPrimary,
-                height: 44, paddingX: 18, gap: 7, radius: 999, iconSize: 16,
-                textRole: .label, fontWeight: 600
+                height: 44, paddingX: 18, gap: 7, radius: 999, iconSize: 14,
+                textRole: .label, fontWeight: 600,
+                loadingScale: 0.65,
+                disabledFillOpacity: 0.35,
+                loadingMode: .inline, loadingBox: 16
             ),
             secondaryButton: DeskPeerButtonRecipe(
-                surfaceRole: .keycap, foreground: .textPrimary,
-                height: 44, paddingX: 18, gap: 7, radius: 999, iconSize: 16,
-                textRole: .label, fontWeight: 500
+                surfaceRole: .card, foreground: .textPrimary,
+                height: 44, paddingX: 18, gap: 7, radius: 999, iconSize: 14,
+                textRole: .label, fontWeight: 600,
+                loadingScale: 0.65,
+                disabledForeground: .textMuted,
+                loadingMode: .inline, loadingBox: 16
             ),
             dangerButton: DeskPeerButtonRecipe(
                 surfaceRole: .danger, foreground: .danger,
@@ -265,13 +278,18 @@ extension DeskPeerThemeStyle {
                 height: 44, paddingX: 18, gap: 7, radius: 999, iconSize: 16,
                 textRole: .label, fontWeight: 600
             ),
-            field: DeskPeerFieldRecipe(height: 46, paddingX: 13, gap: 8, radius: 12),
+            field: DeskPeerFieldRecipe(
+                height: 46, paddingX: 13, gap: 8, radius: 12, contentMinHeight: 46
+            ),
             segmented: DeskPeerSegmentedRecipe(
                 kind: .chips, trackHeight: 38, itemHeight: 38, trackPadding: 0,
                 gap: 8, radius: 12, itemRadius: 999, itemPaddingX: 12,
                 textRole: .caption, fontWeight: 600
             ),
-            pill: DeskPeerPillRecipe(paddingX: 10, paddingY: 5, dotSize: 6, textRole: .caption, fontWeight: 500),
+            pill: DeskPeerPillRecipe(
+                paddingX: 10, paddingY: 5, dotSize: 6, textRole: .caption, fontWeight: 500,
+                spacing: 5, fixedSize: false
+            ),
             sectionLabel: DeskPeerSectionLabelRecipe(
                 textRole: .caption, fontWeight: 600, foreground: .textMuted,
                 leadingPadding: 2, bottomPadding: 0
@@ -296,7 +314,17 @@ extension DeskPeerThemeStyle {
             toggleWidth: 46,
             toggleHeight: 26,
             toggleKnob: 20,
-            disabledOpacity: 0.42
+            disabledOpacity: 0.42,
+            chip: DeskPeerChipRecipe(
+                height: 38, paddingX: 12, radius: 999,
+                textRole: .caption, fontWeight: 600
+            ),
+            iconButton: DeskPeerButtonRecipe(
+                surfaceRole: .card, foreground: .textSecondary,
+                height: 38, paddingX: 11, gap: 7, radius: 999, iconSize: 16,
+                textRole: .label, fontWeight: 600,
+                disabledForeground: .textMuted
+            )
         )
     }
 }

@@ -5,9 +5,14 @@ import SwiftUI
 enum DeskPeerForegroundRole: Sendable {
     case onPrimary
     case textPrimary
+    case textSecondary
     case textMuted
     case danger
     case accent
+    case accentSoft
+    case accentBorder
+    case surfaceAlt
+    case border
 }
 
 struct DeskPeerPressSpring: Sendable {
@@ -35,6 +40,10 @@ struct DeskPeerButtonRecipe: Sendable {
     var pressSpring: DeskPeerPressSpring? = nil
     var pressReducedTime: Double? = nil
     var hapticOnTap: Bool = false
+    var disabledForeground: DeskPeerForegroundRole? = nil
+    var disabledFillOpacity: Double = 1
+    var loadingMode: DeskPeerButtonLoadingMode = .overlay
+    var loadingBox: CGFloat? = nil
 }
 
 struct DeskPeerFieldRecipe: Sendable {
@@ -43,6 +52,7 @@ struct DeskPeerFieldRecipe: Sendable {
     let gap: CGFloat
     let radius: CGFloat
     var labelGap: CGFloat? = nil
+    var contentMinHeight: CGFloat? = nil
 }
 
 struct DeskPeerSegmentedRecipe: Sendable {
@@ -92,6 +102,23 @@ struct DeskPeerSectionLabelRecipe: Sendable {
 
 /// Theme-specific track and knob paint for a non-standard toggle, e.g. the
 /// session stage overlay where the standard groove/primary roles do not apply.
+/// Standalone selectable chip. Colors are semantic roles so each theme can
+/// keep its own selected/unselected treatment without page-level paint.
+struct DeskPeerChipRecipe: Sendable {
+    let height: CGFloat
+    let paddingX: CGFloat
+    let radius: CGFloat
+    let textRole: DeskPeerTextRole
+    let fontWeight: Int
+    var textMinimumScale: CGFloat = 0.86
+    var selectedForeground: DeskPeerForegroundRole = .accent
+    var selectedFill: DeskPeerForegroundRole = .accentSoft
+    var selectedBorder: DeskPeerForegroundRole = .accentBorder
+    var unselectedForeground: DeskPeerForegroundRole = .textSecondary
+    var unselectedFill: DeskPeerForegroundRole = .surfaceAlt
+    var unselectedBorder: DeskPeerForegroundRole = .border
+}
+
 struct DeskPeerToggleRecipe: Sendable {
     let width: CGFloat
     let height: CGFloat
@@ -181,4 +208,6 @@ struct DeskPeerComponentRecipes: Sendable {
     var stageToggle: DeskPeerToggleRecipe? = nil
     var slider: DeskPeerSliderStyle? = nil
     var stageSlider: DeskPeerSliderStyle? = nil
+    var chip: DeskPeerChipRecipe? = nil
+    var iconButton: DeskPeerButtonRecipe? = nil
 }

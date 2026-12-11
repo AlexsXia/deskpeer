@@ -1,34 +1,6 @@
 import DeskPeerCore
 import SwiftUI
 
-struct MinimalCard<Content: View>: View {
-    @Environment(\.deskPeerPalette) private var p
-    var padding: CGFloat = 16
-    var background: Color? = nil
-    var borderColor: Color? = nil
-    var radius: CGFloat = 16
-    var onTap: (() -> Void)? = nil
-    @ViewBuilder var content: () -> Content
-
-    var body: some View {
-        DeskPeerCard(
-            padding: padding,
-            radius: radius,
-            interactive: onTap != nil,
-            surfaceStyle: DeskPeerSurfaceStyle(
-                fill: background ?? p.surface,
-                border: borderColor ?? p.border,
-                borderWidth: 1,
-                content: p.textPrimary
-            ),
-            onTap: onTap
-        ) {
-            content()
-        }
-        .environment(\.deskPeerThemeStyle, .minimal(dark: p.dark, highContrast: false))
-    }
-}
-
 struct MinimalSectionHeader: View {
     @Environment(\.deskPeerPalette) private var p
     let title: String
@@ -58,138 +30,6 @@ struct MinimalSectionHeader: View {
         .padding(.vertical, 4)
         .contentShape(Rectangle())
         .onTapGesture { onTap?() }
-    }
-}
-
-struct MinimalPillButton: View {
-    @Environment(\.deskPeerPalette) private var p
-    let title: String
-    var icon: String? = nil
-    var filled: Bool = true
-    var disabled: Bool = false
-    var loading: Bool = false
-    var expands: Bool = false
-    var action: () -> Void
-
-    var body: some View {
-        DeskPeerButton(
-            label: title,
-            variant: filled ? .primary : .secondary,
-            icon: icon,
-            loading: loading,
-            disabled: disabled,
-            fullWidth: expands,
-            height: 44,
-            padding: 18,
-            radius: 999,
-            iconSize: 14,
-            textStyleOverride: DeskPeerTextStyle(size: 13, weight: 600),
-            textMinimumScale: 1,
-            foregroundOverride: filled ? p.accentText : (disabled ? p.textMuted : p.textPrimary),
-            surfaceStyleOverride: filled
-                ? nil
-                : DeskPeerSurfaceStyle(
-                    fill: p.surface,
-                    border: p.border,
-                    borderWidth: 1,
-                    content: p.textPrimary
-                ),
-            disabledOpacity: 1,
-            disabledFillOpacity: filled ? 0.35 : 1,
-            loadingMode: .inline,
-            loadingScale: 0.65,
-            loadingBox: 16,
-            action: action
-        )
-        .environment(\.deskPeerThemeStyle, .minimal(dark: p.dark, highContrast: false))
-    }
-}
-
-struct MinimalIconButton: View {
-    @Environment(\.deskPeerPalette) private var p
-    let icon: String
-    let label: String
-    var disabled: Bool = false
-    var action: () -> Void
-
-    var body: some View {
-        DeskPeerButton(
-            label: "",
-            variant: .secondary,
-            icon: icon,
-            disabled: disabled,
-            fullWidth: false,
-            height: 38,
-            padding: 11,
-            radius: 999,
-            iconSize: 16,
-            iconForeground: disabled ? p.textMuted : p.textSecondary,
-            foregroundOverride: disabled ? p.textMuted : p.textSecondary,
-            surfaceStyleOverride: DeskPeerSurfaceStyle(
-                fill: p.surface,
-                border: p.border,
-                borderWidth: 1,
-                content: p.textPrimary
-            ),
-            disabledOpacity: 1,
-            action: action
-        )
-        .environment(\.deskPeerThemeStyle, .minimal(dark: p.dark, highContrast: false))
-        .accessibilityLabel(Text(label))
-    }
-}
-
-struct MinimalStatusPill: View {
-    @Environment(\.deskPeerPalette) private var p
-    let text: String
-    var dotColor: Color? = nil
-    var background: Color? = nil
-    var foreground: Color? = nil
-
-    var body: some View {
-        DeskPeerStatusPill(
-            label: text,
-            showDot: dotColor != nil,
-            foreground: foreground ?? p.textPrimary,
-            background: background ?? p.surface,
-            borderColor: p.border,
-            dotColor: dotColor,
-            spacing: 5,
-            fontWeight: 500,
-            fixedSize: false
-        )
-        .environment(\.deskPeerThemeStyle, .minimal(dark: p.dark, highContrast: false))
-    }
-}
-
-struct MinimalChip: View {
-    @Environment(\.deskPeerPalette) private var p
-    let text: String
-    let selected: Bool
-    var expands: Bool = true
-    var action: () -> Void
-
-    var body: some View {
-        DeskPeerButton(
-            label: text,
-            variant: .secondary,
-            fullWidth: expands,
-            height: 38,
-            padding: 12,
-            radius: 999,
-            textStyleOverride: DeskPeerTextStyle(size: 12, weight: 600),
-            textMinimumScale: 0.86,
-            foregroundOverride: selected ? p.accent : p.textSecondary,
-            surfaceStyleOverride: DeskPeerSurfaceStyle(
-                fill: selected ? p.accentSoft : p.surfaceAlt,
-                border: selected ? p.accentBorder : p.border,
-                borderWidth: 1,
-                content: p.textPrimary
-            ),
-            isSelected: selected,
-            action: action
-        )
-        .environment(\.deskPeerThemeStyle, .minimal(dark: p.dark, highContrast: false))
     }
 }
 
@@ -243,56 +83,6 @@ struct MinimalAvatar: View {
             .frame(width: size, height: size)
             .background(p.accentSoft, in: Circle())
             .overlay(Circle().stroke(p.accentBorder, lineWidth: 1))
-    }
-}
-
-struct MinimalFieldBox<Content: View>: View {
-    @Environment(\.deskPeerPalette) private var p
-    var focused: Bool = false
-    @ViewBuilder var content: () -> Content
-
-    var body: some View {
-        DeskPeerSurface(
-            role: .groove,
-            radius: 12,
-            styleOverride: DeskPeerSurfaceStyle(
-                fill: p.surfaceAlt,
-                border: focused ? p.accent : Color.clear,
-                borderWidth: 1,
-                content: p.textPrimary
-            )
-        ) {
-            content()
-                .padding(.horizontal, 13)
-                .frame(minHeight: 46)
-        }
-        .environment(\.deskPeerThemeStyle, .minimal(dark: p.dark, highContrast: false))
-    }
-}
-
-struct MinimalToggleRow: View {
-    @Environment(\.deskPeerPalette) private var p
-    let title: String
-    var subtitle: String = ""
-    @Binding var isOn: Bool
-
-    var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(p.textPrimary)
-                if !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.textMuted)
-                }
-            }
-            Spacer(minLength: 0)
-            Toggle("", isOn: $isOn)
-                .labelsHidden()
-                .tint(p.accent)
-        }
     }
 }
 
@@ -354,11 +144,13 @@ struct MinimalDeviceRow: View {
             .buttonStyle(.plain)
             .accessibilityLabel(device.favorite ? L10n.t("取消收藏") : L10n.t("收藏"))
 
-            MinimalStatusPill(
-                text: device.online ? L10n.t("在线") : L10n.t("离线"),
-                dotColor: device.online ? p.success : p.textMuted,
+            DeskPeerStatusPill(
+                label: device.online ? L10n.t("在线") : L10n.t("离线"),
+                showDot: true,
+                foreground: device.online ? p.success : p.textMuted,
                 background: device.online ? p.successSoft : p.surfaceAlt,
-                foreground: device.online ? p.success : p.textMuted
+                borderColor: p.border,
+                dotColor: device.online ? p.success : p.textMuted
             )
         }
         .padding(.horizontal, 12)

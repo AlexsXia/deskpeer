@@ -9,6 +9,7 @@ enum DeskPeerToggleSwitchVariant: Sendable {
 enum DeskPeerToggleRowVariant: Sendable {
     case surface
     case plain
+    case native
 }
 
 /// Visual-only switch shared by toggle rows and theme wrappers. Geometry,
@@ -163,11 +164,36 @@ struct DeskPeerToggleRow: View {
     }
 
     var body: some View {
-        if variant == .plain {
-            plainRow
-        } else {
-            surfaceRow
+        switch variant {
+        case .plain: plainRow
+        case .native: nativeRow
+        case .surface: surfaceRow
         }
+    }
+
+    /// Borderless row keeping the platform switch, for the minimal theme.
+    private var nativeRow: some View {
+        HStack(spacing: theme.spacing.md) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .deskPeerFont(theme.text[.label].weighted(600))
+                    .foregroundStyle(theme.colors.textPrimary)
+                    .lineLimit(1)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .deskPeerFont(theme.text[.caption])
+                        .foregroundStyle(theme.colors.textMuted)
+                        .lineLimit(2)
+                }
+            }
+            Spacer(minLength: 0)
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+                .tint(theme.colors.accent)
+                .disabled(disabled)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(title)
     }
 
     /// Borderless row for cards that already provide the surface. N4 settings

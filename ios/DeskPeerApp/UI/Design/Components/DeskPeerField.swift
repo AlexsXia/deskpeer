@@ -135,6 +135,7 @@ struct DeskPeerFieldChrome<Content: View>: View {
     var labelStyle: DeskPeerTextStyle?
     var contentPaddingX: CGFloat?
     var contentPaddingY: CGFloat?
+    var contentMinHeight: CGFloat?
     var labelGap: CGFloat?
     private let content: () -> Content
 
@@ -147,6 +148,7 @@ struct DeskPeerFieldChrome<Content: View>: View {
         labelStyle: DeskPeerTextStyle? = nil,
         contentPaddingX: CGFloat? = nil,
         contentPaddingY: CGFloat? = nil,
+        contentMinHeight: CGFloat? = nil,
         labelGap: CGFloat? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
@@ -158,6 +160,7 @@ struct DeskPeerFieldChrome<Content: View>: View {
         self.labelStyle = labelStyle
         self.contentPaddingX = contentPaddingX
         self.contentPaddingY = contentPaddingY
+        self.contentMinHeight = contentMinHeight
         self.labelGap = labelGap
         self.content = content
     }
@@ -194,6 +197,7 @@ struct DeskPeerFieldChrome<Content: View>: View {
                     .foregroundStyle(theme.colors.textPrimary)
                     .padding(.horizontal, contentPaddingX ?? theme.recipes.field.paddingX)
                     .padding(.vertical, contentPaddingY ?? 11)
+                    .frame(minHeight: contentMinHeight ?? theme.recipes.field.contentMinHeight ?? 0)
             }
         }
     }
