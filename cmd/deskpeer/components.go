@@ -52,19 +52,16 @@ type passwordInputOptions struct {
 }
 
 func deskpeerMark(c *ui.Context, p palette, size float32) {
-	iconSize := size * 0.78
-	mark := ui.Column(c).
-		Width(size).
-		Height(size).
-		Radius(size*0.26).
-		Background(p.BrandSurface).
-		Border(1, p.BrandBorder).
-		Center().
-		Shrink(0).
-		Children(func() {
-			ui.Image(c, deskpeerBrandSVG).Size(iconSize, iconSize).Fit(ui.Contain)
-		})
-	mark.InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.55))
+	if p.PresetID == PresetIDN4 {
+		legacyDeskpeerMark(c, p, size)
+		return
+	}
+	theme.BrandMark(c, p.themeStyle(p.PresetID), size, theme.BrandMarkOpts{
+		Image:       deskpeerBrandSVG,
+		Background:  p.BrandSurface,
+		BorderColor: p.BrandBorder,
+		InsetShadow: ui.RGBA(255, 255, 255, 0.55),
+	})
 }
 
 func elevatedCard(c *ui.Context, p palette, padV, padH, gap float32, build func()) ui.Element {
@@ -77,29 +74,16 @@ func elevatedCard(c *ui.Context, p palette, padV, padH, gap float32, build func(
 }
 
 func iconWell(c *ui.Context, p palette, icon *ui.SVG, size float32, accent bool) {
-	bg := p.SurfaceSubtle
-	fg := p.TextMuted
+	if p.PresetID == PresetIDN4 {
+		legacyIconWell(c, p, icon, size, accent)
+		return
+	}
+	border := p.Border
 	if accent {
-		bg = p.AccentSoft
-		fg = p.AccentOnSurface
+		border = p.AccentSoftBorder
 	}
-	iconSz := size * 0.48
-	well := ui.Column(c).
-		Width(size).
-		Height(size).
-		Radius(8).
-		Background(bg).
-		Center().
-		Shrink(0)
-	if c.Preferences().HighContrast {
-		border := p.Border
-		if accent {
-			border = p.AccentSoftBorder
-		}
-		well.Border(1, border)
-	}
-	well.Children(func() {
-		ui.Icon(c, icon).Size(iconSz, iconSz).TextColor(fg)
+	theme.IconWell(c, p.themeStyle(p.PresetID), icon, size, accent, theme.IconWellOpts{
+		BorderColor: border,
 	})
 }
 

@@ -365,6 +365,48 @@ func TestFlatLeavesMatchLegacyRendering(t *testing.T) {
 			assertSameImage(t, current, legacy)
 		})
 	}
+	dp := darkPalette(false, false)
+	dp.PresetID = PresetID12T
+	for _, tc := range []struct {
+		name string
+		pal  palette
+		size float32
+	}{
+		{"brand-mark-small", p, 18},
+		{"brand-mark-large", p, 34},
+		{"brand-mark-dark", dp, 22},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := renderLeaf(t, tc.pal, func(c *ui.Context) {
+				deskpeerMark(c, tc.pal, tc.size)
+			})
+			legacy := renderLeaf(t, tc.pal, func(c *ui.Context) {
+				legacyDeskpeerMark(c, tc.pal, tc.size)
+			})
+			assertSameImage(t, current, legacy)
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		pal    palette
+		accent bool
+		size   float32
+	}{
+		{"icon-well-light-muted", p, false, 34},
+		{"icon-well-light-accent", p, true, 48},
+		{"icon-well-dark-muted", dp, false, 28},
+		{"icon-well-dark-accent", dp, true, 36},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := renderLeaf(t, tc.pal, func(c *ui.Context) {
+				iconWell(c, tc.pal, icons.SVG(icons.Monitor), tc.size, tc.accent)
+			})
+			legacy := renderLeaf(t, tc.pal, func(c *ui.Context) {
+				legacyIconWell(c, tc.pal, icons.SVG(icons.Monitor), tc.size, tc.accent)
+			})
+			assertSameImage(t, current, legacy)
+		})
+	}
 }
 
 func boolPtr(v bool) *bool { return &v }
