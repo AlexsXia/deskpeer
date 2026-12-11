@@ -7,6 +7,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.ui.design.BottomBarRecipe
 import top.syngnat.deskpeer.ui.design.ButtonRecipe
+import top.syngnat.deskpeer.ui.design.ChipRecipe
 import top.syngnat.deskpeer.ui.design.MaterialKind
 import top.syngnat.deskpeer.ui.design.StatusPillRecipe
 import top.syngnat.deskpeer.ui.design.SurfaceStyle
@@ -82,6 +83,20 @@ object MinimalThemeStyle {
                     dotSpacing = 5.dp,
                     dotSize = 6.dp,
                     labelWeight = FontWeight.Medium,
+                ),
+                chip = ChipRecipe(
+                    minHeight = 38.dp,
+                    paddingHorizontal = 12.dp,
+                    paddingVertical = 8.dp,
+                    textStyle = TextStyleRole(12.sp, FontWeight.SemiBold),
+                    borderWidth = 1.dp,
+                    radius = radii.pill,
+                    selectedFill = colors.accentSoft,
+                    selectedBorder = colors.accentBorder,
+                    selectedForeground = colors.accent,
+                    unselectedFill = colors.surfaceAlt,
+                    unselectedBorder = colors.border,
+                    unselectedForeground = colors.textSecondary,
                 ),
                 bottomBar = BottomBarRecipe(
                     floating = false,

@@ -60,6 +60,7 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.Chip as DesignChip
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @Composable
@@ -134,7 +135,7 @@ fun MinimalAssistScreen(
             )
             Spacer(Modifier.height(14.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.guest_mode_manual),
                     selected = connectMode == 0,
                     modifier = Modifier.weight(1f),
@@ -142,7 +143,7 @@ fun MinimalAssistScreen(
                     connectMode = 0
                     onClearError()
                 }
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.guest_mode_unattended),
                     selected = connectMode == 1,
                     modifier = Modifier.weight(1f),
@@ -226,7 +227,7 @@ fun MinimalAssistScreen(
             )
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.session_kind_desktop),
                     selected = isDesktop,
                     modifier = Modifier.weight(1f),
@@ -234,7 +235,7 @@ fun MinimalAssistScreen(
                     sessionKind = SessionKind.DESKTOP
                     onClearError()
                 }
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.session_kind_files),
                     selected = isFiles,
                     modifier = Modifier.weight(1f),
@@ -245,7 +246,7 @@ fun MinimalAssistScreen(
             }
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.session_kind_agent),
                     selected = isAgentCli,
                     modifier = Modifier.weight(1f),
@@ -253,7 +254,7 @@ fun MinimalAssistScreen(
                     sessionKind = SessionKind.AGENT
                     onClearError()
                 }
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.session_kind_shell),
                     selected = isRemoteShell,
                     modifier = Modifier.weight(1f),
@@ -297,15 +298,15 @@ fun MinimalAssistScreen(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    MinimalChip(
+                    DesignChip(
                         text = stringResource(R.string.perm_mode_full),
                         selected = permissionMode == 0,
                     ) { permissionMode = 0 }
-                    MinimalChip(
+                    DesignChip(
                         text = stringResource(R.string.perm_mode_view),
                         selected = permissionMode == 1,
                     ) { permissionMode = 1 }
-                    MinimalChip(
+                    DesignChip(
                         text = stringResource(R.string.perm_mode_files),
                         selected = permissionMode == 2,
                     ) { permissionMode = 2 }
