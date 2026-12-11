@@ -68,7 +68,7 @@ struct N4GuestCodeView: View {
                     codeSlotsRow
                     Spacer().frame(height: N4TokensGen.spaceS3)
 
-                    N4FieldBox(label: connectMode == 0 ? L10n.t("目标 9 位远控码") : L10n.t("目标 9 位固定设备码"), focused: focusedField == .code) {
+                    DeskPeerFieldChrome(label: connectMode == 0 ? L10n.t("目标 9 位远控码") : L10n.t("目标 9 位固定设备码"), focused: focusedField == .code) {
                         TextField("000-000-000", text: $digits)
                             .keyboardType(.numberPad)
                             .focused($focusedField, equals: .code)
@@ -93,7 +93,7 @@ struct N4GuestCodeView: View {
                     if connectMode == 1 {
                         VStack(spacing: 0) {
                             Spacer().frame(height: N4TokensGen.spaceS3)
-                            N4FieldBox(label: L10n.t("6 位无人值守 PIN"), focused: focusedField == .pin) {
+                            DeskPeerFieldChrome(label: L10n.t("6 位无人值守 PIN"), focused: focusedField == .pin) {
                                 HStack {
                                     if showPin {
                                         TextField(L10n.t("6 位数字 PIN"), text: $unattendedPin)
@@ -145,7 +145,12 @@ struct N4GuestCodeView: View {
                     }
 
                     Spacer().frame(height: N4TokensGen.spaceS3)
-                    N4ToggleRow(title: L10n.t("强制使用 TURN 中继"), isOn: $forceTurn)
+                    DeskPeerToggleRow(
+                        isOn: $forceTurn,
+                        title: L10n.t("强制使用 TURN 中继"),
+                        variant: .plain,
+                        accessibilityValueText: forceTurn ? L10n.t("开") : L10n.t("关")
+                    )
 
                     if let err = vm.errorMessage, !err.isEmpty {
                         Spacer().frame(height: N4TokensGen.spaceS2)

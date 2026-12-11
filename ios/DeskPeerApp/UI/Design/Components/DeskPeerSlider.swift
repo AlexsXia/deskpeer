@@ -42,6 +42,11 @@ struct DeskPeerSliderStyle: Sendable {
     }
 }
 
+enum DeskPeerSliderVariant: Sendable {
+    case standard
+    case stage
+}
+
 /// Themed slider with a carved track, optional midpoint notch and a porcelain
 /// thumb. Gesture handling and accessibility live here; theme kits only pass a
 /// `DeskPeerSliderStyle`.
@@ -53,14 +58,33 @@ struct DeskPeerSlider: View {
     @Binding var value: Double
     var range: ClosedRange<Double>
     var midValue: Double?
-    var step: Double
+    var step: Double = 0.1
+    var variant: DeskPeerSliderVariant = .standard
     var style: DeskPeerSliderStyle?
     var animation: Animation?
     var accessibilityLabel: String?
     var onEditingFinished: (() -> Void)?
 
+    private var resolvedStyle: DeskPeerSliderStyle {
+        if let style { return style }
+        if variant == .stage, let stageSlider = theme.recipes.stageSlider { return stageSlider }
+        if let slider = theme.recipes.slider { return slider }
+        return .themeDefault(theme)
+    }
+
+    private var resolvedAnimation: Animation? {
+        if let animation { return animation }
+        guard let spring = theme.recipes.controlSpring else {
+            return DeskPeerMotion.selection(reduced: reduceMotion)
+        }
+        if reduceMotion {
+            return .easeOut(duration: theme.recipes.controlReducedTime ?? DeskPeerMotion.reducedTime)
+        }
+        return DeskPeerMotion.spring(spring)
+    }
+
     var body: some View {
-        let resolved = style ?? .themeDefault(theme)
+        let resolved = resolvedStyle
         let span = max(range.upperBound - range.lowerBound, 0.001)
         let ratio = min(max((value - range.lowerBound) / span, 0.0), 1.0)
         let midRatio = midValue.map { min(max(($0 - range.lowerBound) / span, 0.0), 1.0) }
@@ -126,7 +150,7 @@ struct DeskPeerSlider: View {
             )
         }
         .frame(height: resolved.height)
-        .animation(animation ?? DeskPeerMotion.selection(reduced: reduceMotion), value: dragging)
+        .animation(resolvedAnimation, value: dragging)
         .accessibilityElement()
         .accessibilityLabel(Text(accessibilityLabel ?? ""))
         .accessibilityValue(Text(String(format: "%.2f", value)))

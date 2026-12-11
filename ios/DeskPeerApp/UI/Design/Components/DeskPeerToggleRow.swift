@@ -1,4 +1,15 @@
 import SwiftUI
+import UIKit
+
+enum DeskPeerToggleSwitchVariant: Sendable {
+    case standard
+    case stage
+}
+
+enum DeskPeerToggleRowVariant: Sendable {
+    case surface
+    case plain
+}
 
 /// Visual-only switch shared by toggle rows and theme wrappers. Geometry,
 /// surfaces, knob colors and animation are overridable so the ceramic N4 kit
@@ -10,6 +21,7 @@ struct DeskPeerToggleSwitch: View {
 
     var disabled: Bool = false
     var hovered: Bool = false
+    var variant: DeskPeerToggleSwitchVariant = .standard
     /// When false the track is decorative and the enclosing row owns the tap.
     var interactive: Bool = true
     var onChange: ((Bool) -> Void)?
@@ -24,25 +36,51 @@ struct DeskPeerToggleSwitch: View {
     var knobBorderOnColor: Color?
     var knobBorderOffColor: Color?
     var knobShadow: DeskPeerShadow?
+    /// Localized On/Off announcement supplied by the page; falls back to 1/0.
+    var accessibilityValueText: String?
 
-    private var trackWidth: CGFloat { width ?? theme.recipes.toggleWidth }
-    private var trackHeight: CGFloat { height ?? theme.recipes.toggleHeight }
-    private var knobDiameter: CGFloat { knobSize ?? theme.recipes.toggleKnob }
+    private var variantRecipe: DeskPeerToggleRecipe? {
+        switch variant {
+        case .standard: return theme.recipes.toggle
+        case .stage: return theme.recipes.stageToggle
+        }
+    }
+
+    private var trackWidth: CGFloat { width ?? variantRecipe?.width ?? theme.recipes.toggleWidth }
+    private var trackHeight: CGFloat { height ?? variantRecipe?.height ?? theme.recipes.toggleHeight }
+    private var knobDiameter: CGFloat { knobSize ?? variantRecipe?.knobSize ?? theme.recipes.toggleKnob }
 
     private var trackState: DeskPeerSurfaceState {
         (hovered && !disabled && !isOn) ? .hovered : []
     }
 
     private var resolvedKnobFill: Color {
-        isOn ? (knobOnColor ?? theme.colors.textOnPrimary) : (knobOffColor ?? theme.colors.switchKnob)
+        if isOn {
+            return knobOnColor ?? variantRecipe?.knobOnColor ?? theme.colors.textOnPrimary
+        }
+        return knobOffColor ?? variantRecipe?.knobOffColor ?? theme.colors.switchKnob
     }
 
     private var resolvedKnobBorder: Color {
-        isOn ? (knobBorderOnColor ?? .clear) : (knobBorderOffColor ?? theme.colors.divider)
+        if isOn {
+            return knobBorderOnColor ?? variantRecipe?.knobBorderOnColor ?? .clear
+        }
+        return knobBorderOffColor ?? variantRecipe?.knobBorderOffColor ?? theme.colors.divider
     }
 
     private var resolvedKnobShadow: DeskPeerShadow? {
-        knobShadow ?? theme.surface(.thumb).shadow
+        knobShadow ?? variantRecipe?.knobShadow ?? theme.surface(.thumb).shadow
+    }
+
+    private var resolvedAnimation: Animation? {
+        if let animation { return animation }
+        guard let spring = theme.recipes.controlSpring else {
+            return DeskPeerMotion.selection(reduced: reduceMotion)
+        }
+        if reduceMotion {
+            return .easeOut(duration: theme.recipes.controlReducedTime ?? DeskPeerMotion.reducedTime)
+        }
+        return DeskPeerMotion.spring(spring)
     }
 
     var body: some View {
@@ -58,7 +96,7 @@ struct DeskPeerToggleSwitch: View {
             }
         }
         .opacity(disabled ? theme.recipes.disabledOpacity : 1)
-        .accessibilityValue(isOn ? "1" : "0")
+        .accessibilityValue(accessibilityValueText ?? (isOn ? "1" : "0"))
     }
 
     private var track: some View {
@@ -66,7 +104,9 @@ struct DeskPeerToggleSwitch: View {
             role: isOn ? .primary : .groove,
             radius: theme.radii.pill,
             state: trackState,
-            styleOverride: isOn ? onSurfaceOverride : offSurfaceOverride
+            styleOverride: isOn
+                ? (onSurfaceOverride ?? variantRecipe?.onSurface)
+                : (offSurfaceOverride ?? variantRecipe?.offSurface)
         ) {
             ZStack(alignment: isOn ? .trailing : .leading) {
                 Color.clear
@@ -89,8 +129,11 @@ struct DeskPeerToggleSwitch: View {
     private func toggle() {
         guard !disabled else { return }
         let next = !isOn
-        withAnimation(animation ?? DeskPeerMotion.selection(reduced: reduceMotion)) {
+        withAnimation(resolvedAnimation) {
             isOn = next
+        }
+        if theme.recipes.hapticOnToggle {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
         onChange?(next)
     }
@@ -108,7 +151,9 @@ struct DeskPeerToggleRow: View {
     var title: String
     var subtitle: String?
     var disabled: Bool = false
+    var variant: DeskPeerToggleRowVariant = .surface
     var onChange: ((Bool) -> Void)?
+    var accessibilityValueText: String?
 
     private var state: DeskPeerSurfaceState {
         var state: DeskPeerSurfaceState = []
@@ -118,6 +163,49 @@ struct DeskPeerToggleRow: View {
     }
 
     var body: some View {
+        if variant == .plain {
+            plainRow
+        } else {
+            surfaceRow
+        }
+    }
+
+    /// Borderless row for cards that already provide the surface. N4 settings
+    /// rows use this form and rely on the switch as the only hit target.
+    private var plainRow: some View {
+        HStack(spacing: theme.spacing.md) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .deskPeerFont(theme.text[.body].weighted(500))
+                    .foregroundStyle(theme.colors.textPrimary)
+                    .lineLimit(1)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .deskPeerFont(theme.text[.caption])
+                        .foregroundStyle(theme.colors.textMuted)
+                        .lineLimit(2)
+                }
+            }
+            Spacer(minLength: theme.spacing.sm)
+            DeskPeerToggleSwitch(
+                isOn: $isOn,
+                disabled: disabled,
+                hovered: hovered,
+                accessibilityValueText: accessibilityValueText
+            )
+        }
+        .padding(.vertical, theme.spacing.xs)
+        .opacity(disabled ? theme.recipes.disabledOpacity : 1)
+        .onHover { inside in
+            hovered = inside
+        }
+        .animation(DeskPeerMotion.feedback(reduced: reduceMotion), value: hovered)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(title)
+        .accessibilityValue(accessibilityValueText ?? (isOn ? "1" : "0"))
+    }
+
+    private var surfaceRow: some View {
         Button {
             guard !disabled else { return }
             let next = !isOn
@@ -164,7 +252,7 @@ struct DeskPeerToggleRow: View {
         }
         .animation(DeskPeerMotion.feedback(reduced: reduceMotion), value: hovered)
         .accessibilityLabel(title)
-        .accessibilityValue(isOn ? "1" : "0")
+        .accessibilityValue(accessibilityValueText ?? (isOn ? "1" : "0"))
     }
 
 }
