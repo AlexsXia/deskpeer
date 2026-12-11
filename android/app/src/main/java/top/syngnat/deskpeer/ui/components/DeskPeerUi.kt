@@ -20,17 +20,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -42,7 +37,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -110,57 +104,6 @@ fun BrandLockup(
             }
         }
     }
-}
-
-@Composable
-fun DeskPeerTextField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    label: String,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    isError: Boolean = false,
-    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    keyboardActions: KeyboardActions = KeyboardActions.Default,
-    visualTransformation: VisualTransformation = VisualTransformation.None,
-    minLines: Int = 1,
-    maxLines: Int = 1,
-    trailingIcon: (@Composable () -> Unit)? = null,
-) {
-    val p = LocalDeskPeerPalette.current
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        modifier = modifier.fillMaxWidth(),
-        enabled = enabled,
-        isError = isError,
-        label = { Text(label) },
-        singleLine = maxLines == 1,
-        minLines = minLines,
-        maxLines = maxLines,
-        keyboardOptions = keyboardOptions,
-        keyboardActions = keyboardActions,
-        visualTransformation = visualTransformation,
-        trailingIcon = trailingIcon,
-        textStyle = LocalTextStyle.current.copy(color = p.textPrimary),
-        shape = RoundedCornerShape(13.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = p.surfaceAlt,
-            unfocusedContainerColor = p.surfaceAlt,
-            disabledContainerColor = p.surface,
-            errorContainerColor = p.surfaceAlt,
-            focusedBorderColor = p.accent,
-            unfocusedBorderColor = p.controlBorder,
-            disabledBorderColor = p.border,
-            errorBorderColor = p.danger,
-            focusedLabelColor = p.accent,
-            unfocusedLabelColor = p.textSecondary,
-            cursorColor = p.accent,
-            focusedTextColor = p.textPrimary,
-            unfocusedTextColor = p.textPrimary,
-            disabledTextColor = p.textMuted,
-        ),
-    )
 }
 
 @Composable

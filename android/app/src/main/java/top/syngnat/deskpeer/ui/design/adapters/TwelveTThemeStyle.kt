@@ -7,6 +7,7 @@ import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.ui.design.BottomBarRecipe
 import top.syngnat.deskpeer.ui.design.ButtonRecipe
 import top.syngnat.deskpeer.ui.design.CardRecipe
+import top.syngnat.deskpeer.ui.design.FieldRecipe
 import top.syngnat.deskpeer.ui.design.MaterialKind
 import top.syngnat.deskpeer.ui.design.SectionLabelRecipe
 import top.syngnat.deskpeer.ui.design.StatusPillRecipe
@@ -113,6 +114,10 @@ object TwelveTThemeStyle {
                     indicatorOffsetY = 4.dp,
                     indicatorColor = colors.accent,
                     selectionStiffness = 520f,
+                ),
+                field = FieldRecipe(
+                    outlined = true,
+                    outlinedRadius = 13.dp,
                 ),
                 statusPill = StatusPillRecipe(
                     horizontalPadding = 10.dp,

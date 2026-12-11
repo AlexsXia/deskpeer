@@ -42,6 +42,7 @@ import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @Composable
@@ -139,23 +140,23 @@ fun UpdateProxyCard(
                 ) { scheme = UpdateProxyConfig.SCHEME_SOCKS5 }
             }
             Spacer(Modifier.height(10.dp))
-            DeskPeerTextField(
+            DesignField(
                 value = address,
-                onValueChange = { address = it },
+                onChange = { address = it },
                 label = stringResource(R.string.update_proxy_address_label),
-                isError = !error.isNullOrBlank(),
+                hasError = !error.isNullOrBlank(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
             Spacer(Modifier.height(8.dp))
-            DeskPeerTextField(
+            DesignField(
                 value = username,
-                onValueChange = { username = it },
+                onChange = { username = it },
                 label = stringResource(R.string.update_proxy_username_label),
             )
             Spacer(Modifier.height(8.dp))
-            DeskPeerTextField(
+            DesignField(
                 value = password,
-                onValueChange = { password = it },
+                onChange = { password = it },
                 label = stringResource(R.string.update_proxy_password_label),
                 visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {

@@ -65,7 +65,7 @@ import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
-import top.syngnat.deskpeer.ui.components.DeskPeerTextField
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
@@ -188,11 +188,11 @@ fun GuestCodeScreen(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                DeskPeerTextField(
+                DesignField(
                     value = digits,
-                    onValueChange = { raw -> digits = RemoteCodeFormatter.normalize(raw) },
+                    onChange = { raw -> digits = RemoteCodeFormatter.normalize(raw) },
                     label = stringResource(if (connectMode == 0) R.string.label_remote_code else R.string.label_permanent_device_code),
-                    enabled = !uiState.busy,
+                    disabled = uiState.busy,
                     modifier = Modifier
                         .testTag("remote_code_field")
                         .focusRequester(codeFocusRequester),
@@ -227,11 +227,11 @@ fun GuestCodeScreen(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Spacer(Modifier.height(6.dp))
-                    DeskPeerTextField(
+                    DesignField(
                         value = unattendedPin,
-                        onValueChange = { raw -> unattendedPin = raw.filter(Char::isDigit).take(6) },
+                        onChange = { raw -> unattendedPin = raw.filter(Char::isDigit).take(6) },
                         label = stringResource(R.string.guest_pin_label),
-                        enabled = !uiState.busy,
+                        disabled = uiState.busy,
                         modifier = Modifier
                             .testTag("guest_pin_field")
                             .focusRequester(pinFocusRequester),
