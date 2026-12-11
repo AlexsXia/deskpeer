@@ -36,7 +36,7 @@ import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.Field as DesignField
-import top.syngnat.deskpeer.ui.n4.kit.N4ToggleRow
+import top.syngnat.deskpeer.ui.design.components.ToggleRow as DesignToggleRow
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
@@ -178,7 +178,7 @@ fun N4ConnectionPrepSheet(
                 }
             }
 
-            N4ToggleRow(
+            DesignToggleRow(
                 title = stringResource(R.string.settings_use_turn),
                 subtitle = stringResource(R.string.settings_use_turn_hint),
                 checked = forceTurn,

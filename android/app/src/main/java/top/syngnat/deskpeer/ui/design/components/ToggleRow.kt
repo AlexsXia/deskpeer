@@ -28,41 +28,49 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import top.syngnat.deskpeer.ui.design.LocalThemeStyle
 import top.syngnat.deskpeer.ui.design.ShadowStyle
 import top.syngnat.deskpeer.ui.design.SurfaceRole
 import top.syngnat.deskpeer.ui.design.SurfaceStyle
 import top.syngnat.deskpeer.ui.design.TextStyleRole
 import top.syngnat.deskpeer.ui.design.ThemeStyle
 
+/** Track and knob palette resolved from the active theme's toggle recipe. */
+enum class ToggleVariant { Standard, Stage }
+
 @Composable
 fun ToggleRow(
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    theme: ThemeStyle,
+    theme: ThemeStyle = LocalThemeStyle.current,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     disabled: Boolean = false,
-    showSurface: Boolean = true,
+    showSurface: Boolean? = null,
     paddingHorizontal: Dp? = null,
     paddingVertical: Dp? = null,
     titleStyle: TextStyleRole? = null,
     subtitleStyle: TextStyleRole? = null,
     switchContent: (@Composable () -> Unit)? = null,
 ) {
+    val recipe = theme.components.toggleRow
     val interaction = remember { MutableInteractionSource() }
     val state = rememberInteractionUiState(interaction)
     val surface = theme.surface(SurfaceRole.ListRow)
-    val titleText = titleStyle ?: theme.text.label
-    val subtitleText = subtitleStyle ?: theme.text.caption
+    val titleText = titleStyle ?: recipe.titleStyle ?: theme.text.label
+    val subtitleText = subtitleStyle ?: recipe.subtitleStyle ?: theme.text.caption
+    val resolvedShowSurface = showSurface ?: recipe.showSurface ?: true
     var row = modifier
         .fillMaxWidth()
         .alpha(if (disabled) DISABLED_ALPHA else 1f)
-    if (showSurface) {
+    if (resolvedShowSurface) {
         row = row.themeSurface(
             style = surface,
             theme = theme,
@@ -81,7 +89,7 @@ fun ToggleRow(
             onClick = { onCheckedChange(!checked) },
         )
         .padding(
-            horizontal = paddingHorizontal ?: theme.spacing.md,
+            horizontal = paddingHorizontal ?: recipe.paddingHorizontal ?: theme.spacing.md,
             vertical = paddingVertical ?: theme.spacing.sm,
         )
     Row(
@@ -97,7 +105,7 @@ fun ToggleRow(
                 text = title,
                 color = theme.colors.textPrimary,
                 fontSize = titleText.size,
-                fontWeight = if (titleStyle != null) titleStyle.weight else FontWeight.Medium,
+                fontWeight = if (titleStyle != null || recipe.titleStyle != null) titleText.weight else FontWeight.Medium,
                 maxLines = 1,
             )
             if (subtitle != null) {
@@ -116,6 +124,7 @@ fun ToggleRow(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
                 theme = theme,
+                variant = recipe.switchVariant,
                 enabled = !disabled,
             )
         }
@@ -131,7 +140,8 @@ fun ToggleRow(
 fun ToggleSwitch(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    theme: ThemeStyle,
+    theme: ThemeStyle = LocalThemeStyle.current,
+    variant: ToggleVariant = ToggleVariant.Standard,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     width: Dp = 46.dp,
@@ -147,50 +157,61 @@ fun ToggleSwitch(
     knobShadow: ShadowStyle? = null,
     trackAnimationSpec: FiniteAnimationSpec<Dp>? = null,
     colorAnimationSpec: FiniteAnimationSpec<Color>? = null,
-    disabledAlpha: Float = DISABLED_ALPHA,
-    focusRing: Boolean = true,
+    disabledAlpha: Float? = null,
+    focusRing: Boolean? = null,
 ) {
+    val recipe = theme.components.toggle(variant)
+    val reduced = rememberReducedMotion()
+    val haptic = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
     val state = rememberInteractionUiState(interaction)
+    val resolvedTrackSpec = trackAnimationSpec
+        ?: recipe.trackStiffness?.let { pressSpec<Dp>(it, reduced) }
+        ?: tween(durationMillis = 140)
     val knobX by animateDpAsState(
         targetValue = if (checked) width - knobSize - knobPadding * 2 else 0.dp,
-        animationSpec = trackAnimationSpec ?: tween(durationMillis = 140),
+        animationSpec = resolvedTrackSpec,
         label = "toggle_knob",
     )
-    val on = onSurface ?: theme.surface(SurfaceRole.Primary).copy(shadows = emptyList())
-    val off = offSurface ?: theme.surface(SurfaceRole.Groove).copy(shadows = emptyList())
+    val on = onSurface ?: recipe.onSurface ?: theme.surface(SurfaceRole.Primary).copy(shadows = emptyList())
+    val off = offSurface ?: recipe.offSurface ?: theme.surface(SurfaceRole.Groove).copy(shadows = emptyList())
     val track = if (checked) on else off
     val knobTarget = if (checked) {
-        knobOnColor ?: theme.colors.textOnPrimary
+        knobOnColor ?: recipe.knobOnColor ?: theme.colors.textOnPrimary
     } else {
-        knobOffColor ?: theme.colors.switchKnob
+        knobOffColor ?: recipe.knobOffColor ?: theme.colors.switchKnob
+    }
+    val resolvedColorSpec = colorAnimationSpec ?: run {
+        val duration = recipe.colorDurationMillis ?: 120
+        tween(durationMillis = if (reduced) recipe.reducedColorDurationMillis ?: duration else duration)
     }
     val knobColor by animateColorAsState(
         targetValue = knobTarget,
-        animationSpec = colorAnimationSpec ?: tween(durationMillis = 120),
+        animationSpec = resolvedColorSpec,
         label = "toggle_knob_color",
     )
     val borderTarget = if (checked) {
-        knobBorderOnColor ?: Color.Transparent
+        knobBorderOnColor ?: recipe.knobBorderOnColor ?: Color.Transparent
     } else {
-        knobBorderOffColor ?: theme.colors.divider
+        knobBorderOffColor ?: recipe.knobBorderOffColor ?: theme.colors.divider
     }
     val knobBorder by animateColorAsState(
         targetValue = borderTarget,
-        animationSpec = colorAnimationSpec ?: tween(durationMillis = 120),
+        animationSpec = resolvedColorSpec,
         label = "toggle_knob_border",
     )
+    val resolvedKnobShadow = knobShadow ?: recipe.knobShadow
     Box(
         modifier = modifier
             .width(width)
             .height(height)
-            .alpha(if (enabled) 1f else disabledAlpha)
+            .alpha(if (enabled) 1f else disabledAlpha ?: recipe.disabledAlpha ?: DISABLED_ALPHA)
             .themeSurface(
                 style = track,
                 theme = theme,
                 hovered = state.hovered && enabled,
                 pressed = state.pressed && enabled,
-                focused = state.focused && enabled && focusRing,
+                focused = state.focused && enabled && (focusRing ?: recipe.focusRing ?: true),
                 cornerRadius = theme.radii.pill,
             )
             .clickable(
@@ -198,7 +219,12 @@ fun ToggleSwitch(
                 indication = null,
                 enabled = enabled,
                 role = Role.Switch,
-                onClick = { onCheckedChange(!checked) },
+                onClick = {
+                    if (recipe.hapticOnToggle) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    onCheckedChange(!checked)
+                },
             )
             .padding(knobPadding),
         contentAlignment = Alignment.CenterStart,
@@ -207,8 +233,8 @@ fun ToggleSwitch(
             .offset(x = knobX)
             .size(knobSize)
             .clip(CircleShape)
-        if (knobShadow != null) {
-            knob = knob.themeShadow(knobShadow, knobSize / 2)
+        if (resolvedKnobShadow != null) {
+            knob = knob.themeShadow(resolvedKnobShadow, knobSize / 2)
         }
         Box(
             modifier = knob

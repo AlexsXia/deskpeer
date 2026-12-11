@@ -7,6 +7,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.ui.design.components.ButtonLoadingMode
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant
+import top.syngnat.deskpeer.ui.design.components.ToggleVariant
 
 /**
  * Defaults a theme feeds into the shared button. Null fields fall back to the
@@ -78,6 +79,34 @@ data class FieldRecipe(
     val blankLabelAsNull: Boolean = false,
 )
 
+/** Recipe for the shared toggle switch. */
+@Immutable
+data class ToggleSwitchRecipe(
+    val onSurface: SurfaceStyle? = null,
+    val offSurface: SurfaceStyle? = null,
+    val knobOnColor: Color? = null,
+    val knobOffColor: Color? = null,
+    val knobBorderOnColor: Color? = null,
+    val knobBorderOffColor: Color? = null,
+    val knobShadow: ShadowStyle? = null,
+    val trackStiffness: Float? = null,
+    val colorDurationMillis: Int? = null,
+    val reducedColorDurationMillis: Int? = null,
+    val disabledAlpha: Float? = null,
+    val focusRing: Boolean? = null,
+    val hapticOnToggle: Boolean = false,
+)
+
+/** Recipe for the shared toggle row shell; switch styling comes from [ToggleSwitchRecipe]. */
+@Immutable
+data class ToggleRowRecipe(
+    val showSurface: Boolean? = null,
+    val paddingHorizontal: Dp? = null,
+    val titleStyle: TextStyleRole? = null,
+    val subtitleStyle: TextStyleRole? = null,
+    val switchVariant: ToggleVariant = ToggleVariant.Standard,
+)
+
 /** Component-level recipes resolved by the active [ThemeStyle]. */
 @Immutable
 data class ThemeComponentRecipes(
@@ -89,11 +118,19 @@ data class ThemeComponentRecipes(
     val statusPill: StatusPillRecipe = StatusPillRecipe(),
     val segmented: SegmentedRecipe = SegmentedRecipe(),
     val field: FieldRecipe = FieldRecipe(),
+    val toggleSwitch: ToggleSwitchRecipe = ToggleSwitchRecipe(),
+    val toggleSwitchStage: ToggleSwitchRecipe = ToggleSwitchRecipe(),
+    val toggleRow: ToggleRowRecipe = ToggleRowRecipe(),
 ) {
     fun button(variant: ButtonVariant): ButtonRecipe = when (variant) {
         ButtonVariant.Primary -> buttonPrimary
         ButtonVariant.Secondary -> buttonSecondary
         ButtonVariant.Danger -> buttonDanger
         ButtonVariant.DangerSolid -> buttonDangerSolid
+    }
+
+    fun toggle(variant: ToggleVariant): ToggleSwitchRecipe = when (variant) {
+        ToggleVariant.Standard -> toggleSwitch
+        ToggleVariant.Stage -> toggleSwitchStage
     }
 }
