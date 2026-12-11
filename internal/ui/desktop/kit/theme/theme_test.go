@@ -198,6 +198,7 @@ func flatSpec(id string, dark bool) styles.FlatThemeSpec {
 			styles.ColorVideoCanvas:     tok.ColorStageBG,
 			styles.ColorKeycap:          tok.SurfaceKeycapLight.To,
 			styles.ColorPrimaryFill:     tok.SurfacePrimaryObsidian.From,
+			styles.ColorSwitchKnob:      tok.SurfaceActiveThumb.From,
 		},
 		FontSizes: map[styles.TextRole]float32{
 			styles.TextRoleBody:    styles.TextBase,

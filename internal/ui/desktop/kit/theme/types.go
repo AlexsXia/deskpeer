@@ -83,6 +83,48 @@ type CardOpts struct {
 	Row    bool
 }
 
+// ToggleRowOpts configures a switch row with title and optional description.
+type ToggleRowOpts struct {
+	Title        string
+	Subtitle     string
+	On           bool
+	Disabled     bool
+	ReduceMotion bool
+	OnToggle     func(bool)
+}
+
+// ListRowOpts controls list-row padding, radius and interaction state.
+type ListRowOpts struct {
+	Key          string
+	PadV         float32
+	PadH         float32
+	Gap          float32
+	Radius       float32
+	Disabled     bool
+	ReduceMotion bool
+}
+
+// BottomBarOpts controls the floating utility bar geometry.
+type BottomBarOpts struct {
+	MaxWidth float32
+	Height   float32
+	PadH     float32
+	Gap      float32
+	Radius   float32
+}
+
+// ModalOpts configures backdrop dismissal and the dialog label.
+type ModalOpts struct {
+	Label             string
+	DismissOnBackdrop bool
+	OnDismiss         func()
+}
+
+// ToastOpts configures the semantic tone of a toast pill.
+type ToastOpts struct {
+	Tone styles.Tone
+}
+
 // MenuRowOpts configures one navigation row with an optional sliding thumb.
 type MenuRowOpts struct {
 	Key          string

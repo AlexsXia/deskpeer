@@ -4,7 +4,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/ui/desktop/kit/theme"
-	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
@@ -49,25 +48,9 @@ func GrooveRow(c *ui.Context, tok styles.Tokens, padV, padH, gap, radius float32
 
 // ListRow renders an interactive N4 ceramic list row with smooth hover lift & shadow breathing.
 func ListRow(c *ui.Context, tok styles.Tokens, label string, selected bool, onClick func(), fn func()) ui.Element {
-	reduceMotion := c.Preferences().ReduceMotion
-	row := ui.ButtonBase(c).
-		Key(label).
-		Label(label).
-		WidthPercent(100).
-		Padding(12, 14).
-		Gap(12).
-		Radius(styles.RadiusMD).
-		AlignItems(ui.Center)
-	motion.ApplySurfaceTransition(row, reduceMotion)
-	kind := styles.SurfaceListRow
-	if selected {
-		kind = styles.SurfaceThumb
-	}
-	styles.ApplySurface(row, tok, kind, row.Hovered(), selected || row.Focused()).Children(fn)
-	if row.Clicked() && onClick != nil {
-		onClick()
-	}
-	return row
+	return theme.ListRow(c, styles.N4Theme(tok), label, selected, theme.ListRowOpts{
+		ReduceMotion: c.Preferences().ReduceMotion,
+	}, onClick, fn)
 }
 
 // DarkStage renders the high-contrast obsidian monitor preview / video frame recess.

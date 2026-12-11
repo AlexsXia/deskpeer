@@ -39,6 +39,7 @@ const (
 	ColorVideoCanvas
 	ColorKeycap
 	ColorPrimaryFill
+	ColorSwitchKnob
 )
 
 // TextRole names a semantic text style. Components resolve size and weight

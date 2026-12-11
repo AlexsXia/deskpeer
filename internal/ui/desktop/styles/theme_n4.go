@@ -84,6 +84,11 @@ func (t n4Theme) Color(role ColorRole) ui.Color {
 		return t.tok.SurfaceKeycapLight.To
 	case ColorPrimaryFill:
 		return t.tok.SurfacePrimaryObsidian.From
+	case ColorSwitchKnob:
+		if t.tok.Dark {
+			return t.tok.ColorTextMuted
+		}
+		return t.tok.SurfaceActiveThumb.From
 	}
 	return ui.Color{}
 }
