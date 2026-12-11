@@ -97,6 +97,8 @@ data class SegmentedRecipe(
 /** Recipe for the shared text field. */
 @Immutable
 data class FieldRecipe(
+    val outlined: Boolean = false,
+    val outlinedRadius: Dp? = null,
     val minHeight: Dp? = null,
     val labelGap: Dp? = null,
     val labelPaddingStart: Dp? = null,

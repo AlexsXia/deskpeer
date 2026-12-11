@@ -58,7 +58,7 @@ import top.syngnat.deskpeer.core.model.FsRoot
 import top.syngnat.deskpeer.core.session.TransferDirection
 import top.syngnat.deskpeer.core.session.TransferStatus
 import top.syngnat.deskpeer.core.session.TransferTask
-import top.syngnat.deskpeer.ui.components.DeskPeerTextField
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
@@ -313,9 +313,9 @@ internal fun ClassicFileManagerDialogHost(
                 containerColor = p.surface,
                 title = { Text(stringResource(R.string.files_dialog_new_folder_title), color = p.textPrimary) },
                 text = {
-                    DeskPeerTextField(
+                    DesignField(
                         value = name,
-                        onValueChange = { name = it },
+                        onChange = { name = it },
                         label = stringResource(R.string.files_dialog_folder_name_label),
                     )
                 },
@@ -340,9 +340,9 @@ internal fun ClassicFileManagerDialogHost(
                 containerColor = p.surface,
                 title = { Text(stringResource(R.string.files_dialog_rename_title), color = p.textPrimary) },
                 text = {
-                    DeskPeerTextField(
+                    DesignField(
                         value = name,
-                        onValueChange = { name = it },
+                        onChange = { name = it },
                         label = stringResource(R.string.files_dialog_new_name_label),
                     )
                 },

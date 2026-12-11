@@ -77,7 +77,7 @@ import top.syngnat.deskpeer.ui.MobileTab
 import top.syngnat.deskpeer.ui.components.BrandLockup
 import top.syngnat.deskpeer.ui.design.components.BottomBar as DesignBottomBar
 import top.syngnat.deskpeer.ui.design.components.BottomBarItem
-import top.syngnat.deskpeer.ui.components.DeskPeerTextField
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.components.FieldError
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
@@ -247,9 +247,9 @@ fun HomeScreen(
                 Spacer(Modifier.height(16.dp))
                 QuickCodePanel(onOpenGuest)
                 Spacer(Modifier.height(16.dp))
-                DeskPeerTextField(
+                DesignField(
                     value = searchQuery,
-                    onValueChange = { searchQuery = it },
+                    onChange = { searchQuery = it },
                     label = stringResource(R.string.search_devices_hint),
                 )
                 Spacer(Modifier.height(10.dp))
@@ -705,12 +705,12 @@ private fun ConnectionSheet(
             ) { pinMode = true }
             if (pinMode) {
                 Spacer(Modifier.height(14.dp))
-                DeskPeerTextField(
-                    pin,
-                    { pin = it.filter(Char::isDigit).take(6); pinError = null },
-                    stringResource(R.string.label_unattended_pin),
+                DesignField(
+                    value = pin,
+                    onChange = { pin = it.filter(Char::isDigit).take(6); pinError = null },
+                    label = stringResource(R.string.label_unattended_pin),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    isError = pinError != null,
+                    hasError = pinError != null,
                 )
                 FieldError(pinError?.let { stringResource(R.string.error_pin_length) })
                 Spacer(Modifier.height(8.dp))

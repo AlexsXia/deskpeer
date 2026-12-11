@@ -83,7 +83,7 @@ import top.syngnat.deskpeer.core.session.SessionQuality
 import top.syngnat.deskpeer.core.session.TurnNodeProbeResult
 import top.syngnat.deskpeer.core.session.VideoCodec
 import top.syngnat.deskpeer.core.session.resolveSessionBitrateDisplayState
-import top.syngnat.deskpeer.ui.components.DeskPeerTextField
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 import top.syngnat.deskpeer.ui.components.SystemImeHost
 import top.syngnat.deskpeer.ui.components.TurnNodeSelectorSection
@@ -295,9 +295,9 @@ fun KeyboardSheet(
             ) {
                 SheetTitle(Icons.Outlined.Keyboard, stringResource(R.string.keyboard_title))
                 Spacer(Modifier.height(16.dp))
-                DeskPeerTextField(
+                DesignField(
                     value = text,
-                    onValueChange = { text = it },
+                    onChange = { text = it },
                     label = stringResource(R.string.keyboard_label),
                     minLines = 3,
                     maxLines = 5,

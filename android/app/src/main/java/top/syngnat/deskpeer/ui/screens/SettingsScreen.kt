@@ -69,7 +69,7 @@ import top.syngnat.deskpeer.core.update.classifyUpdateError
 import top.syngnat.deskpeer.ui.components.CustomIceCard
 import top.syngnat.deskpeer.ui.components.DecoderModeSelector
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
-import top.syngnat.deskpeer.ui.components.DeskPeerTextField
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
@@ -283,11 +283,11 @@ fun SettingsScreen(
                         onClick = { showQrScanner = true },
                     )
                     Spacer(Modifier.height(12.dp))
-                    DeskPeerTextField(
+                    DesignField(
                         value = qrInput,
-                        onValueChange = { qrInput = it },
+                        onChange = { qrInput = it },
                         label = stringResource(R.string.settings_qr_approve_hint),
-                        enabled = !uiState.busy,
+                        disabled = uiState.busy,
                     )
                     Spacer(Modifier.height(10.dp))
                     DesignButton(variant = DesignButtonVariant.Secondary,
@@ -378,7 +378,12 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                DeskPeerTextField(server, { server = it }, stringResource(R.string.label_server_url), enabled = !uiState.busy)
+                DesignField(
+                    value = server,
+                    onChange = { server = it },
+                    label = stringResource(R.string.label_server_url),
+                    disabled = uiState.busy,
+                )
                 Spacer(Modifier.height(12.dp))
                 Row(
                     Modifier.fillMaxWidth().height(IntrinsicSize.Min),

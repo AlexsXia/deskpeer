@@ -65,7 +65,7 @@ import top.syngnat.deskpeer.BuildConfig
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.ui.components.BrandLockup
-import top.syngnat.deskpeer.ui.components.DeskPeerTextField
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.components.FieldError
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
@@ -155,22 +155,22 @@ fun WelcomeScreen(
             DesignCard(padding = 18.dp) {
                 AuthModeSwitch(mode, onChange = { mode = it; errors = FormErrors() })
                 Spacer(Modifier.height(18.dp))
-                DeskPeerTextField(
+                DesignField(
                     value = email,
-                    onValueChange = { email = it; if (errors.email != null) errors = errors.copy(email = null) },
+                    onChange = { email = it; if (errors.email != null) errors = errors.copy(email = null) },
                     label = stringResource(R.string.label_email),
-                    enabled = !uiState.busy,
-                    isError = errors.email != null,
+                    disabled = uiState.busy,
+                    hasError = errors.email != null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
                 )
                 FieldError(errors.email?.let { authErrorText(it) })
                 Spacer(Modifier.height(12.dp))
-                DeskPeerTextField(
+                DesignField(
                     value = password,
-                    onValueChange = { password = it; if (errors.password != null) errors = errors.copy(password = null) },
+                    onChange = { password = it; if (errors.password != null) errors = errors.copy(password = null) },
                     label = stringResource(R.string.label_password),
-                    enabled = !uiState.busy,
-                    isError = errors.password != null,
+                    disabled = uiState.busy,
+                    hasError = errors.password != null,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,
                         imeAction = if (mode == AuthMode.REGISTER) ImeAction.Next else ImeAction.Done,
@@ -191,12 +191,12 @@ fun WelcomeScreen(
                     Spacer(Modifier.height(8.dp))
                     Text(stringResource(R.string.helper_password), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(12.dp))
-                    DeskPeerTextField(
+                    DesignField(
                         value = confirm,
-                        onValueChange = { confirm = it; if (errors.confirm != null) errors = errors.copy(confirm = null) },
+                        onChange = { confirm = it; if (errors.confirm != null) errors = errors.copy(confirm = null) },
                         label = stringResource(R.string.label_confirm_password),
-                        enabled = !uiState.busy,
-                        isError = errors.confirm != null,
+                        disabled = uiState.busy,
+                        hasError = errors.confirm != null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                     )
@@ -352,16 +352,16 @@ internal fun ServerConnectionSheet(
             Spacer(Modifier.height(16.dp))
             Text(stringResource(R.string.server_sheet_body), color = p.textSecondary, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(18.dp))
-            DeskPeerTextField(
+            DesignField(
                 value = server,
-                onValueChange = {
+                onChange = {
                     server = it
                     if (error != null) error = null
                 },
                 modifier = Modifier.testTag("server_url_field"),
                 label = stringResource(R.string.label_server_url),
-                enabled = !busy,
-                isError = error != null,
+                disabled = busy,
+                hasError = error != null,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
             )
             FieldError(error)
