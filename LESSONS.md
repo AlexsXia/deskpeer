@@ -1107,3 +1107,11 @@
 - **证据**：2026-12-11 `xcodebuild` 报 `ThemeStyleMinimal.swift:242:25: error: invalid redeclaration of 'pick'`；改为 `n4Pick` 后 `BUILD SUCCEEDED`，`go test ./internal/repoguard` 通过。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：类型扩展拆文件时先给新文件里的辅助函数取专属前缀；不要跨文件扩大 `private` 工具函数的可见性来“省一个函数”。
+
+### L-111 主题包装改直调共享组件时，先对齐 init 参数顺序；多行调用不能用行级替换
+
+- **规则**：把 `PaperPanel(highlighted:padding:)` 一类包装替换成共享组件前，先确认共享组件自定义 `init` 的参数顺序能接受原调用点的标签顺序；否则要么调整 `init`，要么逐处重排调用参数。跨文件批量替换必须用括号平衡脚本或逐处编辑，`perl -pi` 的行级替换无法改写 `PrimaryActionButton(\n title: ...)` 这类多行调用。
+- **原因**：第九批把 `PaperPanel(highlighted: true, padding: 16)` 机械替换为 `DeskPeerCard(highlighted: true, padding: 16)`，而 `DeskPeerCard.init` 当时声明为 `padding` 在 `highlighted` 之前，Swift 要求实参顺序与形参一致，直接报 `argument 'padding' must precede argument 'highlighted'`。
+- **证据**：2026-12-11 `xcodebuild` 报 `SettingsView.swift:102:49: error: argument 'padding' must precede argument 'highlighted'`；把 `highlighted` 提到 `DeskPeerCard.init` 的 `padding` 之前后 `BUILD SUCCEEDED`。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：迁移前用 `rg 'Wrapper\\('` 盘点单行/多行调用形态；共享组件 init 优先兼容原包装的常用标签顺序；按钮/字段等多行调用用括号平衡脚本或逐处编辑，并在替换后立即编译。
