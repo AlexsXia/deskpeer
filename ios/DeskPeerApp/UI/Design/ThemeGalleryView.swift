@@ -4,17 +4,38 @@ import SwiftUI
 /// theme x appearance to inspect the shared component contract.
 struct ThemeGalleryView: View {
     let style: DeskPeerThemeStyle
+    var scrollToBottom = false
+    var scrollToMiddle = false
+    var scrollable = true
 
-    init(style: DeskPeerThemeStyle) {
+    init(
+        style: DeskPeerThemeStyle,
+        scrollToBottom: Bool = false,
+        scrollToMiddle: Bool = false,
+        scrollable: Bool = true
+    ) {
         self.style = style
+        self.scrollToBottom = scrollToBottom
+        self.scrollToMiddle = scrollToMiddle
+        self.scrollable = scrollable
     }
 
-    init(preset: String, dark: Bool, highContrast: Bool = false) {
+    init(
+        preset: String,
+        dark: Bool,
+        highContrast: Bool = false,
+        scrollToBottom: Bool = false,
+        scrollToMiddle: Bool = false,
+        scrollable: Bool = true
+    ) {
         style = DeskPeerThemeStyle.resolve(
             preset: preset,
             dark: dark,
             highContrast: highContrast
         )
+        self.scrollToBottom = scrollToBottom
+        self.scrollToMiddle = scrollToMiddle
+        self.scrollable = scrollable
     }
 
     @State private var fieldText = "Alex"
@@ -28,24 +49,47 @@ struct ThemeGalleryView: View {
     @State private var showToast = true
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: style.spacing.xl) {
-                header
-                colorsSection
-                buttonsSection
-                cardsSection
-                fieldsSection
-                segmentedSection
-                pillsSection
-                rowsSection
-                barSection
-                overlaysSection
+        Group {
+            if scrollable {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        galleryContent
+                    }
+                    .onAppear {
+                        guard scrollToBottom || scrollToMiddle else { return }
+                        DispatchQueue.main.async {
+                            if scrollToMiddle {
+                                proxy.scrollTo("gallery-middle", anchor: .top)
+                            } else {
+                                proxy.scrollTo("gallery-bottom", anchor: .bottom)
+                            }
+                        }
+                    }
+                }
+            } else {
+                galleryContent
             }
-            .padding(style.spacing.lg)
         }
         .background(style.colors.canvas.ignoresSafeArea())
         .environment(\.deskPeerThemeStyle, style)
         .environment(\.colorScheme, style.dark ? .dark : .light)
+    }
+
+    private var galleryContent: some View {
+        VStack(alignment: .leading, spacing: style.spacing.xl) {
+            header
+            colorsSection
+            buttonsSection
+            cardsSection
+            fieldsSection.id("gallery-middle")
+            segmentedSection
+            pillsSection
+            rowsSection
+            barSection
+            overlaysSection
+            Color.clear.frame(height: 1).id("gallery-bottom")
+        }
+        .padding(style.spacing.lg)
     }
 
     private var header: some View {
