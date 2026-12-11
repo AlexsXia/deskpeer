@@ -38,6 +38,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,6 +55,9 @@ import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
+import top.syngnat.deskpeer.ui.design.DeskPeerThemeStyle
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @Composable
@@ -67,15 +71,21 @@ fun MinimalCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
-    val shape = RoundedCornerShape(radius)
-    var box = modifier
-        .clip(shape)
-        .background(background ?: p.surface)
-        .border(1.dp, borderColor ?: p.border, shape)
-    if (onClick != null) {
-        box = box.clickable(onClick = onClick)
-    }
-    Column(box.padding(padding), content = content)
+    val theme = remember(p.id, p.dark) { DeskPeerThemeStyle.resolve(p.id, p.dark) }
+    DesignCard(
+        theme = theme,
+        modifier = modifier,
+        padding = padding,
+        gap = 0.dp,
+        radius = radius,
+        fill = background ?: p.surface,
+        borderColor = borderColor ?: p.border,
+        fillWidth = false,
+        showRipple = true,
+        showFocusRing = false,
+        onClick = onClick,
+        content = content,
+    )
 }
 
 @Composable
@@ -215,26 +225,21 @@ fun MinimalStatusPill(
     foreground: Color? = null,
 ) {
     val p = LocalDeskPeerPalette.current
-    Row(
-        modifier
-            .clip(CircleShape)
-            .background(background ?: p.surface)
-            .border(1.dp, p.border, CircleShape)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (dotColor != null) {
-            Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
-            Spacer(Modifier.size(5.dp))
-        }
-        Text(
-            text = text,
-            color = foreground ?: p.textPrimary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-        )
-    }
+    val theme = remember(p.id, p.dark) { DeskPeerThemeStyle.resolve(p.id, p.dark) }
+    DesignStatusPill(
+        text = text,
+        theme = theme,
+        modifier = modifier,
+        dot = dotColor != null,
+        backgroundColor = background ?: p.surface,
+        borderColor = p.border,
+        foregroundColor = foreground ?: p.textPrimary,
+        dotColor = dotColor,
+        horizontalPadding = 10.dp,
+        dotSpacing = 5.dp,
+        dotSize = 6.dp,
+        labelWeight = FontWeight.Medium,
+    )
 }
 
 @Composable

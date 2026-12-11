@@ -72,9 +72,9 @@ fun Modifier.themeSurface(
         .clip(shape)
         .drawWithContent {
             drawRect(Brush.linearGradient(listOf(fill, fillEnd)))
+            drawContent()
             style.insetShadow?.let { drawGrooveInset(it, cornerRadius) }
             style.specular?.let { drawTopSpecular(it, cornerRadius) }
-            drawContent()
         }
     if (width > 0.dp) {
         result = if (stops.size >= 2) {
