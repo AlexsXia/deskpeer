@@ -41,6 +41,7 @@ import top.syngnat.deskpeer.core.update.UpdateProxyConfig
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @Composable
 fun UpdateProxyCard(
@@ -81,9 +82,9 @@ fun UpdateProxyCard(
                 UpdateProxyConfig.MODE_MANUAL -> savedConfig.displaySummary()
                 else -> stringResource(R.string.update_proxy_mode_system)
             }
-            StatusPill(
+            DesignStatusPill(
                 text = badgeText,
-                color = if (savedConfig.mode == UpdateProxyConfig.MODE_MANUAL) p.accent else p.textMuted,
+                tint = if (savedConfig.mode == UpdateProxyConfig.MODE_MANUAL) p.accent else p.textMuted,
             )
         }
 

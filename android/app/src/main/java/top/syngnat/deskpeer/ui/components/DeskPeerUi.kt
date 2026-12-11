@@ -38,7 +38,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,9 +53,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.R
-import top.syngnat.deskpeer.ui.design.DeskPeerThemeStyle
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
-import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
@@ -254,38 +251,6 @@ fun TopBackBar(
         )
         trailing?.invoke()
     }
-}
-
-@Composable
-fun StatusPill(
-    text: String,
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    val p = LocalDeskPeerPalette.current
-    val reduced = rememberN4ReducedMotion()
-    val animColor by animateColorAsState(
-        targetValue = color,
-        animationSpec = N4Motion.feedbackTween(reduced),
-        label = "12t_status_pill_color",
-    )
-    val theme = remember(p.id, p.dark) { DeskPeerThemeStyle.resolve(p.id, p.dark) }
-    DesignStatusPill(
-        text = text,
-        theme = theme,
-        modifier = modifier,
-        dot = true,
-        backgroundColor = animColor.copy(alpha = 0.14f),
-        borderColor = animColor.copy(alpha = 0.35f),
-        foregroundColor = animColor,
-        dotColor = animColor,
-        horizontalPadding = 10.dp,
-        dotSpacing = 6.dp,
-        dotSize = 6.dp,
-        labelWeight = FontWeight.Medium,
-        labelLineHeight = MaterialTheme.typography.labelMedium.lineHeight,
-        labelSoftWrap = false,
-    )
 }
 
 @Composable

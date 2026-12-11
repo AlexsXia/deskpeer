@@ -69,7 +69,7 @@ import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.FieldError
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.components.PaperPanel
-import top.syngnat.deskpeer.ui.components.StatusPill
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
@@ -145,7 +145,7 @@ fun WelcomeScreen(
                 )
             }
             Spacer(Modifier.height(22.dp))
-            StatusPill(text = stringResource(R.string.welcome_eyebrow), color = p.accent)
+            DesignStatusPill(text = stringResource(R.string.welcome_eyebrow), tint = p.accent)
             Spacer(Modifier.height(10.dp))
             Text(stringResource(R.string.welcome_title), color = p.textPrimary, style = MaterialTheme.typography.displayMedium)
             Spacer(Modifier.height(6.dp))

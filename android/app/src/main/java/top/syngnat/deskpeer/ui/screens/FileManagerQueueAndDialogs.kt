@@ -59,7 +59,7 @@ import top.syngnat.deskpeer.core.session.TransferDirection
 import top.syngnat.deskpeer.core.session.TransferStatus
 import top.syngnat.deskpeer.core.session.TransferTask
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
-import top.syngnat.deskpeer.ui.components.StatusPill
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
@@ -240,7 +240,7 @@ private fun ClassicTransferTaskRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            StatusPill(text = stringResource(statusRes), color = statusColor)
+            DesignStatusPill(text = stringResource(statusRes), tint = statusColor)
             if (task.isActiveOrQueued) {
                 Icon(
                     imageVector = Icons.Outlined.Close,

@@ -74,7 +74,7 @@ import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScree
 import top.syngnat.deskpeer.ui.components.PaperPanel
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
-import top.syngnat.deskpeer.ui.components.StatusPill
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.components.TopBackBar
 import top.syngnat.deskpeer.ui.components.UpdateDialog
 import top.syngnat.deskpeer.ui.components.UpdateErrorGuideCard
@@ -181,9 +181,9 @@ fun SettingsScreen(
                         Text(roleLabel(uiState.user?.role), color = p.textMuted, style = MaterialTheme.typography.labelMedium)
                     }
                     Spacer(Modifier.size(10.dp))
-                    StatusPill(
+                    DesignStatusPill(
                         text = if (uiState.loggedIn) stringResource(R.string.settings_signed_in) else stringResource(R.string.settings_not_signed_in),
-                        color = if (uiState.loggedIn) p.success else p.textMuted,
+                        tint = if (uiState.loggedIn) p.success else p.textMuted,
                     )
                 }
                 if (!uiState.loggedIn) {
@@ -363,13 +363,13 @@ fun SettingsScreen(
                     uiState.signalRttMs?.let { rtt ->
                         val pop = uiState.signalEdgePop
                         Spacer(Modifier.size(10.dp))
-                        StatusPill(
+                        DesignStatusPill(
                             text = if (!pop.isNullOrBlank()) {
                                 stringResource(R.string.settings_rtt_ms_pop, rtt, pop)
                             } else {
                                 stringResource(R.string.settings_rtt_ms, rtt)
                             },
-                            color = p.success,
+                            tint = p.success,
                         )
                     }
                 }
