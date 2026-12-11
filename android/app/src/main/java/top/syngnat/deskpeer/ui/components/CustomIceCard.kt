@@ -62,6 +62,7 @@ import top.syngnat.deskpeer.core.session.normalizeCustomIceMode
 import top.syngnat.deskpeer.core.session.prepareCustomIceSubmit
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
@@ -115,7 +116,7 @@ fun CustomIceCard(
         else -> stringResource(R.string.custom_ice_mode_off)
     }
 
-    PaperPanel(modifier = modifier.fillMaxWidth(), padding = 16.dp) {
+    DesignCard(modifier = modifier.fillMaxWidth(), padding = 16.dp) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Outlined.Hub, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
             Text(

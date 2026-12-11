@@ -68,7 +68,7 @@ import top.syngnat.deskpeer.ui.components.BrandLockup
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.FieldError
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
-import top.syngnat.deskpeer.ui.components.PaperPanel
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
@@ -152,7 +152,7 @@ fun WelcomeScreen(
             Text(stringResource(R.string.welcome_subtitle), color = p.textSecondary, style = MaterialTheme.typography.bodyLarge)
             Spacer(Modifier.height(18.dp))
 
-            PaperPanel(padding = 18.dp) {
+            DesignCard(padding = 18.dp) {
                 AuthModeSwitch(mode, onChange = { mode = it; errors = FormErrors() })
                 Spacer(Modifier.height(18.dp))
                 DeskPeerTextField(
@@ -212,7 +212,7 @@ fun WelcomeScreen(
             }
 
             Spacer(Modifier.height(14.dp))
-            PaperPanel(
+            DesignCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(enabled = !uiState.busy, onClick = onGuest),

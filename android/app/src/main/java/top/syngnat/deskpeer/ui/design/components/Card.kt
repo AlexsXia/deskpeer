@@ -1,5 +1,8 @@
 package top.syngnat.deskpeer.ui.design.components
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -91,6 +94,14 @@ fun Card(
             focused = resolvedFocusRing && state.focused && onClick != null,
             cornerRadius = radius ?: recipe.radius ?: surface.radius,
         )
+    if (recipe.animateContent) {
+        surfaceModifier = surfaceModifier.animateContentSize(
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = recipe.contentStiffness ?: Spring.StiffnessMediumLow,
+            ),
+        )
+    }
     if (onClick != null) {
         surfaceModifier = surfaceModifier.clickable(
             interactionSource = interaction,

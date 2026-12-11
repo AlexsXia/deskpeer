@@ -1,8 +1,6 @@
 package top.syngnat.deskpeer.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -14,7 +12,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,7 +31,6 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -113,43 +109,6 @@ fun BrandLockup(
                 )
             }
         }
-    }
-}
-
-@Composable
-fun PaperPanel(
-    modifier: Modifier = Modifier,
-    padding: Dp = 18.dp,
-    highlighted: Boolean = false,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    val p = LocalDeskPeerPalette.current
-    val reduced = rememberN4ReducedMotion()
-    val shape = RoundedCornerShape(18.dp)
-    val borderColor by animateColorAsState(
-        targetValue = if (highlighted) p.accentBorder else p.border,
-        animationSpec = N4Motion.feedbackTween(reduced),
-        label = "12t_panel_border",
-    )
-    val bgColor by animateColorAsState(
-        targetValue = if (highlighted) p.surfaceAlt else p.surface,
-        animationSpec = N4Motion.feedbackTween(reduced),
-        label = "12t_panel_bg",
-    )
-    Surface(
-        modifier = modifier
-            .clip(shape)
-            .border(1.dp, borderColor, shape)
-            .animateContentSize(N4Motion.softSpring(reduced)),
-        shape = shape,
-        color = bgColor,
-        contentColor = p.textPrimary,
-        shadowElevation = 0.dp,
-    ) {
-        Column(
-            modifier = Modifier.padding(padding),
-            content = content,
-        )
     }
 }
 

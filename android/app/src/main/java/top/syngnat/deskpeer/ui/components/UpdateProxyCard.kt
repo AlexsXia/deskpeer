@@ -40,6 +40,7 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.update.UpdateProxyConfig
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
@@ -69,7 +70,7 @@ fun UpdateProxyCard(
         password = password,
     )
 
-    PaperPanel(padding = 16.dp) {
+    DesignCard(padding = 16.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.update_proxy_title), color = p.textPrimary, style = MaterialTheme.typography.titleMedium)

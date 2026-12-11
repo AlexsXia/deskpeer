@@ -4,7 +4,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import top.syngnat.deskpeer.ui.design.BottomBarRecipe
 import top.syngnat.deskpeer.ui.design.ButtonRecipe
+import top.syngnat.deskpeer.ui.design.CardRecipe
 import top.syngnat.deskpeer.ui.design.MaterialKind
 import top.syngnat.deskpeer.ui.design.SectionLabelRecipe
 import top.syngnat.deskpeer.ui.design.StatusPillRecipe
@@ -73,6 +75,45 @@ object TwelveTThemeStyle {
             tones = flatTones(colors),
             components = ThemeComponentRecipes(
                 sectionLabel = SectionLabelRecipe(paddingStart = 0.dp, paddingBottom = 0.dp),
+                cardBase = CardRecipe(
+                    padding = 18.dp,
+                    gap = 0.dp,
+                    radius = 18.dp,
+                    fillWidth = false,
+                    showRipple = false,
+                    showFocusRing = false,
+                    animateContent = true,
+                    contentStiffness = 260f,
+                ),
+                bottomBar = BottomBarRecipe(
+                    floating = false,
+                    containerColor = colors.surface,
+                    dividerColor = colors.border,
+                    selectedColor = colors.accent,
+                    inactiveColor = colors.textMuted,
+                    iconSize = 20.dp,
+                    labelStyle = TextStyleRole(12.sp, FontWeight.Medium),
+                    selectedLabelWeight = FontWeight.Medium,
+                    unselectedLabelWeight = FontWeight.Medium,
+                    itemMinHeight = 48.dp,
+                    itemPaddingTop = 11.dp,
+                    itemPaddingBottom = 5.dp,
+                    itemPaddingHorizontal = 8.dp,
+                    itemSpacing = 4.dp,
+                    iconLabelGap = 3.dp,
+                    itemRipple = true,
+                    itemRadius = 12.dp,
+                    horizontalPadding = 12.dp,
+                    verticalPadding = 6.dp,
+                    showDivider = true,
+                    showThumb = false,
+                    selectionIndicator = true,
+                    indicatorWidth = 24.dp,
+                    indicatorHeight = 3.dp,
+                    indicatorOffsetY = 4.dp,
+                    indicatorColor = colors.accent,
+                    selectionStiffness = 520f,
+                ),
                 statusPill = StatusPillRecipe(
                     horizontalPadding = 10.dp,
                     dotSpacing = 6.dp,

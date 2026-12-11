@@ -47,7 +47,6 @@ import androidx.navigation.compose.rememberNavController
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.ui.components.BootScreen
-import top.syngnat.deskpeer.ui.components.DeskPeerBottomBar
 import top.syngnat.deskpeer.ui.design.LocalThemeStyle
 import top.syngnat.deskpeer.ui.design.components.BottomBar as DesignBottomBar
 import top.syngnat.deskpeer.ui.design.components.BottomBarItem
@@ -511,15 +510,35 @@ private fun AppNavigation(
                         ),
                 )
             } else {
-                DeskPeerBottomBar(
-                    selected = tabForRoute(currentRoute),
-                    loggedIn = rootUiState.loggedIn,
-                    onSelect = { tab ->
-                        val dest = routeForTab(tab, viewModel.isLoggedInSnapshot())
+                val loggedIn = rootUiState.loggedIn
+                DesignBottomBar(
+                    items = listOf(
+                        BottomBarItem(
+                            id = MobileTab.PRIMARY.name,
+                            label = stringResource(if (loggedIn) R.string.bottom_devices else R.string.bottom_sign_in),
+                            icon = if (loggedIn) Icons.Outlined.Devices else Icons.Outlined.Person,
+                        ),
+                        BottomBarItem(
+                            id = MobileTab.GUEST.name,
+                            label = stringResource(R.string.bottom_code),
+                            icon = Icons.Outlined.QrCodeScanner,
+                        ),
+                        BottomBarItem(
+                            id = MobileTab.SETTINGS.name,
+                            label = stringResource(R.string.bottom_settings),
+                            icon = Icons.Outlined.Settings,
+                        ),
+                    ),
+                    selectedId = tabForRoute(currentRoute).name,
+                    onSelect = { id ->
+                        val dest = routeForTab(MobileTab.valueOf(id), viewModel.isLoggedInSnapshot())
                         if (currentRoute != dest) {
                             navigateToRoot(dest)
                         }
                     },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)),
                 )
             }
         }

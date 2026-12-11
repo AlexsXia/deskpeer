@@ -24,10 +24,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.Password
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarOutline
@@ -72,11 +75,12 @@ import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.MobileTab
 import top.syngnat.deskpeer.ui.components.BrandLockup
-import top.syngnat.deskpeer.ui.components.DeskPeerBottomBar
+import top.syngnat.deskpeer.ui.design.components.BottomBar as DesignBottomBar
+import top.syngnat.deskpeer.ui.design.components.BottomBarItem
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.FieldError
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
-import top.syngnat.deskpeer.ui.components.PaperPanel
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
@@ -275,7 +279,7 @@ fun HomeScreen(
                 item { EmptyComputersPanel() }
             } else {
                 item {
-                    PaperPanel(modifier = Modifier.fillMaxWidth(), padding = 0.dp) {
+                    DesignCard(modifier = Modifier.fillMaxWidth(), padding = 0.dp) {
                         filteredDevices.forEachIndexed { index, device ->
                             DeviceRow(
                                 device = device,
@@ -300,17 +304,33 @@ fun HomeScreen(
             item { Spacer(Modifier.height(20.dp)) }
         }
         if (showBottomBar) {
-            DeskPeerBottomBar(
-                selected = MobileTab.PRIMARY,
-                loggedIn = uiState.loggedIn,
-                applyBottomInsets = false,
-                onSelect = { tab ->
-                    when (tab) {
+            DesignBottomBar(
+                items = listOf(
+                    BottomBarItem(
+                        id = MobileTab.PRIMARY.name,
+                        label = stringResource(if (uiState.loggedIn) R.string.bottom_devices else R.string.bottom_sign_in),
+                        icon = if (uiState.loggedIn) Icons.Outlined.Devices else Icons.Outlined.Person,
+                    ),
+                    BottomBarItem(
+                        id = MobileTab.GUEST.name,
+                        label = stringResource(R.string.bottom_code),
+                        icon = Icons.Outlined.QrCodeScanner,
+                    ),
+                    BottomBarItem(
+                        id = MobileTab.SETTINGS.name,
+                        label = stringResource(R.string.bottom_settings),
+                        icon = Icons.Outlined.Settings,
+                    ),
+                ),
+                selectedId = MobileTab.PRIMARY.name,
+                onSelect = { id ->
+                    when (MobileTab.valueOf(id)) {
                         MobileTab.GUEST -> onOpenGuest()
                         MobileTab.SETTINGS -> onOpenSettings()
                         MobileTab.PRIMARY -> Unit
                     }
                 },
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
@@ -361,9 +381,10 @@ private fun FilterChipItem(label: String, selected: Boolean, onClick: () -> Unit
 @Composable
 private fun QuickCodePanel(onClick: () -> Unit) {
     val p = LocalDeskPeerPalette.current
-    PaperPanel(
+    DesignCard(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        highlighted = true,
+        fill = p.surfaceAlt,
+        borderColor = p.accentBorder,
         padding = 0.dp,
     ) {
         Row(
@@ -391,7 +412,7 @@ private fun QuickCodePanel(onClick: () -> Unit) {
 @Composable
 private fun EmptyComputersPanel() {
     val p = LocalDeskPeerPalette.current
-    PaperPanel(modifier = Modifier.fillMaxWidth(), padding = 22.dp) {
+    DesignCard(modifier = Modifier.fillMaxWidth(), padding = 22.dp) {
         Box(
             Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(p.accentSoft),
             contentAlignment = Alignment.Center,
