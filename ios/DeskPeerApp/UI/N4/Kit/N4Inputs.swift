@@ -3,41 +3,35 @@ import UIKit
 
 struct N4FieldBox<Content: View>: View {
     @Environment(\.n4Palette) private var n4
+    @Environment(\.deskPeerThemeStyle) private var theme
     let label: String
     var focused: Bool = false
     var isError: Bool = false
     @ViewBuilder var content: () -> Content
 
+    private var styleOverride: DeskPeerSurfaceStyle? {
+        guard focused || isError else { return nil }
+        var style = theme.surface(.groove)
+        style.borderGradient = []
+        if isError {
+            style.border = n4.danger
+        } else {
+            style.borderGradient = n4.chamferFocus
+        }
+        style.borderWidth = n4.focusWidth
+        return style
+    }
+
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
-        VStack(alignment: .leading, spacing: 5) {
-            if !label.isEmpty {
-                Text(label)
-                    .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                    .foregroundStyle(isError ? n4.danger : (focused ? n4.focusRing : n4.textMuted))
-                    .padding(.leading, 2)
-            }
+        DeskPeerFieldChrome(
+            label: label,
+            focused: focused,
+            isError: isError,
+            showsState: false,
+            styleOverride: styleOverride,
+            labelGap: 5
+        ) {
             content()
-                .font(.system(size: N4TokensGen.textBase))
-                .foregroundStyle(n4.textPrimary)
-                .padding(.horizontal, N4TokensGen.spaceS3)
-                .padding(.vertical, 11)
-                .background(n4.grooveGradient, in: shape)
-                .overlay(alignment: .top) {
-                    LinearGradient(colors: [n4.grooveInsetShadow, .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 5)
-                        .clipShape(shape)
-                        .allowsHitTesting(false)
-                }
-                .overlay {
-                    if isError {
-                        shape.stroke(n4.danger, lineWidth: n4.focusWidth)
-                    } else if focused {
-                        shape.stroke(n4.chamferGradient(n4.chamferFocus), lineWidth: n4.focusWidth)
-                    } else {
-                        shape.stroke(n4.chamferGradient(n4.chamferGroove), lineWidth: n4.rimWidth)
-                    }
-                }
         }
     }
 }
@@ -55,31 +49,34 @@ struct N4ToggleSwitch: View {
         let offFill = onStage ? n4.stageRaised : n4.grooveStart
         let offBorder = onStage ? n4.stageBorder : n4.divider
         let onBorder = onStage ? n4.stageAccent : (n4.chamferPrimary.first ?? n4.divider)
-        let knobFill = onStage
-            ? (isOn ? n4.stageAccentText : (n4.dark ? n4.stageText : n4.thumbStart))
-            : (isOn ? n4.textOnPrimary : n4.thumbStart)
-        Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            withAnimation(N4Motion.snappy(reduced: reducedMotion)) {
-                isOn.toggle()
-            }
-        } label: {
-            ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule()
-                    .fill(isOn ? onFill : offFill)
-                    .overlay(Capsule().stroke(isOn ? onBorder : offBorder, lineWidth: 1))
-                Circle()
-                    .fill(knobFill)
-                    .overlay(Circle().stroke((isOn || (onStage && n4.dark)) ? Color.clear : n4.divider, lineWidth: 1))
-                    .shadow(color: n4.thumbDrop, radius: 2, x: 0, y: 1)
-                    .frame(width: 20, height: 20)
-                    .padding(3)
-            }
-            .frame(width: 46, height: 26)
-            .opacity(disabled ? N4MotionTokensGen.disabledOpacity : 1.0)
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
+        DeskPeerToggleSwitch(
+            isOn: $isOn,
+            disabled: disabled,
+            onChange: { _ in
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            },
+            animation: N4Motion.snappy(reduced: reducedMotion),
+            width: 46,
+            height: 26,
+            knobSize: 20,
+            onSurfaceOverride: DeskPeerSurfaceStyle(
+                fill: onFill,
+                border: onBorder,
+                borderWidth: 1,
+                content: n4.textOnPrimary
+            ),
+            offSurfaceOverride: DeskPeerSurfaceStyle(
+                fill: offFill,
+                border: offBorder,
+                borderWidth: 1,
+                content: n4.textPrimary
+            ),
+            knobOnColor: onStage ? n4.stageAccentText : n4.textOnPrimary,
+            knobOffColor: onStage ? (n4.dark ? n4.stageText : n4.thumbStart) : n4.thumbStart,
+            knobBorderOnColor: .clear,
+            knobBorderOffColor: (onStage && n4.dark) ? .clear : n4.divider,
+            knobShadow: DeskPeerShadow(color: n4.thumbDrop, radius: 2, x: 0, y: 1)
+        )
         .accessibilityAddTraits(.isButton)
         .accessibilityValue(isOn ? L10n.t("开") : L10n.t("关"))
     }

@@ -48,6 +48,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.ui.design.DeskPeerThemeStyle
+import top.syngnat.deskpeer.ui.design.ShadowStyle
+import top.syngnat.deskpeer.ui.design.TextStyleRole
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
@@ -150,57 +154,45 @@ fun N4PrimaryButton(
     val activePress = pressed && enabled && !loading
     val scale by animateFloatAsState(if (activePress) N4MotionTokensGen.PRESS_SCALE else 1f, N4Motion.snappySpring(reduced), label = "n4_p_scale")
     val dipY by animateDpAsState(if (activePress) 1.5.dp else 0.dp, N4Motion.snappySpring(reduced), label = "n4_p_dip")
-    val shadowY by animateDpAsState(if (activePress) 1.dp else N4TokensGen.ShadowCardElevation2Y, N4Motion.snappySpring(reduced), label = "n4_p_sy")
-    val shadowBlur by animateDpAsState(if (activePress) 4.dp else N4TokensGen.ShadowCardElevation2Blur, N4Motion.snappySpring(reduced), label = "n4_p_sb")
-    val radius = N4TokensGen.RadiusMd
-    val shape = RoundedCornerShape(radius)
+    val theme = remember(n4.dark) { DeskPeerThemeStyle.resolve(N4TokensGen.PRESET_ID, n4.dark) }
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                translationY = dipY.toPx()
-            }
-            .alpha(if (enabled || loading) 1f else N4MotionTokensGen.DISABLED_OPACITY)
-            .then(if (enabled) Modifier.n4DropShadow(radius, n4.cardDrop, shadowY, shadowBlur) else Modifier)
-            .clip(shape)
-            .background(n4.primaryBrush(), shape)
-            .n4TopSpecular(radius, n4.cardSpecular)
-            .border(BorderStroke(n4.rimWidth, n4.chamferBrush(n4.chamferPrimary)), shape)
-            .clickable(
-                enabled = enabled && !loading,
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
-                },
-            )
-            .padding(horizontal = N4TokensGen.SpaceS4, vertical = N4TokensGen.SpaceS3),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (loading) {
-            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = n4.textOnPrimary)
-        } else {
-            if (icon != null) {
-                Icon(icon, contentDescription = null, tint = n4.textOnPrimary, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.size(N4TokensGen.SpaceS2))
-            }
-            Text(
-                text = text,
-                color = n4.textOnPrimary,
-                fontSize = N4TokensGen.TextBase,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
+    DesignButton(
+        label = text,
+        theme = theme,
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
+        modifier = modifier.graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+            translationY = dipY.toPx()
+        },
+        variant = ButtonVariant.Primary,
+        icon = icon,
+        minHeight = 48.dp,
+        paddingHorizontal = N4TokensGen.SpaceS4,
+        paddingVertical = N4TokensGen.SpaceS3,
+        textStyle = TextStyleRole(N4TokensGen.TextBase, FontWeight.SemiBold),
+        iconSize = 18.dp,
+        gap = N4TokensGen.SpaceS2,
+        disabled = !enabled,
+        loading = loading,
+        loadingSize = 18.dp,
+        fullWidth = true,
+        disabledAlpha = if (loading) 1f else N4MotionTokensGen.DISABLED_OPACITY,
+        interactionSource = interaction,
+        pressedShadows = listOf(
+            ShadowStyle(
+                color = n4.cardDrop,
+                offsetY = 1.dp,
+                blur = 4.dp,
+            ),
+        ),
+        pressedShadowSpec = N4Motion.snappySpring(reduced),
+        shadowsEnabled = enabled,
+        focusRing = false,
+    )
 }
 
 /**
@@ -222,49 +214,31 @@ fun N4SecondaryButton(
     val activePress = pressed && enabled
     val scale by animateFloatAsState(if (activePress) N4MotionTokensGen.PRESS_SCALE else 1f, N4Motion.snappySpring(reduced), label = "n4_s_scale")
     val dipY by animateDpAsState(if (activePress) 1.5.dp else 0.dp, N4Motion.snappySpring(reduced), label = "n4_s_dip")
-    val radius = N4TokensGen.RadiusMd
-    val shape = RoundedCornerShape(radius)
-    val fg = if (danger) n4.danger else n4.textPrimary
-    val bgModifier = if (danger) {
-        Modifier.background(n4.dangerSoft, shape).border(n4.rimWidth, n4.danger.copy(alpha = 0.42f), shape)
-    } else {
-        Modifier
-            .n4DropShadow(radius, n4.thumbDrop, N4TokensGen.ShadowThumbElevation2Y, N4TokensGen.ShadowThumbElevation2Blur)
-            .background(n4.keycapBrush(), shape)
-            .n4TopSpecular(radius, n4.thumbSpecular)
-            .border(BorderStroke(n4.rimWidth, n4.chamferBrush(n4.chamferKeycap)), shape)
-    }
+    val theme = remember(n4.dark) { DeskPeerThemeStyle.resolve(N4TokensGen.PRESET_ID, n4.dark) }
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 46.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                translationY = dipY.toPx()
-            }
-            .alpha(if (enabled) 1f else N4MotionTokensGen.DISABLED_OPACITY)
-            .clip(shape)
-            .then(bgModifier)
-            .clickable(enabled = enabled, interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
-            .padding(horizontal = N4TokensGen.SpaceS4, vertical = N4TokensGen.SpaceS3),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (icon != null) {
-            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(17.dp))
-            Spacer(Modifier.size(N4TokensGen.SpaceS2))
-        }
-        Text(
-            text = text,
-            color = fg,
-            fontSize = N4TokensGen.TextBase,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+    DesignButton(
+        label = text,
+        theme = theme,
+        onClick = onClick,
+        modifier = modifier.graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+            translationY = dipY.toPx()
+        },
+        variant = if (danger) ButtonVariant.Danger else ButtonVariant.Secondary,
+        icon = icon,
+        minHeight = 46.dp,
+        paddingHorizontal = N4TokensGen.SpaceS4,
+        paddingVertical = N4TokensGen.SpaceS3,
+        textStyle = TextStyleRole(N4TokensGen.TextBase, FontWeight.SemiBold),
+        iconSize = 17.dp,
+        gap = N4TokensGen.SpaceS2,
+        disabled = !enabled,
+        fullWidth = true,
+        disabledAlpha = N4MotionTokensGen.DISABLED_OPACITY,
+        interactionSource = interaction,
+        focusRing = false,
+    )
 }
 
 @Composable

@@ -52,6 +52,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import top.syngnat.deskpeer.ui.design.DeskPeerThemeStyle
+import top.syngnat.deskpeer.ui.design.ShadowStyle
+import top.syngnat.deskpeer.ui.design.SurfaceRole
+import top.syngnat.deskpeer.ui.design.SurfaceStyle
+import top.syngnat.deskpeer.ui.design.TextStyleRole
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
+import top.syngnat.deskpeer.ui.design.components.ToggleRow as DesignToggleRow
+import top.syngnat.deskpeer.ui.design.components.ToggleSwitch as DesignToggleSwitch
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
@@ -80,68 +88,32 @@ fun N4TextField(
     trailingIcon: (@Composable () -> Unit)? = null,
 ) {
     val n4 = LocalN4Palette.current
-    val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    val radius = N4TokensGen.RadiusMd
-    val shape = RoundedCornerShape(radius)
-    val borderMod = when {
-        isError -> Modifier.border(n4.focusWidth, n4.danger, shape)
-        focused -> Modifier.border(BorderStroke(n4.focusWidth, n4.chamferBrush(n4.chamferFocus)), shape)
-        else -> Modifier.border(BorderStroke(n4.rimWidth, n4.chamferBrush(n4.chamferGroove)), shape)
-    }
-
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        if (label.isNotBlank()) {
-            Text(
-                text = label,
-                color = when {
-                    isError -> n4.danger
-                    focused -> n4.focusRing
-                    else -> n4.textMuted
-                },
-                fontSize = N4TokensGen.TextXs,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 2.dp),
-            )
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(n4.grooveBrush(), shape)
-                .n4GrooveInset(radius, n4.grooveInsetShadow)
-                .then(borderMod),
-        ) {
-            TextField(
-                value = value,
-                onValueChange = onValueChange,
-                enabled = enabled,
-                singleLine = singleLine,
-                isError = isError,
-                interactionSource = interaction,
-                visualTransformation = visualTransformation,
-                keyboardOptions = keyboardOptions,
-                keyboardActions = keyboardActions,
-                trailingIcon = trailingIcon,
-                placeholder = (placeholder ?: label.takeIf { it.isNotBlank() })?.let {
-                    { Text(it, color = n4.textMuted, fontSize = N4TokensGen.TextBase, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                },
-                textStyle = LocalTextStyle.current.copy(color = n4.textPrimary, fontSize = N4TokensGen.TextBase),
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                    disabledContainerColor = Color.Transparent,
-                    errorContainerColor = Color.Transparent,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                    disabledIndicatorColor = Color.Transparent,
-                    errorIndicatorColor = Color.Transparent,
-                    cursorColor = n4.focusRing,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
+    val theme = remember(n4.dark) { DeskPeerThemeStyle.resolve(N4TokensGen.PRESET_ID, n4.dark) }
+    DesignField(
+        value = value,
+        onChange = onValueChange,
+        theme = theme,
+        modifier = modifier,
+        label = label.takeIf { it.isNotBlank() },
+        placeholder = placeholder ?: label.takeIf { it.isNotBlank() },
+        hasError = isError,
+        disabled = !enabled,
+        minHeight = 0.dp,
+        singleLine = singleLine,
+        visualTransformation = visualTransformation,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        trailingIcon = trailingIcon,
+        labelGap = 5.dp,
+        labelPaddingStart = 2.dp,
+        contentPaddingVertical = 11.dp,
+        errorBorderWidth = n4.focusWidth,
+        disabledTextColor = n4.textMuted,
+        focusedSurface = theme.surface(SurfaceRole.Groove).copy(
+            borderStops = n4.chamferFocus,
+            borderWidth = n4.focusWidth,
+        ),
+    )
 }
 
 /**
@@ -158,72 +130,56 @@ fun N4ToggleSwitch(
     val n4 = LocalN4Palette.current
     val reduced = rememberN4ReducedMotion()
     val haptic = LocalHapticFeedback.current
-    val trackW = 46.dp
-    val trackH = 26.dp
-    val knobSize = 20.dp
-    val pad = 3.dp
-    val knobX by animateDpAsState(
-        targetValue = if (checked) trackW - knobSize - pad * 2 else 0.dp,
-        animationSpec = N4Motion.snappySpring(reduced),
-        label = "n4_sw_x",
-    )
+    val theme = remember(n4.dark) { DeskPeerThemeStyle.resolve(N4TokensGen.PRESET_ID, n4.dark) }
     val onFill = if (onStage) n4.stageAccent else n4.primaryStart
     val offFill = if (onStage) n4.stageRaised else n4.grooveStart
-    val trackColor by animateColorAsState(
-        targetValue = if (checked) onFill else offFill,
-        animationSpec = N4Motion.feedbackTween(reduced),
-        label = "n4_sw_bg",
-    )
-    val knobTarget = when {
-        onStage && checked -> n4.stageAccentText
+    val onBorder = if (onStage) n4.stageAccent else n4.chamferPrimary.first()
+    val offBorder = if (onStage) n4.stageBorder else n4.divider
+    val knobOn = when {
+        onStage -> n4.stageAccentText
+        else -> n4.textOnPrimary
+    }
+    val knobOff = when {
         onStage -> if (n4.dark) n4.stageText else n4.thumbStart
-        checked -> n4.textOnPrimary
         else -> n4.thumbStart
     }
-    val knobColor by animateColorAsState(
-        targetValue = knobTarget,
-        animationSpec = N4Motion.feedbackTween(reduced),
-        label = "n4_sw_knob",
-    )
-    val borderColor = when {
-        checked && onStage -> n4.stageAccent
-        checked -> n4.chamferPrimary.first()
-        onStage -> n4.stageBorder
-        else -> n4.divider
-    }
-    val pill = RoundedCornerShape(N4TokensGen.RadiusPill)
+    val knobBorderOff = if (onStage && n4.dark) Color.Transparent else n4.divider
+    val pillRadius = N4TokensGen.RadiusPill
 
-    Box(
-        modifier = modifier
-            .width(trackW)
-            .height(trackH)
-            .alpha(if (enabled) 1f else N4MotionTokensGen.DISABLED_OPACITY)
-            .clip(pill)
-            .background(trackColor, pill)
-            .then(if (!checked && !onStage) Modifier.n4GrooveInset(13.dp, n4.grooveInsetShadow) else Modifier)
-            .border(1.dp, borderColor, pill)
-            .clickable(
-                enabled = enabled,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.Switch,
-            ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onCheckedChange(!checked)
-            }
-            .padding(pad),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Box(
-            modifier = Modifier
-                .offset(x = knobX)
-                .size(knobSize)
-                .n4DropShadow(10.dp, n4.thumbDrop, 1.dp, 3.dp)
-                .clip(CircleShape)
-                .background(knobColor, CircleShape)
-                .border(1.dp, if (checked || (onStage && n4.dark)) Color.Transparent else n4.divider, CircleShape),
-        )
-    }
+    DesignToggleSwitch(
+        checked = checked,
+        onCheckedChange = { next ->
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onCheckedChange(next)
+        },
+        theme = theme,
+        modifier = modifier,
+        enabled = enabled,
+        onSurface = SurfaceStyle(
+            fill = onFill,
+            border = onBorder,
+            borderWidth = 1.dp,
+            content = n4.textOnPrimary,
+            radius = pillRadius,
+        ),
+        offSurface = SurfaceStyle(
+            fill = offFill,
+            border = offBorder,
+            borderWidth = 1.dp,
+            content = n4.textPrimary,
+            radius = pillRadius,
+            insetShadow = if (onStage) null else n4.grooveInsetShadow,
+        ),
+        knobOnColor = knobOn,
+        knobOffColor = knobOff,
+        knobBorderOnColor = Color.Transparent,
+        knobBorderOffColor = knobBorderOff,
+        knobShadow = ShadowStyle(color = n4.thumbDrop, offsetY = 1.dp, blur = 3.dp),
+        trackAnimationSpec = N4Motion.snappySpring(reduced),
+        colorAnimationSpec = N4Motion.feedbackTween(reduced),
+        disabledAlpha = N4MotionTokensGen.DISABLED_OPACITY,
+        focusRing = false,
+    )
 }
 
 /**
@@ -331,23 +287,20 @@ fun N4ToggleRow(
     modifier: Modifier = Modifier,
 ) {
     val n4 = LocalN4Palette.current
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { onCheckedChange(!checked) }
-            .padding(vertical = N4TokensGen.SpaceS2),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = N4TokensGen.SpaceS3), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, color = n4.textPrimary, fontSize = N4TokensGen.TextBase, fontWeight = FontWeight.Medium)
-            if (subtitle.isNotBlank()) {
-                Text(subtitle, color = n4.textMuted, fontSize = N4TokensGen.TextXs)
-            }
-        }
-        N4ToggleSwitch(checked = checked, onCheckedChange = onCheckedChange)
-    }
+    val theme = remember(n4.dark) { DeskPeerThemeStyle.resolve(N4TokensGen.PRESET_ID, n4.dark) }
+    DesignToggleRow(
+        title = title,
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        theme = theme,
+        modifier = modifier,
+        subtitle = subtitle.takeIf { it.isNotBlank() },
+        showSurface = false,
+        paddingHorizontal = 0.dp,
+        titleStyle = TextStyleRole(N4TokensGen.TextBase, FontWeight.Medium),
+        subtitleStyle = TextStyleRole(N4TokensGen.TextXs, FontWeight.Normal),
+        switchContent = {
+            N4ToggleSwitch(checked = checked, onCheckedChange = onCheckedChange)
+        },
+    )
 }

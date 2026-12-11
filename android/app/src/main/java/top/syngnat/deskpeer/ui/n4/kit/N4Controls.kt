@@ -50,6 +50,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.ui.MobileTab
+import top.syngnat.deskpeer.ui.design.DeskPeerThemeStyle
+import top.syngnat.deskpeer.ui.design.components.SegmentItem
+import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
@@ -73,83 +76,22 @@ fun N4SegmentedRow(
     val n4 = LocalN4Palette.current
     val reduced = rememberN4ReducedMotion()
     val haptic = LocalHapticFeedback.current
-    val safeIndex = selectedIndex.coerceIn(0, items.lastIndex)
-    val grooveRadius = N4TokensGen.RadiusMd
-    val thumbRadius = N4TokensGen.RadiusSm
-    val grooveShape = RoundedCornerShape(grooveRadius)
-    val thumbShape = RoundedCornerShape(thumbRadius)
-    val pad = 4.dp
+    val theme = remember(n4.dark) { DeskPeerThemeStyle.resolve(N4TokensGen.PRESET_ID, n4.dark) }
 
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(44.dp)
-            .clip(grooveShape)
-            .background(n4.grooveBrush(), grooveShape)
-            .n4GrooveInset(grooveRadius, n4.grooveInsetShadow)
-            .border(BorderStroke(n4.rimWidth, n4.chamferBrush(n4.chamferGroove)), grooveShape)
-            .padding(pad),
-    ) {
-        val slotWidth = maxWidth / items.size
-        val thumbOffsetX by animateDpAsState(
-            targetValue = slotWidth * safeIndex,
-            animationSpec = N4Motion.snappySpring(reduced),
-            label = "n4_seg_thumb_x",
-        )
-
-        // Gliding porcelain thumb layer
-        Box(
-            modifier = Modifier
-                .offset(x = thumbOffsetX)
-                .width(slotWidth)
-                .fillMaxHeight()
-                .n4DropShadow(thumbRadius, n4.thumbDrop, N4TokensGen.ShadowThumbElevation2Y, N4TokensGen.ShadowThumbElevation2Blur)
-                .clip(thumbShape)
-                .background(n4.thumbBrush(), thumbShape)
-                .n4TopSpecular(thumbRadius, n4.thumbSpecular)
-                .border(BorderStroke(n4.rimWidth, n4.chamferBrush(n4.chamferThumb)), thumbShape),
-        )
-
-        // Foreground labels (fixed FontWeight.SemiBold per L-020/L-022 to avoid horizontal jitter)
-        Row(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
-            items.forEachIndexed { idx, label ->
-                val selected = idx == safeIndex
-                val fg by animateColorAsState(
-                    targetValue = if (selected) n4.textPrimary else n4.textMuted,
-                    animationSpec = N4Motion.feedbackTween(reduced),
-                    label = "n4_seg_fg_$idx",
-                )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(thumbShape)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            role = Role.Tab,
-                        ) {
-                            if (idx != safeIndex) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelect(idx)
-                            }
-                        }
-                        .padding(horizontal = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        color = fg,
-                        fontSize = N4TokensGen.TextSm,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-            }
-        }
-    }
+    DesignSegmented(
+        items = items.map { SegmentItem(label = it) },
+        selectedIndex = selectedIndex,
+        onSelect = { index ->
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onSelect(index)
+        },
+        theme = theme,
+        modifier = modifier,
+        fullWidth = true,
+        height = 44.dp,
+        inactiveColor = n4.textMuted,
+        thumbAnimationSpec = N4Motion.snappySpring(reduced),
+    )
 }
 
 /**

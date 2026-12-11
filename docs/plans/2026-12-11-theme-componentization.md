@@ -854,6 +854,10 @@ ios/DeskPeerApp/UI/
   - `Card` 增加 `fill`、`borderColor`、`fillWidth`、`showRipple`、`showFocusRing`、`contentModifier` 迁移覆盖；`StatusPill` 增加前景/背景/边框/圆点/间距/字重覆盖。
   - `Surface` 绘制顺序修正为 fill → content → inset → specular，与 N4 kit 一致。
 - 验证：`bash gradlew :app:compileDebugKotlin :app:testDebugUnitTest`（307 个测试、0 失败；一次 `NatProbeTest` 偶发失败重跑通过）、`:app:lintDebug` 通过。
+- 第三批 Android 控件迁移：
+  - `Button` 增加 `minHeight`、文字角色、图标尺寸/间距、loading 尺寸、禁用透明度、外部 `InteractionSource` 与按压阴影插值；`themeSurface` 支持按压阴影动画与独立 `themeShadow`；`Segmented` 改为滑动拇指并支持 inactive 颜色与动画覆盖；`ToggleSwitch` 公开并支持表面/旋钮/边框/阴影/动画覆盖，`ToggleRow` 增加无表面模式、内边距与文字样式覆盖。
+  - `N4PrimaryButton`/`N4SecondaryButton` 迁移为共享 `Button` 薄包装，保留 N4 弹性按压、触感、阴影收紧与 0.42 禁用透明度；`N4SegmentedRow` 迁移到共享 `Segmented`（N4 弹簧、haptic、textMuted 未选中色）；`N4ToggleSwitch`/`N4ToggleRow` 迁移到共享 `ToggleSwitch`/`ToggleRow`（onStage 调色板、groove inset、knob 阴影与弹簧）；`N4TextField` 迁移到共享 `Field`（trailing icon、可视变换、键盘参数、N4 焦点/错误边框与 46dp 高度）。
+  - 验证：`bash gradlew :app:compileDebugKotlin :app:testDebugUnitTest` 与 `:app:lintDebug` 通过。
 
 ### 12.5 PR 6（iOS 组件层，已完成）
 
@@ -866,11 +870,17 @@ ios/DeskPeerApp/UI/
   - `DeskPeerSurface` 增加 `styleOverride`/`decorOpacity`/`shadowsEnabled`；`DeskPeerButton` 增加 inline/overlay loading、图标/尺寸/前景/表面覆盖、禁用填充透明度与阴影抑制、按压缩放/位移参数；`DeskPeerCard` 增加圆角/表面覆盖与内容裁剪；`DeskPeerStatusPill` 增加字体/颜色/边框/圆点/间距覆盖；`DeskPeerSegmented` 增加禁用透明度、hover 开关与选中动画覆盖；`DeskPeerBottomBarView` 增加每项几何/颜色/分隔线/背景与 matched geometry 覆盖。
   - `ThemeStyle` 增加底栏 recipe；12T 根视图删除私有 `DeskPeerBottomBar` 实现，改用共享底栏并保留安全区表面；`AppTab` 增加 `navigationID` 映射。
 - 验证：`xcodebuild -project ios/DeskPeer.xcodeproj -scheme DeskPeer -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/deskpeer-derived-data CODE_SIGNING_ALLOWED=NO build` → `BUILD SUCCEEDED`；`go test ./internal/repoguard` 通过。
+- 第三批 iOS N4 输入/开关迁移：
+  - 从 `DeskPeerToggleRow` 抽出共享 `DeskPeerToggleSwitch`：支持表面/旋钮颜色/边框/阴影/动画覆盖，以及 `interactive: false` 供整行代管点击；`DeskPeerToggleRow` 改为复用共享开关，删除私有轨道实现。
+  - `N4ToggleSwitch` 改为共享开关的薄包装，保留 46×26 轨道、onStage 调色板、20px 旋钮、thumbDrop 阴影、N4 弹簧与轻触反馈；`N4ToggleRow` 复用迁移后的开关。
+  - 新增共享 `DeskPeerFieldChrome`（标签 + groove 表面 + 任意内容，支持焦点/错误样式覆盖与内容内边距）；`N4FieldBox` 改为薄包装，用 N4 chamfer 焦点/错误边框覆盖。
+  - 验证：xcodebuild `BUILD SUCCEEDED`；`go test ./internal/repoguard` 通过。
 
 ### 12.6 待完成
 
 - 页面级（screens）迁移：三端 kit 包装已统一到共享组件，但页面仍直接调用各 kit 的包装函数；下一步在页面层逐步替换为 `ui/design` / `UI/Design` / `kit/theme` 直调并删除重复包装（PR 8+）。
 - 桌面通用叶子与绘制件已全部迁移（含 `BrandMark`、`IconWell`）；桌面仅剩页面私有布局，无待迁移的通用组件。
+- 移动端剩余叶子：Android 的 `MinimalPillButton`/`MinimalIconButton`/`MinimalChip`/`MinimalQuickChip`/`MinimalTextField`/`MinimalBottomBar` 与 N4 `N4Slider`/`N4BottomBar`；iOS 的 `N4Slider`。
 - 移动端 N4 页面壳与共享 section（PR 8+）。
 - 三端 18 组合 gallery 截图验收；移动端暂无持久化 UI 测试目标（iOS 设计层仅做了临时可执行验证 + `xcodebuild` 编译验证）。
 

@@ -2,6 +2,10 @@ package top.syngnat.deskpeer.ui.design.components
 
 import android.graphics.BlurMaskFilter
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
@@ -20,9 +24,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp as lerpDp
 import top.syngnat.deskpeer.ui.design.ShadowStyle
 import top.syngnat.deskpeer.ui.design.SurfaceStyle
 import top.syngnat.deskpeer.ui.design.ThemeStyle
@@ -41,8 +47,16 @@ fun Modifier.themeSurface(
     pressed: Boolean = false,
     focused: Boolean = false,
     cornerRadius: Dp = style.radius,
+    pressedShadows: List<ShadowStyle>? = null,
+    pressedShadowSpec: FiniteAnimationSpec<Float>? = null,
+    shadowsEnabled: Boolean = true,
 ): Modifier {
     val active = hovered || pressed
+    val pressFraction by animateFloatAsState(
+        targetValue = if (pressed && !pressedShadows.isNullOrEmpty()) 1f else 0f,
+        animationSpec = pressedShadowSpec ?: spring(stiffness = Spring.StiffnessMediumLow),
+        label = "theme_surface_press_shadow",
+    )
     val fill by animateColorAsState(
         targetValue = if (active) style.hoverFill else style.fill,
         animationSpec = tween(durationMillis = 120),
@@ -62,10 +76,17 @@ fun Modifier.themeSurface(
     val stops = if (active) style.hoverBorderStops else style.borderStops
     val width = if (active) style.hoverBorderWidth else style.borderWidth
 
+    val shadows = if (pressFraction > 0f && !pressedShadows.isNullOrEmpty()) {
+        style.shadows.mapIndexed { index, base ->
+            lerpShadow(base, pressedShadows.getOrNull(index) ?: base, pressFraction)
+        }
+    } else {
+        style.shadows
+    }
     var result = this
-    if (style.shadows.isNotEmpty()) {
+    if (shadowsEnabled && shadows.isNotEmpty()) {
         result = result.drawBehind {
-            style.shadows.forEach { shadow -> drawShadowLayer(shadow, cornerRadius) }
+            shadows.forEach { shadow -> drawShadowLayer(shadow, cornerRadius) }
         }
     }
     result = result
@@ -88,6 +109,19 @@ fun Modifier.themeSurface(
     }
     return result
 }
+
+/** Paints a single semantic shadow layer behind the node (knobs and badges). */
+fun Modifier.themeShadow(shadow: ShadowStyle, cornerRadius: Dp): Modifier = drawBehind {
+    drawShadowLayer(shadow, cornerRadius)
+}
+
+private fun lerpShadow(from: ShadowStyle, to: ShadowStyle, fraction: Float): ShadowStyle = ShadowStyle(
+    color = lerp(from.color, to.color, fraction),
+    offsetY = lerpDp(from.offsetY, to.offsetY, fraction),
+    blur = lerpDp(from.blur, to.blur, fraction),
+    spread = lerpDp(from.spread, to.spread, fraction),
+    inset = to.inset,
+)
 
 private fun DrawScope.drawShadowLayer(shadow: ShadowStyle, cornerRadius: Dp) {
     if (shadow.blur <= 0.dp && shadow.offsetY == 0.dp) return

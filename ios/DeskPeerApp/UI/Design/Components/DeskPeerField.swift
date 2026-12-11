@@ -119,3 +119,82 @@ struct DeskPeerField: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 }
+
+/// Shared field chrome: optional label, semantic groove surface and arbitrary
+/// content. Themes can supply a focused/error surface override while the
+/// component keeps the label hierarchy consistent.
+struct DeskPeerFieldChrome<Content: View>: View {
+    @Environment(\.deskPeerThemeStyle) private var theme
+
+    var label: String?
+    var focused: Bool = false
+    var isError: Bool = false
+    /// When false the caller paints focus/error through `styleOverride`.
+    var showsState: Bool = true
+    var styleOverride: DeskPeerSurfaceStyle?
+    var labelStyle: DeskPeerTextStyle?
+    var contentPaddingX: CGFloat?
+    var contentPaddingY: CGFloat?
+    var labelGap: CGFloat?
+    private let content: () -> Content
+
+    init(
+        label: String? = nil,
+        focused: Bool = false,
+        isError: Bool = false,
+        showsState: Bool = true,
+        styleOverride: DeskPeerSurfaceStyle? = nil,
+        labelStyle: DeskPeerTextStyle? = nil,
+        contentPaddingX: CGFloat? = nil,
+        contentPaddingY: CGFloat? = nil,
+        labelGap: CGFloat? = nil,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.label = label
+        self.focused = focused
+        self.isError = isError
+        self.showsState = showsState
+        self.styleOverride = styleOverride
+        self.labelStyle = labelStyle
+        self.contentPaddingX = contentPaddingX
+        self.contentPaddingY = contentPaddingY
+        self.labelGap = labelGap
+        self.content = content
+    }
+
+    private var surfaceState: DeskPeerSurfaceState {
+        guard showsState else { return [] }
+        var state: DeskPeerSurfaceState = []
+        if focused { state.insert(.focused) }
+        if isError && !focused { state.insert(.error) }
+        return state
+    }
+
+    private var labelColor: Color {
+        if isError { return theme.colors.danger }
+        return focused ? theme.colors.focusRing : theme.colors.textMuted
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: labelGap ?? (theme.spacing.xs + 2)) {
+            if let label, !label.isEmpty {
+                Text(label)
+                    .deskPeerFont((labelStyle ?? theme.text[.caption]).weighted(600))
+                    .foregroundStyle(labelColor)
+                    .padding(.leading, 2)
+            }
+            DeskPeerSurface(
+                role: .groove,
+                radius: theme.recipes.field.radius,
+                state: surfaceState,
+                styleOverride: styleOverride
+            ) {
+                content()
+                    .font(.system(size: theme.text[.body].size))
+                    .foregroundStyle(theme.colors.textPrimary)
+                    .padding(.horizontal, contentPaddingX ?? theme.recipes.field.paddingX)
+                    .padding(.vertical, contentPaddingY ?? 11)
+            }
+        }
+    }
+}
