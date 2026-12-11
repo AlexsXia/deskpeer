@@ -7,6 +7,7 @@ import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.ui.design.ButtonRecipe
 import top.syngnat.deskpeer.ui.design.MaterialKind
 import top.syngnat.deskpeer.ui.design.SectionLabelRecipe
+import top.syngnat.deskpeer.ui.design.StatusPillRecipe
 import top.syngnat.deskpeer.ui.design.SurfaceStyle
 import top.syngnat.deskpeer.ui.design.TextStyleRole
 import top.syngnat.deskpeer.ui.design.ThemeColors
@@ -72,6 +73,16 @@ object TwelveTThemeStyle {
             tones = flatTones(colors),
             components = ThemeComponentRecipes(
                 sectionLabel = SectionLabelRecipe(paddingStart = 0.dp, paddingBottom = 0.dp),
+                statusPill = StatusPillRecipe(
+                    horizontalPadding = 10.dp,
+                    dotSpacing = 6.dp,
+                    dotSize = 6.dp,
+                    labelWeight = FontWeight.Medium,
+                    labelLineHeight = 16.sp,
+                    labelSoftWrap = false,
+                    tintBackgroundAlpha = 0.14f,
+                    tintBorderAlpha = 0.35f,
+                ),
                 buttonPrimary = ButtonRecipe(
                     minHeight = 48.dp,
                     paddingHorizontal = 16.dp,

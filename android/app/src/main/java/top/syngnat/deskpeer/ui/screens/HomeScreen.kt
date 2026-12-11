@@ -79,7 +79,7 @@ import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScree
 import top.syngnat.deskpeer.ui.components.PaperPanel
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
-import top.syngnat.deskpeer.ui.components.StatusPill
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 
@@ -147,18 +147,18 @@ fun HomeScreen(
             val rtt = uiState.signalRttMs
             val pop = uiState.signalEdgePop
             if (rtt != null) {
-                StatusPill(
+                DesignStatusPill(
                     text = if (!pop.isNullOrBlank()) {
                         stringResource(R.string.settings_rtt_ms_pop, rtt, pop)
                     } else {
                         stringResource(R.string.settings_rtt_ms, rtt)
                     },
-                    color = p.success,
+                    tint = p.success,
                 )
             } else {
-                StatusPill(
+                DesignStatusPill(
                     text = stringResource(R.string.signal_offline),
-                    color = p.textMuted,
+                    tint = p.textMuted,
                 )
             }
             Spacer(Modifier.size(4.dp))

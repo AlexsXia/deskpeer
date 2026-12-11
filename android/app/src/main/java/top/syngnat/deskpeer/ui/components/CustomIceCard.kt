@@ -64,6 +64,7 @@ import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @Composable
 fun CustomIceCard(
@@ -125,7 +126,7 @@ fun CustomIceCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            StatusPill(text = savedModeLabel, color = if (savedMode == CustomIceConstants.MODE_OFF) p.textMuted else p.accent)
+            DesignStatusPill(text = savedModeLabel, tint = if (savedMode == CustomIceConstants.MODE_OFF) p.textMuted else p.accent)
         }
         Spacer(Modifier.height(6.dp))
         Text(stringResource(R.string.custom_ice_subtitle), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)

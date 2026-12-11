@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.ui.design.components.ButtonLoadingMode
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant
@@ -74,7 +75,11 @@ data class StatusPillRecipe(
     val dotSpacing: Dp? = null,
     val dotSize: Dp? = null,
     val labelWeight: FontWeight? = null,
+    val labelLineHeight: TextUnit? = null,
+    val labelSoftWrap: Boolean? = null,
     val borderForegroundAlpha: Float? = null,
+    val tintBackgroundAlpha: Float? = null,
+    val tintBorderAlpha: Float? = null,
 )
 
 /** Recipe for the shared segmented control. */

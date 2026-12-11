@@ -69,7 +69,7 @@ import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.components.PaperPanel
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
-import top.syngnat.deskpeer.ui.components.StatusPill
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.components.TopBackBar
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
@@ -110,9 +110,9 @@ fun GuestCodeScreen(
         ) {
             Spacer(Modifier.height(6.dp))
             TopBackBar(title = "", onBack = onBack, trailing = {
-                StatusPill(
+                DesignStatusPill(
                     text = stringResource(if (connectMode == 0) R.string.guest_eyebrow else R.string.guest_eyebrow_unattended),
-                    color = p.accent,
+                    tint = p.accent,
                 )
             })
             Text(stringResource(R.string.guest_title), color = p.textPrimary, style = MaterialTheme.typography.displayMedium)
