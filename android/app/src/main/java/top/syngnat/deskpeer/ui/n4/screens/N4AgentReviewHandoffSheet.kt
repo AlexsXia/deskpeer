@@ -40,11 +40,12 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentReviewFinding
 import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.core.session.AgentSessionState
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -125,14 +126,15 @@ internal fun N4AgentReviewHandoffSheet(
                     modifier = Modifier.fillMaxWidth(),
                     maxLines = 3,
                 )
-                N4PrimaryButton(
-                    text = stringResource(R.string.agent_handoff_submit),
-                    enabled = targetAgentId.isNotBlank() && !state.handoffLoading,
+                DesignButton(
+                    label = stringResource(R.string.agent_handoff_submit),
                     onClick = {
                         onHandoff(targetAgentId, handoffNote.ifBlank { null })
                         onDismiss()
                     },
                     modifier = Modifier.fillMaxWidth(),
+                    disabled = !(targetAgentId.isNotBlank() && !state.handoffLoading),
+                    variant = DesignButtonVariant.Primary,
                 )
             } else {
                 Text(stringResource(R.string.agent_review_reviewer_label), color = n4.textMuted, fontSize = N4TokensGen.TextXs)
@@ -172,11 +174,12 @@ internal fun N4AgentReviewHandoffSheet(
                     modifier = Modifier.fillMaxWidth(),
                     maxLines = 2,
                 )
-                N4PrimaryButton(
-                    text = stringResource(if (state.reviewLoading) R.string.agent_review_running else R.string.agent_review_run),
-                    enabled = !state.reviewLoading,
+                DesignButton(
+                    label = stringResource(if (state.reviewLoading) R.string.agent_review_running else R.string.agent_review_run),
                     onClick = { onCrossReview(reviewerId.ifBlank { null }, reviewPrompt.ifBlank { null }) },
                     modifier = Modifier.fillMaxWidth(),
+                    disabled = state.reviewLoading,
+                    variant = DesignButtonVariant.Primary,
                 )
                 if (state.reviewLoading) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -272,10 +275,11 @@ private fun N4ReviewFindingsSection(
         }
     }
     val checkedItems = findings.filter { it.id in selectedIds }
-    N4PrimaryButton(
-        text = stringResource(R.string.agent_review_fix_selected, checkedItems.size),
-        enabled = checkedItems.isNotEmpty(),
+    DesignButton(
+        label = stringResource(R.string.agent_review_fix_selected, checkedItems.size),
         onClick = { onFixSelected(checkedItems) },
         modifier = Modifier.fillMaxWidth(),
+        disabled = !(checkedItems.isNotEmpty()),
+        variant = DesignButtonVariant.Primary,
     )
 }

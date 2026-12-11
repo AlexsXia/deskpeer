@@ -35,12 +35,13 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentDescriptor
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
 import top.syngnat.deskpeer.core.session.shortPathLabel
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
 import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import java.text.DateFormat
 import java.util.Date
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 @Composable
 internal fun N4HistoryListTab(
@@ -53,10 +54,11 @@ internal fun N4HistoryListTab(
 ) {
     val n4 = LocalN4Palette.current
     Column(verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
-        N4SecondaryButton(
-            text = stringResource(R.string.agent_new_chat),
-            icon = Icons.Outlined.AddComment,
+        DesignButton(
+            label = stringResource(R.string.agent_new_chat),
             onClick = onNewChat,
+            icon = Icons.Outlined.AddComment,
+            variant = DesignButtonVariant.Secondary,
         )
         if (history.isEmpty()) {
             Box(

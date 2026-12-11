@@ -34,11 +34,11 @@ import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentArtifact
 import top.syngnat.deskpeer.core.session.AgentSessionState
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
 import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 @Composable
 internal fun N4AgentChatBody(
@@ -159,7 +159,12 @@ internal fun N4AgentCatalogLoadingPane(
                 Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = n4.stageDanger, modifier = Modifier.size(34.dp))
                 Text(stringResource(R.string.agent_catalog_load_failed), color = n4.stageText, fontSize = N4TokensGen.TextMd, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                 Text(catalogErr, color = n4.stageMuted, fontSize = N4TokensGen.TextSm, textAlign = TextAlign.Center)
-                N4PrimaryButton(text = stringResource(R.string.agent_catalog_retry), icon = Icons.Outlined.Refresh, onClick = onRetry)
+                DesignButton(
+                    label = stringResource(R.string.agent_catalog_retry),
+                    onClick = onRetry,
+                    icon = Icons.Outlined.Refresh,
+                    variant = DesignButtonVariant.Primary,
+                )
             }
         } else {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS3)) {
@@ -187,7 +192,13 @@ internal fun N4AgentNoAgentsPane(
             Text(stringResource(R.string.agent_no_agents_title), color = n4.stageText, fontSize = N4TokensGen.TextMd, fontWeight = FontWeight.SemiBold)
             Text(stringResource(R.string.agent_no_agents_body), color = n4.stageMuted, fontSize = N4TokensGen.TextSm, textAlign = TextAlign.Center)
             Spacer(Modifier.height(N4TokensGen.SpaceS2))
-            N4SecondaryButton(text = stringResource(R.string.agent_refresh_catalog), icon = Icons.Outlined.Refresh, enabled = !catalogLoading, onClick = onRefresh)
+            DesignButton(
+                label = stringResource(R.string.agent_refresh_catalog),
+                onClick = onRefresh,
+                disabled = catalogLoading,
+                icon = Icons.Outlined.Refresh,
+                variant = DesignButtonVariant.Secondary,
+            )
         }
     }
 }

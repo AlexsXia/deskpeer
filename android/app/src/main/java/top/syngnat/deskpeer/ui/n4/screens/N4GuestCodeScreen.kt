@@ -62,9 +62,6 @@ import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SectionLabel
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.kit.N4TextField
@@ -73,6 +70,9 @@ import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 
 /**
  * M01-3: Native OS numeric keyboard input + 3x3 ceramic code slots + 1-tap Paste/Clear +
@@ -183,10 +183,8 @@ fun N4GuestCodeScreen(
 
                 // 1-tap Paste / Clear row
                 Row(horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
-                    N4SecondaryButton(
-                        text = stringResource(R.string.action_paste),
-                        icon = Icons.Outlined.ContentPaste,
-                        modifier = Modifier.weight(1f),
+                    DesignButton(
+                        label = stringResource(R.string.action_paste),
                         onClick = {
                             val pasted = clipboard.getText()?.text.orEmpty().filter(Char::isDigit).take(9)
                             if (pasted.isNotEmpty()) {
@@ -194,17 +192,21 @@ fun N4GuestCodeScreen(
                                 onClearError()
                             }
                         },
-                    )
-                    N4SecondaryButton(
-                        text = stringResource(R.string.keypad_clear),
-                        icon = Icons.Outlined.Close,
-                        enabled = digits.isNotEmpty() || unattendedPin.isNotEmpty(),
                         modifier = Modifier.weight(1f),
+                        icon = Icons.Outlined.ContentPaste,
+                        variant = DesignButtonVariant.Secondary,
+                    )
+                    DesignButton(
+                        label = stringResource(R.string.keypad_clear),
                         onClick = {
                             digits = ""
                             unattendedPin = ""
                             onClearError()
                         },
+                        modifier = Modifier.weight(1f),
+                        disabled = !(digits.isNotEmpty() || unattendedPin.isNotEmpty()),
+                        icon = Icons.Outlined.Close,
+                        variant = DesignButtonVariant.Secondary,
                     )
                 }
 
@@ -310,21 +312,24 @@ fun N4GuestCodeScreen(
                     connectMode == 1 -> R.string.button_connect_unattended
                     else -> R.string.button_connect_manual
                 }
-                N4PrimaryButton(
-                    text = stringResource(submitLabel),
-                    enabled = canSubmit,
-                    loading = uiState.busy,
-                    icon = sessionKindSubmitIcon(sessionKind),
+                DesignButton(
+                    label = stringResource(submitLabel),
                     onClick = {
                         keyboard?.hide()
                         onConnect(digits, permissionMode, if (connectMode == 1) unattendedPin else "", connectMode == 1, sessionKind)
                     },
+                    disabled = !(canSubmit),
+                    loading = uiState.busy,
+                    icon = sessionKindSubmitIcon(sessionKind),
+                    variant = DesignButtonVariant.Primary,
                 )
             }
 
             if (uiState.recentGuestCodes.isNotEmpty()) {
                 DesignCard(padding = N4TokensGen.SpaceS4, gap = 0.dp) {
-                    N4SectionLabel(stringResource(R.string.recent_codes_title))
+                    DesignSectionLabel(
+                        text = stringResource(R.string.recent_codes_title),
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),

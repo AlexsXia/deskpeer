@@ -10,10 +10,10 @@ import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.i18n.AppLanguage
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
-import top.syngnat.deskpeer.ui.n4.kit.N4SectionLabel
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 
 /** Settings card that switches the app UI language; the choice is saved and synced with the account. */
 @Composable
@@ -24,7 +24,9 @@ fun N4LanguageSection(
     val n4 = LocalN4Palette.current
     val tags = listOf(AppLanguage.SYSTEM, AppLanguage.ZH_HANS, AppLanguage.EN)
     DesignCard(padding = N4TokensGen.SpaceS4, gap = 0.dp) {
-        N4SectionLabel(stringResource(R.string.settings_language_title))
+        DesignSectionLabel(
+            text = stringResource(R.string.settings_language_title),
+        )
         N4SegmentedRow(
             items = listOf(
                 stringResource(R.string.settings_language_system),

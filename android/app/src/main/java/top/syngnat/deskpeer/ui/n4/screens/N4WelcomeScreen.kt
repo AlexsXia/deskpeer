@@ -55,8 +55,6 @@ import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
 import top.syngnat.deskpeer.ui.n4.kit.N4BrandMark
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.kit.N4TextField
@@ -64,6 +62,8 @@ import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -252,16 +252,17 @@ fun N4WelcomeScreen(
                 }
 
                 Spacer(Modifier.height(N4TokensGen.SpaceS4))
-                N4PrimaryButton(
-                    text = stringResource(if (modeIndex == 0) R.string.button_sign_in else R.string.button_create_account),
-                    loading = uiState.busy,
-                    icon = Icons.AutoMirrored.Outlined.ArrowForward,
+                DesignButton(
+                    label = stringResource(if (modeIndex == 0) R.string.button_sign_in else R.string.button_create_account),
                     onClick = {
                         if (validate()) {
                             if (modeIndex == 0) onLogin(email.trim(), password)
                             else onRegister(email.trim(), password)
                         }
                     },
+                    loading = uiState.busy,
+                    icon = Icons.AutoMirrored.Outlined.ArrowForward,
+                    variant = DesignButtonVariant.Primary,
                 )
             }
 
@@ -279,10 +280,11 @@ fun N4WelcomeScreen(
                     fontSize = N4TokensGen.TextSm,
                 )
                 Spacer(Modifier.height(N4TokensGen.SpaceS3))
-                N4SecondaryButton(
-                    text = stringResource(R.string.button_use_remote_code),
-                    icon = Icons.AutoMirrored.Outlined.ArrowForward,
+                DesignButton(
+                    label = stringResource(R.string.button_use_remote_code),
                     onClick = onGuest,
+                    icon = Icons.AutoMirrored.Outlined.ArrowForward,
+                    variant = DesignButtonVariant.Secondary,
                 )
             }
 
@@ -341,18 +343,20 @@ fun N4WelcomeScreen(
                     placeholder = stringResource(R.string.default_server_label),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
-                    N4SecondaryButton(
-                        text = stringResource(R.string.settings_ping_test),
-                        modifier = Modifier.weight(1f),
+                    DesignButton(
+                        label = stringResource(R.string.settings_ping_test),
                         onClick = onPingServer,
+                        modifier = Modifier.weight(1f),
+                        variant = DesignButtonVariant.Secondary,
                     )
-                    N4PrimaryButton(
-                        text = stringResource(R.string.server_sheet_save),
-                        modifier = Modifier.weight(1.4f),
+                    DesignButton(
+                        label = stringResource(R.string.server_sheet_save),
                         onClick = {
                             onSaveServer(serverInput)
                             showServerSheet = false
                         },
+                        modifier = Modifier.weight(1.4f),
+                        variant = DesignButtonVariant.Primary,
                     )
                 }
                 Spacer(Modifier.height(N4TokensGen.SpaceS4))

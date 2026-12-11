@@ -38,6 +38,7 @@ object N4ThemeStyle {
             radii = radii,
             surfaces = surfaces(dark, radii),
             tones = tones(dark, colors),
+            components = n4ComponentRecipes(dark),
         )
     }
 

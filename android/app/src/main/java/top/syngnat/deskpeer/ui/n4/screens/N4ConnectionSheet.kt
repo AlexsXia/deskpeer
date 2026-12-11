@@ -35,12 +35,13 @@ import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4TextField
 import top.syngnat.deskpeer.ui.n4.kit.N4ToggleRow
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -109,10 +110,11 @@ fun N4ConnectionPrepSheet(
                         )
                     }
                 }
-                N4PrimaryButton(
-                    text = stringResource(R.string.action_wake_pc),
-                    enabled = true,
+                DesignButton(
+                    label = stringResource(R.string.action_wake_pc),
                     onClick = onWake,
+                    disabled = false,
+                    variant = DesignButtonVariant.Primary,
                 )
                 Spacer(Modifier.height(N4TokensGen.SpaceS4))
                 return@Column
@@ -192,10 +194,8 @@ fun N4ConnectionPrepSheet(
                 pin.isNotEmpty() -> R.string.connect_unattended
                 else -> R.string.connect_direct
             }
-            N4PrimaryButton(
-                text = stringResource(buttonRes),
-                enabled = device.online,
-                icon = sessionKindSubmitIcon(sessionKind),
+            DesignButton(
+                label = stringResource(buttonRes),
                 onClick = {
                     if (pin.isNotEmpty() && pin.length != 6) {
                         pinError = true
@@ -203,6 +203,9 @@ fun N4ConnectionPrepSheet(
                         onConnect(pin.ifEmpty { null }, sessionKind)
                     }
                 },
+                disabled = !(device.online),
+                icon = sessionKindSubmitIcon(sessionKind),
+                variant = DesignButtonVariant.Primary,
             )
             Spacer(Modifier.height(N4TokensGen.SpaceS4))
         }
