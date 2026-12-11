@@ -147,6 +147,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.repoguard == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
@@ -163,6 +164,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
+    # A wedged macOS/Windows runner must fail fast instead of blocking the merge
+    # gate for the 6h default (field: ios/test jobs sat in one step for 30+ min).
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
@@ -242,6 +246,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.android == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-java@v5
@@ -264,6 +269,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.ios == 'true'
     runs-on: macos-15-intel
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
       - name: Verify DeskPeerCore Swift package

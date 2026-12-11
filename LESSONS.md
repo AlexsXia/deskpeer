@@ -1075,3 +1075,11 @@
 - **证据**：2026-12-11 阿里云深圳镜像上线：`https://47.112.134.33:8443/Syngnat/deskpeer-updates/releases/latest/download/update-darwin-arm64.json` 返回 200，APK 分段请求返回 206/1 MiB；v0.1.7 双仓库合计 532 MB；`TestMirrorURLRewritesOnlyDeskPeerReleasePaths`、`TestSourceCandidatesMirrorFirstWithGitHubFallback`、`TestUpdateSourceModeIndexRoundTrip` 锁定改写与三段选择；`deploy/mirror/sync-deskpeer-mirror.sh` 默认 `keep=2`。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：镜像 = 同构路径 + 主机改写 + 有序回退 + 按磁盘预算的保留策略；把“源选择”做成显式用户设置（自动/镜像/GitHub），而不是写死在某处常量里。
+
+### L-107 CI 长任务必须显式设置 `timeout-minutes`，否则卡死的 runner 会以 6 小时默认值永久占住合并门禁
+
+- **规则**：`.github/workflows/ci.yml` 中所有可能长时间运行的 job（`test` 矩阵、`android`、`ios`、`cross-build`）都必须显式声明 `timeout-minutes`，取值需显著高于正常耗时（当前：`test` 40、`ios` 40、`android` 30、`cross-build` 25、`repoguard` 10），并保留 `windows-vdd` 的 20。新增长任务 job 时同样必须给超时。
+- **原因**：GitHub 托管 runner 偶发卡死（今天 `ios` 的 `Verify DeskPeerCore Swift package` 与 `android` 的 `Verify Android client` 各自在一个步骤里停留 30+ 分钟），而未声明超时的 job 默认可跑 **6 小时**；`CI Gate` 只有等全部 job 结束才会执行，于是 PR 永远处于 `BLOCKED`，自动合并与发版被无声拖死，表现为“CI 一直转圈”，与代码失败完全不同。
+- **证据**：2026-12-11 PR #96（`feat/mirror-download-source`）run `48689265913`：`ios` 自 `01:29:17Z` 起在 `Verify DeskPeerCore Swift package` 停留 27+ 分钟，`android` 同步骤停留 25+ 分钟；同期 `plan`/`repoguard`/`test (ubuntu-latest)`/`cross-build` 均在数分钟内完成。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：CI 的每个 job 都当作可能挂死来设计——显式超时 + `fail-fast: false` 保留其余结果；排障时先看 job 的步骤时间戳（`gh api .../actions/jobs/<id>`）确认是“卡在一步”还是“真的慢”，不要凭总时长臆断。
