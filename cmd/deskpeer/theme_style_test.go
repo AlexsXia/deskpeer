@@ -147,6 +147,19 @@ func TestFlatLeavesMatchLegacyRendering(t *testing.T) {
 			assertSameImage(t, current, legacy)
 		})
 	}
+	for _, full := range []bool{false, true} {
+		t.Run(fmt.Sprintf("segmented-full-%v", full), func(t *testing.T) {
+			current := renderLeaf(t, p, func(c *ui.Context) {
+				idx := 1
+				flatSegmented(c, p, &idx, "Mode", full, "One", "Two", "Three")
+			})
+			legacy := renderLeaf(t, p, func(c *ui.Context) {
+				idx := 1
+				legacyFlatSegmented(c, p, &idx, "Mode", full, "One", "Two", "Three")
+			})
+			assertSameImage(t, current, legacy)
+		})
+	}
 	t.Run("host-overlay-icon", func(t *testing.T) {
 		current := renderLeaf(t, p, func(c *ui.Context) {
 			hostOverlayIconButton(c, p, icons.SVG(icons.Settings), "Settings", nil)

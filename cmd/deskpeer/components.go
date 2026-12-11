@@ -429,6 +429,57 @@ func craftedSegmentedFull(c *ui.Context, p palette, selected *int, accessibleLab
 }
 
 func flatSegmented(c *ui.Context, p palette, selected *int, accessibleLabel string, fullWidth bool, labels ...string) bool {
+	if p.PresetID == PresetIDN4 {
+		return legacyFlatSegmented(c, p, selected, accessibleLabel, fullWidth, labels...)
+	}
+	changed := false
+	hc := c.Preferences().HighContrast
+	items := make([]theme.SegmentItem, len(labels))
+	for i, raw := range labels {
+		label := tr(raw)
+		items[i] = theme.SegmentItem{
+			Label:     label,
+			A11yLabel: accessibleLabel + " · " + label,
+		}
+	}
+	opts := theme.SegmentedOpts{
+		FullWidth:         fullWidth,
+		AutoHeight:        true,
+		PadV:              4,
+		PadH:              4,
+		Gap:               4,
+		ItemHeight:        28,
+		ItemPadX:          12,
+		ItemRadius:        7,
+		TrackRadius:       10,
+		FontSize:          12,
+		FontWeight:        600,
+		InactiveColor:     p.TextMuted,
+		TrackBackground:   p.FlatTrackBG,
+		HoverBackground:   p.FlatNavHoverBG,
+		PressedBackground: p.SurfacePressed,
+		ThumbBorderColor:  p.Border,
+		NoTrackBorder:     !hc,
+		ReduceMotion:      reduceMotion12T(c),
+	}
+	if fullWidth {
+		opts.ItemHeight = 32
+	}
+	if hc {
+		opts.TrackBorderColor = p.ControlBorder
+		opts.ThumbBorderColor = p.ControlBorder
+	}
+	opts.OnSelect = func(i int) {
+		if *selected != i {
+			*selected = i
+			changed = true
+		}
+	}
+	theme.Segmented(c, p.themeStyle(p.PresetID), items, *selected, opts)
+	return changed
+}
+
+func legacyFlatSegmented(c *ui.Context, p palette, selected *int, accessibleLabel string, fullWidth bool, labels ...string) bool {
 	changed := false
 	hc := c.Preferences().HighContrast
 	itemHeight := float32(28)
