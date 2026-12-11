@@ -61,6 +61,8 @@ import top.syngnat.deskpeer.core.session.formatBandwidthBadge
 import top.syngnat.deskpeer.core.session.normalizeCustomIceMode
 import top.syngnat.deskpeer.core.session.prepareCustomIceSubmit
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 @Composable
 fun CustomIceCard(
@@ -208,9 +210,9 @@ fun CustomIceCard(
 
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SecondaryActionButton(
-                text = stringResource(R.string.custom_ice_reset),
-                enabled = !saving,
+            DesignButton(variant = DesignButtonVariant.Secondary,
+                label = stringResource(R.string.custom_ice_reset),
+                disabled = saving,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
                 onClick = {
                     localErrorRes = null
@@ -218,9 +220,9 @@ fun CustomIceCard(
                     onReset()
                 },
             )
-            PrimaryActionButton(
-                text = stringResource(R.string.custom_ice_save_probe),
-                enabled = !saving,
+            DesignButton(
+                label = stringResource(R.string.custom_ice_save_probe),
+                disabled = saving,
                 loading = saving,
                 modifier = Modifier.weight(1.3f).fillMaxHeight(),
                 onClick = {
@@ -329,13 +331,13 @@ private fun LegacyCustomNodeEditor(
         )
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (editor.isEditing) {
-                SecondaryActionButton(stringResource(R.string.custom_ice_cancel_edit), onCancelEdit, Modifier.weight(1f).fillMaxHeight(), enabled = !saving)
+                DesignButton(variant = DesignButtonVariant.Secondary, label = stringResource(R.string.custom_ice_cancel_edit), onClick = onCancelEdit, modifier = Modifier.weight(1f).fillMaxHeight(), disabled = saving)
             }
-            SecondaryActionButton(
-                text = stringResource(if (editor.isEditing) R.string.custom_ice_update_node else R.string.custom_ice_add_node),
+            DesignButton(variant = DesignButtonVariant.Secondary,
+                label = stringResource(if (editor.isEditing) R.string.custom_ice_update_node else R.string.custom_ice_add_node),
                 onClick = onCommitNode,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
-                enabled = !saving && editor.address.isNotBlank(),
+                disabled = !(!saving && editor.address.isNotBlank()),
                 icon = if (editor.isEditing) Icons.Outlined.Check else Icons.Outlined.Add,
             )
         }

@@ -69,10 +69,10 @@ import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.FieldError
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.components.PaperPanel
-import top.syngnat.deskpeer.ui.components.PrimaryActionButton
-import top.syngnat.deskpeer.ui.components.SecondaryActionButton
 import top.syngnat.deskpeer.ui.components.StatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 private enum class AuthMode { LOGIN, REGISTER }
 
@@ -203,10 +203,10 @@ fun WelcomeScreen(
                     FieldError(errors.confirm?.let { authErrorText(it) })
                 }
                 Spacer(Modifier.height(18.dp))
-                PrimaryActionButton(
-                    text = stringResource(if (mode == AuthMode.LOGIN) R.string.button_sign_in else R.string.button_create_account),
+                DesignButton(
+                    label = stringResource(if (mode == AuthMode.LOGIN) R.string.button_sign_in else R.string.button_create_account),
                     onClick = ::submit,
-                    enabled = !uiState.busy,
+                    disabled = uiState.busy,
                     loading = uiState.busy,
                 )
             }
@@ -372,15 +372,15 @@ internal fun ServerConnectionSheet(
                 Text(stringResource(R.string.server_sheet_dev_hint), color = p.accent, style = MaterialTheme.typography.bodyMedium)
             }
             Spacer(Modifier.height(18.dp))
-            PrimaryActionButton(
+            DesignButton(
                 modifier = Modifier.testTag("server_save"),
-                text = stringResource(R.string.server_sheet_save),
+                label = stringResource(R.string.server_sheet_save),
                 onClick = ::submit,
-                enabled = !busy,
+                disabled = busy,
             )
             Spacer(Modifier.height(8.dp))
-            SecondaryActionButton(
-                text = stringResource(R.string.action_cancel),
+            DesignButton(variant = DesignButtonVariant.Secondary,
+                label = stringResource(R.string.action_cancel),
                 onClick = onDismiss,
             )
             Spacer(Modifier.height(30.dp))

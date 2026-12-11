@@ -77,11 +77,11 @@ import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.FieldError
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.components.PaperPanel
-import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
 import top.syngnat.deskpeer.ui.components.SectionLabel
 import top.syngnat.deskpeer.ui.components.StatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -655,9 +655,9 @@ private fun ConnectionSheet(
                 else -> R.string.connect_unattended
             }
             if (!device.online && device.macAddress.isNotBlank()) {
-                PrimaryActionButton(
-                    stringResource(R.string.action_wake_pc),
-                    enabled = true,
+                DesignButton(
+                    label = stringResource(R.string.action_wake_pc),
+                    disabled = false,
                     onClick = onWake,
                 )
                 Spacer(Modifier.height(10.dp))
@@ -695,9 +695,9 @@ private fun ConnectionSheet(
                 Spacer(Modifier.height(8.dp))
                 Text(stringResource(R.string.helper_unattended_pin), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(16.dp))
-                PrimaryActionButton(
-                    stringResource(unattendedConnectRes),
-                    enabled = device.online,
+                DesignButton(
+                    label = stringResource(unattendedConnectRes),
+                    disabled = !(device.online),
                     onClick = {
                         if (pin.length != 6) pinError = "pin_length" else onConnect(device, pin, sessionKind)
                     },

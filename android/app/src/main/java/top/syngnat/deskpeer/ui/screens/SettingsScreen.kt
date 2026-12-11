@@ -72,9 +72,7 @@ import top.syngnat.deskpeer.ui.components.DeskPeerMark
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.components.PaperPanel
-import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
-import top.syngnat.deskpeer.ui.components.SecondaryActionButton
 import top.syngnat.deskpeer.ui.components.SectionLabel
 import top.syngnat.deskpeer.ui.components.StatusPill
 import top.syngnat.deskpeer.ui.components.TopBackBar
@@ -84,6 +82,8 @@ import top.syngnat.deskpeer.ui.components.UpdateProxyCard
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.core.session.DecoderMode
 import kotlin.math.roundToInt
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 // SettingsScreen implements A05: 12T Account Theme Preset Sync, Desktop QR Login Approver, Touch/Security & Updater.
 @Composable
@@ -188,8 +188,8 @@ fun SettingsScreen(
                 }
                 if (!uiState.loggedIn) {
                     Spacer(Modifier.height(12.dp))
-                    PrimaryActionButton(
-                        text = stringResource(R.string.settings_sign_in_cta),
+                    DesignButton(
+                        label = stringResource(R.string.settings_sign_in_cta),
                         onClick = onSignIn,
                         icon = Icons.Outlined.Person,
                     )
@@ -272,9 +272,9 @@ fun SettingsScreen(
                         )
                     }
                     Spacer(Modifier.height(12.dp))
-                    PrimaryActionButton(
-                        text = stringResource(R.string.settings_qr_scan_cta),
-                        enabled = !uiState.busy,
+                    DesignButton(
+                        label = stringResource(R.string.settings_qr_scan_cta),
+                        disabled = uiState.busy,
                         icon = Icons.Outlined.QrCodeScanner,
                         onClick = { showQrScanner = true },
                     )
@@ -286,9 +286,9 @@ fun SettingsScreen(
                         enabled = !uiState.busy,
                     )
                     Spacer(Modifier.height(10.dp))
-                    SecondaryActionButton(
-                        text = stringResource(R.string.settings_qr_approve_cta),
-                        enabled = !uiState.busy && qrInput.isNotBlank(),
+                    DesignButton(variant = DesignButtonVariant.Secondary,
+                        label = stringResource(R.string.settings_qr_approve_cta),
+                        disabled = !(!uiState.busy && qrInput.isNotBlank()),
                         onClick = {
                             onApproveQrLogin(qrInput) { ok -> if (ok) qrInput = "" }
                         },
@@ -381,15 +381,15 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SecondaryActionButton(
-                        text = stringResource(R.string.settings_ping_test),
+                    DesignButton(variant = DesignButtonVariant.Secondary,
+                        label = stringResource(R.string.settings_ping_test),
                         onClick = onPingServer,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
-                    PrimaryActionButton(
-                        text = stringResource(R.string.action_save),
+                    DesignButton(
+                        label = stringResource(R.string.action_save),
                         onClick = { onSaveServer(server) },
-                        enabled = !uiState.busy && ApiClient.editableServerUrl(server) != ApiClient.editableServerUrl(uiState.serverUrl),
+                        disabled = !(!uiState.busy && ApiClient.editableServerUrl(server) != ApiClient.editableServerUrl(uiState.serverUrl)),
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                 }
@@ -479,7 +479,7 @@ fun SettingsScreen(
 
             if (uiState.loggedIn) {
                 Spacer(Modifier.height(18.dp))
-                SecondaryActionButton(stringResource(R.string.action_sign_out), onSignOut, icon = Icons.AutoMirrored.Outlined.Logout)
+                DesignButton(variant = DesignButtonVariant.Secondary, label = stringResource(R.string.action_sign_out), onClick = onSignOut, icon = Icons.AutoMirrored.Outlined.Logout)
             }
             Spacer(Modifier.height(38.dp))
         }
@@ -600,32 +600,32 @@ private fun UpdateCard(
         }
         Spacer(Modifier.height(14.dp))
         when {
-            state.downloaded -> PrimaryActionButton(text = stringResource(R.string.update_install), onClick = onInstall)
-            state.downloading -> SecondaryActionButton(text = stringResource(R.string.update_cancel_download), onClick = onCancelDownload)
+            state.downloaded -> DesignButton(label = stringResource(R.string.update_install), onClick = onInstall)
+            state.downloading -> DesignButton(variant = DesignButtonVariant.Secondary, label = stringResource(R.string.update_cancel_download), onClick = onCancelDownload)
             errorGuide != null && !state.checking -> {
                 if (errorGuide.showRetry) {
-                    PrimaryActionButton(
-                        text = stringResource(R.string.update_retry),
+                    DesignButton(
+                        label = stringResource(R.string.update_retry),
                         icon = Icons.Outlined.Refresh,
                         onClick = if (state.available != null) onDownloadAndInstall else onCheck,
                     )
                     Spacer(Modifier.height(8.dp))
                 }
                 if (errorGuide.showGitHubDownload) {
-                    SecondaryActionButton(
-                        text = stringResource(R.string.update_download_github),
+                    DesignButton(variant = DesignButtonVariant.Secondary,
+                        label = stringResource(R.string.update_download_github),
                         icon = Icons.AutoMirrored.Outlined.OpenInNew,
                         onClick = onOpenReleases,
                     )
                 }
             }
-            state.available != null -> PrimaryActionButton(text = stringResource(R.string.update_view_details), onClick = onOpenDialog)
-            !state.checking -> PrimaryActionButton(text = stringResource(R.string.update_check), onClick = onCheck)
+            state.available != null -> DesignButton(label = stringResource(R.string.update_view_details), onClick = onOpenDialog)
+            !state.checking -> DesignButton(label = stringResource(R.string.update_check), onClick = onCheck)
         }
         if (state.needsInstallPermission) {
             Spacer(Modifier.height(8.dp))
-            SecondaryActionButton(
-                text = stringResource(R.string.update_open_settings),
+            DesignButton(variant = DesignButtonVariant.Secondary,
+                label = stringResource(R.string.update_open_settings),
                 onClick = onOpenInstallSettings,
                 icon = Icons.Outlined.Settings,
             )

@@ -68,11 +68,11 @@ import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.components.PaperPanel
-import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.SectionLabel
 import top.syngnat.deskpeer.ui.components.StatusPill
 import top.syngnat.deskpeer.ui.components.TopBackBar
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 
 // GuestCodeScreen implements A03 (Controller-only 12T 3x3 optical code display + native numeric inputs + TURN + Recent Dial History).
 @Composable
@@ -355,14 +355,14 @@ fun GuestCodeScreen(
                     connectMode == 1 -> R.string.button_connect_unattended
                     else -> R.string.button_connect_manual
                 }
-                PrimaryActionButton(
+                DesignButton(
                     modifier = Modifier.testTag("connect_now"),
-                    text = stringResource(connectButtonRes),
+                    label = stringResource(connectButtonRes),
                     onClick = {
                         keyboardController?.hide()
                         onConnect(digits, permissionMode, if (connectMode == 1) unattendedPin else "", connectMode == 1, sessionKind)
                     },
-                    enabled = !uiState.busy && digits.length == 9 && (connectMode == 0 || unattendedPin.length == 6),
+                    disabled = !(!uiState.busy && digits.length == 9 && (connectMode == 0 || unattendedPin.length == 6)),
                     loading = uiState.busy,
                     icon = when {
                         isFiles -> Icons.Outlined.FolderCopy
