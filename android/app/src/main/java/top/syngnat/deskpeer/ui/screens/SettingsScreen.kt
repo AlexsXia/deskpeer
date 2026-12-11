@@ -70,7 +70,7 @@ import top.syngnat.deskpeer.ui.components.CustomIceCard
 import top.syngnat.deskpeer.ui.components.DecoderModeSelector
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
-import top.syngnat.deskpeer.ui.components.PaperBackground
+import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.components.PaperPanel
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
@@ -149,7 +149,7 @@ fun SettingsScreen(
         )
     }
 
-    PaperBackground(applyBottomInsets = applyBottomInsets) {
+    DesignScreenBackground(applyBottomInsets = applyBottomInsets) {
         Column(
             Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).imePadding(),
         ) {

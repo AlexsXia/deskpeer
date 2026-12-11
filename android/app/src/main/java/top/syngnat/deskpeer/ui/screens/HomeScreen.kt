@@ -75,7 +75,7 @@ import top.syngnat.deskpeer.ui.components.BrandLockup
 import top.syngnat.deskpeer.ui.components.DeskPeerBottomBar
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.FieldError
-import top.syngnat.deskpeer.ui.components.PaperBackground
+import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.components.PaperPanel
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
@@ -137,7 +137,7 @@ fun HomeScreen(
         }.sortedWith(compareByDescending<Device> { it.favorite }.thenByDescending { it.online }.thenBy { it.name.lowercase() })
     }
 
-    PaperBackground(applyBottomInsets = applyBottomInsets) {
+    DesignScreenBackground(applyBottomInsets = applyBottomInsets) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,

@@ -52,7 +52,7 @@ import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
-import top.syngnat.deskpeer.ui.n4.kit.N4Background
+import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.n4.kit.N4BrandMark
 import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
@@ -111,7 +111,7 @@ fun N4HomeScreen(
         }
     }
 
-    N4Background(applyBottomInsets = applyBottomInsets) {
+    DesignScreenBackground(applyBottomInsets = applyBottomInsets) {
         LazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f),
             contentPadding = PaddingValues(horizontal = N4TokensGen.SpaceS4, vertical = N4TokensGen.SpaceS3),

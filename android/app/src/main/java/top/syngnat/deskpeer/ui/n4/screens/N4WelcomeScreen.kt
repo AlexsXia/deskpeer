@@ -53,7 +53,7 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
-import top.syngnat.deskpeer.ui.n4.kit.N4Background
+import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.n4.kit.N4BrandMark
 import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
@@ -108,7 +108,7 @@ fun N4WelcomeScreen(
         return eErr == null && pErr == null && cErr == null
     }
 
-    N4Background(applyBottomInsets = applyBottomInsets) {
+    DesignScreenBackground(applyBottomInsets = applyBottomInsets) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

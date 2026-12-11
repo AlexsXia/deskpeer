@@ -1,4 +1,4 @@
-package top.syngnat.deskpeer.ui.n4.kit
+package top.syngnat.deskpeer.ui.design.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -13,24 +13,29 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
+import top.syngnat.deskpeer.ui.design.LocalThemeStyle
+import top.syngnat.deskpeer.ui.design.ThemeStyle
 
+/**
+ * Full-screen themed canvas with status-bar (and optionally navigation-bar)
+ * insets. Replaces per-theme background shells.
+ */
 @Composable
-fun N4Background(
+fun ScreenBackground(
     modifier: Modifier = Modifier,
     applyBottomInsets: Boolean = false,
+    theme: ThemeStyle = LocalThemeStyle.current,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val n4 = LocalN4Palette.current
     val base = Modifier
         .fillMaxSize()
         .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
-    val colMod = if (applyBottomInsets) {
+    val columnModifier = if (applyBottomInsets) {
         base.windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
     } else {
         base
     }
-    Box(modifier.fillMaxSize().background(n4.canvasBg)) {
-        Column(modifier = colMod, content = content)
+    Box(modifier.fillMaxSize().background(theme.colors.canvas)) {
+        Column(modifier = columnModifier, content = content)
     }
 }

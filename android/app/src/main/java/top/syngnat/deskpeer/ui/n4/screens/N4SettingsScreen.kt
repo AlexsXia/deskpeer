@@ -40,7 +40,7 @@ import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
-import top.syngnat.deskpeer.ui.n4.kit.N4Background
+import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.design.components.Slider as DesignSlider
 import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.design.components.ToggleRow as DesignToggleRow
@@ -121,7 +121,7 @@ fun N4SettingsScreen(
         )
     }
 
-    N4Background(applyBottomInsets = applyBottomInsets) {
+    DesignScreenBackground(applyBottomInsets = applyBottomInsets) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
