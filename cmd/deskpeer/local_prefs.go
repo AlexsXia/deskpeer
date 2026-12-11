@@ -45,6 +45,7 @@ type LocalUIPrefs struct {
 	DecoderMode          string                    `json:"decoder_mode,omitempty"`
 	PreferredTURNNode    string                    `json:"preferred_turn_node,omitempty"`
 	UpdateProxy          updatecache.ProxyConfig   `json:"update_proxy,omitempty"`
+	UpdateSource         string                    `json:"update_source,omitempty"`
 	DefaultChannels      DefaultDataChannels       `json:"default_channels"`
 	Shortcuts            ShortcutPrefs             `json:"shortcuts,omitempty"`
 	OnboardingDismissed  bool                      `json:"onboarding_dismissed,omitempty"`

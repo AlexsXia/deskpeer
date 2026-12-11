@@ -94,6 +94,11 @@ type Options struct {
 	ParallelThreshold int64
 	ChunkSize         int64
 	OnProgress        func(downloaded, total int64)
+	// MirrorBase overrides DefaultMirrorBase (empty keeps the built-in mirror).
+	MirrorBase string
+	// SourceMode is SourceAuto (mirror then GitHub), SourceMirror or
+	// SourceGitHub; empty behaves like SourceAuto.
+	SourceMode string
 }
 
 // ResumableSource implements mygo.UpdateSource with persistent .part caching,
@@ -113,6 +118,8 @@ type ResumableSource struct {
 	parallelThreshold int64
 	chunkSize         int64
 	onProgress        func(downloaded, total int64)
+	mirrorBase        string
+	sourceMode        atomic.Value // string
 
 	mu              sync.Mutex
 	resumedBytes    atomic.Int64
@@ -224,9 +231,33 @@ func NewResumableSource(opts Options) *ResumableSource {
 		parallelThreshold: parallelThreshold,
 		chunkSize:         chunkSize,
 		onProgress:        opts.OnProgress,
+		mirrorBase:        strings.TrimSpace(opts.MirrorBase),
 	}
+	if src.mirrorBase == "" {
+		src.mirrorBase = DefaultMirrorBase
+	}
+	src.sourceMode.Store(NormalizeSourceMode(opts.SourceMode))
 	src.client.Store(client)
 	return src
+}
+
+// currentSourceMode returns the active Source* mode (SourceAuto when unset).
+func (s *ResumableSource) currentSourceMode() string {
+	if s == nil {
+		return SourceAuto
+	}
+	if v, ok := s.sourceMode.Load().(string); ok && v != "" {
+		return v
+	}
+	return SourceAuto
+}
+
+// SetSourceMode switches between SourceAuto / SourceMirror / SourceGitHub.
+func (s *ResumableSource) SetSourceMode(mode string) {
+	if s == nil {
+		return
+	}
+	s.sourceMode.Store(NormalizeSourceMode(mode))
 }
 
 func (s *ResumableSource) currentClient() *http.Client {
@@ -422,8 +453,27 @@ func (s *ResumableSource) shouldUseParallel(resp *http.Response, totalSize int64
 }
 
 // Manifest fetches the platform update manifest JSON stream with transient retries.
+// Manifest fetches the platform update manifest, honoring the mirror preference
+// exactly like Open.
 func (s *ResumableSource) Manifest(ctx context.Context, _ bool) (io.ReadCloser, error) {
-	if err := validateUpdateURL(s.manifestURL); err != nil {
+	var firstErr error
+	for _, candidate := range sourceCandidates(s.manifestURL, s.mirrorBase, s.currentSourceMode()) {
+		rc, err := s.manifestOnce(ctx, candidate)
+		if err == nil {
+			return rc, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+		if errors.Is(err, errInsecureURL) || ctx.Err() != nil {
+			return nil, err
+		}
+	}
+	return nil, firstErr
+}
+
+func (s *ResumableSource) manifestOnce(ctx context.Context, manifestURL string) (io.ReadCloser, error) {
+	if err := validateUpdateURL(manifestURL); err != nil {
 		return nil, &DownloadError{Op: "manifest", Err: err}
 	}
 	var lastErr error
@@ -431,7 +481,7 @@ func (s *ResumableSource) Manifest(ctx context.Context, _ bool) (io.ReadCloser, 
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		resp, reqCancel, err := s.doRequest(ctx, s.manifestURL, http.Header{})
+		resp, reqCancel, err := s.doRequest(ctx, manifestURL, http.Header{})
 		if err != nil {
 			lastErr = err
 			if errors.Is(err, errInsecureURL) {
@@ -461,7 +511,35 @@ func (s *ResumableSource) Manifest(ctx context.Context, _ bool) (io.ReadCloser, 
 
 // Open opens rawURL for reading, resuming from a verified .part cache if present
 // and accelerating large Range-capable assets with parallel HTTP/1.1 workers.
+// Open opens rawURL for reading, honoring the configured mirror preference.
+//
+// SourceAuto tries the Alibaba ShenZhen mirror first and falls back to GitHub on
+// any transport/HTTP failure (404/403/5xx, timeout, TLS), so a stale or
+// unreachable mirror never blocks updates. SourceMirror / SourceGitHub pin one
+// origin. Cache keys stay per-URL, so a mirror attempt can never corrupt a
+// GitHub resume and vice versa.
 func (s *ResumableSource) Open(ctx context.Context, rawURL string) (io.ReadCloser, error) {
+	if err := validateUpdateURL(rawURL); err != nil {
+		return nil, &DownloadError{Op: "open", Err: err}
+	}
+	candidates := sourceCandidates(rawURL, s.mirrorBase, s.currentSourceMode())
+	var firstErr error
+	for _, candidate := range candidates {
+		rc, err := s.openOne(ctx, candidate)
+		if err == nil {
+			return rc, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+		if errors.Is(err, errInsecureURL) || ctx.Err() != nil {
+			return nil, err
+		}
+	}
+	return nil, firstErr
+}
+
+func (s *ResumableSource) openOne(ctx context.Context, rawURL string) (io.ReadCloser, error) {
 	if err := validateUpdateURL(rawURL); err != nil {
 		return nil, &DownloadError{Op: "open", Err: err}
 	}

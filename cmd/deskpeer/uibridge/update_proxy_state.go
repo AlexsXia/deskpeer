@@ -2,6 +2,7 @@ package uibridge
 
 // UpdateProxyState exposes per-device update-download proxy draft & saved state to N4 Settings.
 type UpdateProxyState struct {
+	SourceMode   int // 0=auto (mirror first), 1=mirror only, 2=GitHub only
 	Mode         int // 0=system, 1=direct, 2=manual
 	SavedMode    int
 	Scheme       int // 0=http, 1=https, 2=socks5
@@ -17,6 +18,7 @@ type UpdateProxyState struct {
 
 // UpdateProxyActions exposes nil-safe callbacks for the Update Download Proxy Settings card.
 type UpdateProxyActions struct {
+	SetSourceMode   func(int)
 	SetMode         func(int)
 	SetScheme       func(int)
 	SetAddress      func(string)
@@ -30,6 +32,9 @@ type UpdateProxyActions struct {
 
 func (a UpdateProxyActions) safe() UpdateProxyActions {
 	out := a
+	if out.SetSourceMode == nil {
+		out.SetSourceMode = func(int) {}
+	}
 	if out.SetMode == nil {
 		out.SetMode = func(int) {}
 	}

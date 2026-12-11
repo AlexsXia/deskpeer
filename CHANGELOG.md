@@ -10,12 +10,14 @@
 - **新增**：手机端远控工具栏新增旋转锁定按钮，旋转后可锁定当前方向，不再被传感器反复翻转。
 - **新增**：手机端轻触远端输入框即自动弹出本机输入法，无需先切换到键盘模式。
 - **优化**：桌面端不可用的编码与解码选项不再淡到几乎看不见，并收敛冗余的灰色说明文案。
+- **新增**：新增阿里云深圳下载镜像，更新与安装包优先从镜像下载，镜像不可用时自动回退 GitHub，可在设置中切换下载源。
 
 #### 技术细节
 
 - AV1 软编（libsvtav1）在 PLI 风暴下每 20 秒最多重启一次，其余情况改为降码率并由周期 GOP 恢复；SVT-AV1 的 max-intra-bitrate-pct 由 800 下调到 300，避免 24 Mbps 档位关键帧瞬时冲到约 192 Mbps。
 - 自适应码率（ABR）状态更新与「触发编码器重配」彻底拆到临界区之外：`adjustVideoBitrate` 不再在持有 `bitrateMu` 时回调会重入同一把锁的路径，避免 RTCP 读取与 RTP 发送永久停摆；新增带 5s 超时的死锁回归测试。
 - 软件编码器的码率变更改为「尾部合并」：冷却窗口内连续降档只触发一次重配，且在冷却到期时必定补发，避免 34 秒内重启 6 次而又不会把码率永久停在旧值。
+- 桌面端新增「下载源」设置（自动 / 镜像 / GitHub）：`internal/updatecache` 对 `github.com/Syngnat/deskpeer[-updates]` 的 manifest 与资源 URL 只做主机改写，镜像 404／超时／TLS 失败自动回退；镜像为 `https://47.112.134.33:8443`（公网 IP 证书，路径与 GitHub 同构），由 `deploy/mirror/sync-deskpeer-mirror.sh` 同步并只保留最新 2 个版本（宿主机 40 GB 且 GoNavi 共用）。
 - 新增 cursor.shape 推送（被控端不再仅在隐藏光标时同步），手机端据此在远端文本光标出现时自动拉起 IME；旋转锁定在 Android 使用 SCREEN_ORIENTATION_LOCKED，iOS 将 supportedInterfaceOrientations 收窄到当前轴。
 
 ### English
@@ -26,6 +28,7 @@
 - **New**: Added a rotation-lock button to the mobile remote tool rail, so a session stays in the orientation you chose after rotating.
 - **New**: Tapping a remote text field on mobile now raises the local keyboard immediately instead of requiring keyboard mode first.
 - **Improved**: Unavailable codec and decoder options are no longer faded almost invisible, and redundant grey explanation lines were collapsed.
+- **New**: Downloads and updates now come from the Alibaba ShenZhen mirror first and fall back to GitHub automatically, with a Download source switch in Settings.
 
 #### Technical Details
 

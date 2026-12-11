@@ -62,7 +62,8 @@ func (a *app) ensureUpdateSource() *updatecache.ResumableSource {
 		return src
 	}
 	src := updatecache.NewResumableSource(updatecache.Options{
-		Proxy: a.localPrefs.UpdateProxy,
+		Proxy:      a.localPrefs.UpdateProxy,
+		SourceMode: a.localPrefs.UpdateSource,
 		OnProgress: func(downloaded, total int64) {
 			seq := a.updates.activeSeq.Load()
 			if seq == 0 {
@@ -76,6 +77,18 @@ func (a *app) ensureUpdateSource() *updatecache.ResumableSource {
 		return src
 	}
 	return a.updates.source.Load()
+}
+
+// setUpdateSourceMode persists the download-source preference (mirror first with
+// GitHub fallback / mirror only / GitHub only) and applies it to the live source.
+func (a *app) setUpdateSourceMode(mode string) {
+	norm := updatecache.NormalizeSourceMode(mode)
+	a.localPrefs.UpdateSource = norm
+	_ = saveLocalPrefs(a.localPrefs)
+	if src := a.updates.source.Load(); src != nil {
+		src.SetSourceMode(norm)
+	}
+	a.showToast(tr("Download source updated."), badgeSuccess)
 }
 
 func (a *app) applyUpdateProxyConfig(cfg updatecache.ProxyConfig) error {
