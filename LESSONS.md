@@ -1121,7 +1121,7 @@
 - **Seen**：1×（2026-12-11）
 - **正确做法**：行数门禁是设计约束而不是事后补丁信号；格式化只作用于“我改过的文件”，提交前先读 `git diff --stat` 再决定 stage。
 
-### L-107 迁移纯图标按钮到共享 `Button` 时必须显式 `IconOnly`；`Label()` 在 legacy 只做无障碍，在共享组件会变成可见文字
+### L-112 迁移纯图标按钮到共享 `Button` 时必须显式 `IconOnly`；`Label()` 在 legacy 只做无障碍，在共享组件会变成可见文字
 
 - **规则**：把 `ui.ButtonBase(...).Label(...)` 的纯图标按钮（密码显隐、搜索清除、toolbar icon 等）迁移到 `theme.Button` 时，必须设 `IconOnly: true`（或传空 label）。像素对照测试要显式覆盖纯图标按钮；当差异只落在图标附近时，先分别渲染“图标本身”和“空按钮”，再对比整按钮，避免把文字渲染误判为几何偏移。
 - **原因**：legacy MyGo `ButtonBase.Label()` 仅作为无障碍标签，不绘制文字；共享 `Button` 为了普通按钮的文案显示，会在 label 非空时插入 `ui.Text`。迁移时只传了 `ButtonOpts.Icon`，导致密码框的“Show password”和搜索框的“Clear search”被画进 28×28/22×22 的按钮里，图标被挤偏；表面看起来像 1px 布局差异。
@@ -1129,7 +1129,7 @@
 - **Seen**：1×（2026-12-11）
 - **正确做法**：共享组件的 a11y label 与可见文案必须分离；纯图标按钮一律 `IconOnly`，并在迁移清单里把“有图标但无文案”的按钮单独列为一类测试。
 
-### L-108 iOS 新增 Swift 文件后必须先 `xcodegen generate` 再 `xcodebuild`；共享组件命名先全局查重
+### L-113 iOS 新增 Swift 文件后必须先 `xcodegen generate` 再 `xcodebuild`；共享组件命名先全局查重
 
 - **规则**：`ios/DeskPeer.xcodeproj` 由 `ios/project.yml` 生成且被 `.gitignore` 排除，`sources: DeskPeerApp` 会递归收录新文件，但本机旧工程不会自动感知。新增/删除 `ios/DeskPeerApp/**/*.swift` 后，必须先在 `ios/` 执行 `xcodegen generate`，再跑 `xcodebuild`。新增共享组件前先 `rg` 确认没有同名类型，组件名要体现共享层职责（如 `DeskPeerSlider`、`DeskPeerFieldChrome`），避免与既有主题包装重名。
 - **原因**：本轮新增 `DeskPeerSlider.swift` 时沿用旧工程直接构建会漏编译；更早的新增 `DeskPeerFieldChrome` 还曾与 `DeskPeerComponents.swift` 中已有的 12T `DeskPeerFieldBox` 重名，触发 `invalid redeclaration`。仅靠 `swiftc -parse` 和 Xcode 文件浏览无法发现这两类问题。
@@ -1137,7 +1137,7 @@
 - **Seen**：2×（2026-12-11）
 - **正确做法**：iOS 设计层改动后固定执行 `xcodegen generate` → `xcodebuild`；共享组件命名先 `rg` 全目录；不要手改生成且未跟踪的 `project.pbxproj`。
 
-### L-109 删除 kit 包装函数前必须全仓搜索三端引用，包含根 Activity/App 入口与 sheet/预览
+### L-114 删除 kit 包装函数前必须全仓搜索三端引用，包含根 Activity/App 入口与 sheet/预览
 
 - **规则**：删除任何 `N4HeroCard` 一类 kit 包装前，先用 `rg` 对**整个仓库**（不只 `screens/` 目录）搜索符号；至少覆盖根入口（Android `MainActivity`、iOS `DeskPeerApp.swift`）、弹窗/Sheet、预览与测试。编译验证必须放在删除包装之后立即执行，不能等全部页面替换完再跑。
 - **原因**：本轮删除 `N4HeroCard`/`N4RaisedCard` 时，只按 `n4/screens` 盘点调用点，漏掉 `MainActivity.kt` 的锁屏卡片；Android 编译立即报 `Unresolved reference 'N4HeroCard'`。若先改完 iOS 再统一编译，问题会被掩盖到批次末尾，增加回滚面。
@@ -1145,7 +1145,7 @@
 - **Seen**：1×（2026-12-11）
 - **正确做法**：包装删除按「全仓 `rg` 清单 → 逐处替换 → 立即编译」闭环；入口级文件（Activity/App/Scene）固定加入检查清单。
 
-### L-110 同一类型的 `private` 静态辅助函数只能按文件共存；扩成 internal 会与别处同名函数冲突
+### L-115 同一类型的 `private` 静态辅助函数只能按文件共存；扩成 internal 会与别处同名函数冲突
 
 - **规则**：Swift 里同一个类型的多个扩展可以各自持有同名 `private static func`（文件级可见）；但把其中一个改成 internal 后会与其它文件里的同名 `private` 函数形成 `invalid redeclaration`。把配方构造拆到新文件时，不要为了复用把原文件里的 `pick` 扩大可见性，而应在拆出的文件里放一个独立命名的 `n4Pick`，或把辅助函数改成 `fileprivate` 并复制最小实现。
 - **原因**：第七批把 N4 控件配方从 `ThemeStyleN4.swift` 拆到 `ThemeStyleN4Controls.swift` 时，为复用 `pick` 把原方法从 `private` 改成 internal，随后 `ThemeStyleMinimal.swift` 里的同名私有方法立刻报重声明；`private` 的“同类型不同文件可同名”特性让这个问题在拆分前完全不可见。
@@ -1153,7 +1153,7 @@
 - **Seen**：1×（2026-12-11）
 - **正确做法**：类型扩展拆文件时先给新文件里的辅助函数取专属前缀；不要跨文件扩大 `private` 工具函数的可见性来“省一个函数”。
 
-### L-111 主题包装改直调共享组件时，先对齐 init 参数顺序；多行调用不能用行级替换
+### L-116 主题包装改直调共享组件时，先对齐 init 参数顺序；多行调用不能用行级替换
 
 - **规则**：把 `PaperPanel(highlighted:padding:)` 一类包装替换成共享组件前，先确认共享组件自定义 `init` 的参数顺序能接受原调用点的标签顺序；否则要么调整 `init`，要么逐处重排调用参数。跨文件批量替换必须用括号平衡脚本或逐处编辑，`perl -pi` 的行级替换无法改写 `PrimaryActionButton(\n title: ...)` 这类多行调用。
 - **原因**：第九批把 `PaperPanel(highlighted: true, padding: 16)` 机械替换为 `DeskPeerCard(highlighted: true, padding: 16)`，而 `DeskPeerCard.init` 当时声明为 `padding` 在 `highlighted` 之前，Swift 要求实参顺序与形参一致，直接报 `argument 'padding' must precede argument 'highlighted'`。
@@ -1161,7 +1161,7 @@
 - **Seen**：1×（2026-12-11）
 - **正确做法**：迁移前用 `rg 'Wrapper\\('` 盘点单行/多行调用形态；共享组件 init 优先兼容原包装的常用标签顺序；按钮/字段等多行调用用括号平衡脚本或逐处编辑，并在替换后立即编译。
 
-### L-112 批量改写包装调用时，参数名要按“目标组件”映射，不能沿用包装自己的字段名
+### L-117 批量改写包装调用时，参数名要按“目标组件”映射，不能沿用包装自己的字段名
 
 - **规则**：把主题包装批量替换为共享组件时，先为每个包装列出「包装参数 → 目标参数」映射表，再写改写脚本；不同包装即使语义相同，目标参数名也可能不同（如 `N4PrimaryButton(text=)` → 共享 `Button(label=)`，而 `N4SectionLabel(text=)` → 共享 `SectionLabel(text=)`）。脚本跑完后必须先看一遍 `git diff` 或对目标参数名做一次 `rg` 校验，再编译。
 - **原因**：本轮用一个通用改写器把 `text` 统一改成 `label`，结果 6 个 `N4SectionLabel` 站点生成 `DesignSectionLabel(label = ...)`，共享 `SectionLabel` 的形参却是 `text`，会在编译期报错；同时 `N4StatusPill(fg=/bg=)` 这类下一批目标也与 `StatusPill(foregroundColor=/backgroundColor=)` 不同，沿用旧名同样会错。
@@ -1169,7 +1169,7 @@
 - **Seen**：1×（2026-12-11）
 - **正确做法**：改写脚本以每个包装单独的参数映射函数实现；替换后固定执行 `rg '<目标组件>\(' -A3` 抽查参数名，并立即编译；不要用一个全局字段改名函数覆盖所有包装。
 
-### L-113 包装里“由可选参数是否为空决定行为”的语义，直调共享组件时必须显式还原
+### L-118 包装里“由可选参数是否为空决定行为”的语义，直调共享组件时必须显式还原
 
 - **规则**：迁移包装到共享组件前，除了核对默认值与几何，还要逐个检查包装中由 `param != null`、`param.isNotEmpty()` 等推导出的行为开关。共享组件不会继承这层推导，必须在调用点显式传参；本批 `N4StatusPill` 的 `dot = dotColor != null` 就是典型，迁移后无 `dotColor` 的 30 个站点必须补 `dot = false`，否则会多出默认圆点。
 - **原因**：`N4StatusPill` 只在调用方传入 `dotColor` 时显示圆点；共享 `StatusPill` 的 `dot` 默认是 `true`，圆点颜色会回退到主题 tone。若只映射 `fg/bg/dotColor` 三个具名参数，大多数站点的视觉会从“无圆点胶囊”变成“带圆点胶囊”，而编译器不会提示。
@@ -1177,7 +1177,7 @@
 - **Seen**：1×（2026-12-11）
 - **正确做法**：改写脚本按包装实现列出「派生行为」清单，并在目标调用中显式写出（如 `dot = dotColor != null` 或对无颜色站点写 `dot = false`）；替换后统计关键参数的站点数与原包装语义对齐。
 
-### L-114 包装与共享组件的位置参数顺序不同时，批量直调必须先转成具名参数
+### L-119 包装与共享组件的位置参数顺序不同时，批量直调必须先转成具名参数
 
 - **规则**：把包装调用批量改成共享组件直调前，除了映射参数名，还要找出所有**位置参数**调用。包装与共享组件的形参顺序往往不同（`N4TextField(value, onValueChange, label, ...)` 对 `Field(value, onChange, theme, ...)`），直接改函数名会让第 3 个位置实参静默绑定到 `theme`，编译器只会报类型不匹配，甚至可能被同名类型掩盖。改写脚本应统一把位置参数转成具名参数后再编译。
 - **原因**：本轮 `N4TextField(editor.username, { ... }, stringResource(...), enabled = !saving)` 若只替换函数名，`label` 表达式会落到共享 `Field` 的 `theme: ThemeStyle` 上；同时 `enabled` 是包装的入参、共享组件是 `disabled`，两个陷阱叠加。
