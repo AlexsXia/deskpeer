@@ -438,7 +438,9 @@ func sessionChoiceBarOptions(c *ui.Context, p palette, options []sessionChoiceOp
 				Radius(6).
 				Center()
 			if opt.Disabled {
-				btn.Disabled(true).Opacity(0.45)
+				// MyGo halves a disabled element's alpha by itself; matching the N4
+				// kit keeps our 0.72 instead of an unreadable 0.36.
+				btn.Disabled(true).DimDisabled(false).Opacity(0.72)
 			}
 			if opt.Tooltip != "" {
 				btn.Tooltip(opt.Tooltip)

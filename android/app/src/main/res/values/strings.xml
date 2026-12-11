@@ -189,6 +189,9 @@
     <string name="virtual_mouse_trackpad_hint">Slide to move · Tap to click</string>
     <string name="virtual_mouse_trackpad_desc">Virtual mouse pointer trackpad</string>
     <string name="session_tool_rotate">Rotate</string>
+    <string name="session_tool_lock_rotation">Lock rotation</string>
+    <string name="session_tool_unlock_rotation">Unlock rotation</string>
+    <string name="session_orientation_locked">Rotation locked</string>
     <string name="session_tool_all_windows">All windows</string>
     <string name="session_tool_show_desktop">Show desktop</string>
     <string name="session_orientation_portrait">Portrait</string>

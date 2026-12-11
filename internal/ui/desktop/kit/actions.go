@@ -294,7 +294,12 @@ func SegmentedGroove(
 				seg.Shrink(0)
 			}
 			if it.Disabled {
-				seg.Disabled(true).Opacity(0.45)
+				// Keep the option visible (never removed, per L-095) but stop drawing
+				// attention to it. MyGo dims a disabled element to half opacity on its
+				// own, so Opacity(0.72) alone rendered at 0.36 and looked broken;
+				// DimDisabled(false) keeps our gentler 0.72 while muted text still
+				// reads as "not applicable" instead of an invisible control.
+				seg.Disabled(true).DimDisabled(false).Opacity(0.72)
 			}
 			if it.Tooltip != "" {
 				seg.Tooltip(it.Tooltip)

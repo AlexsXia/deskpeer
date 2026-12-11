@@ -516,6 +516,12 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(SessionOrientation.portrait.withAutoRotate(true, currentlyLandscape: false), .auto)
         XCTAssertEqual(SessionOrientation.auto.withAutoRotate(false, currentlyLandscape: true), .landscape)
         XCTAssertEqual(SessionOrientation.auto.withAutoRotate(false, currentlyLandscape: false), .portrait)
+        XCTAssertEqual(SessionOrientation.auto.withRotationLock(true), .locked)
+        XCTAssertTrue(SessionOrientation.locked.isLocked)
+        XCTAssertFalse(SessionOrientation.locked.isAuto)
+        XCTAssertTrue(SessionOrientation.locked.isEffectivelyLandscape(viewportIsLandscape: true))
+        XCTAssertFalse(SessionOrientation.locked.isEffectivelyLandscape(viewportIsLandscape: false))
+        XCTAssertEqual(SessionOrientation.locked.withRotationLock(false), .auto)
     }
 
     func testSessionBackgroundPolicyTransitionsAndAutoReconnect() {

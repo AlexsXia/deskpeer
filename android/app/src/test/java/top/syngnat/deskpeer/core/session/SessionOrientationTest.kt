@@ -47,4 +47,30 @@ class SessionOrientationTest {
         assertEquals(SessionOrientation.LANDSCAPE, SessionOrientation.AUTO.withAutoRotate(enabled = false, currentlyLandscape = true))
         assertEquals(SessionOrientation.PORTRAIT, SessionOrientation.AUTO.withAutoRotate(enabled = false, currentlyLandscape = false))
     }
+
+    @Test
+    fun rotationLockFreezesCurrentOrientationAndUnlocksBackToSensor() {
+        val locked = SessionOrientation.AUTO.withRotationLock(true)
+        assertEquals(SessionOrientation.LOCKED, locked)
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_LOCKED,
+            locked.toAndroidRequestedOrientation(),
+        )
+        // A locked session still reports the orientation the device already has
+        // instead of snapping to a fixed axis.
+        assertTrue(locked.isEffectivelyLandscape(viewportIsLandscape = true))
+        assertFalse(locked.isEffectivelyLandscape(viewportIsLandscape = false))
+        assertFalse(locked.isAuto)
+
+        // Unlocking resumes sensor rotation.
+        assertEquals(SessionOrientation.AUTO, locked.withRotationLock(false))
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR,
+            locked.withRotationLock(false).toAndroidRequestedOrientation(),
+        )
+
+        // The rotate button can still flip a locked session's axis.
+        assertEquals(SessionOrientation.PORTRAIT, SessionOrientation.LOCKED.toggled(currentlyLandscape = true))
+        assertEquals(SessionOrientation.LANDSCAPE, SessionOrientation.LOCKED.toggled(currentlyLandscape = false))
+    }
 }

@@ -24,6 +24,8 @@ func renderSessionCodecSection(c *ui.Context, tok styles.Tokens, st uibridge.Ses
 			items[i] = kit.SegmentItem{Label: name, Disabled: disabled, Tooltip: tip}
 		}
 		kit.SegmentedGroove(c, tok, items, st.SelectedCodecIdx, true, false, reduceMotion, act.SetCodecIdx)
+		// A single muted line only when the running codec differs from the saved
+		// preference or an option is unavailable; per-option reasons live in tooltips.
 		if st.CodecHint != "" {
 			ui.Text(c, st.CodecHint).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).LineHeight(1.35)
 		}
@@ -70,11 +72,11 @@ func renderSessionEncoderSpeedSection(c *ui.Context, tok styles.Tokens, st uibri
 			}
 		}
 		kit.SegmentedGroove(c, tok, items, st.SelectedEncoderSpeedIdx, true, false, reduceMotion, act.SetEncoderSpeedIdx)
-		hint := st.EncoderSpeedHint
-		if hint == "" {
-			hint = act.Translate("Auto picks by the remote computer's CPU and steps down if encoding can't keep up.")
+		// Only explain a state the user cannot act on; the default auto hint stays
+		// in the tooltip so the popover does not read as a wall of gray text.
+		if st.EncoderSpeedDisabled && st.EncoderSpeedHint != "" {
+			ui.Text(c, st.EncoderSpeedHint).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).LineHeight(1.35)
 		}
-		ui.Text(c, hint).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).LineHeight(1.35)
 	})
 }
 

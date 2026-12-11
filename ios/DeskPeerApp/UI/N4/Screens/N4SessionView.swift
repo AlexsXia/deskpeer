@@ -318,6 +318,11 @@ struct N4SessionView: View {
                             onTogglePointerMode: { pointerMode = pointerMode.toggled() },
                             onToggleSplitDeck: { portraitSplitDeck.toggle() },
                             onToggleOrientation: { sessionOrientation = sessionOrientation.toggled(currentlyLandscape: isLandscape); dockTouchSeq += 1 },
+                            onToggleRotationLock: {
+                                sessionOrientation = sessionOrientation.withRotationLock(!sessionOrientation.isLocked)
+                                dockTouchSeq += 1
+                            },
+                            rotationLocked: sessionOrientation.isLocked,
                             onShowAllWindows: { engine.triggerSystemAction(InputMappings.systemActionShowAllWindows) },
                             onShowDesktop: { engine.triggerSystemAction(InputMappings.systemActionShowDesktop) },
                             onKeyboard: { controlsVisible = false; keyboardOpen = true },

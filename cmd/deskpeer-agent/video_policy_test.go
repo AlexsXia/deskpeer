@@ -245,11 +245,11 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		t.Fatalf("VP9 mid-bitrate encoder args mismatch: %s", vp9Mid)
 	}
 	av1 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 30), " ")
-	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-g 600") || !strings.Contains(av1, "-preset 9") || !strings.Contains(av1, "-svtav1-params rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=1000:buf-initial-sz=500:buf-optimal-sz=650:undershoot-pct=95:overshoot-pct=15:max-qp=46:max-intra-bitrate-pct=800:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=30:fps-denom=1") || strings.Contains(av1, "-maxrate") || strings.Contains(av1, "lp=") {
+	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-g 600") || !strings.Contains(av1, "-preset 9") || !strings.Contains(av1, "-svtav1-params rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=1000:buf-initial-sz=500:buf-optimal-sz=650:undershoot-pct=95:overshoot-pct=15:max-qp=46:max-intra-bitrate-pct=300:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=30:fps-denom=1") || strings.Contains(av1, "-maxrate") || strings.Contains(av1, "lp=") {
 		t.Fatalf("AV1 RTC CBR low-delay encoder args = %s", av1)
 	}
 	av1Narrow := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 2_400_000, 30), " ")
-	if !strings.Contains(av1Narrow, "scm=2:") || !strings.Contains(av1Narrow, "sharpness=2:buf-sz=600:buf-initial-sz=300:buf-optimal-sz=400:undershoot-pct=95:overshoot-pct=5:max-qp=52:max-intra-bitrate-pct=800:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=30:fps-denom=1") || !strings.Contains(av1Narrow, "-g 600") || strings.Contains(av1Narrow, "lp=") {
+	if !strings.Contains(av1Narrow, "scm=2:") || !strings.Contains(av1Narrow, "sharpness=2:buf-sz=600:buf-initial-sz=300:buf-optimal-sz=400:undershoot-pct=95:overshoot-pct=5:max-qp=52:max-intra-bitrate-pct=300:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=30:fps-denom=1") || !strings.Contains(av1Narrow, "-g 600") || strings.Contains(av1Narrow, "lp=") {
 		t.Fatalf("AV1 narrow TURN encoder args = %s", av1Narrow)
 	}
 	// VP9 4:4:4 (profile=1) must omit -aq-mode 3 (which inflates CBR overshoot

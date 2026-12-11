@@ -914,9 +914,9 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		s.setActiveCaptureBackend(captureBackend)
 		stdout := proc.Stdout()
 		go watchDesktopSwitch(procCtx, proc.Desktop(), s.requestUrgentVideoReconfigure)
-		if hideCursor {
-			go s.runCursorShapeSync(procCtx)
-		}
+		// Always publish the cursor shape (see the Route B comment): mobile
+		// controllers depend on it to open their IME on a remote text field.
+		go s.runCursorShapeSync(procCtx)
 		s.agent.log.Info("video encoder started", "codec", codec, "encoder", encoder, "encoder_speed", encoderSpeed, "capture", captureBackend, "path", s.ffmpegPath, "width", width, "height", height, "fps", fps, "refresh_hz", monitor.RefreshRate, "monitor", monitor.ID, "bitrate", pacingBps, "relay", relay, "file_active", fileActive, "chroma444", chroma444, "desktop", proc.Desktop())
 
 		var firstFrameSeen atomic.Bool

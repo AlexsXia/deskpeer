@@ -119,6 +119,8 @@ data class SessionUiState(
     val frameWidth: Int? = null,
     val frameHeight: Int? = null,
     val videoFrameSeen: Boolean = false,
+    /** Remote cursor shape pushed by the host; `"text"` means an editable field. */
+    val remoteCursorShape: String = "",
     val packetsReceived: Long? = null,
     val framesReceived: Long? = null,
     val framesDecoded: Long? = null,
@@ -169,6 +171,8 @@ data class SessionChromeState(
     val frameHeight: Int?,
     val videoFrameSeen: Boolean,
     val quality: SessionQuality,
+    /** Remote host cursor shape (`text` when the pointer is over an input field). */
+    val remoteCursorShape: String = "",
     val headlessMode: Boolean = false,
     val agentMode: Boolean = false,
     val shellMode: Boolean = false,
@@ -191,6 +195,7 @@ fun SessionUiState.toChromeState() = SessionChromeState(
     frameHeight = frameHeight,
     videoFrameSeen = videoFrameSeen,
     quality = quality,
+    remoteCursorShape = remoteCursorShape,
     headlessMode = headlessMode,
     agentMode = agentMode,
     shellMode = shellMode,
@@ -2056,6 +2061,15 @@ class SessionEngine(
                 }
             }
             "video.status" -> mainHandler.post { handleVideoStatus(message) }
+            Wire.CONTROL_CURSOR_SHAPE -> {
+                // The host pushes the remote OS cursor shape so a controller can
+                // tell when the pointer sits on an editable field and raise its
+                // own IME without the user toggling keyboard mode first.
+                val shape = message.cursor.orEmpty()
+                if (stateFlow.value.remoteCursorShape != shape) {
+                    stateFlow.update { it.copy(remoteCursorShape = shape) }
+                }
+            }
             Wire.CONTROL_AGENT_MODE -> {
                 if (message.enabled == true) {
                     enableAgentMode()

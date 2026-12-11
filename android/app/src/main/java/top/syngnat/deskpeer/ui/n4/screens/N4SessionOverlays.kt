@@ -39,6 +39,8 @@ import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Splitscreen
 import androidx.compose.material.icons.outlined.TouchApp
@@ -192,6 +194,8 @@ fun N4SessionToolRail(
     onTogglePointerMode: () -> Unit,
     onToggleSplitDeck: () -> Unit,
     onToggleOrientation: () -> Unit,
+    onToggleRotationLock: () -> Unit,
+    rotationLocked: Boolean,
     onShowAllWindows: () -> Unit,
     onShowDesktop: () -> Unit,
     onKeyboard: () -> Unit,
@@ -234,6 +238,7 @@ fun N4SessionToolRail(
             N4RailButton(stringResource(R.string.session_tool_files), Icons.Outlined.FolderCopy, false, onFiles)
         }
         N4RailButton(stringResource(R.string.session_tool_rotate), Icons.Outlined.ScreenRotation, false, onToggleOrientation)
+        N4RailButton(stringResource(if (rotationLocked) R.string.session_tool_unlock_rotation else R.string.session_tool_lock_rotation), if (rotationLocked) Icons.Outlined.Lock else Icons.Outlined.LockOpen, rotationLocked, onToggleRotationLock)
         if (state.monitors.isNotEmpty()) {
             N4RailButton(stringResource(R.string.session_tool_monitor), Icons.Outlined.Monitor, false, onMonitor)
         }

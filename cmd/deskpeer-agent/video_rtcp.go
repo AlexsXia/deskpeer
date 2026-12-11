@@ -391,8 +391,8 @@ const (
 	// desktop's 2s periodic PLI ticker, ~2-3s on mobile libwebrtc) trigger a
 	// clean keyframe recovery without waiting 20s, while recentLoss gating
 	// prevents spurious bitrate halving on isolated single packet drops.
-	rtcpPLIStormWindow          = 8 * time.Second
-	rtcpPLIStormThreshold       = 3
+	rtcpPLIStormWindow    = 8 * time.Second
+	rtcpPLIStormThreshold = 3
 	// When a native hardware encoder is active and handles PLIs in-place via
 	// ForceIDR(), require more sustained PLIs before tearing down & restarting
 	// the encoder pipeline so transient drops never thrash hardware sessions.
@@ -410,6 +410,10 @@ const (
 	// uplinks with back-to-back 200-500 KB keyframes (which caused continuous
 	// UDP drops and 120fps collapse when set to 500ms).
 	rtcpNativeForceIDRCooldown = 2 * time.Second
+	// Software encoders restart to emit a keyframe; if a restart cannot stop the
+	// PLI storm, more restarts only deepen the freeze. Only one restart per
+	// window is allowed before the stream waits for its periodic GOP instead.
+	rtcpSoftwareKeyframeRestartCooldown = 20 * time.Second
 )
 
 func (s *liveSession) requestKeyframe() {
@@ -465,6 +469,8 @@ func (s *liveSession) requestKeyframe() {
 	shouldRecover := burstCount >= stormThreshold &&
 		(s.lastPLIRecovery.IsZero() || nowTime.Sub(s.lastPLIRecovery) >= rtcpPLIStormRecoveryBackoff)
 	stormCount := 0
+	skipSoftwareRestart := false
+	sinceSoftwareRestart := time.Duration(0)
 	if shouldRecover {
 		s.pliBurstCount = 0
 		s.pliWindowStart = time.Time{}
@@ -476,6 +482,22 @@ func (s *liveSession) requestKeyframe() {
 		}
 		s.lastPLIStormAt = nowTime
 		stormCount = s.pliStormCount
+		if !nativeActive {
+			// A software encoder can only emit a keyframe by restarting, and each
+			// restart discards the reference frames the controller needs. When that
+			// restart keeps provoking the next storm (field logs: loss 0% yet a
+			// restart every ~20s on AV1), stop restarting: the controller's next
+			// PLI is then served by the periodic GOP instead of tearing the stream
+			// down forever, which is what produced a permanent 0 fps. The bitrate
+			// step-down below still applies: lowering the keyframe burst is the
+			// remedy that actually ends the loop.
+			if !s.lastSoftwareKeyframeAt.IsZero() && nowTime.Sub(s.lastSoftwareKeyframeAt) < rtcpSoftwareKeyframeRestartCooldown {
+				skipSoftwareRestart = true
+				sinceSoftwareRestart = nowTime.Sub(s.lastSoftwareKeyframeAt)
+			} else {
+				s.lastSoftwareKeyframeAt = nowTime
+			}
+		}
 	}
 	s.pliMu.Unlock()
 
@@ -530,6 +552,19 @@ func (s *liveSession) requestKeyframe() {
 			}
 		}
 		s.bitrateMu.Unlock()
+
+		if skipSoftwareRestart {
+			if s.agent != nil {
+				s.agent.log.Warn(
+					"skipping PLI storm encoder restart: software keyframe restarts keep re-triggering the storm",
+					"codec", s.currentVideoCodec(),
+					"burst_count", burstCount,
+					"storm_count", stormCount,
+					"since_last_restart", sinceSoftwareRestart.Round(time.Millisecond),
+				)
+			}
+			return
+		}
 
 		if s.agent != nil {
 			s.agent.log.Warn(

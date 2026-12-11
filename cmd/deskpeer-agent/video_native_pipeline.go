@@ -221,9 +221,12 @@ func (s *liveSession) runNativeMediaVideoRun(
 	if s.agent != nil && s.agent.log != nil {
 		s.agent.log.Info("native video encoder started", "codec", codec, "backend", enc.Backend(), "capture", captureBackend, "width", width, "height", height, "fps", fps, "bitrate", pacingBps, "chroma444", chroma444)
 	}
-	if hideCursor {
-		go s.runCursorShapeSync(procCtx)
-	}
+	// Always publish the remote OS cursor shape: controllers use it to draw the
+	// local pointer, and mobile controllers additionally raise their own IME when
+	// the shape becomes a text caret (tapping a remote input field must open the
+	// phone keyboard without toggling keyboard mode first). The loop is deduped
+	// and cheap when the shape does not change.
+	go s.runCursorShapeSync(procCtx)
 	if desktop := src.Desktop(); desktop != "" {
 		go watchDesktopSwitch(procCtx, desktop, func() {
 			s.nativeCtrl.desktopSwitch.Store(true)

@@ -630,10 +630,10 @@ func TestRTCPCurrentEffectiveBitrateUsesEncoderAndChroma444Ceiling(t *testing.T)
 	// must NOT report 37.3M / 66.4M hardware 0.30 bpp ceilings, so moderate 10%
 	// loss does NOT fast-halve after 2 reports (both <= 32M threshold).
 	for _, tc := range []struct {
-		name           string
-		w, h           int
-		wantBps        int
-		wantPLIScale   int
+		name         string
+		w, h         int
+		wantBps      int
+		wantPLIScale int
 	}{
 		{"1080p60_vp9_444", 1920, 1080, 24_000_000, 50},
 		{"1440p60_vp9_444", 2560, 1440, 32_000_000, 50},
@@ -845,7 +845,7 @@ func TestConsecutivePLIStormsStepDownBitrateEvenWithZeroRTCPLoss(t *testing.T) {
 	// Simulate NACK masking late losses so RTCP ReceiverReport reports 0% loss.
 	s.adjustVideoBitrate(0)
 
-	triggerStorm := func() {
+	triggerStorm := func(expectRestart bool) {
 		s.pliMu.Lock()
 		s.lastPLIRecovery = time.Now().Add(-(rtcpPLIStormRecoveryBackoff + time.Second))
 		s.pliMu.Unlock()
@@ -855,13 +855,18 @@ func TestConsecutivePLIStormsStepDownBitrateEvenWithZeroRTCPLoss(t *testing.T) {
 		}
 		select {
 		case <-s.videoChanged:
+			if !expectRestart {
+				t.Fatal("software keyframe restart repeated inside the cooldown window")
+			}
 		default:
-			t.Fatal("expected PLI storm to request encoder reconfigure")
+			if expectRestart {
+				t.Fatal("expected PLI storm to request encoder reconfigure")
+			}
 		}
 	}
 
 	// Storm #1 with lastLossPct==0: restarts without stepping down yet.
-	triggerStorm()
+	triggerStorm(true)
 	if got := int(s.videoBitrateScale.Load()); got != 100 {
 		t.Fatalf("scale after 1st zero-loss PLI storm = %d, want 100", got)
 	}
@@ -883,7 +888,10 @@ func TestConsecutivePLIStormsStepDownBitrateEvenWithZeroRTCPLoss(t *testing.T) {
 	}
 
 	// Storm #2 within rolling window with lastLossPct==0 MUST step down scale (100 -> 70).
-	triggerStorm()
+	// The software keyframe restart is cooldown-bounded: one restart per 20s, any
+	// further storm inside the window must still step the bitrate down instead of
+	// tearing the encoder down again (that restart loop caused the 0 fps field bug).
+	triggerStorm(false)
 	if got := int(s.videoBitrateScale.Load()); got != 70 {
 		t.Fatalf("scale after 2nd consecutive zero-loss PLI storm = %d, want 70", got)
 	}
@@ -892,7 +900,7 @@ func TestConsecutivePLIStormsStepDownBitrateEvenWithZeroRTCPLoss(t *testing.T) {
 	}
 
 	// Storm #3 steps down further (70 -> 52, since 70% of 24M = 16.8M < 24M uses 75% step).
-	triggerStorm()
+	triggerStorm(false)
 	if got := int(s.videoBitrateScale.Load()); got != 52 {
 		t.Fatalf("scale after 3rd consecutive zero-loss PLI storm = %d, want 52", got)
 	}
@@ -905,10 +913,82 @@ func TestConsecutivePLIStormsStepDownBitrateEvenWithZeroRTCPLoss(t *testing.T) {
 
 	// Uninitialized videoBitrateScale (0 meaning 100%) must also CAS cleanly on 2nd storm.
 	s.videoBitrateScale.Store(0)
-	triggerStorm()
-	triggerStorm()
+	triggerStorm(false)
+	triggerStorm(false)
 	if got := int(s.videoBitrateScale.Load()); got != 70 {
 		t.Fatalf("scale from zero-initialized atomic after 2nd PLI storm = %d, want 70", got)
+	}
+}
+
+// TestSoftwarePLIStormRestartIsCooldownBounded proves the 0 fps field fix:
+// a software encoder (libsvtav1 / libvpx / libaom) can only answer a PLI by
+// restarting, and every restart throws away the reference frames the controller
+// needs. The very first storm may restart once, but a second storm inside
+// rtcpSoftwareKeyframeRestartCooldown must NOT restart again (it used to loop:
+// restart -> lost keyframe -> PLI -> restart, permanent 0 fps). After the
+// cooldown a restart is allowed again so a genuinely stuck decoder can recover.
+func TestSoftwarePLIStormRestartIsCooldownBounded(t *testing.T) {
+	videoCodecSupportMu.Lock()
+	prevLoaded := videoCodecSupportLoaded
+	prevData := videoCodecSupportData
+	prevNeg := videoCodecSupportNegUntil
+	videoCodecSupportLoaded = true
+	videoCodecSupportNegUntil = time.Time{}
+	videoCodecSupportData = videoCodecSupport{
+		codecs:   []protocol.VideoCodec{protocol.VideoCodecVP9},
+		encoders: map[protocol.VideoCodec]string{protocol.VideoCodecVP9: "libvpx-vp9"},
+		encoderCandidates: map[protocol.VideoCodec][]string{
+			protocol.VideoCodecVP9: {"libvpx-vp9"},
+		},
+	}
+	videoCodecSupportMu.Unlock()
+	t.Cleanup(func() {
+		videoCodecSupportMu.Lock()
+		videoCodecSupportLoaded = prevLoaded
+		videoCodecSupportData = prevData
+		videoCodecSupportNegUntil = prevNeg
+		videoCodecSupportMu.Unlock()
+	})
+
+	s := &liveSession{
+		agent:        &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		videoChanged: make(chan struct{}, 8),
+	}
+	s.setVideoCodec(protocol.VideoCodecVP9)
+	s.videoBitrateScale.Store(100)
+	s.videoFrameSent.Store(true)
+	s.videoFrameAt.Store(time.Now().Add(-10 * time.Second).UnixNano())
+
+	storm := func(age time.Duration) (restarted bool) {
+		s.pliMu.Lock()
+		s.lastPLIRecovery = time.Now().Add(-(rtcpPLIStormRecoveryBackoff + time.Second))
+		if age > 0 {
+			s.lastSoftwareKeyframeAt = time.Now().Add(-age)
+		}
+		s.pliMu.Unlock()
+		for i := 0; i < rtcpPLIStormThreshold; i++ {
+			s.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
+			s.requestKeyframe()
+		}
+		select {
+		case <-s.videoChanged:
+			return true
+		default:
+			return false
+		}
+	}
+
+	if !storm(0) {
+		t.Fatal("first software PLI storm must restart the encoder for a keyframe")
+	}
+	if storm(time.Second) {
+		t.Fatal("second software PLI storm inside the restart cooldown restarted the encoder (0 fps loop)")
+	}
+	if storm(rtcpSoftwareKeyframeRestartCooldown - time.Second) {
+		t.Fatal("software restart cooldown expired too early")
+	}
+	if !storm(rtcpSoftwareKeyframeRestartCooldown + time.Second) {
+		t.Fatal("software PLI storm after the cooldown should be allowed one restart")
 	}
 }
 
@@ -920,9 +1000,9 @@ func (f *fakeNativePLIEncoder) Backend() string { return "fake-native" }
 func (f *fakeNativePLIEncoder) Encode(context.Context, media.FrameSurface) (media.EncodedPacket, error) {
 	return media.EncodedPacket{}, nil
 }
-func (f *fakeNativePLIEncoder) SetBitrate(int64) error     { return nil }
-func (f *fakeNativePLIEncoder) SetIntraRefresh(int) error  { return nil }
-func (f *fakeNativePLIEncoder) Close() error               { return nil }
+func (f *fakeNativePLIEncoder) SetBitrate(int64) error    { return nil }
+func (f *fakeNativePLIEncoder) SetIntraRefresh(int) error { return nil }
+func (f *fakeNativePLIEncoder) Close() error              { return nil }
 func (f *fakeNativePLIEncoder) ForceIDR() error {
 	f.forceIDRCount.Add(1)
 	return nil

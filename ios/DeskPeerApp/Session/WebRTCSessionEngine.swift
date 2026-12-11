@@ -42,6 +42,8 @@ public struct SessionUiState: Equatable, Sendable {
     public var framesDropped: Int64?
     public var decoderImplementation: String?
     public var videoFrameSeen: Bool = false
+    /// Remote host cursor shape; `"text"` means the pointer is over an input field.
+    public var remoteCursorShape: String = ""
     public var rttMs: Int?
     public var pathLabel: String = "P2P"
     public var controlReady: Bool = false
@@ -2984,6 +2986,15 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                 self.state = next
                 if prevFilesAllowed != perms.files {
                     self.handleFilesPermissionChangedOnMain(allowed: perms.files)
+                }
+            }
+            if msg.type == Wire.controlCursorShape, let shape = msg.cursor {
+                // Mobile controllers use the remote OS cursor shape to decide
+                // when a tap landed on a text field and the phone IME should open.
+                if self.state.remoteCursorShape != shape {
+                    var next = self.state
+                    next.remoteCursorShape = shape
+                    self.state = next
                 }
             }
             switch msg.type {

@@ -223,7 +223,6 @@ func (cs *controllerSession) codecUIState() (options []sessionChoiceOption, code
 	selectedIdx = uiVideoCodecIndex(target)
 
 	options = make([]sessionChoiceOption, len(codecs))
-	var disabledReasons []string
 	for i, c := range codecs {
 		reason := cs.codecUnavailableReason(c, negotiated, agentCodecs)
 		disabled := reason != ""
@@ -235,9 +234,6 @@ func (cs *controllerSession) codecUIState() (options []sessionChoiceOption, code
 			Label:    codecDisplayLabel(c),
 			Disabled: disabled,
 			Tooltip:  tip,
-		}
-		if disabled {
-			disabledReasons = append(disabledReasons, reason)
 		}
 	}
 	if prefNorm := normalizePreferredVideoCodec(pref); prefNorm != target {
@@ -253,9 +249,9 @@ func (cs *controllerSession) codecUIState() (options []sessionChoiceOption, code
 			hint = trf("Using %s hardware encoding for this session because AV1 software encoding cannot sustain the current resolution and frame rate.", codecDisplayLabel(activeNorm))
 		}
 	}
-	if hint == "" && len(disabledReasons) > 0 {
-		hint = strings.Join(disabledReasons, " ")
-	}
+	// Unavailable options carry their own per-segment tooltip; do not join every
+	// reason into one grey paragraph under the row (that wall of text, plus the
+	// auto-dimmed segments, is what made the popover look broken).
 	return options, codecs, selectedIdx, hint
 }
 

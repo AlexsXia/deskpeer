@@ -1021,3 +1021,22 @@
 - **证据**：2026-12-10/11 `v0.1.7` 发布流 run `48616973190` 的 `macos-media (macos-15-intel, arm64)`（job `149404761423`）在 `nm "$dest/ffmpeg"` 后报 `tools/build-ffmpeg-minimal-macos.sh: line 361: printf: write error: Broken pipe` 紧接 `cross-compiled FFmpeg missing symbol: _ff_avfoundation_demuxer`，而同轮 amd64 leg 成功；本地用已发布 arm64 `ffmpeg` 复现同一 `printf | grep -Fq` 返回非零、改为 here-string 后 12 个必需符号全部命中。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：构建脚本里的“文本包含”判断一律 here-string/临时文件；凡是 `pipefail` + 提前退出的消费者（`grep -q`、`head`）组合都要审查 producer 是否会 SIGPIPE。
+
+### L-101 PLI 风暴不得用反复重启软件编码器来补帧；移动端输入法自动弹出必须由被控端 `cursor.shape` 驱动；iOS 旋转锁只能收窄方向掩码
+
+- **规则**：
+  1. **软件编码器（`libsvtav1` / `libvpx-vp9` / `libaom-av1`）的 PLI 补帧重启必须限流到每 `rtcpSoftwareKeyframeRestartCooldown`（20s）最多一次**：风暴计数与 `lastSoftwareKeyframeAt` 必须在同一把 `pliMu` 内判定，超限时只记一条 `skipping PLI storm encoder restart` 警告并**继续执行码率降档**（`videoBitrateScale` step-down 与 `bitrateCeilingScale` 仍然生效），严禁 `return` 掉降档逻辑；原生硬编（ForceIDR）路径不受此限。同时软件编码的关键帧码率尖峰必须封顶（SVT-AV1 `max-intra-bitrate-pct` ≤ 300），因为 800% 的尖峰在 24 Mbps 档位等于瞬时 192 Mbps。
+  2. **手机端「点输入框就弹输入法」必须由被控端推送的光标形态驱动**：主机 `runCursorShapeSync` 必须**始终**运行（不能只在 `hideCursor` 时启动），客户端在 `cursor.shape == "text"` 时拉起本机 IME；不得靠"点击后无条件弹键盘"，否则在远端桌面、按钮、视频区域点一下也会强弹键盘。
+  3. **iOS 没有 per-app 旋转锁 API**：旋转锁定只能把 `supportedInterfaceOrientations` 收窄到**当前**轴，并避免在锁定瞬间重新请求几何旋转；Android 用 `ActivityInfo.SCREEN_ORIENTATION_LOCKED`（保持当前方向），不要用 `SENSOR_LANDSCAPE`/`PORTRAIT` 顶替，否则锁定会跳轴。
+- **原因**：`v0.1.7` 现场日志（会话 `59b1dbcc9fac6f020eb67f3352b1568c`，P2P `srflx`↔`srflx`、AV1、1920x1088@60、`loss_percent=0`）显示 07:22:48 / 07:22:56 / 07:23:19 / 07:23:34 每 8–23s 就有一条 `sustained PLI storm received; restarting video encoder for immediate keyframe`，紧接着是新的 `video encoder started codec=av1 encoder=libsvtav1`：每次重启丢弃全部参考帧 → 下一帧 P 帧无法解码 → 控制端再发 PLI → 再重启，`dropped_frames` 与 `last_blocked_ns` 一路涨到 15.5 ms，画面永久 0 fps；而 `max-intra-bitrate-pct=800` 让 24 Mbps 档位的关键帧瞬间冲击约 192 Mbps，是这条回路的点火器。另一面，手机端此前**完全没有接收光标形态**（`ControlMessage` 无 `cursor` 字段），主机也只在隐藏光标时才同步，所以"点输入框自动弹输入法"在协议层就不可能实现；iOS 若在锁定后仍请求 `requestGeometryUpdate`，会与 `supportedInterfaceOrientations` 收窄冲突并产生跳轴。
+- **证据**：2026-12-11 本机 `~/Library/Application Support/DeskPeer/managed-agent.log`（会话 `59b1dbcc9fac6f020eb67f3352b1568c`，07:22:48–07:23:34 四次重启 + `adaptive video bitrate scale=72 ceiling=72`）、用户会话诊断（RTT 12.4ms / Jitter 10.84ms / Loss 0.00% / Inbound 0.00 Mbps / 0 fps）；新增回归测试 `TestSoftwarePLIStormRestartIsCooldownBounded`（首次风暴重启、冷却内两次风暴不重启、冷却后允许重启）、`TestConsecutivePLIStormsStepDownBitrateEvenWithZeroRTCPLoss`（冷却内仍逐级降档 100→70→52）、`TestRequestKeyframeTriggersFastNativeForceIDRWithRateLimit`（原生路径不受软件冷却影响）；移动端 Android `SessionOrientationTest.rotationLockFreezesCurrentOrientationAndUnlocksBackToSensor` 与 iOS `DeskPeerCoreTests` / `DeskPeerCoreVerify` 的 `withRotationLock` 断言。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：任何一个"补帧 → 重启 → 仍丢帧"的反馈环都必须先限流重启、再靠码率与周期 GOP 自愈；跨端交互能力（输入法、光标、剪贴板）必须先在协议层确认有推送源，再写客户端 UI 反应；平台没有直接 API 的开关（iOS 旋转锁）用"收窄掩码"实现而不是伪造几何请求。
+
+### L-102 iOS 16 部署目标下禁止使用 iOS 17+ 的 SwiftUI `onChange(of:) { old, new in }` 双参数闭包；`swiftc -parse` 不能替代 `xcodebuild` 的可用性校验
+
+- **规则**：`ios/project.yml` 的 `deploymentTarget.iOS = "16.0"`（含 `DeskPeerCore` SwiftPM 包）未升级前，任何 SwiftUI 视图只允许使用**单参数**的 `.onChange(of:) { newValue in … }`；`.onChange(of:) { oldValue, newValue in … }`、`onChange(of:initial:_:)` 等 iOS 17 起才有的重载一律禁止。新增此类用法必须由 `internal/repoguard/ios_availability_test.go` 的 `TestIOSAppUsesIOS16CompatibleOnChange` 拦下；升级部署目标时必须同步删除该守卫并复跑 `ios` job。
+- **原因**：`tools/verify-local.sh` 的 `[ios] swiftc -parse DeskPeerApp` 只做**语法**解析，不解析 SDK 的 availability 元数据，因此在仅装 CommandLineTools 的 Mac 上，iOS 17+ API 会“本地全绿、CI 必挂”；而 `xcodebuild -destination 'generic/platform=iOS'` 会直接报 `error: 'onChange(of:initial:_:)' is only available in iOS 17.0 or newer`，并让 `CI Gate` 整体失败、自动合并被阻塞。
+- **证据**：2026-12-11 PR #94 `ci` run `48677003564` 的 `ios` job（`149617675769`）在 `Verify unsigned iOS app build` 步骤 `Process completed with exit code 65`，日志唯一编译错误为 `ios/DeskPeerApp/Views/SessionView.swift:115:10: error: 'onChange(of:initial:_:)' is only available in iOS 17.0 or newer`；同一提交的 `bash tools/verify-local.sh --all` 与 `swiftc -parse` 全部通过。新增守卫后，把该行改回 `{ _, shape in }` 立即得到 `ios/DeskPeerApp/Views/SessionView.swift:117 uses .onChange(of:) { old, new in }, which needs iOS 17+`。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：跨端可用性差异（iOS 部署目标、Android minSdk、Windows 版本）必须在**本机可执行的静态守卫**里固化，而不是依赖只有 CI 才装的完整 SDK；本地 `-parse` 类检查只当作“语法拼写检查”，不当作 API 兼容性证据。

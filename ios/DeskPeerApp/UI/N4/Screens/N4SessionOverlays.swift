@@ -86,6 +86,8 @@ struct N4SessionToolRail: View {
     let onTogglePointerMode: () -> Void
     let onToggleSplitDeck: () -> Void
     let onToggleOrientation: () -> Void
+    let onToggleRotationLock: () -> Void
+    let rotationLocked: Bool
     let onShowAllWindows: () -> Void
     let onShowDesktop: () -> Void
     let onKeyboard: () -> Void
@@ -116,6 +118,12 @@ struct N4SessionToolRail: View {
                     railBtn(title: L10n.t("键盘"), icon: "keyboard", active: false, action: onKeyboard)
                 }
                 railBtn(title: L10n.t("旋屏"), icon: "rotate.right", active: false, action: onToggleOrientation)
+                railBtn(
+                    title: rotationLocked ? L10n.t("解除旋转锁定") : L10n.t("锁定旋转"),
+                    icon: rotationLocked ? "lock.rotation" : "lock.open.rotation",
+                    active: rotationLocked,
+                    action: onToggleRotationLock
+                )
                 if chrome.permissions.files {
                     railBtn(title: L10n.t("文件"), icon: "folder", active: false, action: onFiles)
                 }

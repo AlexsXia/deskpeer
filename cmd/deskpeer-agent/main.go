@@ -375,6 +375,7 @@ type liveSession struct {
 	lastPLIRecovery        time.Time
 	pliStormCount          int
 	lastPLIStormAt         time.Time
+	lastSoftwareKeyframeAt time.Time
 	videoRTP               atomic.Bool
 	videoFrameSent         atomic.Bool
 	videoFramesSent        atomic.Uint64

@@ -330,6 +330,29 @@ func (s *liveSession) requestUrgentVideoReconfigure() {
 	if s == nil {
 		return
 	}
+	if s.requestKeyframeInPlace("urgent reconfigure") {
+		return
+	}
+	s.urgentVideoRestart.Store(true)
+	if s.videoChanged == nil {
+		return
+	}
+	select {
+	case s.videoChanged <- struct{}{}:
+	default:
+	}
+}
+
+// requestKeyframeInPlace asks the already-running encoder for a fresh keyframe
+// without tearing down the capture/encode pipeline. Native encoders force an
+// IDR directly; software encoders (libsvtav1 / libvpx / libaom) cannot be
+// signalled through a raw pipe, so a full restart is the only way to get one —
+// and restarts are rate limited below because each one costs the reference
+// frames the controller needs to recover.
+func (s *liveSession) requestKeyframeInPlace(reason string) bool {
+	if s == nil {
+		return false
+	}
 	if !s.nativeCtrl.desktopSwitch.Load() {
 		if activeFP, ok := s.nativeCtrl.activeFingerprint(); ok {
 			if nextFP, fpOK := s.currentVideoEncoderFingerprint(); fpOK && nextFP.sameNativeStructuralConfig(activeFP) {
@@ -340,19 +363,12 @@ func (s *liveSession) requestUrgentVideoReconfigure() {
 				}
 				s.syncNativeIntraRefresh(nextFP.fps)
 				if ferr := s.nativeCtrl.forceIDR(); ferr == nil {
-					return
+					return true
 				}
 			}
 		}
 	}
-	s.urgentVideoRestart.Store(true)
-	if s.videoChanged == nil {
-		return
-	}
-	select {
-	case s.videoChanged <- struct{}{}:
-	default:
-	}
+	return false
 }
 
 // drainVideoChanged consumes any queued reconfigure signal and clears any

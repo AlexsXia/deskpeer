@@ -185,6 +185,7 @@ fun N4SessionScreen(
                     hapticEnabled = appUiState.hapticFeedback,
                     leftDragLocked = leftDragLocked,
                     externalMouseButtonHeld = leftEdgeHeld || rightEdgeHeld,
+                    remoteTextCursor = state.remoteCursorShape == "text",
                     onReleaseDragLock = {
                         if (leftDragLocked) {
                             leftDragLocked = false
@@ -327,6 +328,11 @@ fun N4SessionScreen(
                             onTogglePointerMode = { pointerMode = pointerMode.toggled() },
                             onToggleSplitDeck = { portraitSplitDeck = !portraitSplitDeck },
                             onToggleOrientation = { orientation = orientation.toggled(effectiveLandscape); dockTouchSeq++ },
+                            onToggleRotationLock = {
+                                orientation = orientation.withRotationLock(orientation != SessionOrientation.LOCKED)
+                                dockTouchSeq++
+                            },
+                            rotationLocked = orientation == SessionOrientation.LOCKED,
                             onShowAllWindows = { engine.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_ALL_WINDOWS) },
                             onShowDesktop = { engine.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_DESKTOP) },
                             onKeyboard = { controlsVisible = false; showKeyboard = true },

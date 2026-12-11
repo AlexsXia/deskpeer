@@ -488,16 +488,16 @@ func svtAV1ParamsForMode(bitrate, fps int, motionGaming bool) string {
 	bufSz, bufInit, bufOpt := 1000, 500, 650
 	overshoot := 15
 	maxQP := 46
-	maxIntraPct := 800
+	maxIntraPct := 300
 	if bitrate <= narrowTurnEncoderBitrateCeiling {
-		// 600ms VBV + max-qp=52 + max-intra-bitrate-pct=800 eliminates the 21 dB
-		// narrow-TURN keyframe collapse and 2-3s recovery tail while keeping
-		// 2.4M/3.2M coturn 20 KB token bucket drop rate at 0.00% and lower
-		// pacer latency than v0.0.67's 300ms/qp60/i300 profile.
+		// 600ms VBV + max-qp=52 + max-intra-bitrate-pct=300 keeps the narrow-TURN
+		// keyframe bounded to 3x the average rate (a 800% burst was a 21 dB
+		// collapse fix for SD content, but on a 24 Mbps P2P tier it produced a
+		// ~192 Mbps spike, real UDP loss, and a PLI restart loop).
 		bufSz, bufInit, bufOpt = 600, 300, 400
 		overshoot = 5
 		maxQP = 52
-		maxIntraPct = 800
+		maxIntraPct = 300
 	}
 	scm := 2
 	tileCols := 1
