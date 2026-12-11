@@ -71,7 +71,7 @@ import top.syngnat.deskpeer.ui.components.DecoderModeSelector
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
-import top.syngnat.deskpeer.ui.components.PaperPanel
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
@@ -160,7 +160,7 @@ fun SettingsScreen(
 
             // 1. Account Identity Card
             DesignSectionLabel(stringResource(R.string.settings_account), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-            PaperPanel(padding = 16.dp) {
+            DesignCard(padding = 16.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(p.accentSoft),
@@ -199,7 +199,11 @@ fun SettingsScreen(
             // 2. Account Theme & Layout Preset Sync Card
             Spacer(Modifier.height(18.dp))
             DesignSectionLabel(stringResource(R.string.settings_theme_sync_title), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-            PaperPanel(padding = 16.dp, highlighted = true) {
+            DesignCard(
+                padding = 16.dp,
+                fill = p.surfaceAlt,
+                borderColor = p.accentBorder,
+            ) {
                 val activePreset = when (prefs.themePreset.trim().lowercase()) {
                     "n4" -> "n4"
                     "minimal" -> "minimal"
@@ -255,7 +259,7 @@ fun SettingsScreen(
             if (uiState.loggedIn) {
                 Spacer(Modifier.height(18.dp))
                 DesignSectionLabel(stringResource(R.string.settings_qr_approve_title), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-                PaperPanel(padding = 16.dp) {
+                DesignCard(padding = 16.dp) {
                     Row(verticalAlignment = Alignment.Top) {
                         Icon(
                             Icons.Outlined.QrCodeScanner,
@@ -299,7 +303,7 @@ fun SettingsScreen(
             // 4. Touch Sensitivity, Haptics & Biometric Security
             Spacer(Modifier.height(18.dp))
             DesignSectionLabel(stringResource(R.string.settings_touch_title), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-            PaperPanel(padding = 16.dp) {
+            DesignCard(padding = 16.dp) {
                 var sliderValue by remember(uiState.trackpadSensitivity) { mutableFloatStateOf(uiState.trackpadSensitivity) }
                 Text(
                     stringResource(R.string.settings_trackpad_sensitivity, sliderValue),
@@ -350,7 +354,7 @@ fun SettingsScreen(
             // 5. Signaling Server & Latency Ping
             Spacer(Modifier.height(18.dp))
             DesignSectionLabel(stringResource(R.string.settings_server), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-            PaperPanel(padding = 16.dp) {
+            DesignCard(padding = 16.dp) {
                 Row(verticalAlignment = Alignment.Top) {
                     Icon(
                         Icons.Outlined.Dns,
@@ -398,7 +402,7 @@ fun SettingsScreen(
             // 6. Media Decoder
             Spacer(Modifier.height(18.dp))
             DesignSectionLabel(stringResource(R.string.settings_connection), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-            PaperPanel(padding = 16.dp) {
+            DesignCard(padding = 16.dp) {
                 DecoderModeSelector(uiState = uiState, onSelect = onSetDecoderMode)
             }
 
@@ -418,7 +422,7 @@ fun SettingsScreen(
             // 7. About & Updater
             Spacer(Modifier.height(18.dp))
             DesignSectionLabel(stringResource(R.string.settings_about), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-            PaperPanel(padding = 16.dp) {
+            DesignCard(padding = 16.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     DeskPeerMark(44.dp)
                     Spacer(Modifier.size(12.dp))
@@ -533,7 +537,7 @@ private fun UpdateCard(
     val errorGuide = state.error?.let {
         classifyUpdateError(it, state.errorDetail, hasAvailableRelease = state.available != null)
     }
-    PaperPanel(padding = 16.dp) {
+    DesignCard(padding = 16.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(p.accentSoft),

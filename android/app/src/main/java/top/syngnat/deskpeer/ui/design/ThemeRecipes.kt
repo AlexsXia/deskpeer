@@ -65,6 +65,8 @@ data class CardRecipe(
     val fillWidth: Boolean? = null,
     val showRipple: Boolean? = null,
     val showFocusRing: Boolean? = null,
+    val animateContent: Boolean = false,
+    val contentStiffness: Float? = null,
 )
 
 /** Recipe for the shared status pill; colors stay per call site. */
@@ -178,11 +180,23 @@ data class BottomBarRecipe(
     val unselectedLabelWeight: FontWeight? = null,
     val itemMinHeight: Dp? = null,
     val itemPaddingVertical: Dp? = null,
+    val itemPaddingTop: Dp? = null,
+    val itemPaddingBottom: Dp? = null,
+    val itemPaddingHorizontal: Dp? = null,
+    val itemSpacing: Dp? = null,
+    val iconLabelGap: Dp? = null,
+    val itemRipple: Boolean = false,
+    val itemRadius: Dp? = null,
     val contentPadding: Dp? = null,
     val horizontalPadding: Dp? = null,
     val verticalPadding: Dp? = null,
     val showDivider: Boolean? = null,
     val showThumb: Boolean? = null,
+    val selectionIndicator: Boolean = false,
+    val indicatorWidth: Dp? = null,
+    val indicatorHeight: Dp? = null,
+    val indicatorOffsetY: Dp? = null,
+    val indicatorColor: Color? = null,
     val selectionStiffness: Float? = null,
     val hapticOnSelect: Boolean = false,
 )

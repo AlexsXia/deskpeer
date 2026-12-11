@@ -67,7 +67,7 @@ import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
-import top.syngnat.deskpeer.ui.components.PaperPanel
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.components.TopBackBar
@@ -121,7 +121,11 @@ fun GuestCodeScreen(
             Spacer(Modifier.height(16.dp))
 
             // Mode Switch + 3x3 Segmented 9-digit Optical Display + Native Numeric Inputs
-            PaperPanel(padding = 16.dp, highlighted = true) {
+            DesignCard(
+                padding = 16.dp,
+                fill = p.surfaceAlt,
+                borderColor = p.accentBorder,
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
