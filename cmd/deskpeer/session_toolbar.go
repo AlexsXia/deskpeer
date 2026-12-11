@@ -255,6 +255,7 @@ func sessionCompactPillButton(
 			bg = p.FlatButtonHoverBG
 		}
 	}
+	rm := reduceMotion12T(c)
 	btn.Background(bg).Border(1, border)
 	if translated == "" {
 		apply12TCompactButtonMotion(c, btn, disabled)
@@ -270,13 +271,15 @@ func sessionCompactPillButton(
 		// glance instead of hiding inside one neutral-colored string.
 		main, rtt, hasRTT := splitCompactRTT(translated)
 		if main != "" {
-			ui.Text(c, main).FontSize(11.5).FontWeight(500).TextColor(fg).SingleLine()
+			mainTxt := ui.Text(c, main).FontSize(11.5).FontWeight(500).TextColor(fg).SingleLine()
+			applyCompactMetaRoll(mainTxt, translated, rm)
 		}
 		if hasRTT {
 			if main != "" {
 				ui.Text(c, "·").FontSize(11.5).FontWeight(500).TextColor(fg).SingleLine()
 			}
-			ui.Text(c, localizedRTTLabel(rtt)).FontSize(11.5).FontWeight(600).TextColor(rttToneColor(p, parseCompactRTTMillis(rtt))).SingleLine()
+			rttTxt := ui.Text(c, localizedRTTLabel(rtt)).FontSize(11.5).FontWeight(600).TextColor(rttToneColor(p, parseCompactRTTMillis(rtt))).SingleLine()
+			applyCompactMetaRoll(rttTxt, translated, rm)
 		}
 		if chevron {
 			ui.Icon(c, chevronDownSVG).Size(10, 10).TextColor(fg)

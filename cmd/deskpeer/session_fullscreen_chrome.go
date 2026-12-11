@@ -427,18 +427,19 @@ func sessionSideMenuButton(
 		if icon != nil {
 			ui.Icon(c, icon).Size(13, 13).TextColor(fg).Shrink(0)
 		}
+		rm := reduceMotion12T(c)
 		if translated != "" {
 			// Split the telemetry label so only the latency segment carries the
 			// health tone; resolution/FPS/transport keep the neutral foreground.
 			main, rtt, hasRTT := splitCompactRTT(translated)
 			if main != "" {
-				ui.Text(c, main).FontSize(12).FontWeight(500).TextColor(fg).SingleLine().TruncateMiddle().Grow(1)
+				applyCompactMetaRoll(ui.Text(c, main).FontSize(12).FontWeight(500).TextColor(fg).SingleLine().TruncateMiddle().Grow(1), translated, rm)
 			}
 			if hasRTT {
 				if main != "" {
 					ui.Text(c, "·").FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
 				}
-				ui.Text(c, localizedRTTLabel(rtt)).FontSize(12).FontWeight(600).TextColor(rttToneColor(p, parseCompactRTTMillis(rtt))).SingleLine()
+				applyCompactMetaRoll(ui.Text(c, localizedRTTLabel(rtt)).FontSize(12).FontWeight(600).TextColor(rttToneColor(p, parseCompactRTTMillis(rtt))).SingleLine(), translated, rm)
 			}
 		}
 		if trailing != nil {
