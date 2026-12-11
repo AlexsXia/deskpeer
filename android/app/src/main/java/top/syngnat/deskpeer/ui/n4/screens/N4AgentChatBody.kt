@@ -34,11 +34,11 @@ import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentArtifact
 import top.syngnat.deskpeer.core.session.AgentSessionState
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @Composable
 internal fun N4AgentChatBody(
@@ -100,10 +100,11 @@ internal fun N4AgentChatBody(
                 }
                 if (agentState.conversationId.isNotBlank()) {
                     Spacer(Modifier.height(4.dp))
-                    N4StatusPill(
+                    DesignStatusPill(
                         text = stringResource(R.string.agent_resuming_conversation, agentState.conversationId.take(12)),
-                        fg = n4.stageAccent,
-                        bg = n4.stageAccent.copy(alpha = 0.16f),
+                        foregroundColor = n4.stageAccent,
+                        backgroundColor = n4.stageAccent.copy(alpha = 0.16f),
+                        dot = false,
                     )
                 }
             }

@@ -43,12 +43,12 @@ import top.syngnat.deskpeer.core.update.AvailableUpdate
 import top.syngnat.deskpeer.core.update.UpdateErrorGuide
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.core.update.classifyUpdateError
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import kotlin.math.roundToInt
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @Composable
 fun N4UpdateDialog(
@@ -160,7 +160,12 @@ private fun N4UpdateDialogHeader(
             Text(text = versionLine, color = n4.textMuted, fontSize = N4TokensGen.TextXs)
         }
         if (hasError) {
-            N4StatusPill(stringResource(R.string.update_error_badge), n4.danger, n4.dangerSoft)
+            DesignStatusPill(
+                text = stringResource(R.string.update_error_badge),
+                foregroundColor = n4.danger,
+                backgroundColor = n4.dangerSoft,
+                dot = false,
+            )
         }
     }
 }

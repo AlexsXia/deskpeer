@@ -1,6 +1,7 @@
 package top.syngnat.deskpeer.ui.design
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.ui.design.components.ButtonLoadingMode
@@ -41,6 +42,17 @@ data class SectionLabelRecipe(
     val paddingBottom: Dp? = null,
 )
 
+/** Recipe for the shared status pill; colors stay per call site. */
+@Immutable
+data class StatusPillRecipe(
+    val horizontalPadding: Dp? = null,
+    val verticalPadding: Dp? = null,
+    val dotSpacing: Dp? = null,
+    val dotSize: Dp? = null,
+    val labelWeight: FontWeight? = null,
+    val borderForegroundAlpha: Float? = null,
+)
+
 /** Component-level recipes resolved by the active [ThemeStyle]. */
 @Immutable
 data class ThemeComponentRecipes(
@@ -49,6 +61,7 @@ data class ThemeComponentRecipes(
     val buttonDanger: ButtonRecipe = ButtonRecipe(),
     val buttonDangerSolid: ButtonRecipe = ButtonRecipe(),
     val sectionLabel: SectionLabelRecipe = SectionLabelRecipe(),
+    val statusPill: StatusPillRecipe = StatusPillRecipe(),
 ) {
     fun button(variant: ButtonVariant): ButtonRecipe = when (variant) {
         ButtonVariant.Primary -> buttonPrimary

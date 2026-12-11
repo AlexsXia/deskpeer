@@ -43,9 +43,9 @@ import top.syngnat.deskpeer.core.session.VideoCodec
 import top.syngnat.deskpeer.core.session.resolveSessionBitrateDisplayState
 import top.syngnat.deskpeer.ui.n4.kit.N4Slider
 import top.syngnat.deskpeer.ui.n4.kit.N4StageChip
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @Composable
 fun N4QualityDrawerContent(
@@ -272,10 +272,11 @@ private fun N4BitrateControlBlock(
         ) {
             Text(stringResource(R.string.quality_bitrate), color = n4.stageMuted, fontSize = N4TokensGen.TextXs, fontWeight = FontWeight.SemiBold)
             range.capLabel?.let { capLabel ->
-                N4StatusPill(
+                DesignStatusPill(
                     text = capLabel,
-                    fg = n4.stageAccent,
-                    bg = n4.stageAccent.copy(alpha = 0.16f),
+                    foregroundColor = n4.stageAccent,
+                    backgroundColor = n4.stageAccent.copy(alpha = 0.16f),
+                    dot = false,
                 )
             }
         }

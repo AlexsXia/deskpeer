@@ -37,7 +37,6 @@ import top.syngnat.deskpeer.core.update.UpdateErrorGuide
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.core.update.classifyUpdateError
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
@@ -46,6 +45,7 @@ import kotlin.math.roundToInt
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @Composable
 fun N4UpdateSection(
@@ -96,7 +96,12 @@ fun N4UpdateSection(
                 modifier = Modifier.weight(1f),
             )
             if (statusPill != null) {
-                N4StatusPill(text = statusPill.first, fg = statusPill.second, bg = statusPill.third)
+                DesignStatusPill(
+                    text = statusPill.first,
+                    foregroundColor = statusPill.second,
+                    backgroundColor = statusPill.third,
+                    dot = false,
+                )
             }
         }
         val subtitle = if (updateState.available != null && updateState.available.size > 0L) {

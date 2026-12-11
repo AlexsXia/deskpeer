@@ -41,11 +41,11 @@ import top.syngnat.deskpeer.core.model.AgentReviewFinding
 import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.core.session.AgentSessionState
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -252,7 +252,12 @@ private fun N4ReviewFindingsSection(
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        N4StatusPill(finding.severity.ifBlank { Wire.AGENT_REVIEW_SEVERITY_MEDIUM }, sevColor, sevColor.copy(alpha = 0.16f))
+                        DesignStatusPill(
+                            text = finding.severity.ifBlank { Wire.AGENT_REVIEW_SEVERITY_MEDIUM },
+                            foregroundColor = sevColor,
+                            backgroundColor = sevColor.copy(alpha = 0.16f),
+                            dot = false,
+                        )
                         Text(finding.title, color = n4.stageText, fontSize = N4TokensGen.TextXs, fontWeight = FontWeight.SemiBold)
                     }
                     if (finding.file.isNotBlank()) {

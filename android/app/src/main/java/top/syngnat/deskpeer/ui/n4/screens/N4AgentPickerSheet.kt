@@ -49,11 +49,11 @@ import top.syngnat.deskpeer.core.model.AgentHistoryItem
 import top.syngnat.deskpeer.core.session.AgentSessionState
 import top.syngnat.deskpeer.core.session.pathsEqual
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -297,12 +297,27 @@ private fun N4AgentListTab(
                                     n4.grooveStart,
                                 )
                             }
-                            N4StatusPill(statusText, statusFg, statusBg)
+                            DesignStatusPill(
+                                text = statusText,
+                                foregroundColor = statusFg,
+                                backgroundColor = statusBg,
+                                dot = false,
+                            )
                             if (agent.supportsStream) {
-                                N4StatusPill(stringResource(R.string.agent_badge_stream), n4.textSecondary, n4.grooveStart)
+                                DesignStatusPill(
+                                    text = stringResource(R.string.agent_badge_stream),
+                                    foregroundColor = n4.textSecondary,
+                                    backgroundColor = n4.grooveStart,
+                                    dot = false,
+                                )
                             }
                             if (agent.supportsPty) {
-                                N4StatusPill(stringResource(R.string.agent_badge_pty), n4.textSecondary, n4.grooveStart)
+                                DesignStatusPill(
+                                    text = stringResource(R.string.agent_badge_pty),
+                                    foregroundColor = n4.textSecondary,
+                                    backgroundColor = n4.grooveStart,
+                                    dot = false,
+                                )
                             }
                         }
                         if (!selectable && agent.statusReason.isNotBlank()) {
