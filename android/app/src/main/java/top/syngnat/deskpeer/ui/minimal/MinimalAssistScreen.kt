@@ -60,7 +60,9 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.Chip as DesignChip
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @Composable
@@ -119,7 +121,7 @@ fun MinimalAssistScreen(
         )
         Spacer(Modifier.height(16.dp))
 
-        MinimalCard(Modifier.fillMaxWidth(), padding = 18.dp) {
+        DesignCard(modifier = Modifier.fillMaxWidth(), padding = 18.dp) {
             Text(
                 text = stringResource(R.string.minimal_partner_title),
                 color = p.textPrimary,
@@ -160,11 +162,11 @@ fun MinimalAssistScreen(
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.height(6.dp))
-            MinimalTextField(
+            DesignField(
                 value = digits,
-                onValueChange = { raw -> digits = RemoteCodeFormatter.normalize(raw) },
+                onChange = { raw -> digits = RemoteCodeFormatter.normalize(raw) },
                 placeholder = "000 000 000",
-                enabled = !uiState.busy,
+                disabled = uiState.busy,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Number,
                     imeAction = if (connectMode == 1) ImeAction.Next else ImeAction.Done,
@@ -191,11 +193,11 @@ fun MinimalAssistScreen(
                     fontSize = 12.sp,
                 )
                 Spacer(Modifier.height(6.dp))
-                MinimalTextField(
+                DesignField(
                     value = unattendedPin,
-                    onValueChange = { raw -> unattendedPin = raw.filter(Char::isDigit).take(6) },
+                    onChange = { raw -> unattendedPin = raw.filter(Char::isDigit).take(6) },
                     placeholder = stringResource(R.string.guest_pin_label),
-                    enabled = !uiState.busy,
+                    disabled = uiState.busy,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.NumberPassword,
                         imeAction = ImeAction.Done,

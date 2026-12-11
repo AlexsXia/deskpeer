@@ -170,7 +170,7 @@ fun Button(
     )
     val widthModifier = if (resolvedFullWidth) Modifier.fillMaxWidth() else Modifier
     var container = modifier.then(widthModifier)
-    val resolvedMinHeight = minHeight ?: recipe.minHeight
+    val resolvedMinHeight = minHeight ?: recipe.minHeight.takeIf { height == null }
     container = if (resolvedMinHeight != null) {
         container.defaultMinSize(minHeight = resolvedMinHeight)
     } else {

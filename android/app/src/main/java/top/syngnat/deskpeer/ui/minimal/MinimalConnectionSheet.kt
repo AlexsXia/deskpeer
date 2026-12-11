@@ -49,6 +49,7 @@ import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 import top.syngnat.deskpeer.ui.design.components.Chip as DesignChip
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -215,14 +216,14 @@ fun MinimalConnectionSheet(
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.height(6.dp))
-            MinimalTextField(
+            DesignField(
                 value = pin,
-                onValueChange = { raw ->
+                onChange = { raw ->
                     pin = raw.filter(Char::isDigit).take(6)
                     pinError = false
                 },
                 placeholder = stringResource(R.string.helper_unattended_pin),
-                isError = pinError,
+                hasError = pinError,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
             )
             if (pinError) {

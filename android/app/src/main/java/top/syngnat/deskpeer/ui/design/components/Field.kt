@@ -97,6 +97,8 @@ fun Field(
     val resolvedFocusedSurface = focusedSurface ?: recipe.focusedSurface
     val resolvedErrorBorderWidth = errorBorderWidth ?: recipe.errorBorderWidth ?: 1.dp
     val resolvedDisabledTextColor = disabledTextColor ?: recipe.disabledTextColor
+    val resolvedTextStyle = textStyle ?: recipe.textStyle
+    val resolvedPlaceholderStyle = placeholderStyle ?: recipe.placeholderStyle
     val useFocusedSurface = state.focused && !isError && resolvedFocusedSurface != null
     var container = modifier
         .fillMaxWidth()
@@ -141,8 +143,8 @@ fun Field(
             maxLines = maxLines,
             textStyle = TextStyle(
                 color = if (disabled && resolvedDisabledTextColor != null) resolvedDisabledTextColor else theme.colors.textPrimary,
-                fontSize = (textStyle ?: body).size,
-                fontWeight = (textStyle ?: body).weight,
+                fontSize = (resolvedTextStyle ?: body).size,
+                fontWeight = (resolvedTextStyle ?: body).weight,
             ),
             cursorBrush = SolidColor(if (isError) theme.colors.danger else theme.colors.focusRing),
             visualTransformation = resolvedTransformation,
@@ -157,7 +159,7 @@ fun Field(
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = minHeight ?: recipe.minHeight ?: 48.dp)
                         .padding(
-                            horizontal = contentPaddingHorizontal ?: theme.spacing.md,
+                            horizontal = contentPaddingHorizontal ?: recipe.contentPaddingHorizontal ?: theme.spacing.md,
                             vertical = contentPaddingVertical ?: recipe.contentPaddingVertical ?: theme.spacing.sm,
                         ),
                     verticalAlignment = Alignment.CenterVertically,
@@ -173,7 +175,7 @@ fun Field(
                     }
                     Box(modifier = Modifier.weight(1f)) {
                         if (value.isEmpty() && resolvedPlaceholder != null) {
-                            val placeholderText = placeholderStyle ?: textStyle ?: body
+                            val placeholderText = resolvedPlaceholderStyle ?: resolvedTextStyle ?: body
                             Text(
                                 text = resolvedPlaceholder,
                                 color = theme.colors.textMuted,

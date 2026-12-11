@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
+import top.syngnat.deskpeer.ui.design.CardRecipe
 import top.syngnat.deskpeer.ui.design.LocalThemeStyle
 import top.syngnat.deskpeer.ui.design.SurfaceRole
 import top.syngnat.deskpeer.ui.design.SurfaceStyle
@@ -44,50 +45,56 @@ fun Card(
     modifier: Modifier = Modifier,
     variant: CardVariant = CardVariant.Base,
     padding: Dp? = null,
-    gap: Dp = theme.spacing.sm,
+    gap: Dp? = null,
     radius: Dp? = null,
     fill: Color? = null,
     borderColor: Color? = null,
-    fillWidth: Boolean = true,
-    showRipple: Boolean = false,
-    showFocusRing: Boolean = true,
+    fillWidth: Boolean? = null,
+    showRipple: Boolean? = null,
+    showFocusRing: Boolean? = null,
     contentModifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val recipe = if (variant == CardVariant.Base) theme.components.cardBase else CardRecipe()
     val base = cardSurface(theme, variant)
-    val surface = if (fill == null && borderColor == null) {
+    val resolvedFill = fill ?: recipe.fill
+    val resolvedBorder = borderColor ?: recipe.borderColor
+    val surface = if (resolvedFill == null && resolvedBorder == null) {
         base
     } else {
         base.copy(
-            fill = fill ?: base.fill,
-            fillEnd = fill ?: base.fillEnd,
-            hoverFill = fill ?: base.hoverFill,
-            hoverFillEnd = fill ?: base.hoverFillEnd,
-            border = borderColor ?: base.border,
-            borderEnd = borderColor ?: base.borderEnd,
-            hoverBorder = borderColor ?: base.hoverBorder,
-            hoverBorderEnd = borderColor ?: base.hoverBorderEnd,
-            borderStops = if (borderColor != null) emptyList() else base.borderStops,
-            hoverBorderStops = if (borderColor != null) emptyList() else base.hoverBorderStops,
+            fill = resolvedFill ?: base.fill,
+            fillEnd = resolvedFill ?: base.fillEnd,
+            hoverFill = resolvedFill ?: base.hoverFill,
+            hoverFillEnd = resolvedFill ?: base.hoverFillEnd,
+            border = resolvedBorder ?: base.border,
+            borderEnd = resolvedBorder ?: base.borderEnd,
+            hoverBorder = resolvedBorder ?: base.hoverBorder,
+            hoverBorderEnd = resolvedBorder ?: base.hoverBorderEnd,
+            borderStops = if (resolvedBorder != null) emptyList() else base.borderStops,
+            hoverBorderStops = if (resolvedBorder != null) emptyList() else base.hoverBorderStops,
         )
     }
+    val resolvedFillWidth = fillWidth ?: recipe.fillWidth ?: true
+    val resolvedRipple = showRipple ?: recipe.showRipple ?: false
+    val resolvedFocusRing = showFocusRing ?: recipe.showFocusRing ?: true
     val interaction = remember { MutableInteractionSource() }
     val state = rememberInteractionUiState(interaction)
     var surfaceModifier = modifier
-        .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+        .then(if (resolvedFillWidth) Modifier.fillMaxWidth() else Modifier)
         .themeSurface(
             style = surface,
             theme = theme,
             hovered = state.hovered && onClick != null,
             pressed = state.pressed && onClick != null,
-            focused = showFocusRing && state.focused && onClick != null,
-            cornerRadius = radius ?: surface.radius,
+            focused = resolvedFocusRing && state.focused && onClick != null,
+            cornerRadius = radius ?: recipe.radius ?: surface.radius,
         )
     if (onClick != null) {
         surfaceModifier = surfaceModifier.clickable(
             interactionSource = interaction,
-            indication = if (showRipple) LocalIndication.current else null,
+            indication = if (resolvedRipple) LocalIndication.current else null,
             role = Role.Button,
             onClick = onClick,
         )
@@ -95,8 +102,8 @@ fun Card(
     Column(
         modifier = surfaceModifier
             .then(contentModifier)
-            .padding(padding ?: cardPadding(theme, variant)),
-        verticalArrangement = Arrangement.spacedBy(gap),
+            .padding(padding ?: recipe.padding ?: cardPadding(theme, variant)),
+        verticalArrangement = Arrangement.spacedBy(gap ?: recipe.gap ?: theme.spacing.sm),
         content = content,
     )
 }
