@@ -3,6 +3,7 @@ package top.syngnat.deskpeer.ui.design.adapters
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import top.syngnat.deskpeer.ui.design.BottomBarRecipe
 import top.syngnat.deskpeer.ui.design.ButtonRecipe
 import top.syngnat.deskpeer.ui.design.FieldRecipe
 import top.syngnat.deskpeer.ui.design.SectionLabelRecipe
@@ -174,6 +175,64 @@ internal fun n4ComponentRecipes(dark: Boolean): ThemeComponentRecipes {
         thumbFill = if (dark) t.DarkStageText else thumbStart,
         thumbBorder = pick(dark, t.LightFocusRingSolid, t.DarkStageAccent),
     )
+    val heroChamfer = if (dark) {
+        listOf(t.ChamferHeroCardDarkStart, t.ChamferHeroCardDarkMid, t.ChamferHeroCardDarkEnd)
+    } else {
+        listOf(t.ChamferHeroCardLightStart, t.ChamferHeroCardLightMid, t.ChamferHeroCardLightEnd)
+    }
+    val thumbChamfer = if (dark) {
+        listOf(t.ChamferActiveThumbDarkStart, t.ChamferActiveThumbDarkMid, t.ChamferActiveThumbDarkEnd)
+    } else {
+        listOf(t.ChamferActiveThumbLightStart, t.ChamferActiveThumbLightMid, t.ChamferActiveThumbLightEnd)
+    }
+    val bottomBar = BottomBarRecipe(
+        floating = true,
+        height = 60.dp,
+        containerStyle = SurfaceStyle(
+            fill = pick(dark, t.SurfaceHeroCardLightStart, t.SurfaceHeroCardDarkStart),
+            fillEnd = pick(dark, t.SurfaceHeroCardLightEnd, t.SurfaceHeroCardDarkEnd),
+            border = heroChamfer.first(),
+            borderStops = heroChamfer,
+            borderWidth = t.ChamferHeroCardWidth,
+            content = textPrimary,
+            radius = t.RadiusXl,
+            shadows = listOf(
+                ShadowStyle(
+                    pick(dark, t.ShadowHeroElevation3Light, t.ShadowHeroElevation3Dark),
+                    offsetY = 4.dp,
+                    blur = 14.dp,
+                ),
+            ),
+            specular = pick(dark, t.ShadowHeroElevation1Light, t.ShadowHeroElevation1Dark),
+        ),
+        thumbStyle = SurfaceStyle(
+            fill = pick(dark, t.SurfaceActiveThumbLightStart, t.SurfaceActiveThumbDarkStart),
+            fillEnd = pick(dark, t.SurfaceActiveThumbLightEnd, t.SurfaceActiveThumbDarkEnd),
+            border = thumbChamfer.first(),
+            borderStops = thumbChamfer,
+            borderWidth = t.ChamferActiveThumbWidth,
+            content = textPrimary,
+            radius = t.RadiusLg,
+            shadows = listOf(
+                ShadowStyle(
+                    pick(dark, t.ShadowThumbElevation2Light, t.ShadowThumbElevation2Dark),
+                    offsetY = t.ShadowThumbElevation2Y,
+                    blur = t.ShadowThumbElevation2Blur,
+                ),
+            ),
+            specular = pick(dark, t.ShadowThumbElevation1Light, t.ShadowThumbElevation1Dark),
+        ),
+        selectedColor = textPrimary,
+        inactiveColor = pick(dark, t.LightTextMuted, t.DarkTextMuted),
+        iconSize = 19.dp,
+        labelStyle = TextStyleRole(t.TextXs, FontWeight.SemiBold),
+        selectedLabelWeight = FontWeight.SemiBold,
+        unselectedLabelWeight = FontWeight.SemiBold,
+        itemPaddingVertical = 0.dp,
+        contentPadding = 5.dp,
+        selectionStiffness = N4MotionTokensGen.SNAPPY_STIFFNESS,
+        hapticOnSelect = true,
+    )
     return ThemeComponentRecipes(
         buttonPrimary = primary,
         buttonSecondary = secondary,
@@ -217,6 +276,7 @@ internal fun n4ComponentRecipes(dark: Boolean): ThemeComponentRecipes {
         ),
         slider = standardSlider,
         sliderStage = stageSlider,
+        bottomBar = bottomBar,
     )
 }
 

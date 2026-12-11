@@ -9,23 +9,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Computer
-import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarOutline
@@ -50,8 +42,6 @@ import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.design.DeskPeerThemeStyle
 import top.syngnat.deskpeer.ui.design.SurfaceRole
 import top.syngnat.deskpeer.ui.design.TextStyleRole
-import top.syngnat.deskpeer.ui.design.components.BottomBar as DesignBottomBar
-import top.syngnat.deskpeer.ui.design.components.BottomBarItem
 import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
@@ -225,55 +215,4 @@ fun MinimalDeviceRow(
             foreground = if (device.online) p.success else p.textMuted,
         )
     }
-}
-
-@Composable
-fun MinimalBottomBar(
-    selected: MinimalTab,
-    loggedIn: Boolean,
-    onSelect: (MinimalTab) -> Unit,
-) {
-    val p = LocalDeskPeerPalette.current
-    val theme = remember(p.id, p.dark) { DeskPeerThemeStyle.resolve(p.id, p.dark) }
-    val items = listOf(
-        BottomBarItem(
-            id = MinimalTab.DEVICES.name,
-            label = stringResource(R.string.home_greeting),
-            icon = Icons.Outlined.Devices,
-        ),
-        BottomBarItem(
-            id = MinimalTab.ASSIST.name,
-            label = stringResource(R.string.minimal_tab_assist),
-            icon = Icons.Outlined.QrCodeScanner,
-        ),
-        BottomBarItem(
-            id = MinimalTab.ME.name,
-            label = stringResource(R.string.minimal_tab_me),
-            icon = Icons.Outlined.Person,
-        ),
-    )
-    DesignBottomBar(
-        items = items,
-        selectedId = selected.name,
-        onSelect = { id -> onSelect(MinimalTab.valueOf(id)) },
-        theme = theme,
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(p.surface)
-            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)),
-        showDivider = true,
-        containerColor = p.surface,
-        dividerColor = p.border,
-        selectedColor = p.accent,
-        inactiveColor = p.textMuted,
-        iconSize = 21.dp,
-        labelStyle = TextStyleRole(12.sp, FontWeight.Medium),
-        selectedLabelWeight = FontWeight.SemiBold,
-        unselectedLabelWeight = FontWeight.Medium,
-        itemMinHeight = 52.dp,
-        itemPaddingVertical = 6.dp,
-        horizontalPadding = 8.dp,
-        verticalPadding = 4.dp,
-        showThumb = false,
-    )
 }
