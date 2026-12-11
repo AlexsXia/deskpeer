@@ -505,3 +505,178 @@ func (a *app) legacyToastOverlay(c *ui.Context, p palette) {
 			})
 		})
 }
+
+func legacyUpdateBadgeButton(c *ui.Context, p palette, label string, highlight bool, onClick func()) ui.Element {
+	hasUpdate := highlight
+	btn := ui.ButtonBase(c).
+		Label(label).
+		Height(26).
+		Padding(0, 10).
+		Radius(999).
+		Gap(6).
+		AlignItems(ui.Center).
+		Shrink(0)
+
+	if hasUpdate {
+		btn.Tooltip(label)
+		bg := p.WarningSoft
+		if btn.Hovered() || btn.Pressed() {
+			bg = p.WarningHover
+		}
+		btn.Background(bg)
+		if c.Preferences().HighContrast {
+			btn.Border(1, p.WarningBorder)
+		}
+		halo := ui.RGBA(180, 83, 9, 0.20)
+		if p.Dark {
+			halo = ui.RGBA(251, 191, 36, 0.24)
+		}
+		btn.Children(func() {
+			ui.Column(c).Width(10).Height(10).Radius(5).Background(halo).Center().Shrink(0).Children(func() {
+				ui.Box(c).Width(5).Height(5).Radius(3).Background(p.Warning)
+			})
+			ui.Text(c, label).FontSize(11.5).FontWeight(600).TextColor(p.Warning)
+		})
+	} else {
+		bg := p.FlatTrackBG
+		fg := p.TextMuted
+		if btn.Pressed() {
+			bg = p.SurfacePressed
+			fg = p.Text
+		} else if btn.Hovered() {
+			bg = p.FlatButtonHoverBG
+			fg = p.Text
+		}
+		btn.Background(bg)
+		if c.Preferences().HighContrast {
+			btn.Border(1, p.ControlBorder)
+		}
+		btn.Children(func() {
+			ui.Icon(c, refreshSVG).Size(13.5, 13.5).TextColor(fg)
+			ui.Text(c, label).FontSize(11.5).FontWeight(500).TextColor(fg)
+		})
+	}
+	apply12TButtonMotion(c, btn, false)
+	if btn.Clicked() && onClick != nil {
+		onClick()
+	}
+	return btn
+}
+
+func legacyPillBadge(c *ui.Context, p palette, text string, tone badgeTone) {
+	bg, fg, border := badgeColors(p, tone)
+	badge := ui.Row(c).
+		Gap(5).
+		AlignItems(ui.Center).
+		Background(bg).
+		Radius(999).
+		Padding(3, 9).
+		Shrink(0)
+	if c.Preferences().HighContrast {
+		badge.Border(1, border)
+	}
+	apply12TSurfaceMotion(c, badge)
+	badge.Children(func() {
+		tText(c, text).FontSize(11).FontWeight(600).TextColor(fg)
+	})
+}
+
+func legacyRawPillBadge(c *ui.Context, p palette, text string, tone badgeTone) {
+	bg, fg, border := badgeColors(p, tone)
+	badge := ui.Row(c).
+		Gap(5).
+		AlignItems(ui.Center).
+		Background(bg).
+		Radius(999).
+		Padding(3, 9).
+		Shrink(0)
+	if c.Preferences().HighContrast {
+		badge.Border(1, border)
+	}
+	apply12TSurfaceMotion(c, badge)
+	badge.Children(func() {
+		ui.Text(c, text).FontSize(11).FontWeight(600).TextColor(fg).SingleLine().TruncateMiddle().MaxWidth(120)
+	})
+}
+
+func legacyRingStatusBadge(c *ui.Context, p palette, text string, positive bool) {
+	bg := p.NeutralBadgeBG
+	border := p.NeutralBadgeBorder
+	fg := p.TextMuted
+	halo := ui.RGBA(120, 130, 148, 0.20)
+	dot := p.TextMuted
+	if positive {
+		bg = p.SuccessSoft
+		border = p.SuccessBorder
+		fg = p.Success
+		halo = ui.RGBA(21, 128, 61, 0.22)
+		if p.Dark {
+			halo = ui.RGBA(74, 222, 128, 0.24)
+		}
+		dot = p.Success
+	}
+	badge := ui.Row(c).
+		Gap(6).
+		AlignItems(ui.Center).
+		Background(bg).
+		Radius(999).
+		Padding(3, 10, 3, 7).
+		Shrink(0)
+	if c.Preferences().HighContrast {
+		badge.Border(1, border)
+	}
+	apply12TSurfaceMotion(c, badge)
+	badge.Children(func() {
+		ui.Column(c).Width(10).Height(10).Radius(5).Background(halo).Center().Shrink(0).Children(func() {
+			ui.Box(c).Width(5).Height(5).Radius(3).Background(dot)
+		})
+		tText(c, text).FontSize(11).FontWeight(600).TextColor(fg)
+	})
+}
+
+func legacyTopNavTab(c *ui.Context, p palette, icon *ui.SVG, label, badgeText string, active bool, onClick func()) ui.Element {
+	translated := tr(label)
+	rm := reduceMotion12T(c)
+	tab := ui.ButtonBase(c).Label(translated).Height(32).Padding(0, 11).Radius(8).Gap(6).AlignItems(ui.Center).Shrink(0)
+	iconColor := p.TextMuted
+	textColor := p.TextMuted
+	if active {
+		iconColor = p.AccentOnSurface
+		textColor = p.Text
+	} else if tab.Pressed() {
+		tab.Background(p.SurfacePressed)
+		textColor = p.Text
+	} else if tab.Hovered() {
+		tab.Background(p.FlatNavHoverBG)
+		textColor = p.Text
+	}
+	apply12TMatchedItemZ(tab, active)
+	apply12TButtonMotion(c, tab, false)
+
+	tab.Children(func() {
+		if active {
+			render12TMatchedThumb(c, "12t-top-nav", 8, p.FlatNavActiveBG, p.ControlBorder, c.Preferences().HighContrast)
+		}
+		ui.Row(c).Gap(6).AlignItems(ui.Center).ZIndex(1).Children(func() {
+			if icon != nil {
+				ui.Icon(c, icon).Size(15, 15).TextColor(iconColor)
+			}
+			ui.Text(c, translated).FontSize(12.5).FontWeight(600).TextColor(textColor)
+			if badgeText != "" {
+				pillBG, pillFG := p.FlatTrackBG, p.TextMuted
+				if active {
+					pillBG, pillFG = p.AccentSoft, p.AccentOnSurface
+				}
+				badge := ui.Box(c).Padding(1, 6).Radius(999).Background(pillBG)
+				motion.ApplySurfaceTransition(badge, rm)
+				badge.Children(func() {
+					motion.ApplyNumericTransition(ui.Text(c, badgeText).FontSize(10.5).FontWeight(600).TextColor(pillFG), rm)
+				})
+			}
+		})
+	})
+	if tab.Clicked() && onClick != nil {
+		onClick()
+	}
+	return tab
+}

@@ -24,6 +24,9 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 	if opts.PadX > 0 {
 		padX = opts.PadX
 	}
+	if opts.Gap > 0 {
+		gap = opts.Gap
+	}
 	if opts.NoPadding {
 		padX = 0
 	}
@@ -95,6 +98,12 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 		Focused: btn.Focused(),
 		Pressed: btn.Pressed() && !opts.Disabled && !opts.NoPressedSurface,
 	})
+	if opts.Background != (ui.Color{}) {
+		btn.Background(opts.Background)
+	}
+	if opts.HoverBackground != (ui.Color{}) && btn.Hovered() && !opts.Disabled && !opts.NoHoverSurface {
+		btn.Background(opts.HoverBackground)
+	}
 	if opts.PressedBackground != (ui.Color{}) && btn.Pressed() && !opts.Disabled {
 		btn.Background(opts.PressedBackground)
 	}
@@ -102,6 +111,9 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 		btn.Border(opts.BorderWidth, opts.BorderColor)
 	}
 	btn.Children(func() {
+		if opts.Leading != nil {
+			opts.Leading(c)
+		}
 		if opts.IconSVG != nil {
 			ui.Icon(c, opts.IconSVG).Size(iconSize, iconSize).TextColor(fg)
 		} else if opts.Icon != 0 {
