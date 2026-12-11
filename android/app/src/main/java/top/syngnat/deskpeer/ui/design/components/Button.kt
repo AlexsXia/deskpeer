@@ -122,8 +122,9 @@ fun Button(
 ) {
     val recipe = theme.components.button(variant)
     val look = buttonLook(theme, variant)
-    val baseSurface = surfaceOverride ?: recipe.surface ?: look.surface
-    val surface = if (disabled && recipe.disabledFillAlpha != null) {
+    val recipeSurface = (if (disabled) recipe.disabledSurface else null) ?: recipe.surface ?: look.surface
+    val baseSurface = surfaceOverride ?: recipeSurface
+    val surface = if (disabled && recipe.disabledSurface == null && recipe.disabledFillAlpha != null) {
         val alpha = recipe.disabledFillAlpha
         baseSurface.copy(
             fill = baseSurface.fill.copy(alpha = baseSurface.fill.alpha * alpha),
@@ -136,6 +137,7 @@ fun Button(
     }
     val baseForeground = foregroundColor ?: recipe.foreground ?: look.foreground
     val foreground = if (disabled) recipe.disabledForeground ?: baseForeground else baseForeground
+    val iconTint = recipe.iconTint ?: foreground
     val resolvedInteraction = interactionSource ?: remember { MutableInteractionSource() }
     val state = rememberInteractionUiState(resolvedInteraction)
     val resolvedTextStyle = textStyle ?: recipe.textStyle
@@ -191,7 +193,7 @@ fun Button(
             hovered = state.hovered,
             pressed = state.pressed,
             focused = state.focused && resolvedFocusRing,
-            cornerRadius = radius ?: surface.radius,
+            cornerRadius = radius ?: recipe.radius ?: surface.radius,
             pressedShadows = pressedShadows ?: recipe.pressedShadows,
             pressedShadowSpec = pressedShadowSpec ?: recipe.pressStiffness?.let { pressSpec<Float>(it, reduced) },
             shadowsEnabled = shadowsEnabled && !(recipe.hideShadowsWhenDisabled && disabled),
@@ -233,7 +235,7 @@ fun Button(
                 )
                 Spacer(Modifier.size(iconGap))
             } else if (icon != null) {
-                Icon(icon, contentDescription = null, tint = foreground, modifier = Modifier.size(resolvedIconSize))
+                Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(resolvedIconSize))
                 Spacer(Modifier.size(iconGap))
             }
             if (!iconOnly) {

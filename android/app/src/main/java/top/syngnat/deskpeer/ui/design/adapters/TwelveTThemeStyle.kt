@@ -1,13 +1,20 @@
 package top.syngnat.deskpeer.ui.design.adapters
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import top.syngnat.deskpeer.ui.design.ButtonRecipe
 import top.syngnat.deskpeer.ui.design.MaterialKind
 import top.syngnat.deskpeer.ui.design.SurfaceStyle
+import top.syngnat.deskpeer.ui.design.TextStyleRole
 import top.syngnat.deskpeer.ui.design.ThemeColors
+import top.syngnat.deskpeer.ui.design.ThemeComponentRecipes
 import top.syngnat.deskpeer.ui.design.ThemeRadii
 import top.syngnat.deskpeer.ui.design.ThemeSpacing
 import top.syngnat.deskpeer.ui.design.ThemeStyle
 import top.syngnat.deskpeer.ui.design.ThemeSurfaces
+import top.syngnat.deskpeer.ui.design.components.ButtonLoadingMode
 import top.syngnat.deskpeer.ui.design.tokens.TwelveTTokensGen
 
 /** Adapter for the flat 12T (Obsidian Plum) preset. */
@@ -23,6 +30,29 @@ object TwelveTThemeStyle {
             xl = t.RadiusXl,
             pill = t.RadiusPill,
         )
+        val surfaceSet = surfaces(dark, radii)
+        val primaryDisabled = surfaceSet.primary.copy(
+            fill = colors.surfaceAlt,
+            fillEnd = colors.surfaceAlt,
+            hoverFill = colors.surfaceAlt,
+            hoverFillEnd = colors.surfaceAlt,
+            border = Color.Transparent,
+            borderEnd = Color.Transparent,
+            hoverBorder = Color.Transparent,
+            hoverBorderEnd = Color.Transparent,
+            content = colors.textMuted,
+            radius = 14.dp,
+        )
+        val secondarySurface = surfaceSet.keycap.copy(
+            border = colors.controlBorder.copy(alpha = 0.65f),
+            borderEnd = colors.controlBorder.copy(alpha = 0.65f),
+            hoverBorder = colors.controlBorder.copy(alpha = 0.65f),
+            hoverBorderEnd = colors.controlBorder.copy(alpha = 0.65f),
+            borderWidth = 1.dp,
+            hoverBorderWidth = 1.dp,
+            content = colors.textPrimary,
+            radius = 14.dp,
+        )
         return ThemeStyle(
             id = t.PRESET_ID,
             dark = dark,
@@ -37,8 +67,46 @@ object TwelveTThemeStyle {
             ),
             spacing = ThemeSpacing(t.SpaceXS, t.SpaceSM, t.SpaceMD, t.SpaceLG, t.SpaceXL),
             radii = radii,
-            surfaces = surfaces(dark, radii),
+            surfaces = surfaceSet,
             tones = flatTones(colors),
+            components = ThemeComponentRecipes(
+                buttonPrimary = ButtonRecipe(
+                    minHeight = 48.dp,
+                    paddingHorizontal = 16.dp,
+                    paddingVertical = 12.dp,
+                    textStyle = TextStyleRole(14.5.sp, FontWeight.SemiBold),
+                    radius = 14.dp,
+                    disabledSurface = primaryDisabled,
+                    disabledForeground = colors.textMuted,
+                    iconSize = 19.dp,
+                    gap = 8.dp,
+                    loadingSize = 19.dp,
+                    loadingMode = ButtonLoadingMode.Inline,
+                    fullWidth = true,
+                    disabledAlpha = 1f,
+                    focusRing = false,
+                    pressScale = 0.985f,
+                    pressStiffness = 520f,
+                ),
+                buttonSecondary = ButtonRecipe(
+                    minHeight = 48.dp,
+                    paddingHorizontal = 16.dp,
+                    paddingVertical = 12.dp,
+                    textStyle = TextStyleRole(14.sp, FontWeight.Medium),
+                    radius = 14.dp,
+                    surface = secondarySurface,
+                    foreground = colors.textPrimary,
+                    disabledForeground = colors.textMuted,
+                    iconTint = colors.accent,
+                    iconSize = 18.dp,
+                    gap = 8.dp,
+                    fullWidth = true,
+                    disabledAlpha = 1f,
+                    focusRing = false,
+                    pressScale = 0.985f,
+                    pressStiffness = 520f,
+                ),
+            ),
         )
     }
 

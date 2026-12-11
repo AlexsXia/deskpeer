@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.update.UpdateProxyConfig
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 @Composable
 fun UpdateProxyCard(
@@ -176,25 +178,25 @@ fun UpdateProxyCard(
 
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SecondaryActionButton(
-                text = stringResource(if (testing) R.string.update_proxy_testing else R.string.update_proxy_test),
+            DesignButton(variant = DesignButtonVariant.Secondary,
+                label = stringResource(if (testing) R.string.update_proxy_testing else R.string.update_proxy_test),
                 onClick = { onTest(draft()) },
-                enabled = !testing,
+                disabled = testing,
                 modifier = Modifier.weight(1f),
             )
             if (mode == UpdateProxyConfig.MODE_MANUAL) {
-                PrimaryActionButton(
-                    text = stringResource(R.string.update_proxy_save),
+                DesignButton(
+                    label = stringResource(R.string.update_proxy_save),
                     onClick = { onSave(draft()) },
-                    enabled = !testing,
+                    disabled = testing,
                     modifier = Modifier.weight(1f),
                 )
             }
             if (mode != UpdateProxyConfig.MODE_SYSTEM || savedConfig.mode != UpdateProxyConfig.MODE_SYSTEM || address.isNotBlank()) {
-                SecondaryActionButton(
-                    text = stringResource(R.string.update_proxy_reset),
+                DesignButton(variant = DesignButtonVariant.Secondary,
+                    label = stringResource(R.string.update_proxy_reset),
                     onClick = onReset,
-                    enabled = !testing,
+                    disabled = testing,
                     modifier = Modifier.weight(0.85f),
                 )
             }

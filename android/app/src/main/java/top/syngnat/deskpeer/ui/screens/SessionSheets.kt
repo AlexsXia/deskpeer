@@ -84,11 +84,11 @@ import top.syngnat.deskpeer.core.session.TurnNodeProbeResult
 import top.syngnat.deskpeer.core.session.VideoCodec
 import top.syngnat.deskpeer.core.session.resolveSessionBitrateDisplayState
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
-import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.SectionLabel
 import top.syngnat.deskpeer.ui.components.SystemImeHost
 import top.syngnat.deskpeer.ui.components.TurnNodeSelectorSection
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 
 @Composable
 fun InlineKeyboardBar(
@@ -303,13 +303,13 @@ fun KeyboardSheet(
                     maxLines = 5,
                 )
                 Spacer(Modifier.height(10.dp))
-                PrimaryActionButton(
-                    text = stringResource(R.string.keyboard_send),
+                DesignButton(
+                    label = stringResource(R.string.keyboard_send),
                     onClick = {
                         engine.sendText(text)
                         text = ""
                     },
-                    enabled = text.isNotEmpty(),
+                    disabled = !(text.isNotEmpty()),
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(stringResource(R.string.keyboard_hint), color = p.stageMuted, style = MaterialTheme.typography.bodyMedium)

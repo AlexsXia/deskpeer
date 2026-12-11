@@ -40,7 +40,6 @@ import top.syngnat.deskpeer.core.security.SecureStore
 import top.syngnat.deskpeer.service.UpdateDownloadService
 import top.syngnat.deskpeer.ui.AppRoot
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
-import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4BrandMark
@@ -143,6 +142,7 @@ class MainActivity : ComponentActivity() {
                                                 label = stringResource(R.string.lock_screen_unlock),
                                                 onClick = ::promptDeviceUnlock,
                                                 variant = DesignButtonVariant.Primary,
+                                                fullWidth = false,
                                             )
                                         }
                                     }
@@ -167,8 +167,8 @@ class MainActivity : ComponentActivity() {
                                             textAlign = TextAlign.Center,
                                         )
                                         Spacer(Modifier.height(8.dp))
-                                        PrimaryActionButton(
-                                            text = stringResource(R.string.lock_screen_unlock),
+                                        DesignButton(
+                                            label = stringResource(R.string.lock_screen_unlock),
                                             onClick = ::promptDeviceUnlock,
                                         )
                                     }

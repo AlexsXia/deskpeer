@@ -3,7 +3,6 @@ package top.syngnat.deskpeer.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -12,15 +11,12 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -48,12 +44,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -160,141 +152,6 @@ fun PaperPanel(
         Column(
             modifier = Modifier.padding(padding),
             content = content,
-        )
-    }
-}
-
-@Composable
-fun PrimaryActionButton(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    loading: Boolean = false,
-    icon: ImageVector? = null,
-) {
-    val p = LocalDeskPeerPalette.current
-    val reduced = rememberN4ReducedMotion()
-    val shape = RoundedCornerShape(14.dp)
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled && !loading) N4MotionTokensGen.PRESS_SCALE else 1f,
-        animationSpec = N4Motion.snappySpring(reduced),
-        label = "12t_primary_scale",
-    )
-    val bg by animateColorAsState(
-        targetValue = if (enabled) p.accent else p.surfaceAlt,
-        animationSpec = N4Motion.feedbackTween(reduced),
-        label = "12t_primary_bg",
-    )
-    val fg by animateColorAsState(
-        targetValue = if (enabled) p.accentText else p.textMuted,
-        animationSpec = N4Motion.feedbackTween(reduced),
-        label = "12t_primary_fg",
-    )
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(shape)
-            .background(bg)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                enabled = enabled && !loading,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .semantics { contentDescription = text }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        if (loading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(19.dp),
-                color = fg,
-                strokeWidth = 2.dp,
-            )
-            Spacer(Modifier.size(9.dp))
-        } else if (icon != null) {
-            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(19.dp))
-            Spacer(Modifier.size(8.dp))
-        }
-        Text(
-            text = text,
-            color = fg,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 14.5.sp,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-fun SecondaryActionButton(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    icon: ImageVector? = null,
-) {
-    val p = LocalDeskPeerPalette.current
-    val reduced = rememberN4ReducedMotion()
-    val shape = RoundedCornerShape(14.dp)
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled) N4MotionTokensGen.PRESS_SCALE else 1f,
-        animationSpec = N4Motion.snappySpring(reduced),
-        label = "12t_secondary_scale",
-    )
-    val fg by animateColorAsState(
-        targetValue = if (enabled) p.textPrimary else p.textMuted,
-        animationSpec = N4Motion.feedbackTween(reduced),
-        label = "12t_secondary_fg",
-    )
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(shape)
-            .border(1.dp, p.controlBorder.copy(alpha = 0.65f), shape)
-            .background(p.surfaceAlt)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        if (icon != null) {
-            Icon(icon, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.size(8.dp))
-        }
-        Text(
-            text = text,
-            color = fg,
-            fontWeight = FontWeight.Medium,
-            fontSize = 14.sp,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }
