@@ -272,6 +272,10 @@ extension DeskPeerThemeStyle {
                 textRole: .label, fontWeight: 600
             ),
             pill: DeskPeerPillRecipe(paddingX: 10, paddingY: 5, dotSize: 6, textRole: .caption, fontWeight: 500),
+            sectionLabel: DeskPeerSectionLabelRecipe(
+                textRole: .caption, fontWeight: 600, foreground: .textMuted,
+                leadingPadding: 0, bottomPadding: 0
+            ),
             row: DeskPeerRowRecipe(paddingV: 11, paddingH: 12, gap: 12, radius: 14, iconSize: 17, iconBox: 38),
             bar: DeskPeerBarRecipe(
                 kind: .flat, height: 58, paddingX: 12, paddingY: 6,

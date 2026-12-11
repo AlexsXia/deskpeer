@@ -53,16 +53,17 @@ struct N4CustomIceSection: View {
 
     var body: some View {
         DeskPeerCard(padding: N4TokensGen.spaceS4) {
-            N4SectionLabel(text: L10n.t("自建 STUN / TURN 中继（账号同步）"))
+            DeskPeerSectionLabel(text: L10n.t("自建 STUN / TURN 中继（账号同步）"))
 
             Text(L10n.t("按账号加密保存自建中继节点，支持仅用自建或与官方节点合并测速。"))
                 .font(.system(size: N4TokensGen.textXs))
                 .foregroundStyle(n4.textMuted)
 
             Spacer().frame(height: N4TokensGen.spaceS2)
-            N4SegmentedRow(
-                items: [L10n.t("默认"), L10n.t("仅用自建"), L10n.t("合并自建与官方")],
-                selectedIndex: modes.firstIndex(of: mode) ?? 0
+            DeskPeerSegmented(
+                items: [L10n.t("默认"), L10n.t("仅用自建"), L10n.t("合并自建与官方")]
+                    .map { DeskPeerSegmentItem($0) },
+                selected: modes.firstIndex(of: mode) ?? 0
             ) { idx in
                 mode = modes[idx]
                 localError = nil
@@ -245,9 +246,10 @@ struct N4CustomIceSection: View {
             Text(L10n.t("认证方式"))
                 .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                 .foregroundStyle(n4.textSecondary)
-            N4SegmentedRow(
-                items: ["Shared Secret", L10n.t("用户名/密码")],
-                selectedIndex: editor.authType == CustomIceRequest.authTypeStatic ? 1 : 0
+            DeskPeerSegmented(
+                items: ["Shared Secret", L10n.t("用户名/密码")]
+                    .map { DeskPeerSegmentItem($0) },
+                selected: editor.authType == CustomIceRequest.authTypeStatic ? 1 : 0
             ) { idx in
                 editor.authType = idx == 1 ? CustomIceRequest.authTypeStatic : CustomIceRequest.authTypeSecret
                 localError = nil

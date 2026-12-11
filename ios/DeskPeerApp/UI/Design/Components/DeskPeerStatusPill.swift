@@ -14,7 +14,7 @@ struct DeskPeerStatusPill: View {
     var dotColor: Color?
     var spacing: CGFloat?
     var fontWeight: Int?
-    var fixedSize: Bool = true
+    var fixedSize: Bool?
 
     private var palette: DeskPeerTonePalette {
         theme.tone(tone)
@@ -31,8 +31,28 @@ struct DeskPeerStatusPill: View {
         return theme.text[recipe.textRole].weighted(fontWeight)
     }
 
+    private var resolvedForeground: Color {
+        foreground ?? palette.foreground
+    }
+
+    private var resolvedBorder: Color {
+        if let borderColor { return borderColor }
+        if let opacity = recipe.borderForegroundOpacity {
+            return resolvedForeground.opacity(opacity)
+        }
+        return palette.border
+    }
+
+    private var resolvedSpacing: CGFloat {
+        spacing ?? recipe.spacing ?? (theme.spacing.xs + 1)
+    }
+
+    private var resolvedFixedSize: Bool {
+        fixedSize ?? recipe.fixedSize
+    }
+
     var body: some View {
-        HStack(spacing: showDot ? (spacing ?? theme.spacing.xs + 1) : 0) {
+        HStack(spacing: showDot ? resolvedSpacing : 0) {
             if showDot {
                 Circle()
                     .fill(dotColor ?? palette.dot)
@@ -40,13 +60,13 @@ struct DeskPeerStatusPill: View {
             }
             Text(label)
                 .deskPeerFont(textStyle)
-                .foregroundStyle(foreground ?? palette.foreground)
+                .foregroundStyle(resolvedForeground)
                 .lineLimit(1)
         }
         .padding(.horizontal, recipe.paddingX)
         .padding(.vertical, recipe.paddingY)
         .background(background ?? palette.background, in: Capsule())
-        .overlay(Capsule().stroke(borderColor ?? palette.border, lineWidth: 1))
-        .fixedSize(horizontal: fixedSize, vertical: false)
+        .overlay(Capsule().stroke(resolvedBorder, lineWidth: 1))
+        .fixedSize(horizontal: resolvedFixedSize, vertical: false)
     }
 }

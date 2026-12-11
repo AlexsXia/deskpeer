@@ -2,67 +2,6 @@ import DeskPeerCore
 import SwiftUI
 import UIKit
 
-/// Signature Desktop-grade N4 SegmentedGroove with carved inner shadow and SwiftUI matchedGeometryEffect sliding thumb.
-struct N4SegmentedRow: View {
-    @Environment(\.n4Palette) private var n4
-    @Environment(\.accessibilityReduceMotion) private var reducedMotion
-    let items: [String]
-    let selectedIndex: Int
-    var disabledIndices: Set<Int> = []
-    let onSelect: (Int) -> Void
-
-    var body: some View {
-        DeskPeerSegmented(
-            items: items.map { DeskPeerSegmentItem($0) },
-            selected: selectedIndex,
-            disabledIndices: disabledIndices,
-            disabledOpacity: 0.45,
-            highlightOnHover: false,
-            selectionAnimation: N4Motion.snappy(reduced: reducedMotion)
-        ) { idx in
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            onSelect(idx)
-        }
-        .environment(\.deskPeerThemeStyle, .n4(dark: n4.dark, highContrast: false))
-    }
-}
-
-struct N4StatusPill: View {
-    @Environment(\.n4Palette) private var n4
-    let text: String
-    let fg: Color
-    let bg: Color
-    var dotColor: Color? = nil
-
-    var body: some View {
-        DeskPeerStatusPill(
-            label: text,
-            showDot: dotColor != nil,
-            foreground: fg,
-            background: bg,
-            borderColor: fg.opacity(0.22),
-            dotColor: dotColor,
-            spacing: 6,
-            fontWeight: 600,
-            fixedSize: false
-        )
-        .environment(\.deskPeerThemeStyle, .n4(dark: n4.dark, highContrast: false))
-    }
-}
-
-struct N4SectionLabel: View {
-    @Environment(\.n4Palette) private var n4
-    let text: String
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-            .foregroundStyle(n4.textMuted)
-            .padding(.leading, 4)
-            .padding(.bottom, N4TokensGen.spaceS1)
-    }
-}
-
 struct N4BottomBar: View {
     @Environment(\.n4Palette) private var n4
     @Environment(\.accessibilityReduceMotion) private var reducedMotion

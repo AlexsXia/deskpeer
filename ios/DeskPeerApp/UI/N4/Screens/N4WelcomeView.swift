@@ -40,10 +40,11 @@ struct N4WelcomeView: View {
                         serverInput = ApiClient.editableServerURL(vm.serverURL)
                         showServerSheet = true
                     } label: {
-                        N4StatusPill(
-                            text: rttLabel,
-                            fg: vm.signalRTTMs != nil ? n4.success : n4.textMuted,
-                            bg: vm.signalRTTMs != nil ? n4.successSoft : n4.grooveStart,
+                        DeskPeerStatusPill(
+                            label: rttLabel,
+                            showDot: true,
+                            foreground: vm.signalRTTMs != nil ? n4.success : n4.textMuted,
+                            background: vm.signalRTTMs != nil ? n4.successSoft : n4.grooveStart,
                             dotColor: vm.signalRTTMs != nil ? n4.successIndicator : n4.textMuted
                         )
                     }
@@ -61,7 +62,10 @@ struct N4WelcomeView: View {
                         .foregroundStyle(n4.textSecondary)
                     Spacer().frame(height: N4TokensGen.spaceS4)
 
-                    N4SegmentedRow(items: [L10n.t("登录"), L10n.t("注册账号")], selectedIndex: modeIndex) { idx in
+                    DeskPeerSegmented(
+                        items: [L10n.t("登录"), L10n.t("注册账号")].map { DeskPeerSegmentItem($0) },
+                        selected: modeIndex
+                    ) { idx in
                         withAnimation(N4Motion.soft(reduced: reducedMotion)) {
                             modeIndex = idx
                             localError = nil

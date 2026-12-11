@@ -894,10 +894,16 @@ ios/DeskPeerApp/UI/
   - N4 四个按钮配方补齐 48/44 几何与按压配方；删除 `N4HeroCard`/`N4RaisedCard`/`N4PrimaryButton`/`N4SecondaryButton` 及未使用的 `N4TactileButtonStyle`。
   - N4 八个页面文件共 41 处改为 `DeskPeerCard`/`DeskPeerButton` 直调（卡片保留显式 padding，按钮保留 icon/loading/disabled/danger 语义），主题由根环境注入。
   - 验证：`xcodegen generate` + `xcodebuild ... build` → `BUILD SUCCEEDED`。
+- 第六批 iOS 页面层直调（N4 分段/状态胶囊/分组标题）：
+  - `DeskPeerSegmentedRecipe` 增加 `disabledOpacity`/`highlightOnHover`/`selectionSpring`/`selectionReducedTime`/`hapticOnSelect`；`DeskPeerSegmented` 未显式传参时读取配方，N4 迁移后保留 0.45 禁用透明度、snappy 选择弹簧与轻触反馈。
+  - `DeskPeerPillRecipe` 增加 `borderForegroundOpacity`/`spacing`/`fixedSize`；新增共享 `DeskPeerSectionLabel` 与 `DeskPeerSectionLabelRecipe`（caption 600 textMuted、4/4 内边距）。
+  - 删除 `N4SegmentedRow`/`N4StatusPill`/`N4SectionLabel` 包装；N4 七个页面文件共 38 处改为 `DeskPeerSegmented`/`DeskPeerStatusPill`/`DeskPeerSectionLabel` 直调。
+  - 配方结构体从 `ThemeStyle.swift` 拆到新文件 `ThemeRecipes.swift`，避免 400 行 UI 文件上限（原 415 行）。
+  - 验证：`xcodegen generate` + `xcodebuild ... build` → `BUILD SUCCEEDED`；`go test ./internal/repoguard -count=1`、`go test ./...`、`go vet ./...`、`gen-ui-spec -check` 全部通过。
 
 ### 12.6 待完成
 
-- 页面级（screens）迁移已开始：N4 卡片与主/次按钮在 Android/iOS 页面均已直调共享组件并删除包装；剩余包装（N4 分段/输入框/状态胶囊/开关/滑块、极简与 12T 页面包装）需要先把选择动画、焦点边框、配色配方下沉到 `ThemeStyle`/`DeskPeerThemeStyle`，再逐项直调删除。
+- 页面级（screens）迁移已开始：N4 卡片、主/次按钮、分段、状态胶囊与分组标题在 iOS 页面已直调共享组件并删除包装；剩余包装（N4 输入框/开关/滑块、极简与 12T 页面包装）需要先把焦点边框、配色与交互配方下沉到 `ThemeStyle`/`DeskPeerThemeStyle`，再逐项直调删除。
 - 桌面通用叶子与绘制件已全部迁移（含 `BrandMark`、`IconWell`）；桌面仅剩页面私有布局，无待迁移的通用组件。
 - 移动端通用叶子已全部迁移（含极简按钮/图标按钮/胶囊/快捷瓦片/输入框/底栏与 N4 滑块/底栏）；剩余为页面私有布局、其余 N4 包装直调与 12T/极简页面包装收敛。
 - 移动端 N4 页面壳与共享 section（PR 8+）。

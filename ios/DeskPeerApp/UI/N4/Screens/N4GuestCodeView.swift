@@ -43,10 +43,11 @@ struct N4GuestCodeView: View {
                         .font(.system(size: N4TokensGen.textLg, weight: .bold))
                         .foregroundStyle(n4.textPrimary)
                     Spacer()
-                    N4StatusPill(
-                        text: connectMode == 0 ? "REMOTE CODE" : "PERMANENT CODE",
-                        fg: n4.textPrimary,
-                        bg: n4.keycapStart
+                    DeskPeerStatusPill(
+                        label: connectMode == 0 ? "REMOTE CODE" : "PERMANENT CODE",
+                        showDot: false,
+                        foreground: n4.textPrimary,
+                        background: n4.keycapStart
                     )
                 }
                 Text(connectMode == 0 ? L10n.t("输入对方的 9 位临时远控码或固定设备码，对方确认后即可接入。") : L10n.t("输入对方的 9 位固定设备码与 6 位无人值守 PIN 直接连接。"))
@@ -54,7 +55,10 @@ struct N4GuestCodeView: View {
                     .foregroundStyle(n4.textSecondary)
 
                 DeskPeerCard(variant: .hero, padding: N4TokensGen.spaceS4) {
-                    N4SegmentedRow(items: [L10n.t("人工确认"), L10n.t("无人值守 PIN")], selectedIndex: connectMode) { idx in
+                    DeskPeerSegmented(
+                        items: [L10n.t("人工确认"), L10n.t("无人值守 PIN")].map { DeskPeerSegmentItem($0) },
+                        selected: connectMode
+                    ) { idx in
                         withAnimation(N4Motion.soft(reduced: reducedMotion)) {
                             connectMode = idx
                         }
@@ -119,7 +123,10 @@ struct N4GuestCodeView: View {
 
                     if sessionKind == .desktop {
                         Spacer().frame(height: N4TokensGen.spaceS2)
-                        N4SegmentedRow(items: [L10n.t("完整控制"), L10n.t("仅观看"), L10n.t("文件传输")], selectedIndex: permissionMode) { permissionMode = $0 }
+                        DeskPeerSegmented(
+                            items: [L10n.t("完整控制"), L10n.t("仅观看"), L10n.t("文件传输")].map { DeskPeerSegmentItem($0) },
+                            selected: permissionMode
+                        ) { permissionMode = $0 }
                     } else if sessionKind == .files {
                         Spacer().frame(height: N4TokensGen.spaceS2)
                         Text(L10n.t("零画面纯加密文件通道，支持双向浏览、文件夹上传下载与实时传输队列。"))
@@ -193,7 +200,7 @@ struct N4GuestCodeView: View {
 
                 if !vm.recentCodes.isEmpty {
                     DeskPeerCard(padding: N4TokensGen.spaceS4) {
-                        N4SectionLabel(text: L10n.t("最近拨号记录"))
+                        DeskPeerSectionLabel(text: L10n.t("最近拨号记录"))
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: N4TokensGen.spaceS2) {
                                 ForEach(vm.recentCodes, id: \.self) { recent in
