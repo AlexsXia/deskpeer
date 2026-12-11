@@ -162,14 +162,8 @@ func cachedLocalCodecSupportForUI(codec protocol.VideoCodec) (supported bool, kn
 	}
 }
 
-func (cs *controllerSession) codecUnavailableReason(codec protocol.VideoCodec, negotiated, agentCodecs []protocol.VideoCodec) string {
-	if len(negotiated) == 0 {
-		return ""
-	}
+func (cs *controllerSession) codecUnavailableReason(codec protocol.VideoCodec, _ []protocol.VideoCodec, agentCodecs []protocol.VideoCodec) string {
 	blocked := cs.isNativeDecodeBlocked(codec)
-	if protocol.VideoCodecSupported(codec, negotiated) && !blocked {
-		return ""
-	}
 	label := codecDisplayLabel(codec)
 	if blocked {
 		return trf("%s native hardware decoding failed in this session.", label)
@@ -192,9 +186,12 @@ func (cs *controllerSession) codecUnavailableReason(codec protocol.VideoCodec, n
 			return trf("The remote host does not support %s hardware encoding.", label)
 		}
 		return trf("The remote host does not support %s encoding.", label)
-	default:
-		return trf("%s is not available in this session.", label)
 	}
+	// The current SDP only negotiates the active track; a codec both sides
+	// support is still switchable because ControlVideo reconfigures the host
+	// encoder and triggers a fresh offer. Do not disable it just because it is
+	// not in the current negotiated list (L-095: keep the option actionable).
+	return ""
 }
 
 func (cs *controllerSession) codecUIState() (options []sessionChoiceOption, codecs []protocol.VideoCodec, selectedIdx int, hint string) {
