@@ -1083,3 +1083,11 @@
 - **证据**：2026-12-11 `TestFlatLeavesMatchLegacyRendering/password-*` 与 `search-laptop` 分别报 84–189 个像素差异，范围集中在 `[425,34]–[458,46]`；单独渲染图标完全一致、空按钮也仅差 label 文字区域。补 `IconOnly: true` 后全部逐像素通过。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：共享组件的 a11y label 与可见文案必须分离；纯图标按钮一律 `IconOnly`，并在迁移清单里把“有图标但无文案”的按钮单独列为一类测试。
+
+### L-108 往 iOS 设计层新增 Swift 文件前必须确认 `project.pbxproj` 显式引用，且共享组件命名先全局查重
+
+- **规则**：`ios/DeskPeer.xcodeproj` 使用显式 `PBXFileReference`，不会自动同步目录新增文件。新增共享组件前先 `grep` 组件名确认没有同名类型；优先把共享实现并入已被工程引用的文件（如 `DeskPeerToggleRow.swift`、`DeskPeerField.swift`），否则必须同时改 `project.pbxproj`。组件名要体现共享层职责（如 `DeskPeerFieldChrome`），避免与既有主题包装重名。
+- **原因**：本轮新增 `DeskPeerToggleSwitch.swift`/`DeskPeerFieldChrome.swift` 时，文件未进工程导致目标不参与编译；同时 `DeskPeerFieldBox` 与 `DeskPeerComponents.swift` 中已有的 12T 包装重名，触发 `invalid redeclaration`。仅靠 `swiftc -parse` 和 Xcode 文件浏览无法发现这两类问题。
+- **证据**：2026-12-11 N4 开关/输入框迁移，Xcode 报 `invalid redeclaration of 'DeskPeerFieldBox'`；删文件、改名并并入已引用源码后 `xcodebuild ... build` 输出 `BUILD SUCCEEDED`。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：iOS 设计层新增文件先检查 pbxproj；共享组件命名先 `rg` 全目录；最终必须以 `xcodebuild` 而非 `swiftc -parse` 验收。
