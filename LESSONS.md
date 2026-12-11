@@ -1184,3 +1184,11 @@
 - **证据**：2026-12-11 Android N4 输入框批次，改写脚本把该调用转为 `DesignField(value = ..., onChange = ..., label = ..., disabled = saving)`；`bash gradlew :app:compileDebugKotlin` 一次通过。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：改写器按「包装签名 → 目标签名」逐参数映射，位置参数一律补标签；替换后 `rg '<目标组件>\(' -A2` 抽查，并立即编译。
+
+### L-120 无窗口的 headless UI 测试里，弹层最大高度回退值必须小于测试窗口，否则滚动视口被窗口裁剪、最后几行永远滚不到
+
+- **规则**：依赖真实窗口尺寸计算弹层高度的函数（如 `displayPopoverMaxHeight`）在没有窗口的 headless 测试中必须回退到“按最小真实窗口计算”的保守值（当前按 600 高减去同款 104 预留），不要回退到与测试器高度相同的数值。可滚动弹层内的目标控件测试仍按 L-096 先滚动再点击。
+- **原因**：`ui.NewTester(a.sessionView, 960, 600)` 没有真实窗口，`displayPopoverMaxHeight` 走 600 回退；弹层被窗口裁剪后，Scroll 视口按裁剪后的剩余高度计算，`contentH` 只比视口多几像素，最后一行（Sharp Text）落在视口外且无法滚动到，测试报 “outside the window”。真实窗口路径的 600−104 不会触发该裁剪。
+- **证据**：2026-12-11 合入上游 main 后 `TestSessionToolbarPopoversAndCompactLayout` 失败：`"Sharp Text (4:4:4)" is at (300.49023, 617.21814), outside the window`；回退值改为 `600-104` 后，测试先 `Scroll(300, 350, 0, 600)` 再点击即通过。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：headless 弹层高度回退与真实最小窗口保持同一公式；测试按 L-096 先滚动后点击；真实窗口尺寸可用时仍以实测值为准。
