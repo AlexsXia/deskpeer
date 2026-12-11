@@ -572,7 +572,11 @@ func sessionSettingInlineRow(c *ui.Context, p palette, label string, buildContro
 }
 
 func (cs *controllerSession) displayPopoverMaxHeight() float32 {
-	maxH := float32(600)
+	// Headless tests have no window to measure: assume the smallest session
+	// window (600 high) and apply the same reserve as the real-window path,
+	// instead of a fallback as tall as the test window, which the window
+	// clamps and leaves the popover's last rows unreachable.
+	maxH := float32(600 - 104)
 	if cs != nil && cs.app != nil {
 		if win := cs.app.sessionWin.Load(); win != nil && !win.IsDestroyed() {
 			if _, wh := win.ContentSize(); wh > 220 {
