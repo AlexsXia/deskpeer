@@ -838,7 +838,10 @@ ios/DeskPeerApp/UI/
   - 新增共享 `Badge`（状态/徽标胶囊，支持前后内边距、边框显隐、单行/截断、leading 装饰与数值动画）与 `NavTab`（顶部导航标签，支持 matched-geometry 选中底板、徽标与 hover/pressed 覆盖）。
   - `pillBadge`、`rawPillBadge`、`ringStatusBadge`、`updateBadgeButton`、`topNavTab` 迁移到共享组件；`Button` 补充 `Leading`、`Background`/`HoverBackground` 与 `Gap` 覆盖。
   - 新增徽标四色调（浅/深）与三种徽标形态、更新按钮 highlight 两态、导航标签选中/徽标组合的逐像素对照，全部与 legacy 一致。
-- 尚未迁移的桌面绘制件：`deskpeerMark`、`iconWell` 等品牌/页面私有绘制，不属于通用语义组件；如后续需要主题化再单独迁移。
+- 第五批桌面绘制件迁移：
+  - 新增共享 `BrandMark`（品牌 logo 方块：背景/边框/圆角比例/图标比例/内高光均可覆盖）与 `IconWell`（固定尺寸图标砖：语义底色、accent 态、图标比例与高对比度边框）。
+  - `deskpeerMark`、`iconWell` 在 12T/极简下改为共享组件；N4 保留 legacy 分支。新增浅色/深色与多尺寸、accent 组合的逐像素对照，全部一致。
+  - 桌面通用绘制件至此全部进入共享层，`cmd/deskpeer` 仅保留页面私有布局。
 
 ### 12.4 PR 5（Android 组件层，已完成）
 
@@ -867,7 +870,7 @@ ios/DeskPeerApp/UI/
 ### 12.6 待完成
 
 - 页面级（screens）迁移：三端 kit 包装已统一到共享组件，但页面仍直接调用各 kit 的包装函数；下一步在页面层逐步替换为 `ui/design` / `UI/Design` / `kit/theme` 直调并删除重复包装（PR 8+）。
-- 桌面通用叶子已全部迁移；仅剩 `deskpeerMark`、`iconWell` 等品牌/页面私有绘制件。
+- 桌面通用叶子与绘制件已全部迁移（含 `BrandMark`、`IconWell`）；桌面仅剩页面私有布局，无待迁移的通用组件。
 - 移动端 N4 页面壳与共享 section（PR 8+）。
 - 三端 18 组合 gallery 截图验收；移动端暂无持久化 UI 测试目标（iOS 设计层仅做了临时可执行验证 + `xcodebuild` 编译验证）。
 

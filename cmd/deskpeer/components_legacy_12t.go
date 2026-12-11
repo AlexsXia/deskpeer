@@ -634,6 +634,49 @@ func legacyRingStatusBadge(c *ui.Context, p palette, text string, positive bool)
 	})
 }
 
+func legacyDeskpeerMark(c *ui.Context, p palette, size float32) {
+	iconSize := size * 0.78
+	mark := ui.Column(c).
+		Width(size).
+		Height(size).
+		Radius(size*0.26).
+		Background(p.BrandSurface).
+		Border(1, p.BrandBorder).
+		Center().
+		Shrink(0).
+		Children(func() {
+			ui.Image(c, deskpeerBrandSVG).Size(iconSize, iconSize).Fit(ui.Contain)
+		})
+	mark.InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.55))
+}
+
+func legacyIconWell(c *ui.Context, p palette, icon *ui.SVG, size float32, accent bool) {
+	bg := p.SurfaceSubtle
+	fg := p.TextMuted
+	if accent {
+		bg = p.AccentSoft
+		fg = p.AccentOnSurface
+	}
+	iconSz := size * 0.48
+	well := ui.Column(c).
+		Width(size).
+		Height(size).
+		Radius(8).
+		Background(bg).
+		Center().
+		Shrink(0)
+	if c.Preferences().HighContrast {
+		border := p.Border
+		if accent {
+			border = p.AccentSoftBorder
+		}
+		well.Border(1, border)
+	}
+	well.Children(func() {
+		ui.Icon(c, icon).Size(iconSz, iconSz).TextColor(fg)
+	})
+}
+
 func legacyTopNavTab(c *ui.Context, p palette, icon *ui.SVG, label, badgeText string, active bool, onClick func()) ui.Element {
 	translated := tr(label)
 	rm := reduceMotion12T(c)
