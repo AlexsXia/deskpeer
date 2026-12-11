@@ -102,7 +102,7 @@ struct N4CustomIceSection: View {
                 nodeEditorBox
 
                 Spacer().frame(height: N4TokensGen.spaceS3)
-                N4FieldBox(label: L10n.t("自建 STUN 地址（可选，逗号分隔，留空自动推导）"), focused: focusedField == .stun) {
+                DeskPeerFieldChrome(label: L10n.t("自建 STUN 地址（可选，逗号分隔，留空自动推导）"), focused: focusedField == .stun) {
                     TextField("stun:203.0.113.50:3478", text: $stunInput)
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
@@ -225,7 +225,7 @@ struct N4CustomIceSection: View {
                 }
             }
 
-            N4FieldBox(label: L10n.t("TURN 服务器地址（必填）"), focused: focusedField == .address) {
+            DeskPeerFieldChrome(label: L10n.t("TURN 服务器地址（必填）"), focused: focusedField == .address) {
                 TextField("203.0.113.50:3478", text: $editor.address)
                     .textInputAutocapitalization(.never)
                     .keyboardType(.URL)
@@ -237,7 +237,7 @@ struct N4CustomIceSection: View {
                 .foregroundStyle(n4.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
 
-            N4FieldBox(label: L10n.t("节点名称（可选）"), focused: focusedField == .label) {
+            DeskPeerFieldChrome(label: L10n.t("节点名称（可选）"), focused: focusedField == .label) {
                 TextField(L10n.t("如：香港自建 200M"), text: $editor.label)
                     .autocorrectionDisabled()
                     .focused($focusedField, equals: .label)
@@ -256,20 +256,20 @@ struct N4CustomIceSection: View {
             }
 
             if editor.authType == CustomIceRequest.authTypeStatic {
-                N4FieldBox(label: L10n.t("用户名（必填）"), focused: focusedField == .username) {
+                DeskPeerFieldChrome(label: L10n.t("用户名（必填）"), focused: focusedField == .username) {
                     TextField(L10n.t("coturn 静态用户名"), text: $editor.username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .focused($focusedField, equals: .username)
                 }
-                N4FieldBox(label: L10n.t("密码（必填）"), focused: focusedField == .password) {
+                DeskPeerFieldChrome(label: L10n.t("密码（必填）"), focused: focusedField == .password) {
                     SecureField(editor.canPreservePassword ? L10n.t("已保存，留空保持不变") : L10n.t("请输入密码"), text: $editor.password)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .focused($focusedField, equals: .password)
                 }
             } else {
-                N4FieldBox(label: L10n.t("共享密钥 static-auth-secret（必填）"), focused: focusedField == .secret) {
+                DeskPeerFieldChrome(label: L10n.t("共享密钥 static-auth-secret（必填）"), focused: focusedField == .secret) {
                     SecureField(editor.canPreserveSecret ? L10n.t("已保存，留空保持不变") : L10n.t("至少 8 位密钥"), text: $editor.secret)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -277,7 +277,7 @@ struct N4CustomIceSection: View {
                 }
             }
 
-            N4FieldBox(label: L10n.t("单会话带宽上限 Mbps（可选，留空不限速）"), focused: focusedField == .maxMbps) {
+            DeskPeerFieldChrome(label: L10n.t("单会话带宽上限 Mbps（可选，留空不限速）"), focused: focusedField == .maxMbps) {
                 TextField(L10n.t("如：20、200"), text: $editor.maxMbps)
                     .keyboardType(.decimalPad)
                     .autocorrectionDisabled()

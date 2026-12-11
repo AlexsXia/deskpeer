@@ -1144,3 +1144,11 @@
 - **证据**：2026-12-11 页面层直调批次：`bash gradlew :app:compileDebugKotlin` 报 `MainActivity.kt:45:39 Unresolved reference 'N4HeroCard'` 与 `115:37`；补齐 `DesignCard` 直调后同一命令 `BUILD SUCCESSFUL`。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：包装删除按「全仓 `rg` 清单 → 逐处替换 → 立即编译」闭环；入口级文件（Activity/App/Scene）固定加入检查清单。
+
+### L-110 同一类型的 `private` 静态辅助函数只能按文件共存；扩成 internal 会与别处同名函数冲突
+
+- **规则**：Swift 里同一个类型的多个扩展可以各自持有同名 `private static func`（文件级可见）；但把其中一个改成 internal 后会与其它文件里的同名 `private` 函数形成 `invalid redeclaration`。把配方构造拆到新文件时，不要为了复用把原文件里的 `pick` 扩大可见性，而应在拆出的文件里放一个独立命名的 `n4Pick`，或把辅助函数改成 `fileprivate` 并复制最小实现。
+- **原因**：第七批把 N4 控件配方从 `ThemeStyleN4.swift` 拆到 `ThemeStyleN4Controls.swift` 时，为复用 `pick` 把原方法从 `private` 改成 internal，随后 `ThemeStyleMinimal.swift` 里的同名私有方法立刻报重声明；`private` 的“同类型不同文件可同名”特性让这个问题在拆分前完全不可见。
+- **证据**：2026-12-11 `xcodebuild` 报 `ThemeStyleMinimal.swift:242:25: error: invalid redeclaration of 'pick'`；改为 `n4Pick` 后 `BUILD SUCCEEDED`，`go test ./internal/repoguard` 通过。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：类型扩展拆文件时先给新文件里的辅助函数取专属前缀；不要跨文件扩大 `private` 工具函数的可见性来“省一个函数”。

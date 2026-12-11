@@ -38,7 +38,7 @@ extension DeskPeerThemeStyle {
             surfaces: n4Surfaces(dark: dark, colors: colors),
             selectedRowSurface: n4ThumbSurface(dark: dark, colors: colors),
             tones: DeskPeerThemeTokens.tones(colors: colors),
-            recipes: n4Recipes()
+            recipes: n4Recipes(dark: dark)
         )
     }
 
@@ -136,6 +136,11 @@ extension DeskPeerThemeStyle {
             N4TokensGen.chamferDarkMetallicLightStart, N4TokensGen.chamferDarkMetallicLightMid, N4TokensGen.chamferDarkMetallicLightEnd,
             N4TokensGen.chamferDarkMetallicDarkStart, N4TokensGen.chamferDarkMetallicDarkMid, N4TokensGen.chamferDarkMetallicDarkEnd
         )
+        let chamferFocus = pickChamfer(
+            dark,
+            N4TokensGen.chamferFocusRingLightStart, N4TokensGen.chamferFocusRingLightMid, N4TokensGen.chamferFocusRingLightEnd,
+            N4TokensGen.chamferFocusRingDarkStart, N4TokensGen.chamferFocusRingDarkMid, N4TokensGen.chamferFocusRingDarkEnd
+        )
         let chamferStage = pickChamfer(
             dark,
             N4TokensGen.chamferRaisedCardLightStart, N4TokensGen.chamferRaisedCardLightMid, N4TokensGen.chamferRaisedCardLightEnd,
@@ -217,6 +222,7 @@ extension DeskPeerThemeStyle {
                 gradient: [grooveStart, grooveEnd],
                 borderGradient: chamferGroove,
                 borderWidth: N4TokensGen.chamferGrooveCutWidth,
+                focusBorderGradient: chamferFocus,
                 content: colors.textPrimary,
                 insetTop: DeskPeerInsetTop(color: grooveInset, height: 5)
             ),
@@ -246,111 +252,6 @@ extension DeskPeerThemeStyle {
             borderWidth: N4TokensGen.chamferActiveThumbWidth,
             content: colors.textPrimary,
             shadow: DeskPeerThemeTokens.shadow(thumbDrop, radius: 2.5, y: 1)
-        )
-    }
-
-    private static func n4Recipes() -> DeskPeerComponentRecipes {
-        DeskPeerComponentRecipes(
-            primaryButton: DeskPeerButtonRecipe(
-                surfaceRole: .primary, foreground: .onPrimary,
-                height: 48, paddingX: 16, gap: 8, radius: N4TokensGen.radiusMd, iconSize: 15,
-                textRole: .body, fontWeight: 600,
-                textMinimumScale: 1, loadingScale: 1, disabledHidesShadow: true,
-                pressScale: N4MotionTokensGen.pressScale, pressOffsetY: 1.5,
-                pressRespectsReduceMotion: false,
-                pressSpring: DeskPeerPressSpring(
-                    stiffness: N4MotionTokensGen.snappyStiffness,
-                    damping: N4MotionTokensGen.snappyDamping
-                ),
-                pressReducedTime: N4MotionTokensGen.reducedFadeSeconds,
-                hapticOnTap: true
-            ),
-            secondaryButton: DeskPeerButtonRecipe(
-                surfaceRole: .keycap, foreground: .textPrimary,
-                height: 44, paddingX: 16, gap: 8, radius: N4TokensGen.radiusMd, iconSize: 14,
-                textRole: .body, fontWeight: 600,
-                textMinimumScale: 1, disabledHidesShadow: true,
-                pressScale: N4MotionTokensGen.pressScale, pressOffsetY: 1.5,
-                pressRespectsReduceMotion: false,
-                pressSpring: DeskPeerPressSpring(
-                    stiffness: N4MotionTokensGen.snappyStiffness,
-                    damping: N4MotionTokensGen.snappyDamping
-                ),
-                pressReducedTime: N4MotionTokensGen.reducedFadeSeconds
-            ),
-            dangerButton: DeskPeerButtonRecipe(
-                surfaceRole: .danger, foreground: .danger,
-                height: 44, paddingX: 16, gap: 8, radius: N4TokensGen.radiusMd, iconSize: 14,
-                textRole: .body, fontWeight: 600,
-                textMinimumScale: 1, disabledHidesShadow: true,
-                pressScale: N4MotionTokensGen.pressScale, pressOffsetY: 1.5,
-                pressRespectsReduceMotion: false,
-                pressSpring: DeskPeerPressSpring(
-                    stiffness: N4MotionTokensGen.snappyStiffness,
-                    damping: N4MotionTokensGen.snappyDamping
-                ),
-                pressReducedTime: N4MotionTokensGen.reducedFadeSeconds
-            ),
-            dangerSolidButton: DeskPeerButtonRecipe(
-                surfaceRole: .dangerSolid, foreground: .onPrimary,
-                height: 44, paddingX: 16, gap: 8, radius: N4TokensGen.radiusMd, iconSize: 14,
-                textRole: .body, fontWeight: 600,
-                textMinimumScale: 1, disabledHidesShadow: true,
-                pressScale: N4MotionTokensGen.pressScale, pressOffsetY: 1.5,
-                pressRespectsReduceMotion: false,
-                pressSpring: DeskPeerPressSpring(
-                    stiffness: N4MotionTokensGen.snappyStiffness,
-                    damping: N4MotionTokensGen.snappyDamping
-                ),
-                pressReducedTime: N4MotionTokensGen.reducedFadeSeconds
-            ),
-            field: DeskPeerFieldRecipe(height: 46, paddingX: 12, gap: 8, radius: N4TokensGen.radiusMd),
-            segmented: DeskPeerSegmentedRecipe(
-                kind: .groove, trackHeight: 44, itemHeight: 36, trackPadding: 4,
-                gap: 2, radius: N4TokensGen.radiusMd, itemRadius: N4TokensGen.radiusSm,
-                itemPaddingX: 8, textRole: .label, fontWeight: 600,
-                disabledOpacity: 0.45, highlightOnHover: false,
-                selectionSpring: DeskPeerPressSpring(
-                    stiffness: N4MotionTokensGen.snappyStiffness,
-                    damping: N4MotionTokensGen.snappyDamping
-                ),
-                selectionReducedTime: N4MotionTokensGen.reducedFadeSeconds,
-                hapticOnSelect: true
-            ),
-            pill: DeskPeerPillRecipe(
-                paddingX: 12, paddingY: 5, dotSize: 7, textRole: .caption, fontWeight: 600,
-                borderForegroundOpacity: 0.22, spacing: 6, fixedSize: false
-            ),
-            sectionLabel: DeskPeerSectionLabelRecipe(
-                textRole: .caption, fontWeight: 600, foreground: .textMuted,
-                leadingPadding: 4, bottomPadding: 4
-            ),
-            row: DeskPeerRowRecipe(
-                paddingV: 12, paddingH: 14, gap: 12, radius: N4TokensGen.radiusLg,
-                iconSize: 18, iconBox: 40
-            ),
-            bar: DeskPeerBarRecipe(
-                kind: .floating, height: 46, paddingX: 16, paddingY: 0,
-                itemSpacing: 4, itemHeight: 46, itemPaddingV: 0,
-                iconSize: 17, radius: N4TokensGen.radiusXl, selectedForeground: .textPrimary,
-                showsIndicator: false, textSize: N4TokensGen.textXs,
-                selectedTextWeight: 600, unselectedTextWeight: 600,
-                selectedIconWeight: 600, unselectedIconWeight: 600,
-                pressScale: 1, pressOffsetY: 0, pressOpacity: 1
-            ),
-            modal: DeskPeerModalRecipe(
-                maxWidth: 400, padding: N4TokensGen.spaceS4, radius: N4TokensGen.radiusXl
-            ),
-            cardBasePadding: N4TokensGen.spaceS4,
-            cardHeroPadding: N4TokensGen.spaceS5,
-            cardInsetPadding: N4TokensGen.spaceS3,
-            toastPaddingX: 16,
-            toastPaddingY: 8,
-            toastDotSize: 7,
-            toggleWidth: 46,
-            toggleHeight: 26,
-            toggleKnob: 20,
-            disabledOpacity: 0.42
         )
     }
 

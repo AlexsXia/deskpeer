@@ -33,7 +33,7 @@ struct N4HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
                 headerRow
-                N4FieldBox(label: "", focused: searchFocused) {
+                DeskPeerFieldChrome(label: "", focused: searchFocused) {
                     HStack(spacing: N4TokensGen.spaceS2) {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 14, weight: .medium))
@@ -280,7 +280,7 @@ private struct N4ConnectionPrepSheet: View {
                         .foregroundStyle(n4.textSecondary)
                 }
 
-                N4FieldBox(label: L10n.t("无人值守 PIN（可选 6 位数字）"), focused: pinFocused, isError: pinError) {
+                DeskPeerFieldChrome(label: L10n.t("无人值守 PIN（可选 6 位数字）"), focused: pinFocused, isError: pinError) {
                     SecureField(L10n.t("留空直接免确认连接同账号设备"), text: $pin)
                         .keyboardType(.numberPad)
                         .focused($pinFocused)
@@ -306,10 +306,12 @@ private struct N4ConnectionPrepSheet: View {
                     }
                 }
 
-                N4ToggleRow(
+                DeskPeerToggleRow(
+                    isOn: $forceTurn,
                     title: L10n.t("强制使用 TURN 中继"),
                     subtitle: L10n.t("默认 P2P 直连，复杂网络下可开启手动中继。"),
-                    isOn: $forceTurn
+                    variant: .plain,
+                    accessibilityValueText: forceTurn ? L10n.t("开") : L10n.t("关")
                 )
 
                 let connectTitle: String = {

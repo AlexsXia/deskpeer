@@ -87,7 +87,18 @@ struct DeskPeerSurface<Content: View>: View {
     private var border: some View {
         let style = style
         if state.contains(.focused) {
-            shape.stroke(theme.colors.focusRing, lineWidth: 2)
+            if style.focusBorderGradient.count > 1 {
+                shape.stroke(
+                    LinearGradient(
+                        colors: style.focusBorderGradient,
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 2
+                )
+            } else {
+                shape.stroke(theme.colors.focusRing, lineWidth: 2)
+            }
         } else if state.contains(.error) {
             shape.stroke(theme.colors.danger, lineWidth: 2)
         } else if style.borderGradient.count > 1, style.borderWidth > 0 {

@@ -107,7 +107,7 @@ struct N4UpdateProxyCard: View {
                     scheme = schemes[idx]
                 }
                 Spacer().frame(height: N4TokensGen.spaceS2)
-                N4FieldBox(label: L10n.t("代理地址（主机:端口）"), focused: focusedField == .address) {
+                DeskPeerFieldChrome(label: L10n.t("代理地址（主机:端口）"), focused: focusedField == .address) {
                     TextField("127.0.0.1:7890", text: $address)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -115,14 +115,14 @@ struct N4UpdateProxyCard: View {
                         .focused($focusedField, equals: .address)
                 }
                 Spacer().frame(height: N4TokensGen.spaceS2)
-                N4FieldBox(label: L10n.t("用户名（可选）"), focused: focusedField == .username) {
+                DeskPeerFieldChrome(label: L10n.t("用户名（可选）"), focused: focusedField == .username) {
                     TextField(L10n.t("用户名（可选）"), text: $username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .focused($focusedField, equals: .username)
                 }
                 Spacer().frame(height: N4TokensGen.spaceS2)
-                N4FieldBox(label: L10n.t("密码（可选）"), focused: focusedField == .password) {
+                DeskPeerFieldChrome(label: L10n.t("密码（可选）"), focused: focusedField == .password) {
                     HStack(spacing: 6) {
                         Group {
                             if showPassword {

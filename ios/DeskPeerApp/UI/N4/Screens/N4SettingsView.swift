@@ -96,7 +96,7 @@ struct N4SettingsView: View {
                             .font(.system(size: N4TokensGen.textXs, weight: .semibold, design: .monospaced))
                             .foregroundStyle(n4.textSecondary)
                     }
-                    N4Slider(
+                    DeskPeerSlider(
                         value: Binding(get: { vm.trackpadSensitivity }, set: { vm.setTrackpadSensitivity($0) }),
                         range: 0.5...2.5,
                         midValue: 1.0
@@ -145,9 +145,11 @@ struct N4SettingsView: View {
                             .foregroundStyle(n4.textMuted)
                     }
                     Spacer().frame(height: N4TokensGen.spaceS2)
-                    N4ToggleRow(
+                    DeskPeerToggleRow(
+                        isOn: Binding(get: { vm.hapticFeedback }, set: { vm.setHapticFeedback($0) }),
                         title: L10n.t("触感振动反馈"),
-                        isOn: Binding(get: { vm.hapticFeedback }, set: { vm.setHapticFeedback($0) })
+                        variant: .plain,
+                        accessibilityValueText: vm.hapticFeedback ? L10n.t("开") : L10n.t("关")
                     )
                 }
 
@@ -164,7 +166,7 @@ struct N4SettingsView: View {
                             showQrSheet = true
                         }
                         Spacer().frame(height: N4TokensGen.spaceS2)
-                        N4FieldBox(label: L10n.t("或粘贴授权链接 / ID"), focused: focusedField == .qr) {
+                        DeskPeerFieldChrome(label: L10n.t("或粘贴授权链接 / ID"), focused: focusedField == .qr) {
                             TextField("deskpeer://qr-approve?id=…", text: $qrInput)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
@@ -189,7 +191,7 @@ struct N4SettingsView: View {
                 // 6. Server & Updates
                 DeskPeerCard(padding: N4TokensGen.spaceS4) {
                     DeskPeerSectionLabel(text: L10n.t("信令服务器与更新"))
-                    N4FieldBox(label: L10n.t("服务器地址"), focused: focusedField == .server) {
+                    DeskPeerFieldChrome(label: L10n.t("服务器地址"), focused: focusedField == .server) {
                         TextField(L10n.t("默认官方节点"), text: $serverInput)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()

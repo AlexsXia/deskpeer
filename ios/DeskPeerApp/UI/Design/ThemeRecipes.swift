@@ -42,6 +42,7 @@ struct DeskPeerFieldRecipe: Sendable {
     let paddingX: CGFloat
     let gap: CGFloat
     let radius: CGFloat
+    var labelGap: CGFloat? = nil
 }
 
 struct DeskPeerSegmentedRecipe: Sendable {
@@ -87,6 +88,21 @@ struct DeskPeerSectionLabelRecipe: Sendable {
     let foreground: DeskPeerForegroundRole
     let leadingPadding: CGFloat
     let bottomPadding: CGFloat
+}
+
+/// Theme-specific track and knob paint for a non-standard toggle, e.g. the
+/// session stage overlay where the standard groove/primary roles do not apply.
+struct DeskPeerToggleRecipe: Sendable {
+    let width: CGFloat
+    let height: CGFloat
+    let knobSize: CGFloat
+    let onSurface: DeskPeerSurfaceStyle
+    let offSurface: DeskPeerSurfaceStyle
+    let knobOnColor: Color
+    let knobOffColor: Color
+    let knobBorderOnColor: Color
+    let knobBorderOffColor: Color
+    let knobShadow: DeskPeerShadow?
 }
 
 struct DeskPeerRowRecipe: Sendable {
@@ -153,4 +169,16 @@ struct DeskPeerComponentRecipes: Sendable {
     let toggleHeight: CGFloat
     let toggleKnob: CGFloat
     let disabledOpacity: Double
+    /// Default control motion and feedback so pages need no local animation or
+    /// haptic plumbing when calling shared toggles/sliders directly.
+    var controlSpring: DeskPeerPressSpring? = nil
+    var controlReducedTime: Double? = nil
+    var hapticOnToggle: Bool = false
+    /// Explicit track/knob paint for themes whose standard toggle is not the
+    /// generic primary/groove pair.
+    var toggle: DeskPeerToggleRecipe? = nil
+    /// Alternate paints for the session stage overlay.
+    var stageToggle: DeskPeerToggleRecipe? = nil
+    var slider: DeskPeerSliderStyle? = nil
+    var stageSlider: DeskPeerSliderStyle? = nil
 }

@@ -158,6 +158,9 @@ struct DeskPeerSurfaceStyle: Sendable {
     var border: Color = .clear
     var borderGradient: [Color] = []
     var borderWidth: CGFloat = 0
+    /// Ceramic themes can paint focus with a chamfer gradient instead of the
+    /// solid `colors.focusRing` stroke.
+    var focusBorderGradient: [Color] = []
     var content: Color
     var hoverFill: Color?
     var hoverBorder: Color?
@@ -172,6 +175,7 @@ struct DeskPeerSurfaceStyle: Sendable {
         border: Color = .clear,
         borderGradient: [Color] = [],
         borderWidth: CGFloat = 0,
+        focusBorderGradient: [Color] = [],
         content: Color,
         hoverFill: Color? = nil,
         hoverBorder: Color? = nil,
@@ -185,6 +189,7 @@ struct DeskPeerSurfaceStyle: Sendable {
         self.border = border
         self.borderGradient = borderGradient
         self.borderWidth = borderWidth
+        self.focusBorderGradient = focusBorderGradient
         self.content = content
         self.hoverFill = hoverFill
         self.hoverBorder = hoverBorder

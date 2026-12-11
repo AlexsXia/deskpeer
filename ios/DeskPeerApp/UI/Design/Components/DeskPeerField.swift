@@ -176,7 +176,7 @@ struct DeskPeerFieldChrome<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: labelGap ?? (theme.spacing.xs + 2)) {
+        VStack(alignment: .leading, spacing: labelGap ?? theme.recipes.field.labelGap ?? (theme.spacing.xs + 2)) {
             if let label, !label.isEmpty {
                 Text(label)
                     .deskPeerFont((labelStyle ?? theme.text[.caption]).weighted(600))

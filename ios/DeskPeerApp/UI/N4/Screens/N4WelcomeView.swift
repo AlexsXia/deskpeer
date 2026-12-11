@@ -74,7 +74,7 @@ struct N4WelcomeView: View {
                     Spacer().frame(height: N4TokensGen.spaceS4)
 
                     VStack(spacing: N4TokensGen.spaceS3) {
-                        N4FieldBox(label: L10n.t("邮箱"), focused: focusedField == .email) {
+                        DeskPeerFieldChrome(label: L10n.t("邮箱"), focused: focusedField == .email) {
                             TextField("name@example.com", text: $email)
                                 .textInputAutocapitalization(.never)
                                 .keyboardType(.emailAddress)
@@ -82,7 +82,7 @@ struct N4WelcomeView: View {
                                 .focused($focusedField, equals: .email)
                         }
 
-                        N4FieldBox(label: L10n.t("密码"), focused: focusedField == .password) {
+                        DeskPeerFieldChrome(label: L10n.t("密码"), focused: focusedField == .password) {
                             HStack {
                                 if showPassword {
                                     TextField(L10n.t("至少 6 位，不含空格"), text: $password)
@@ -104,7 +104,7 @@ struct N4WelcomeView: View {
                         }
 
                         if modeIndex == 1 {
-                            N4FieldBox(label: L10n.t("确认密码"), focused: focusedField == .confirm) {
+                            DeskPeerFieldChrome(label: L10n.t("确认密码"), focused: focusedField == .confirm) {
                                 SecureField(L10n.t("再次输入密码"), text: $confirm)
                                     .focused($focusedField, equals: .confirm)
                             }
@@ -191,7 +191,7 @@ struct N4WelcomeView: View {
             Text(L10n.t("留空使用默认官方节点，或填写你的自建 HTTPS 端点。"))
                 .font(.system(size: N4TokensGen.textSm))
                 .foregroundStyle(n4.textSecondary)
-            N4FieldBox(label: L10n.t("服务器地址"), focused: true) {
+            DeskPeerFieldChrome(label: L10n.t("服务器地址"), focused: true) {
                 TextField("https://signal.example.com:8443", text: $serverInput)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
