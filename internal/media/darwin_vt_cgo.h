@@ -82,6 +82,7 @@ void deskpeer_vt_decoder_destroy(void *handle);
 
 void deskpeer_vt_pixel_buffer_release(uintptr_t pb);
 int deskpeer_vt_pixel_buffer_is_iosurface(uintptr_t pb);
+void deskpeer_vt_pixel_buffer_color_info(uintptr_t pb, int *fullRangeOut, int *bt601Out);
 int deskpeer_vt_pixel_buffer_copy_planes(
 	uintptr_t pb,
 	int *pixFmtOut,

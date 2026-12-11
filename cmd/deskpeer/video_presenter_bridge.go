@@ -504,14 +504,22 @@ func populateFrameFromDecodedSurface(df *decodedVideoFrame, surf media.DecodedSu
 		if len(planes) < 2 || len(strides) < 2 {
 			return false
 		}
+		fullRange, bt601 := false, false
+		if cm, ok := surf.(media.ColorMetadataSurface); ok {
+			fullRange, bt601 = cm.ColorMetadata()
+		}
+		matrix := ui.BT709
+		if bt601 {
+			matrix = ui.BT601
+		}
 		df.image = &ui.YUVImage{
 			Format:    ui.NV12,
 			Width:     w,
 			Height:    h,
-			FullRange: false,
+			FullRange: fullRange,
 			Planes:    [3][]byte{planes[0], planes[1], nil},
 			Strides:   [3]int{strides[0], strides[1], 0},
-			Matrix:    ui.BT709,
+			Matrix:    matrix,
 		}
 		df.sourceWidth, df.sourceHeight = w, h
 		return true

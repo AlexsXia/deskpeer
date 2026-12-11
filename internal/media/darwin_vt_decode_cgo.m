@@ -487,6 +487,29 @@ int deskpeer_vt_pixel_buffer_is_iosurface(uintptr_t pb) {
 	return CVPixelBufferGetIOSurface((CVPixelBufferRef)pb) != NULL ? 1 : 0;
 }
 
+void deskpeer_vt_pixel_buffer_color_info(uintptr_t pbHandle, int *fullRangeOut, int *bt601Out) {
+	if (fullRangeOut) *fullRangeOut = 0;
+	if (bt601Out) *bt601Out = 0;
+	if (pbHandle == 0) return;
+	CVPixelBufferRef pb = (CVPixelBufferRef)pbHandle;
+	OSType pf = CVPixelBufferGetPixelFormatType(pb);
+	if (fullRangeOut) {
+		*fullRangeOut = (pf == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+		                 pf == kCVPixelFormatType_444YpCbCr8BiPlanarFullRange) ? 1 : 0;
+	}
+	if (bt601Out) {
+		if (@available(macOS 12.0, *)) {
+			CFTypeRef matrix = CVBufferCopyAttachment(pb, kCVImageBufferYCbCrMatrixKey, NULL);
+			if (matrix) {
+				if (CFEqual(matrix, kCVImageBufferYCbCrMatrix_ITU_R_601_4)) {
+					*bt601Out = 1;
+				}
+				CFRelease(matrix);
+			}
+		}
+	}
+}
+
 int deskpeer_vt_pixel_buffer_copy_planes(
 	uintptr_t pbHandle,
 	int *pixFmtOut,
