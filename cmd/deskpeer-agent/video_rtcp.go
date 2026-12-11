@@ -249,116 +249,143 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 	minScale := minVideoBitrateScaleForBase(baseBps)
 	highBitrate := baseBps > 0 && scaledVideoBitrate(baseBps, int(s.videoBitrateScale.Load())) > rtcpHighBitrateThresholdBps
 
+	// s.bitrateMu must never be held across requestVideoReconfigure(): that call
+	// can reach tryApplyNativeDynamicBitrate -> syncNativeIntraRefresh ->
+	// desiredNativeIntraRefreshFrames, which locks s.bitrateMu again. sync.Mutex
+	// is not reentrant, so holding it here parked the RTCP reader forever, the
+	// RTP pacer stalled behind it and the session froze at a permanent 0 fps
+	// with a perfectly healthy encoder in the logs. Everything below mutates
+	// state under the lock and reports the decision outside of it.
+	_, next, changed := func() (uint32, int, bool) {
+		s.bitrateMu.Lock()
+		defer s.bitrateMu.Unlock()
+
+		nowTime := time.Now()
+		s.lastLossPct = loss
+		s.lastLossAt = nowTime
+
+		rawCurrent := s.videoBitrateScale.Load()
+		current := int(rawCurrent)
+		if current <= 0 {
+			current = 100
+		}
+		next := nextVideoBitrateScale(current, fractionLost)
+		if next < current && highBitrate && loss >= 10 {
+			next = min(next, max(minScale, current/2))
+		}
+		if next < minScale {
+			next = minScale
+		}
+		if next == current {
+			// Hold highLossStreak across 3-4% deadband reports so alternating
+			// 5%/4%/5% loss still converges, while clean (<= 2%) reports reset it.
+			if loss <= 2 {
+				s.highLossStreak = 0
+			}
+			s.lowLossStreak = 0
+			return rawCurrent, current, false
+		}
+		if baseBps > 0 {
+			oldBps := scaledVideoBitrate(baseBps, current)
+			newBps := scaledVideoBitrate(baseBps, next)
+			if newBps == oldBps {
+				s.highLossStreak = 0
+				s.lowLossStreak = 0
+				return rawCurrent, current, false
+			}
+		}
+
+		now := nowTime.UnixNano()
+		var cooldown time.Duration
+		if next < current {
+			s.highLossStreak++
+			s.lowLossStreak = 0
+			required := rtcpHighLossReportsRequired
+			cooldown = rtcpBitrateDownCooldown
+			if loss < 10 {
+				required = rtcpMildLossReportsRequired
+			} else if loss >= 25 || highBitrate {
+				required = rtcpSevereLossReportsRequired
+				cooldown = rtcpSevereBitrateDownCooldown
+			}
+			if s.highLossStreak < required {
+				return rawCurrent, current, false
+			}
+		} else {
+			ceiling := s.bitrateCeilingScale
+			if ceiling > 0 && ceiling < minScale {
+				ceiling = minScale
+			}
+			relaxWindow := s.ceilingRelaxWindowLocked()
+			if ceiling > 0 && ceiling < 100 && !s.lastCongestionAt.IsZero() && nowTime.Sub(s.lastCongestionAt) >= relaxWindow {
+				ceiling = min(100, ceiling+rtcpBitrateCeilingProbeStep)
+			}
+			if ceiling > 0 && next > ceiling {
+				next = ceiling
+			}
+			if baseBps > 0 && scaledVideoBitrate(baseBps, next) == scaledVideoBitrate(baseBps, current) {
+				s.highLossStreak = 0
+				return rawCurrent, current, false
+			}
+			// Avoid killing and restarting FFmpeg + capture for tiny upward tweaks
+			// (e.g. +2% near the ceiling); hold steady until a meaningful gain is
+			// available or full recovery (100%) is reached.
+			if next <= current || (next-current < rtcpMinUpscaleDelta && next < 100) {
+				s.highLossStreak = 0
+				return rawCurrent, current, false
+			}
+			s.lowLossStreak++
+			s.highLossStreak = 0
+			if s.lowLossStreak < rtcpLowLossReportsRequired {
+				return rawCurrent, current, false
+			}
+			cooldown = rtcpBitrateUpCooldown
+		}
+
+		last := s.lastBitrateChange.Load()
+		if last != 0 && now-last < int64(cooldown) {
+			return rawCurrent, current, false
+		}
+		if !s.lastBitrateChange.CompareAndSwap(last, now) {
+			return rawCurrent, current, false
+		}
+		s.highLossStreak = 0
+		s.lowLossStreak = 0
+		if next < current {
+			s.recordCongestionCeilingLocked(current, minScale, nowTime)
+		} else if s.bitrateCeilingScale > 0 && next > s.bitrateCeilingScale {
+			if s.ceilingProbePending && !s.lastCongestionAt.IsZero() && nowTime.Sub(s.lastCongestionAt) >= s.ceilingRelaxWindowLocked() {
+				s.ceilingProbeFailures = 0
+			}
+			s.bitrateCeilingScale = next
+			s.lastCongestionAt = nowTime
+			s.ceilingProbePending = true
+		}
+		if !s.videoBitrateScale.CompareAndSwap(rawCurrent, uint32(next)) {
+			return rawCurrent, current, false
+		}
+		return rawCurrent, next, true
+	}()
+	if !changed {
+		return
+	}
+	if s.agent != nil {
+		s.agent.log.Info("adaptive video bitrate", "fraction_lost", fractionLost, "loss_percent", loss, "scale", next, "ceiling", s.ceilingSnapshotScale())
+	}
+	// Reported outside bitrateMu: requestVideoReconfigure can re-enter it through
+	// the native encoder's dynamic-bitrate path.
+	s.requestVideoReconfigure()
+}
+
+// ceilingSnapshotScale reads bitrateCeilingScale under bitrateMu for logging
+// outside the ABR critical section.
+func (s *liveSession) ceilingSnapshotScale() int {
+	if s == nil {
+		return 0
+	}
 	s.bitrateMu.Lock()
 	defer s.bitrateMu.Unlock()
-
-	nowTime := time.Now()
-	s.lastLossPct = loss
-	s.lastLossAt = nowTime
-
-	rawCurrent := s.videoBitrateScale.Load()
-	current := int(rawCurrent)
-	if current <= 0 {
-		current = 100
-	}
-	next := nextVideoBitrateScale(current, fractionLost)
-	if next < current && highBitrate && loss >= 10 {
-		next = min(next, max(minScale, current/2))
-	}
-	if next < minScale {
-		next = minScale
-	}
-	if next == current {
-		// Hold highLossStreak across 3-4% deadband reports so alternating
-		// 5%/4%/5% loss still converges, while clean (<= 2%) reports reset it.
-		if loss <= 2 {
-			s.highLossStreak = 0
-		}
-		s.lowLossStreak = 0
-		return
-	}
-	if baseBps > 0 {
-		oldBps := scaledVideoBitrate(baseBps, current)
-		newBps := scaledVideoBitrate(baseBps, next)
-		if newBps == oldBps {
-			s.highLossStreak = 0
-			s.lowLossStreak = 0
-			return
-		}
-	}
-
-	now := nowTime.UnixNano()
-	var cooldown time.Duration
-	if next < current {
-		s.highLossStreak++
-		s.lowLossStreak = 0
-		required := rtcpHighLossReportsRequired
-		cooldown = rtcpBitrateDownCooldown
-		if loss < 10 {
-			required = rtcpMildLossReportsRequired
-		} else if loss >= 25 || highBitrate {
-			required = rtcpSevereLossReportsRequired
-			cooldown = rtcpSevereBitrateDownCooldown
-		}
-		if s.highLossStreak < required {
-			return
-		}
-	} else {
-		ceiling := s.bitrateCeilingScale
-		if ceiling > 0 && ceiling < minScale {
-			ceiling = minScale
-		}
-		relaxWindow := s.ceilingRelaxWindowLocked()
-		if ceiling > 0 && ceiling < 100 && !s.lastCongestionAt.IsZero() && nowTime.Sub(s.lastCongestionAt) >= relaxWindow {
-			ceiling = min(100, ceiling+rtcpBitrateCeilingProbeStep)
-		}
-		if ceiling > 0 && next > ceiling {
-			next = ceiling
-		}
-		if baseBps > 0 && scaledVideoBitrate(baseBps, next) == scaledVideoBitrate(baseBps, current) {
-			s.highLossStreak = 0
-			return
-		}
-		// Avoid killing and restarting FFmpeg + capture for tiny upward tweaks
-		// (e.g. +2% near the ceiling); hold steady until a meaningful gain is
-		// available or full recovery (100%) is reached.
-		if next <= current || (next-current < rtcpMinUpscaleDelta && next < 100) {
-			s.highLossStreak = 0
-			return
-		}
-		s.lowLossStreak++
-		s.highLossStreak = 0
-		if s.lowLossStreak < rtcpLowLossReportsRequired {
-			return
-		}
-		cooldown = rtcpBitrateUpCooldown
-	}
-
-	last := s.lastBitrateChange.Load()
-	if last != 0 && now-last < int64(cooldown) {
-		return
-	}
-	if !s.lastBitrateChange.CompareAndSwap(last, now) {
-		return
-	}
-	s.highLossStreak = 0
-	s.lowLossStreak = 0
-	if next < current {
-		s.recordCongestionCeilingLocked(current, minScale, nowTime)
-	} else if s.bitrateCeilingScale > 0 && next > s.bitrateCeilingScale {
-		if s.ceilingProbePending && !s.lastCongestionAt.IsZero() && nowTime.Sub(s.lastCongestionAt) >= s.ceilingRelaxWindowLocked() {
-			s.ceilingProbeFailures = 0
-		}
-		s.bitrateCeilingScale = next
-		s.lastCongestionAt = nowTime
-		s.ceilingProbePending = true
-	}
-	if s.videoBitrateScale.CompareAndSwap(rawCurrent, uint32(next)) {
-		if s.agent != nil {
-			s.agent.log.Info("adaptive video bitrate", "fraction_lost", fractionLost, "loss_percent", loss, "scale", next, "ceiling", s.bitrateCeilingScale)
-		}
-		s.requestVideoReconfigure()
-	}
+	return s.bitrateCeilingScale
 }
 
 // nextVideoBitrateScale is a multiplicative-decrease / multiplicative-increase

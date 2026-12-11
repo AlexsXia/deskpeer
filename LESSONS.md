@@ -1040,3 +1040,11 @@
 - **证据**：2026-12-11 PR #94 `ci` run `48677003564` 的 `ios` job（`149617675769`）在 `Verify unsigned iOS app build` 步骤 `Process completed with exit code 65`，日志唯一编译错误为 `ios/DeskPeerApp/Views/SessionView.swift:115:10: error: 'onChange(of:initial:_:)' is only available in iOS 17.0 or newer`；同一提交的 `bash tools/verify-local.sh --all` 与 `swiftc -parse` 全部通过。新增守卫后，把该行改回 `{ _, shape in }` 立即得到 `ios/DeskPeerApp/Views/SessionView.swift:117 uses .onChange(of:) { old, new in }, which needs iOS 17+`。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：跨端可用性差异（iOS 部署目标、Android minSdk、Windows 版本）必须在**本机可执行的静态守卫**里固化，而不是依赖只有 CI 才装的完整 SDK；本地 `-parse` 类检查只当作“语法拼写检查”，不当作 API 兼容性证据。
+
+### L-103 持有 `sync.Mutex` 时禁止回调可能重入同一把锁的函数；RTCP/ABR 状态更新与 `requestVideoReconfigure` 必须分离
+
+- **规则**：`adjustVideoBitrate` 等 RTCP/ABR 路径只允许在 `s.bitrateMu` 内**修改状态并算出决策**，一旦要触发 `requestVideoReconfigure()` / `requestUrgentVideoReconfigure()` / `sendVideoPolicy()`（它们会经 `tryApplyNativeDynamicBitrate → syncNativeIntraRefresh → desiredNativeIntraRefreshFrames` 再取 `s.bitrateMu`），必须先解锁再调用。任何“持锁 → 调用会读同一把锁的公共方法”的写法都要改成「闭包内加锁计算、返回决策；闭包外记录日志/触发重启」。新增此类路径必须配一条带超时的回归测试（`go func` + `select { case <-done: case <-time.After(5s): t.Fatal(...) }`），因为自死锁在 CI 里表现为整包超时而不是断言语义错误。
+- **原因**：`sync.Mutex` 不可重入。`adjustVideoBitrate` 旧代码在持锁状态下调用 `requestVideoReconfigure()`，原生编码器路径会回到 `desiredNativeIntraRefreshFrames()` 再次 `Lock()`，于是 RTCP 读取协程永久阻塞；其后 RTP pacer 与写帧队列都堵在这把锁上，画面直接停在 0 fps，而主机日志里的编码器仍然“健康运行”、`loss_percent` 甚至为 0——这正是用户反复报的“突然 0fps”最难解释的一种：没有任何错误日志。
+- **证据**：2026-12-11 本地用真实代码路径复现（`cmd/deskpeer-agent/video_bitrate_deadlock_test.go`）：旧代码 `--- FAIL: TestNativeAdaptiveBitrateDoesNotDeadlockOnBitrateMutex (5.32s) ... adjustVideoBitrate deadlocked while re-entering s.bitrateMu (permanent 0 fps freeze)`；改为闭包内加锁后同测试 0.15s 通过，`go test -count=1 -race` 亦通过；同期现场日志（会话 `59b1dbcc9fac6f020eb67f3352b1568c`、`00:15:29`–`00:16:03`）显示 ABR 连续降档期间编码器反复重启。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：把“状态机更新”和“触发副作用”在锁的边界上一次切开；对任何持锁回调都问一句“它会不会走回这把锁”。跨协程可观察的副作用（重启、发策略、打日志）一律放到临界区之外。
