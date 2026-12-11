@@ -61,13 +61,18 @@ fun Field(
     onSubmit: (() -> Unit)? = null,
     minHeight: Dp = 48.dp,
     singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     keyboardOptions: KeyboardOptions? = null,
     keyboardActions: KeyboardActions? = null,
     trailingIcon: (@Composable () -> Unit)? = null,
+    textStyle: DesignTextStyle? = null,
+    placeholderStyle: DesignTextStyle? = null,
     labelStyle: DesignTextStyle? = null,
     labelGap: Dp? = null,
     labelPaddingStart: Dp? = null,
+    contentPaddingHorizontal: Dp? = null,
     contentPaddingVertical: Dp? = null,
     errorBorderWidth: Dp = 1.dp,
     disabledTextColor: androidx.compose.ui.graphics.Color? = null,
@@ -123,10 +128,12 @@ fun Field(
             enabled = !disabled,
             interactionSource = interaction,
             singleLine = singleLine,
+            minLines = minLines,
+            maxLines = maxLines,
             textStyle = TextStyle(
                 color = if (disabled && disabledTextColor != null) disabledTextColor else theme.colors.textPrimary,
-                fontSize = body.size,
-                fontWeight = body.weight,
+                fontSize = (textStyle ?: body).size,
+                fontWeight = (textStyle ?: body).weight,
             ),
             cursorBrush = SolidColor(if (isError) theme.colors.danger else theme.colors.focusRing),
             visualTransformation = resolvedTransformation,
@@ -141,7 +148,7 @@ fun Field(
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = minHeight)
                         .padding(
-                            horizontal = theme.spacing.md,
+                            horizontal = contentPaddingHorizontal ?: theme.spacing.md,
                             vertical = contentPaddingVertical ?: theme.spacing.sm,
                         ),
                     verticalAlignment = Alignment.CenterVertically,
@@ -157,10 +164,12 @@ fun Field(
                     }
                     Box(modifier = Modifier.weight(1f)) {
                         if (value.isEmpty() && placeholder != null) {
+                            val placeholderText = placeholderStyle ?: textStyle ?: body
                             Text(
                                 text = placeholder,
                                 color = theme.colors.textMuted,
-                                fontSize = body.size,
+                                fontSize = placeholderText.size,
+                                fontWeight = placeholderText.weight,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )

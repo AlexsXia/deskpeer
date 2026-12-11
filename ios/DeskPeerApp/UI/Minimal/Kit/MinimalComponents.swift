@@ -113,17 +113,29 @@ struct MinimalIconButton: View {
     var action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(disabled ? p.textMuted : p.textSecondary)
-                .frame(width: 38, height: 38)
-                .background(p.surface, in: Circle())
-                .overlay(Circle().stroke(p.border, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .accessibilityLabel(label)
+        DeskPeerButton(
+            label: "",
+            variant: .secondary,
+            icon: icon,
+            disabled: disabled,
+            fullWidth: false,
+            height: 38,
+            padding: 11,
+            radius: 999,
+            iconSize: 16,
+            iconForeground: disabled ? p.textMuted : p.textSecondary,
+            foregroundOverride: disabled ? p.textMuted : p.textSecondary,
+            surfaceStyleOverride: DeskPeerSurfaceStyle(
+                fill: p.surface,
+                border: p.border,
+                borderWidth: 1,
+                content: p.textPrimary
+            ),
+            disabledOpacity: 1,
+            action: action
+        )
+        .environment(\.deskPeerThemeStyle, .minimal(dark: p.dark, highContrast: false))
+        .accessibilityLabel(Text(label))
     }
 }
 
@@ -188,7 +200,20 @@ struct MinimalQuickChip: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        DeskPeerCard(
+            variant: .base,
+            padding: 0,
+            gap: 0,
+            radius: 14,
+            interactive: true,
+            surfaceStyle: DeskPeerSurfaceStyle(
+                fill: p.surface,
+                border: p.border,
+                borderWidth: 1,
+                content: p.textPrimary
+            ),
+            onTap: action
+        ) {
             VStack(spacing: 5) {
                 Image(systemName: icon)
                     .font(.system(size: 18, weight: .medium))
@@ -200,11 +225,9 @@ struct MinimalQuickChip: View {
                     .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity, minHeight: 68)
-            .background(p.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .environment(\.deskPeerThemeStyle, .minimal(dark: p.dark, highContrast: false))
+        .accessibilityAddTraits(.isButton)
     }
 }
 

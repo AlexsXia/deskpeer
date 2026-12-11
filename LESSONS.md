@@ -1129,10 +1129,10 @@
 - **Seen**：1×（2026-12-11）
 - **正确做法**：共享组件的 a11y label 与可见文案必须分离；纯图标按钮一律 `IconOnly`，并在迁移清单里把“有图标但无文案”的按钮单独列为一类测试。
 
-### L-108 往 iOS 设计层新增 Swift 文件前必须确认 `project.pbxproj` 显式引用，且共享组件命名先全局查重
+### L-108 iOS 新增 Swift 文件后必须先 `xcodegen generate` 再 `xcodebuild`；共享组件命名先全局查重
 
-- **规则**：`ios/DeskPeer.xcodeproj` 使用显式 `PBXFileReference`，不会自动同步目录新增文件。新增共享组件前先 `grep` 组件名确认没有同名类型；优先把共享实现并入已被工程引用的文件（如 `DeskPeerToggleRow.swift`、`DeskPeerField.swift`），否则必须同时改 `project.pbxproj`。组件名要体现共享层职责（如 `DeskPeerFieldChrome`），避免与既有主题包装重名。
-- **原因**：本轮新增 `DeskPeerToggleSwitch.swift`/`DeskPeerFieldChrome.swift` 时，文件未进工程导致目标不参与编译；同时 `DeskPeerFieldBox` 与 `DeskPeerComponents.swift` 中已有的 12T 包装重名，触发 `invalid redeclaration`。仅靠 `swiftc -parse` 和 Xcode 文件浏览无法发现这两类问题。
-- **证据**：2026-12-11 N4 开关/输入框迁移，Xcode 报 `invalid redeclaration of 'DeskPeerFieldBox'`；删文件、改名并并入已引用源码后 `xcodebuild ... build` 输出 `BUILD SUCCEEDED`。
-- **Seen**：1×（2026-12-11）
-- **正确做法**：iOS 设计层新增文件先检查 pbxproj；共享组件命名先 `rg` 全目录；最终必须以 `xcodebuild` 而非 `swiftc -parse` 验收。
+- **规则**：`ios/DeskPeer.xcodeproj` 由 `ios/project.yml` 生成且被 `.gitignore` 排除，`sources: DeskPeerApp` 会递归收录新文件，但本机旧工程不会自动感知。新增/删除 `ios/DeskPeerApp/**/*.swift` 后，必须先在 `ios/` 执行 `xcodegen generate`，再跑 `xcodebuild`。新增共享组件前先 `rg` 确认没有同名类型，组件名要体现共享层职责（如 `DeskPeerSlider`、`DeskPeerFieldChrome`），避免与既有主题包装重名。
+- **原因**：本轮新增 `DeskPeerSlider.swift` 时沿用旧工程直接构建会漏编译；更早的新增 `DeskPeerFieldChrome` 还曾与 `DeskPeerComponents.swift` 中已有的 12T `DeskPeerFieldBox` 重名，触发 `invalid redeclaration`。仅靠 `swiftc -parse` 和 Xcode 文件浏览无法发现这两类问题。
+- **证据**：2026-12-11 N4 开关/输入框/滑块迁移：`invalid redeclaration of 'DeskPeerFieldBox'`；执行 `xcodegen generate` 后 `xcodebuild ... build` 输出 `BUILD SUCCEEDED`。
+- **Seen**：2×（2026-12-11）
+- **正确做法**：iOS 设计层改动后固定执行 `xcodegen generate` → `xcodebuild`；共享组件命名先 `rg` 全目录；不要手改生成且未跟踪的 `project.pbxproj`。
