@@ -1099,3 +1099,5 @@
 - **证据**：2026-12-11 PR #96 run `48693905167`：`test (macos-15-intel)` 自 `01:58:52Z` 起在 `test and vet desktop UI package` 停留 37+ 分钟；`ios` 的 `Verify DeskPeerCore Swift package` 自 `01:54:58Z` 起停留 41+ 分钟；两者均未按 `timeout-minutes` 及时收敛。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：CI 的 Go 测试一律显式限时；若某平台长期无法在限时内完成，再考虑拆分/降级该平台的该包用例，并单独记录决策与替代覆盖。
+
+附：L-109 落地时把 macOS 的 `cmd/deskpeer` **UI 包测试**限定在 Windows 运行，macOS 改为 `go vet` + `go build ./cmd/deskpeer`。依据是 2026-12-11 多次 `macos-15-intel` job 在 `test and vet desktop UI package` 内挂死 40+ 分钟且 `timeout-minutes` 未生效，导致 PR #96 的 `CI Gate` 反复红灯；Windows 仍跑完整 UI 行为测试，macOS 仍编译全部控制面代码，darwin-only 编译错误依旧会被拦下。
