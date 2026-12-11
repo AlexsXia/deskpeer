@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -48,6 +47,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import top.syngnat.deskpeer.ui.design.DeskPeerThemeStyle
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
@@ -88,26 +91,21 @@ fun N4HeroCard(
 ) {
     val n4 = LocalN4Palette.current
     val reduced = rememberN4ReducedMotion()
-    val radius = N4TokensGen.RadiusXl
-    val shape = RoundedCornerShape(radius)
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .n4DropShadow(radius, n4.heroDropFar, N4TokensGen.ShadowHeroElevation2Y, N4TokensGen.ShadowHeroElevation2Blur)
-            .n4DropShadow(radius, n4.heroDropNear, N4TokensGen.ShadowHeroElevation3Y, N4TokensGen.ShadowHeroElevation3Blur)
-            .clip(shape)
-            .background(n4.heroBrush(), shape)
-            .n4TopSpecular(radius, n4.heroSpecular)
-            .border(BorderStroke(n4.rimWidth, n4.chamferBrush(n4.chamferHero)), shape),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(if (animateSize) Modifier.animateContentSize(N4Motion.softSpring(reduced)) else Modifier)
-                .padding(padding),
-            content = content,
-        )
-    }
+    val theme = remember(n4.dark) { DeskPeerThemeStyle.resolve(N4TokensGen.PRESET_ID, n4.dark) }
+    DesignCard(
+        theme = theme,
+        modifier = modifier,
+        variant = DesignCardVariant.Hero,
+        padding = padding,
+        gap = 0.dp,
+        radius = N4TokensGen.RadiusXl,
+        contentModifier = if (animateSize) {
+            Modifier.animateContentSize(N4Motion.softSpring(reduced))
+        } else {
+            Modifier
+        },
+        content = content,
+    )
 }
 
 /**
@@ -120,17 +118,14 @@ fun N4RaisedCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val n4 = LocalN4Palette.current
-    val radius = N4TokensGen.RadiusLg
-    val shape = RoundedCornerShape(radius)
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .n4DropShadow(radius, n4.cardDrop, N4TokensGen.ShadowCardElevation2Y, N4TokensGen.ShadowCardElevation2Blur)
-            .clip(shape)
-            .background(n4.raisedBrush(), shape)
-            .n4TopSpecular(radius, n4.cardSpecular)
-            .border(BorderStroke(n4.rimWidth, n4.chamferBrush(n4.chamferRaised)), shape)
-            .padding(padding),
+    val theme = remember(n4.dark) { DeskPeerThemeStyle.resolve(N4TokensGen.PRESET_ID, n4.dark) }
+    DesignCard(
+        theme = theme,
+        modifier = modifier,
+        variant = DesignCardVariant.Base,
+        padding = padding,
+        gap = 0.dp,
+        radius = N4TokensGen.RadiusLg,
         content = content,
     )
 }
@@ -280,21 +275,22 @@ fun N4StatusPill(
     modifier: Modifier = Modifier,
     dotColor: Color? = null,
 ) {
-    val shape = RoundedCornerShape(N4TokensGen.RadiusPill)
-    Row(
-        modifier = modifier
-            .clip(shape)
-            .background(bg, shape)
-            .border(1.dp, fg.copy(alpha = 0.22f), shape)
-            .padding(horizontal = N4TokensGen.SpaceS3, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        if (dotColor != null) {
-            Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
-        }
-        Text(text = text, color = fg, fontSize = N4TokensGen.TextXs, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
+    val n4 = LocalN4Palette.current
+    val theme = remember(n4.dark) { DeskPeerThemeStyle.resolve(N4TokensGen.PRESET_ID, n4.dark) }
+    DesignStatusPill(
+        text = text,
+        theme = theme,
+        modifier = modifier,
+        dot = dotColor != null,
+        backgroundColor = bg,
+        borderColor = fg.copy(alpha = 0.22f),
+        foregroundColor = fg,
+        dotColor = dotColor,
+        horizontalPadding = N4TokensGen.SpaceS3,
+        dotSpacing = 6.dp,
+        dotSize = 7.dp,
+        labelWeight = FontWeight.SemiBold,
+    )
 }
 
 @Composable
