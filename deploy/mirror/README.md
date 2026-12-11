@@ -1,13 +1,13 @@
 # DeskPeer 下载镜像（Alibaba-ShenZhen）
 
-镜像机：`47.112.134.33`（阿里云深圳，无备案域名，HTTPS 使用 Let's Encrypt 公网 IP 证书，端口 **8443**；`:443` 已由 haproxy 占用）。
+镜像机：`<mirror-host>`（阿里云深圳，无备案域名，HTTPS 使用 Let's Encrypt 公网 IP 证书，端口 **8443**；`:443` 已由 haproxy 占用）。
 
 ## 路径约定（与 GitHub 完全同构）
 
 ```
-https://47.112.134.33:8443/Syngnat/deskpeer/releases/download/<tag>/<asset>
-https://47.112.134.33:8443/Syngnat/deskpeer-updates/releases/download/<tag>/<asset>
-https://47.112.134.33:8443/Syngnat/deskpeer-updates/releases/latest/download/update-<os>-<arch>.json
+https://<mirror-host>:8443/Syngnat/deskpeer/releases/download/<tag>/<asset>
+https://<mirror-host>:8443/Syngnat/deskpeer-updates/releases/download/<tag>/<asset>
+https://<mirror-host>:8443/Syngnat/deskpeer-updates/releases/latest/download/update-<os>-<arch>.json
 ```
 
 客户端只把 `github.com` 换成镜像主机（`internal/updatecache.MirrorURL`），因此清单里的
@@ -53,7 +53,7 @@ mkdir -p /srv/deskpeer-mirror/Syngnat/{deskpeer,deskpeer-updates}/releases/{down
 # nginx：把 deploy/mirror/deskpeer-download.conf 放进 /etc/nginx/snippets/，
 #        并在 :8443 的 server 块内 include（不要放进 :80 重定向块）
 nginx -t && systemctl reload nginx
-curl -fsS https://47.112.134.33:8443/deskpeer-mirror/health
+curl -fsS https://<mirror-host>:8443/deskpeer-mirror/health
 ```
 
 `deskpeer-download.conf` 已包含：`releases/latest/` 不缓存、`releases/download/`
@@ -62,9 +62,9 @@ curl -fsS https://47.112.134.33:8443/deskpeer-mirror/health
 ## 校验
 
 ```bash
-curl -sI https://47.112.134.33:8443/Syngnat/deskpeer-updates/releases/latest/download/update-darwin-arm64.json | head -1   # 200
+curl -sI https://<mirror-host>:8443/Syngnat/deskpeer-updates/releases/latest/download/update-darwin-arm64.json | head -1   # 200
 curl -s -o /dev/null -w '%{http_code} %{size_download}\n' -r 0-1048575 \
-  https://47.112.134.33:8443/Syngnat/deskpeer/releases/download/v0.1.8/deskpeer-android-0.1.8-arm64-v8a.apk                  # 206 1048576
+  https://<mirror-host>:8443/Syngnat/deskpeer/releases/download/v0.1.8/deskpeer-android-0.1.8-arm64-v8a.apk                  # 206 1048576
 ```
 
 ## TURN（同一台机器）
@@ -72,12 +72,12 @@ curl -s -o /dev/null -w '%{http_code} %{size_download}\n' -r 0-1048575 \
 Alibaba-ShenZhen 同时是 TURN 节点（coturn 4.6.1，200 Mbps / 不限流量）：
 
 ```
-turn:47.112.134.33:3478?transport=udp
-turn:47.112.134.33:3478?transport=tcp
+turn:<mirror-host>:3478?transport=udp
+turn:<mirror-host>:3478?transport=tcp
 ```
 
 - `static-auth-secret` 必须与信令服 `DESKPEER_TURN_SECRET` 一致（当前复用广州节点同一密钥）。
 - 需要在阿里云安全组放行 **UDP 3478** 与 **UDP 49000-49500**（TCP 3478 可同时放行）；
   放行后可用 STUN 绑定自测：`python3 -c "..."` 见 `docs/self-hosting.md`。
-- 信令服侧：`DESKPEER_TURN_LABELS` 增加 `47.112.134.33=深圳 (200M)`，
-  `DESKPEER_TURN_MAX_KBPS` 增加 `47.112.134.33=200000`。
+- 信令服侧：`DESKPEER_TURN_LABELS` 增加 `<mirror-host>=深圳 (200M)`，
+  `DESKPEER_TURN_MAX_KBPS` 增加 `<mirror-host>=200000`。

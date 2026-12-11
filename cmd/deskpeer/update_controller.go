@@ -64,6 +64,8 @@ func (a *app) ensureUpdateSource() *updatecache.ResumableSource {
 	src := updatecache.NewResumableSource(updatecache.Options{
 		Proxy:      a.localPrefs.UpdateProxy,
 		SourceMode: a.localPrefs.UpdateSource,
+		// Self-hosters can point at their own mirror without rebuilding.
+		MirrorBase: strings.TrimSpace(os.Getenv("DESKPEER_UPDATE_MIRROR")),
 		OnProgress: func(downloaded, total int64) {
 			seq := a.updates.activeSeq.Load()
 			if seq == 0 {

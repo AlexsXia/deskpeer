@@ -2,8 +2,10 @@ package updatecache
 
 import "testing"
 
+const testMirrorBase = "https://mirror.example.test"
+
 func TestMirrorURLRewritesOnlyDeskPeerReleasePaths(t *testing.T) {
-	const base = "https://47.112.134.33:8443"
+	const base = "https://mirror.example.test"
 
 	cases := []struct {
 		in     string
@@ -38,26 +40,26 @@ func TestMirrorURLRewritesOnlyDeskPeerReleasePaths(t *testing.T) {
 
 func TestSourceCandidatesMirrorFirstWithGitHubFallback(t *testing.T) {
 	const gh = "https://github.com/Syngnat/deskpeer-updates/releases/latest/download/update-windows-amd64.json"
-	const mirror = DefaultMirrorBase + "/Syngnat/deskpeer-updates/releases/latest/download/update-windows-amd64.json"
+	const mirror = testMirrorBase + "/Syngnat/deskpeer-updates/releases/latest/download/update-windows-amd64.json"
 
-	auto := sourceCandidates(gh, DefaultMirrorBase, "")
+	auto := sourceCandidates(gh, testMirrorBase, "")
 	if len(auto) != 2 || auto[0] != mirror || auto[1] != gh {
 		t.Fatalf("auto candidates = %v, want [mirror github]", auto)
 	}
 
-	pinnedMirror := sourceCandidates(gh, DefaultMirrorBase, SourceMirror)
+	pinnedMirror := sourceCandidates(gh, testMirrorBase, SourceMirror)
 	if len(pinnedMirror) != 1 || pinnedMirror[0] != mirror {
 		t.Fatalf("mirror-only candidates = %v, want [mirror]", pinnedMirror)
 	}
 
-	pinnedGitHub := sourceCandidates(gh, DefaultMirrorBase, SourceGitHub)
+	pinnedGitHub := sourceCandidates(gh, testMirrorBase, SourceGitHub)
 	if len(pinnedGitHub) != 1 || pinnedGitHub[0] != gh {
 		t.Fatalf("github-only candidates = %v, want [github]", pinnedGitHub)
 	}
 
 	// A non-DeskPeer URL is never mirrored, even in auto mode.
 	other := "https://example.com/file.zip"
-	if got := sourceCandidates(other, DefaultMirrorBase, ""); len(got) != 1 || got[0] != other {
+	if got := sourceCandidates(other, testMirrorBase, ""); len(got) != 1 || got[0] != other {
 		t.Fatalf("non-release candidates = %v, want the original URL only", got)
 	}
 }

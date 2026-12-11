@@ -5,12 +5,15 @@ import (
 	"strings"
 )
 
-// DefaultMirrorBase is the Alibaba Cloud ShenZhen mirror that serves DeskPeer
-// release assets. It mirrors github.com's path layout verbatim, so switching
-// hosts is a pure host swap. HTTPS is provided by a public Let's Encrypt IP-SAN
-// certificate (the host has no ICP-filed domain), and the traffic is unmetered
-// at 200 Mbps.
-const DefaultMirrorBase = "https://47.112.134.33:8443"
+// mirrorBaseDefault is the download mirror base URL, generated at build time by
+// `deskpeer-buildprep` from the DESKPEER_MIRROR_BASE environment variable into
+// the git-ignored mirror_base_build.go. It is deliberately not a constant here:
+// the public source tree must never carry a mirror address (the mirror is an
+// IP-only host without a filed domain).
+//
+// Empty means "no mirror configured": SourceAuto then behaves exactly like
+// SourceGitHub, so a plain `go build` from a fresh clone still updates.
+var mirrorBaseDefault string
 
 // Update source preference values persisted in client preferences.
 const (

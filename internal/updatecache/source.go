@@ -94,7 +94,8 @@ type Options struct {
 	ParallelThreshold int64
 	ChunkSize         int64
 	OnProgress        func(downloaded, total int64)
-	// MirrorBase overrides DefaultMirrorBase (empty keeps the built-in mirror).
+	// MirrorBase overrides the build-time default (empty keeps it; when no mirror
+	// is configured either, SourceAuto degrades to GitHub only).
 	MirrorBase string
 	// SourceMode is SourceAuto (mirror then GitHub), SourceMirror or
 	// SourceGitHub; empty behaves like SourceAuto.
@@ -234,7 +235,7 @@ func NewResumableSource(opts Options) *ResumableSource {
 		mirrorBase:        strings.TrimSpace(opts.MirrorBase),
 	}
 	if src.mirrorBase == "" {
-		src.mirrorBase = DefaultMirrorBase
+		src.mirrorBase = mirrorBaseDefault
 	}
 	src.sourceMode.Store(NormalizeSourceMode(opts.SourceMode))
 	src.client.Store(client)

@@ -1070,9 +1070,10 @@
 - **规则**：
   1. 镜像**不要**另造目录规范：远端直接复制 GitHub 的 `/<owner>/<repo>/releases[/latest]/download/<file>` 布局，客户端只做 `github.com` → 镜像主机 的**纯主机改写**（`internal/updatecache.MirrorURL`）。这样清单里的相对/绝对资源 URL、`install.sh`、`SHA256SUMS` 全部原样可用，且新增仓库无需改客户端代码。
   2. 下载源必须是**有序候选**而非单点：`自动` = `[镜像, GitHub]`；任一候选 404/403/5xx/超时/TLS 失败就换下一个；`镜像`/`GitHub` 是用户可选的固定档。缓存键保持**按 URL** 计算，镜像与 GitHub 各自续传，互不污染对方 `.part`。
+  0. **镜像地址严禁写入公开源码/文档**：含 IP 的镜像地址只能通过 `DESKPEER_MIRROR_BASE`（Release 用仓库变量）由 `deskpeer-buildprep` 生成到 git-ignored 的 `internal/updatecache/mirror_base_build.go`；源码内保持空值（等于只用 GitHub），自建用户用 `DESKPEER_UPDATE_MIRROR` 覆盖。
   3. 镜像容量先预算再同步：本机 40 GB 且 GoNavi 已占 6.1 GB，单版本 DeskPeer 资产约 **532 MB**（deskpeer + deskpeer-updates 两仓库合计），因此同步脚本必须默认只保留最新 2 个版本并自动清理旧 tag 目录。
 - **原因**：自建镜像最容易犯的错是“只镜像大文件、清单仍指 GitHub”，结果客户端拿到的下载地址依旧打 GitHub；或者反过来只改清单不改路径，404 后没有回退，更新直接失效。另造目录规范还会让 `install.sh`/`SHA256SUMS` 里的相对链接失效。磁盘不看预算则会把 40 GB 的共用 CDN 机器一次灌满。
-- **证据**：2026-12-11 阿里云深圳镜像上线：`https://47.112.134.33:8443/Syngnat/deskpeer-updates/releases/latest/download/update-darwin-arm64.json` 返回 200，APK 分段请求返回 206/1 MiB；v0.1.7 双仓库合计 532 MB；`TestMirrorURLRewritesOnlyDeskPeerReleasePaths`、`TestSourceCandidatesMirrorFirstWithGitHubFallback`、`TestUpdateSourceModeIndexRoundTrip` 锁定改写与三段选择；`deploy/mirror/sync-deskpeer-mirror.sh` 默认 `keep=2`。
+- **证据**：2026-12-11 阿里云深圳镜像上线：`https://<mirror-host>:8443/Syngnat/deskpeer-updates/releases/latest/download/update-darwin-arm64.json` 返回 200，APK 分段请求返回 206/1 MiB；v0.1.7 双仓库合计 532 MB；`TestMirrorURLRewritesOnlyDeskPeerReleasePaths`、`TestSourceCandidatesMirrorFirstWithGitHubFallback`、`TestUpdateSourceModeIndexRoundTrip` 锁定改写与三段选择；`deploy/mirror/sync-deskpeer-mirror.sh` 默认 `keep=2`。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：镜像 = 同构路径 + 主机改写 + 有序回退 + 按磁盘预算的保留策略；把“源选择”做成显式用户设置（自动/镜像/GitHub），而不是写死在某处常量里。
 
