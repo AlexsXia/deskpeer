@@ -1083,3 +1083,11 @@
 - **证据**：2026-12-11 PR #96（`feat/mirror-download-source`）run `48689265913`：`ios` 自 `01:29:17Z` 起在 `Verify DeskPeerCore Swift package` 停留 27+ 分钟，`android` 同步骤停留 25+ 分钟；同期 `plan`/`repoguard`/`test (ubuntu-latest)`/`cross-build` 均在数分钟内完成。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：CI 的每个 job 都当作可能挂死来设计——显式超时 + `fail-fast: false` 保留其余结果；排障时先看 job 的步骤时间戳（`gh api .../actions/jobs/<id>`）确认是“卡在一步”还是“真的慢”，不要凭总时长臆断。
+
+### L-108 断言“时间节奏”的单元测试必须注入假时钟，禁止用 `time.Sleep` 制造窗口
+
+- **规则**：凡是断言“在某时间窗内应/不应触发”的测试（指针拖动 250Hz/120fps 节奏、节流/防抖、重试退避、看门狗），必须通过可注入时钟（`controllerSession.nowFn`、`n4Cache.nowFn` 等既有测试缝）把时间**显式推进**，断言基于确定的虚拟时间；禁止 `time.Sleep(2ms)` + 依赖真实调度间隔落在某个窗口内。新增此类逻辑时同时提供 `nowFn` 注入点。
+- **原因**：`time.Sleep` 只保证“至少睡这么久”，在负载高的 CI runner 上两次调用之间的真实间隔可能远超窗口（例如 60fps 的 8ms 窗口被拖到 8ms 以上），于是“应当仍 pending”变成“已经 flush”，测试随机失败且与代码正确性无关。这类抖动会直接卡住发版门禁。
+- **证据**：2026-12-11 PR #96 run `48691593235` 的 `test (macos-15-intel)`（job `149670540835`）在 `test and vet desktop UI package` 失败：`--- FAIL: TestQueueDragMoveUses250HzCadenceAtHighFPS (0.01s)`，同测试在 2026-12-10 `v0.1.7` 发版 attempt 1 也曾偶发失败；改为 `cs.nowFn` 假时钟后本地 0.03s 稳定通过。
+- **Seen**：2×（2026-12-10, 2026-12-11）
+- **正确做法**：时间相关断言一律“虚拟时间 + 注入时钟”；真实睡眠只用于跨进程/网络集成测试，并且必须留足数量级余量。
