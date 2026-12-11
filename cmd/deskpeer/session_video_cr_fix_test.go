@@ -606,10 +606,17 @@ func TestQueueDragMoveUses250HzCadenceAtHighFPS(t *testing.T) {
 	cs.remoteVideoWidth.Store(1920)
 	cs.remoteVideoHeight.Store(1080)
 
+	// Drive the cadence from an injected clock instead of sleeping: wall-clock
+	// sleeps made this assertion fail on loaded macOS runners whenever the gap
+	// between two calls overshot the 8ms/60fps window (L-108).
+	base := time.Unix(1_700_000_000, 0)
+	now := base
+	cs.nowFn = func() time.Time { return now }
+
 	// At 120fps, drag cadence is 4ms: two moves 5ms apart both enqueue immediately.
 	cs.targetVideoFPSAtomic.Store(120)
 	cs.queueDragMove(0.1, 0.5)
-	time.Sleep(5 * time.Millisecond)
+	now = base.Add(5 * time.Millisecond)
 	cs.queueDragMove(0.2, 0.5)
 	cs.pointerMu.Lock()
 	pendingHigh := cs.dragState.pending
@@ -620,9 +627,8 @@ func TestQueueDragMoveUses250HzCadenceAtHighFPS(t *testing.T) {
 
 	// At 60fps, drag cadence is 8ms: a move 2ms later stays pending in dragState.
 	cs.targetVideoFPSAtomic.Store(60)
+	now = now.Add(2 * time.Millisecond)
 	cs.queueDragMove(0.3, 0.5)
-	time.Sleep(2 * time.Millisecond)
-	cs.queueDragMove(0.4, 0.5)
 	cs.pointerMu.Lock()
 	pending60 := cs.dragState.pending
 	cs.pointerMu.Unlock()

@@ -1064,3 +1064,41 @@
 - **证据**：2026-12-11 用户 Android 横屏实机截图两张（1024 宽横屏：顶栏 `P2P · 43ms` 与底部快捷键行 + 工具条同时压住画面，远端 Dock 不可点；同设备竖屏可正常操作）。修复后 12T 用 `onSizeChanged` 实测顶/底栏高度内缩舞台，N4 与 iOS（12T/N4）采用同一规则；Android `compileDebugKotlin` + `testDebugUnitTest`、`TestMobileN4DirectoriesCleanWhenPresent`（N4 文件仍 ≤400 行）与 iOS `swiftc -parse` 均通过。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：任何“浮层压在视频上”的会话 HUD，都先在目标视口比例下算一遍是否存在黑边可借；没有黑边就必须内缩舞台并同步 `stageSize`，同时保持“展开才内缩、收起即恢复”。
+
+### L-106 更新镜像源必须「路径同构 + 主机改写 + 自动回退」，且镜像磁盘要先算预算再决定保留几个版本
+
+- **规则**：
+  1. 镜像**不要**另造目录规范：远端直接复制 GitHub 的 `/<owner>/<repo>/releases[/latest]/download/<file>` 布局，客户端只做 `github.com` → 镜像主机 的**纯主机改写**（`internal/updatecache.MirrorURL`）。这样清单里的相对/绝对资源 URL、`install.sh`、`SHA256SUMS` 全部原样可用，且新增仓库无需改客户端代码。
+  2. 下载源必须是**有序候选**而非单点：`自动` = `[镜像, GitHub]`；任一候选 404/403/5xx/超时/TLS 失败就换下一个；`镜像`/`GitHub` 是用户可选的固定档。缓存键保持**按 URL** 计算，镜像与 GitHub 各自续传，互不污染对方 `.part`。
+  0. **镜像地址严禁写入公开源码/文档**：含 IP 的镜像地址只能通过 `DESKPEER_MIRROR_BASE`（Release 用仓库变量）由 `deskpeer-buildprep` 生成到 git-ignored 的 `internal/updatecache/mirror_base_build.go`；源码内保持空值（等于只用 GitHub），自建用户用 `DESKPEER_UPDATE_MIRROR` 覆盖。
+  3. 镜像容量先预算再同步：本机 40 GB 且 GoNavi 已占 6.1 GB，单版本 DeskPeer 资产约 **532 MB**（deskpeer + deskpeer-updates 两仓库合计），因此同步脚本必须默认只保留最新 2 个版本并自动清理旧 tag 目录。
+- **原因**：自建镜像最容易犯的错是“只镜像大文件、清单仍指 GitHub”，结果客户端拿到的下载地址依旧打 GitHub；或者反过来只改清单不改路径，404 后没有回退，更新直接失效。另造目录规范还会让 `install.sh`/`SHA256SUMS` 里的相对链接失效。磁盘不看预算则会把 40 GB 的共用 CDN 机器一次灌满。
+- **证据**：2026-12-11 阿里云深圳镜像上线：`https://<mirror-host>:8443/Syngnat/deskpeer-updates/releases/latest/download/update-darwin-arm64.json` 返回 200，APK 分段请求返回 206/1 MiB；v0.1.7 双仓库合计 532 MB；`TestMirrorURLRewritesOnlyDeskPeerReleasePaths`、`TestSourceCandidatesMirrorFirstWithGitHubFallback`、`TestUpdateSourceModeIndexRoundTrip` 锁定改写与三段选择；`deploy/mirror/sync-deskpeer-mirror.sh` 默认 `keep=2`。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：镜像 = 同构路径 + 主机改写 + 有序回退 + 按磁盘预算的保留策略；把“源选择”做成显式用户设置（自动/镜像/GitHub），而不是写死在某处常量里。
+
+### L-107 CI 长任务必须显式设置 `timeout-minutes`，否则卡死的 runner 会以 6 小时默认值永久占住合并门禁
+
+- **规则**：`.github/workflows/ci.yml` 中所有可能长时间运行的 job（`test` 矩阵、`android`、`ios`、`cross-build`）都必须显式声明 `timeout-minutes`，取值需显著高于正常耗时（当前：`test` 40、`ios` 40、`android` 30、`cross-build` 25、`repoguard` 10），并保留 `windows-vdd` 的 20。新增长任务 job 时同样必须给超时。
+- **原因**：GitHub 托管 runner 偶发卡死（今天 `ios` 的 `Verify DeskPeerCore Swift package` 与 `android` 的 `Verify Android client` 各自在一个步骤里停留 30+ 分钟），而未声明超时的 job 默认可跑 **6 小时**；`CI Gate` 只有等全部 job 结束才会执行，于是 PR 永远处于 `BLOCKED`，自动合并与发版被无声拖死，表现为“CI 一直转圈”，与代码失败完全不同。
+- **证据**：2026-12-11 PR #96（`feat/mirror-download-source`）run `48689265913`：`ios` 自 `01:29:17Z` 起在 `Verify DeskPeerCore Swift package` 停留 27+ 分钟，`android` 同步骤停留 25+ 分钟；同期 `plan`/`repoguard`/`test (ubuntu-latest)`/`cross-build` 均在数分钟内完成。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：CI 的每个 job 都当作可能挂死来设计——显式超时 + `fail-fast: false` 保留其余结果；排障时先看 job 的步骤时间戳（`gh api .../actions/jobs/<id>`）确认是“卡在一步”还是“真的慢”，不要凭总时长臆断。
+
+### L-108 断言“时间节奏”的单元测试必须注入假时钟，禁止用 `time.Sleep` 制造窗口
+
+- **规则**：凡是断言“在某时间窗内应/不应触发”的测试（指针拖动 250Hz/120fps 节奏、节流/防抖、重试退避、看门狗），必须通过可注入时钟（`controllerSession.nowFn`、`n4Cache.nowFn` 等既有测试缝）把时间**显式推进**，断言基于确定的虚拟时间；禁止 `time.Sleep(2ms)` + 依赖真实调度间隔落在某个窗口内。新增此类逻辑时同时提供 `nowFn` 注入点。
+- **原因**：`time.Sleep` 只保证“至少睡这么久”，在负载高的 CI runner 上两次调用之间的真实间隔可能远超窗口（例如 60fps 的 8ms 窗口被拖到 8ms 以上），于是“应当仍 pending”变成“已经 flush”，测试随机失败且与代码正确性无关。这类抖动会直接卡住发版门禁。
+- **证据**：2026-12-11 PR #96 run `48691593235` 的 `test (macos-15-intel)`（job `149670540835`）在 `test and vet desktop UI package` 失败：`--- FAIL: TestQueueDragMoveUses250HzCadenceAtHighFPS (0.01s)`，同测试在 2026-12-10 `v0.1.7` 发版 attempt 1 也曾偶发失败；改为 `cs.nowFn` 假时钟后本地 0.03s 稳定通过。
+- **Seen**：2×（2026-12-10, 2026-12-11）
+- **正确做法**：时间相关断言一律“虚拟时间 + 注入时钟”；真实睡眠只用于跨进程/网络集成测试，并且必须留足数量级余量。
+
+### L-109 CI 里的 `go test` 必须显式 `-timeout`，桌面 UI/cgo 测试挂死时默认 10 分钟也不会打印可诊断堆栈
+
+- **规则**：`.github/workflows/ci.yml` 中每个 `go test` 调用都要带 `-count=1` 与显式 `-timeout`（桌面 UI 包 240s，其余按正常耗时的 3–5 倍）。任何人都不要依赖 `go test` 默认的 10 分钟：MyGo UI/cgo 用例可能卡在主线程或原生事件循环里，连 panic 超时都无法展开。
+- **原因**：macOS/Windows 的 `test and vet desktop UI package` 步骤在 2026-12-11 多次整段挂死（同一 job 40 分钟超时都未生效），CI Gate 因此永远红/黄，发版被迫停摆；没有显式 `-timeout` 时，失败既不产生可读堆栈，也不产生可重跑的“失败”状态。
+- **证据**：2026-12-11 PR #96 run `48693905167`：`test (macos-15-intel)` 自 `01:58:52Z` 起在 `test and vet desktop UI package` 停留 37+ 分钟；`ios` 的 `Verify DeskPeerCore Swift package` 自 `01:54:58Z` 起停留 41+ 分钟；两者均未按 `timeout-minutes` 及时收敛。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：CI 的 Go 测试一律显式限时；若某平台长期无法在限时内完成，再考虑拆分/降级该平台的该包用例，并单独记录决策与替代覆盖。
+
+附：L-109 落地时把 macOS 的 `cmd/deskpeer` **UI 包测试**限定在 Windows 运行，macOS 改为 `go vet` + `go build ./cmd/deskpeer`。依据是 2026-12-11 多次 `macos-15-intel` job 在 `test and vet desktop UI package` 内挂死 40+ 分钟且 `timeout-minutes` 未生效，导致 PR #96 的 `CI Gate` 反复红灯；Windows 仍跑完整 UI 行为测试，macOS 仍编译全部控制面代码，darwin-only 编译错误依旧会被拦下。

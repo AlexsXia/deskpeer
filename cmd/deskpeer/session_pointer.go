@@ -379,6 +379,15 @@ func (cs *controllerSession) sendInputOnChannel(event input.Event, target *webrt
 	}
 }
 
+// currentPointerTime returns the clock used for pointer cadence. Tests inject a
+// fake clock so cadence assertions do not depend on runner scheduling.
+func (cs *controllerSession) currentPointerTime() time.Time {
+	if cs != nil && cs.nowFn != nil {
+		return cs.nowFn()
+	}
+	return time.Now()
+}
+
 func (cs *controllerSession) queueDragMove(x, y float64) {
 	if cs == nil || cs.closed.Load() || !cs.inputAllowed("mouse") {
 		return
@@ -389,7 +398,7 @@ func (cs *controllerSession) queueDragMove(x, y float64) {
 	}
 	cs.ensurePointerLoop()
 	w, h := cs.remotePointerDimensions()
-	now := time.Now()
+	now := cs.currentPointerTime()
 	cs.pointerMu.Lock()
 	if cs.closed.Load() {
 		cs.pointerMu.Unlock()

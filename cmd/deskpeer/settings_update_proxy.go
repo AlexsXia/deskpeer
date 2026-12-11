@@ -96,6 +96,30 @@ func (s *updateProxyUIState) draftConfig() updatecache.ProxyConfig {
 	}.Normalize()
 }
 
+// updateSourceModeToIdx / updateSourceIdxToMode map the persisted download-source
+// preference to the three-way segmented control (Auto / Mirror / GitHub).
+func updateSourceModeToIdx(mode string) int {
+	switch updatecache.NormalizeSourceMode(mode) {
+	case updatecache.SourceMirror:
+		return 1
+	case updatecache.SourceGitHub:
+		return 2
+	default:
+		return 0
+	}
+}
+
+func updateSourceIdxToMode(idx int) string {
+	switch idx {
+	case 1:
+		return updatecache.SourceMirror
+	case 2:
+		return updatecache.SourceGitHub
+	default:
+		return updatecache.SourceAuto
+	}
+}
+
 func (a *app) setUpdateProxyMode(idx int) {
 	if idx < 0 || idx > 2 {
 		idx = 0
@@ -190,6 +214,7 @@ func (a *app) buildBridgeUpdateProxyState() uibridge.UpdateProxyState {
 	st := a.ensureUpdateProxyUIState()
 	saved := a.localPrefs.UpdateProxy.Normalize()
 	return uibridge.UpdateProxyState{
+		SourceMode:   updateSourceModeToIdx(a.localPrefs.UpdateSource),
 		Mode:         st.mode,
 		SavedMode:    updateProxyModeToIdx(saved.Mode),
 		Scheme:       st.scheme,
@@ -206,7 +231,8 @@ func (a *app) buildBridgeUpdateProxyState() uibridge.UpdateProxyState {
 
 func (a *app) buildBridgeUpdateProxyActions() uibridge.UpdateProxyActions {
 	return uibridge.UpdateProxyActions{
-		SetMode: a.setUpdateProxyMode,
+		SetSourceMode: func(idx int) { a.setUpdateSourceMode(updateSourceIdxToMode(idx)) },
+		SetMode:       a.setUpdateProxyMode,
 		SetScheme: func(idx int) {
 			st := a.ensureUpdateProxyUIState()
 			if idx < 0 || idx > 2 {
@@ -260,6 +286,16 @@ func (a *app) renderLegacyUpdateProxySection(c *ui.Context, p palette) {
 			pillBadge(c, p, badgeLbl, badgeTone)
 		})
 		tText(c, "Used only for update checks and installer downloads; signaling and remote sessions stay direct.").
+			FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
+
+		// Download source (mirror first, GitHub fallback) sits above the proxy
+		// controls: it decides where assets come from, the proxy only decides how
+		// the connection leaves this machine.
+		srcIdx := updateSourceModeToIdx(a.localPrefs.UpdateSource)
+		if craftedSegmented(c, p, &srcIdx, tr("Download source"), tr("Auto (mirror first)"), tr("Mirror"), "GitHub") {
+			a.setUpdateSourceMode(updateSourceIdxToMode(srcIdx))
+		}
+		tText(c, "Updates download from the AliCloud ShenZhen mirror first; GitHub is the automatic fallback when the mirror is unreachable or missing an asset.").
 			FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
 
 		modeIdx := st.mode

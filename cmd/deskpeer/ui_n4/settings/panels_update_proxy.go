@@ -34,6 +34,18 @@ func renderUpdateProxyCard(c *ui.Context, tok styles.Tokens, s uibridge.Settings
 			},
 		)
 
+		// Download source first: it picks the origin (Alibaba ShenZhen mirror with
+		// GitHub fallback), while the proxy below only decides how the connection
+		// leaves this machine.
+		ui.Text(c, act.Translate("Download source")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextSecondary)
+		kit.SegmentedGroove(c, tok, []kit.SegmentItem{
+			{Label: act.Translate("Auto (mirror first)")},
+			{Label: act.Translate("Mirror")},
+			{Label: "GitHub"},
+		}, up.SourceMode, true, true, reduceMotion, uAct.SetSourceMode)
+		ui.Text(c, act.Translate("Updates download from the AliCloud ShenZhen mirror first; GitHub is the automatic fallback when the mirror is unreachable or missing an asset.")).
+			FontSize(styles.TextXS).LineHeight(1.35).TextColor(tok.ColorTextMuted)
+
 		kit.SegmentedGroove(c, tok, []kit.SegmentItem{
 			{Label: act.Translate("Follow system")},
 			{Label: act.Translate("Direct (no proxy)")},

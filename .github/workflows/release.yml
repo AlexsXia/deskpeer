@@ -14,6 +14,10 @@ permissions:
 
 env:
   UPDATES_REPO: Syngnat/deskpeer-updates
+  # Official download mirror. Kept in a repository variable (not source) so the
+  # public tree never carries the IP-only mirror address; deskpeer-buildprep
+  # stamps it into the build (see internal/updatecache/mirror.go).
+  DESKPEER_MIRROR_BASE: ${{ vars.DESKPEER_MIRROR_BASE }}
 
 jobs:
   verify_ci:
