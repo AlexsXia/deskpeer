@@ -74,6 +74,10 @@ private struct RootContentView: View {
         N4Palette.resolve(dark: isDarkMode)
     }
 
+    private var themeStyle: DeskPeerThemeStyle {
+        DeskPeerThemeStyle.resolve(preset: vm.themePreset, dark: isDarkMode)
+    }
+
     private var hasActiveSession: Bool {
         vm.activeSessionEngine != nil
     }
@@ -270,6 +274,7 @@ private struct RootContentView: View {
         .animation(N4Motion.snappy(reduced: reducedMotion), value: vm.toastMessage)
         .environment(\.deskPeerPalette, p)
         .environment(\.n4Palette, n4)
+        .environment(\.deskPeerThemeStyle, themeStyle)
         .environment(\.locale, L10n.locale)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = hasActiveSession
