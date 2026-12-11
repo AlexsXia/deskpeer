@@ -721,6 +721,8 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 					sessionSettingCard(c, p, func() {
 						cs.renderSessionBitrateSection(c, p)
 						ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+						cs.renderSessionLowLatencySection(c, p)
+						ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 						sharpOn, sharpDisabled, sharpSub := cs.sharpText444UIState()
 						sessionCardToggleRow(
 							c, p, "Sharp Text (4:4:4)", sharpSub,

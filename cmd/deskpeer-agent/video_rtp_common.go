@@ -901,7 +901,10 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		s.videoFrameAt.Store(0)
 		s.resetPLIBurstState()
 		var activePipeWriter atomic.Pointer[asyncRawPipeWriter]
-		captureCtx := withRawFrameObserver(procCtx, s.observeCapturedBGRAFrame)
+		// P1/P4: the low-latency preset flows down as a context value so every
+		// capture backend keeps its signature and the balanced path is untouched.
+		captureCtx := withLowLatencyCapture(procCtx, settings.LowLatency)
+		captureCtx = withRawFrameObserver(captureCtx, s.observeCapturedBGRAFrame)
 		captureCtx = withVideoCaptureCache(captureCtx, &s.captureCache)
 		captureCtx = withRawPipeWriterObserver(captureCtx, func(w *asyncRawPipeWriter) {
 			activePipeWriter.Store(w)

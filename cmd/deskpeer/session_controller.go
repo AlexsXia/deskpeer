@@ -215,42 +215,50 @@ type controllerSession struct {
 	lastDecodedFrameAt         atomic.Int64 // videoDisplayLoop frame arrival (session_video_stats.go)
 	renderedFPS                atomic.Int32
 	decodedFPS                 atomic.Int32
-	hasMeasuredFPS             atomic.Bool
-	telemetryVersion           atomic.Uint64
-	showLocalCursor            bool
-	sharpText444               bool
-	encoderSpeed               string
-	decoderMode                string
-	remoteCursorHidden         bool
-	remoteCursorShape          string
-	remoteCursorBound          atomic.Bool
-	remoteCursorHiddenAtomic   atomic.Bool
-	remoteCursorUIAtomic       atomic.Int32
-	swapCmdCtrl                bool
-	sessionWinFocused          atomic.Bool
-	winKeyHook                 *winKeyHook
-	term                       *sessionTerminalState
-	agent                      *sessionAgentState
-	requestTimer               *time.Timer
-	negotiationTimer           *time.Timer
-	inputMu                    sync.Mutex
-	textKeys                   map[uint32]bool
-	heldKeys                   map[heldKey]bool
-	suppressedShortcutKeys     map[uint32]bool
-	heldButtons                map[string]bool
-	heldMouseButtonsCount      atomic.Int32
-	imeComposing               bool
-	lastComposeEnded           time.Time
-	lastPhysicalKey            time.Time
-	lastPhysicalUIKey          ui.Key
-	pendingTextKey             *pendingTextKey
-	deferTextKeys              *bool
-	nowFn                      func() time.Time
-	inputSender                func(input.Event)
-	lastPointerX               float64
-	lastPointerY               float64
-	scrollRemX                 float64
-	scrollRemY                 float64
+	// videoTimings holds the P0 per-stage inbound latency samples (arrive ->
+	// decode -> stage -> display). Nil-safe: every mark* method tolerates nil so
+	// tests that build a bare controllerSession keep working.
+	videoTimings     videoPipelineTimings
+	hasMeasuredFPS   atomic.Bool
+	telemetryVersion atomic.Uint64
+	showLocalCursor  bool
+	sharpText444     bool
+	encoderSpeed     string
+	// lowLatency is the user's "低延迟优先" preset (P1-P3 of the latency plan).
+	// It is persisted locally, sent on the wire as VideoSettings.LowLatency, and
+	// only ever adds latency savings; the balanced default stays unchanged.
+	lowLatency               bool
+	decoderMode              string
+	remoteCursorHidden       bool
+	remoteCursorShape        string
+	remoteCursorBound        atomic.Bool
+	remoteCursorHiddenAtomic atomic.Bool
+	remoteCursorUIAtomic     atomic.Int32
+	swapCmdCtrl              bool
+	sessionWinFocused        atomic.Bool
+	winKeyHook               *winKeyHook
+	term                     *sessionTerminalState
+	agent                    *sessionAgentState
+	requestTimer             *time.Timer
+	negotiationTimer         *time.Timer
+	inputMu                  sync.Mutex
+	textKeys                 map[uint32]bool
+	heldKeys                 map[heldKey]bool
+	suppressedShortcutKeys   map[uint32]bool
+	heldButtons              map[string]bool
+	heldMouseButtonsCount    atomic.Int32
+	imeComposing             bool
+	lastComposeEnded         time.Time
+	lastPhysicalKey          time.Time
+	lastPhysicalUIKey        ui.Key
+	pendingTextKey           *pendingTextKey
+	deferTextKeys            *bool
+	nowFn                    func() time.Time
+	inputSender              func(input.Event)
+	lastPointerX             float64
+	lastPointerY             float64
+	scrollRemX               float64
+	scrollRemY               float64
 
 	clipboardOnce        sync.Once
 	clipboardMu          sync.Mutex
@@ -1216,6 +1224,7 @@ func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, boo
 		ChromaSubsampling: chroma,
 		HideRemoteCursor:  !cs.showLocalCursor,
 		EncoderSpeed:      protocol.NormalizeEncoderSpeed(cs.encoderSpeed),
+		LowLatency:        cs.lowLatency,
 	}, true
 }
 

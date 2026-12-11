@@ -58,6 +58,12 @@ type rawFramePacer struct {
 	hasFrame      bool
 	lastWasRepeat bool
 	tightMinReady bool
+	// damageDriven (P1 / low-latency preset) lets a fresh damaged frame reach the
+	// encoder as soon as it exists, spaced only by interval/3, instead of waiting
+	// for the 70-88% phase gate. Healthy P2P sessions gain 5-10 ms; the default
+	// stays false because the gate also protects encoders from 45 Hz -> 90 fps
+	// bimodal over-feeding (LESSONS L-104).
+	damageDriven bool
 }
 
 func newRawFramePacer(interval time.Duration) *rawFramePacer {
@@ -118,6 +124,16 @@ func (p *rawFramePacer) maxReadTimeoutMs(capMs int) int {
 // emitted: on or after minReadyAt(), and always spaced at least interval/2
 // after the previous emission so post-repeat fresh frames never burst at <3ms.
 func (p *rawFramePacer) freshReadyAt() time.Time {
+	if p.damageDriven {
+		// P1 low-latency mode: emit as soon as the frame exists, keeping only a
+		// floor of interval/3 so the encoder never receives a sub-millisecond
+		// burst that its rate control cannot smooth.
+		floor := p.lastEmitAt.Add(p.interval / 3)
+		if p.lastEmitAt.IsZero() {
+			return time.Time{}
+		}
+		return floor
+	}
 	ready := p.minReadyAt()
 	if !p.lastEmitAt.IsZero() {
 		minGap := p.lastEmitAt.Add(p.interval / 2)
@@ -132,6 +148,17 @@ func (p *rawFramePacer) freshReadyAt() time.Time {
 // ReadFrame / emitting the next fresh frame (0 when ready now or before Frame #0).
 func (p *rawFramePacer) waitUntilReady(now time.Time) time.Duration {
 	if !p.hasFrame {
+		return 0
+	}
+	if p.damageDriven {
+		// P1: only the interval/3 floor applies, so a damaged frame goes to the
+		// encoder as soon as it exists instead of waiting out a phase gate.
+		if p.lastEmitAt.IsZero() {
+			return 0
+		}
+		if rem := p.lastEmitAt.Add(p.interval / 3).Sub(now); rem > 0 {
+			return rem
+		}
 		return 0
 	}
 	rem := p.freshReadyAt().Sub(now)

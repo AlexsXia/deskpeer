@@ -226,6 +226,16 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 			b.WriteString(fmt.Sprintf("- **Video FPS**: %d fps\n", presFPS))
 		}
 	}
+	// P0: per-stage inbound latency, mean / p95. This is what turns "it feels
+	// laggy" into a specific hop to attack.
+	if timings := cs.videoTimings.snapshot(); timings.Samples > 0 {
+		b.WriteString(fmt.Sprintf("- **Pipeline Latency (arrive → decode / decode → stage / stage → display)**: %s / %s / %s (mean / p95)\n",
+			formatPipelineTiming(timings.DecodeMs, timings.DecodeP95Ms),
+			formatPipelineTiming(timings.StageMs, timings.StageP95Ms),
+			formatPipelineTiming(timings.DisplayMs, timings.DisplayP95Ms)))
+		b.WriteString(fmt.Sprintf("- **Frame → Display**: %s (mean / p95)\n",
+			formatPipelineTiming(timings.FrameToDisplayMs, timings.FrameToDisplayP95Ms)))
+	}
 	panel := cs.displayPanelInfo()
 	if scalePct := int(cs.lastRenderScalePct.Load()); scalePct > 0 {
 		if panel.IsVirtuallyDownscaled() {
@@ -382,89 +392,102 @@ func (cs *controllerSession) diagnosticsDrawer(c *ui.Context, p palette) {
 		Padding(14, 14).
 		Gap(10)
 	motion.ApplyDrawerTransition(drawer, "12t-diag-drawer", reduceMotion12T(c)).Children(func() {
-			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-				tText(c, "Diagnostics / PIN").FontSize(13).FontWeight(700).TextColor(p.Text)
-				ui.Box(c).Grow(1)
-				if snap.RelayActive || cs.forceRelay {
-					pillBadge(c, p, "TURN Relay", badgeNeutral)
-				} else {
-					pillBadge(c, p, "P2P Direct", badgeSuccess)
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+			tText(c, "Diagnostics / PIN").FontSize(13).FontWeight(700).TextColor(p.Text)
+			ui.Box(c).Grow(1)
+			if snap.RelayActive || cs.forceRelay {
+				pillBadge(c, p, "TURN Relay", badgeNeutral)
+			} else {
+				pillBadge(c, p, "P2P Direct", badgeSuccess)
+			}
+		})
+		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+
+		ui.Scroll(c).Grow(1).WidthPercent(100).Children(func() {
+			ui.Column(c).WidthPercent(100).Gap(10).Children(func() {
+				// 2x2 Metrics Grid
+				ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
+					diagMetricCard(c, p, "RTT", fmt.Sprintf("%.1f ms", snap.RTTMs), p.Accent)
+					diagMetricCard(c, p, "Jitter", fmt.Sprintf("%.2f ms", snap.JitterMs), p.Text)
+				})
+				ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
+					diagMetricCard(c, p, "Packet Loss", fmt.Sprintf("%.2f%%", lossPct), p.Text)
+					diagMetricCard(c, p, "Bitrate", fmt.Sprintf("%.1f Mbps", mbps), p.Success)
+				})
+
+				// 60s Live RTT Sparkline
+				elevatedCard(c, p, 10, 12, 6, func() {
+					tText(c, "Live 60s RTT Sparkline").FontSize(10.5).FontWeight(700).TextColor(p.TextMuted)
+					ui.Box(c).WidthPercent(100).Height(72).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).Draw(func(painter *ui.Painter, rect ui.Rect) {
+						if len(hist) < 2 {
+							return
+						}
+						maxV := 20.0
+						for _, v := range hist {
+							if v > maxV {
+								maxV = v
+							}
+						}
+						pts := make([][2]float32, 0, len(hist))
+						padX := float32(6)
+						padY := float32(8)
+						w := max(rect.W-padX*2, 1)
+						h := max(rect.H-padY*2, 1)
+						for i, v := range hist {
+							x := rect.X + padX + float32(i)*w/float32(max(len(hist)-1, 1))
+							y := rect.Y + rect.H - padY - float32(v/maxV)*h
+							pts = append(pts, [2]float32{x, y})
+						}
+						painter.StrokePolyline(pts, 2.0, p.Accent)
+					})
+				})
+
+				// P0 pipeline timings: where the milliseconds actually go between a
+				// completed access unit and the pixels on screen. Mean / p95 per stage,
+				// so a spike is visible without averaging it away.
+				if timings := cs.videoTimings.snapshot(); timings.Samples > 0 {
+					elevatedCard(c, p, 10, 12, 6, func() {
+						tText(c, "Pipeline latency (mean / p95)").FontSize(10.5).FontWeight(700).TextColor(p.TextMuted)
+						inspectorMeta(c, p, "Arrive → decode", formatPipelineTiming(timings.DecodeMs, timings.DecodeP95Ms))
+						inspectorMeta(c, p, "Decode → stage", formatPipelineTiming(timings.StageMs, timings.StageP95Ms))
+						inspectorMeta(c, p, "Stage → display", formatPipelineTiming(timings.DisplayMs, timings.DisplayP95Ms))
+						inspectorMeta(c, p, "Frame → display", formatPipelineTiming(timings.FrameToDisplayMs, timings.FrameToDisplayP95Ms))
+					})
 				}
-			})
-			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 
-			ui.Scroll(c).Grow(1).WidthPercent(100).Children(func() {
-				ui.Column(c).WidthPercent(100).Gap(10).Children(func() {
-					// 2x2 Metrics Grid
-					ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-						diagMetricCard(c, p, "RTT", fmt.Sprintf("%.1f ms", snap.RTTMs), p.Accent)
-						diagMetricCard(c, p, "Jitter", fmt.Sprintf("%.2f ms", snap.JitterMs), p.Text)
-					})
-					ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-						diagMetricCard(c, p, "Packet Loss", fmt.Sprintf("%.2f%%", lossPct), p.Text)
-						diagMetricCard(c, p, "Bitrate", fmt.Sprintf("%.1f Mbps", mbps), p.Success)
-					})
-
-					// 60s Live RTT Sparkline
-					elevatedCard(c, p, 10, 12, 6, func() {
-						tText(c, "Live 60s RTT Sparkline").FontSize(10.5).FontWeight(700).TextColor(p.TextMuted)
-						ui.Box(c).WidthPercent(100).Height(72).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).Draw(func(painter *ui.Painter, rect ui.Rect) {
-							if len(hist) < 2 {
-								return
-							}
-							maxV := 20.0
-							for _, v := range hist {
-								if v > maxV {
-									maxV = v
-								}
-							}
-							pts := make([][2]float32, 0, len(hist))
-							padX := float32(6)
-							padY := float32(8)
-							w := max(rect.W-padX*2, 1)
-							h := max(rect.H-padY*2, 1)
-							for i, v := range hist {
-								x := rect.X + padX + float32(i)*w/float32(max(len(hist)-1, 1))
-								y := rect.Y + rect.H - padY - float32(v/maxV)*h
-								pts = append(pts, [2]float32{x, y})
-							}
-							painter.StrokePolyline(pts, 2.0, p.Accent)
-						})
-					})
-
-					// Selected ICE Pair & Crypto Fingerprint
-					elevatedCard(c, p, 10, 12, 6, func() {
-						tText(c, "Security & ICE").FontSize(10.5).FontWeight(700).TextColor(p.TextMuted)
-						inspectorMeta(c, p, "Decoder", cs.decoderModeDiagnostic())
-						inspectorMeta(c, p, "Display scale", scaleLabel)
-						inspectorMeta(c, p, "Fingerprint", "Ed25519 "+fp)
-						if snap.LocalCandidate != "" {
-							inspectorMeta(c, p, "Local ICE", snap.LocalCandidate)
-						}
-						if snap.RemoteCandidate != "" {
-							inspectorMeta(c, p, "Remote ICE", snap.RemoteCandidate)
-						}
-						if snap.TURNRelayBytes > 0 {
-							inspectorMeta(c, p, "TURN Bytes", fmt.Sprintf("%d B", snap.TURNRelayBytes))
-						}
-					})
-					if clarityHint != "" {
-						hintWrap := ui.Column(c).WidthPercent(100)
-						motion.ApplyCollapseTransition(hintWrap, "12t-diag-clarity-hint", reduceMotion12T(c)).Children(func() {
-							elevatedCard(c, p, 10, 12, 4, func() {
-								tText(c, "Clarity hint").FontSize(10.5).FontWeight(700).TextColor(p.Warning)
-								ui.Text(c, clarityHint).FontSize(11).LineHeight(1.4).TextColor(p.TextMuted)
-							})
-						})
+				// Selected ICE Pair & Crypto Fingerprint
+				elevatedCard(c, p, 10, 12, 6, func() {
+					tText(c, "Security & ICE").FontSize(10.5).FontWeight(700).TextColor(p.TextMuted)
+					inspectorMeta(c, p, "Decoder", cs.decoderModeDiagnostic())
+					inspectorMeta(c, p, "Display scale", scaleLabel)
+					inspectorMeta(c, p, "Fingerprint", "Ed25519 "+fp)
+					if snap.LocalCandidate != "" {
+						inspectorMeta(c, p, "Local ICE", snap.LocalCandidate)
+					}
+					if snap.RemoteCandidate != "" {
+						inspectorMeta(c, p, "Remote ICE", snap.RemoteCandidate)
+					}
+					if snap.TURNRelayBytes > 0 {
+						inspectorMeta(c, p, "TURN Bytes", fmt.Sprintf("%d B", snap.TURNRelayBytes))
 					}
 				})
+				if clarityHint != "" {
+					hintWrap := ui.Column(c).WidthPercent(100)
+					motion.ApplyCollapseTransition(hintWrap, "12t-diag-clarity-hint", reduceMotion12T(c)).Children(func() {
+						elevatedCard(c, p, 10, 12, 4, func() {
+							tText(c, "Clarity hint").FontSize(10.5).FontWeight(700).TextColor(p.Warning)
+							ui.Text(c, clarityHint).FontSize(11).LineHeight(1.4).TextColor(p.TextMuted)
+						})
+					})
+				}
 			})
-
-			c.Key("12t-diag-copy-btn")
-			primaryButton(c, p, "Copy diagnostics", copySVG, false, func() {
-				cs.copyDiagnosticsReport()
-			}).WidthPercent(100).Height(34)
 		})
+
+		c.Key("12t-diag-copy-btn")
+		primaryButton(c, p, "Copy diagnostics", copySVG, false, func() {
+			cs.copyDiagnosticsReport()
+		}).WidthPercent(100).Height(34)
+	})
 }
 
 func diagMetricCard(c *ui.Context, p palette, label, value string, fg ui.Color) {

@@ -42,6 +42,7 @@ type LocalUIPrefs struct {
 	CloseBehavior        string                    `json:"close_behavior,omitempty"`
 	SharpText444         bool                      `json:"sharp_text_444,omitempty"`
 	EncoderSpeed         string                    `json:"encoder_speed,omitempty"`
+	LowLatency           bool                      `json:"low_latency,omitempty"`
 	DecoderMode          string                    `json:"decoder_mode,omitempty"`
 	PreferredTURNNode    string                    `json:"preferred_turn_node,omitempty"`
 	UpdateProxy          updatecache.ProxyConfig   `json:"update_proxy,omitempty"`

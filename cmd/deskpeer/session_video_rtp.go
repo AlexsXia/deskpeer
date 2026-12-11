@@ -744,10 +744,11 @@ func (cs *controllerSession) feedVideoRTPStream(
 	}
 	reorderTimeout := func() time.Duration {
 		coldStart := !cs.firstFrameReady.Load() && !cs.startedAt.IsZero() && time.Since(cs.startedAt) < videoWANColdStartWindow
-		return videoReorderTimeoutForPathColdStart(
+		return videoReorderTimeoutForPathMode(
 			cs.videoRelayActive.Load(),
 			cs.wanDirectActive.Load(),
 			coldStart,
+			cs.lowLatencyEnabled(),
 			time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond,
 			time.Duration(cs.measuredJitterMicros.Load())*time.Microsecond,
 		)
@@ -784,6 +785,9 @@ func (cs *controllerSession) feedVideoRTPStream(
 	var encodeErr error
 	queueOverflowed := false
 	writeFrame := func(framePackets []*rtp.Packet) error {
+		// P0: a whole access unit is complete and about to enter the decoder. This
+		// is the start of the arrive -> decode clock; queueVideoFrame closes it.
+		cs.videoTimings.markArrive(time.Now())
 		encoded, err := writer.EncodeRTPFrame(framePackets)
 		if err != nil {
 			encodeErr = err
@@ -967,17 +971,34 @@ func videoReorderTimeoutForPath(relay, wanDirect bool, rtt, jitter time.Duration
 // 0 fps until the next PLI; once the first frame is on screen the normal
 // dynamic timeout (which already grows with jitter) takes over.
 func videoReorderTimeoutForPathColdStart(relay, wanDirect, coldStart bool, rtt, jitter time.Duration) time.Duration {
+	return videoReorderTimeoutForPathMode(relay, wanDirect, coldStart, false, rtt, jitter)
+}
+
+// videoReorderTimeoutForPathMode threads the session's low-latency preset through
+// the cold-start floor: the 140 ms WAN first-frame floor always wins, because a
+// timing-out Frame 0 keyframe is exactly the failure it exists to prevent.
+func videoReorderTimeoutForPathMode(relay, wanDirect, coldStart, lowLatency bool, rtt, jitter time.Duration) time.Duration {
 	if !relay && wanDirect && coldStart {
 		const wanColdStartFloor = 140 * time.Millisecond
 		if rtt <= 0 && jitter <= 0 {
 			return wanColdStartFloor
 		}
-		return max(wanColdStartFloor, videoReorderTimeoutForNetwork(relay, rtt, jitter))
+		return max(wanColdStartFloor, videoReorderTimeoutForNetworkMode(relay, lowLatency, rtt, jitter))
 	}
-	return videoReorderTimeoutForNetwork(relay, rtt, jitter)
+	return videoReorderTimeoutForNetworkMode(relay, lowLatency, rtt, jitter)
 }
 
 func videoReorderTimeoutForNetwork(relay bool, rtt, jitter time.Duration) time.Duration {
+	return videoReorderTimeoutForNetworkMode(relay, false, rtt, jitter)
+}
+
+// videoReorderTimeoutForNetworkMode is the P2-aware form. lowLatency shrinks the
+// P2P RTT term and the fixed floor for a healthy direct path (a 14 ms RTT path
+// used to wait 68 ms for one lost packet even though NACK lands in 1.2-1.5 RTT).
+// The jitter term still scales 3x in both modes: the field case of 34.3 ms RTT +
+// 39.26 ms jitter must stay above the 108.6 ms that once discarded NACK
+// recoveries and locked sessions at 0-1 fps.
+func videoReorderTimeoutForNetworkMode(relay, lowLatency bool, rtt, jitter time.Duration) time.Duration {
 	base := videoReorderTimeout(relay)
 	if rtt < 0 {
 		rtt = 0
@@ -996,6 +1017,18 @@ func videoReorderTimeoutForNetwork(relay bool, rtt, jitter time.Duration) time.D
 			capTimeout = min(350*time.Millisecond+2*jitter, 400*time.Millisecond)
 		}
 		return max(base, min(dynamic, capTimeout))
+	}
+	if lowLatency {
+		// NACK recovery on a direct path lands within ~1.2-1.5 RTT. 1.2*rtt covers
+		// the retransmit itself; the jitter term is what absorbs reordering, so the
+		// fixed floor is small (6 ms) instead of the balanced 40 ms.
+		headroom := max(6*time.Millisecond, 3*jitter)
+		dynamic := 6*rtt/5 + headroom
+		capTimeout := 250 * time.Millisecond
+		if jitter > 0 {
+			capTimeout = min(250*time.Millisecond+2*jitter, 360*time.Millisecond)
+		}
+		return min(max(dynamic, 20*time.Millisecond), capTimeout)
 	}
 	headroom := max(40*time.Millisecond, 3*jitter)
 	dynamic := 2*rtt + headroom
@@ -1682,10 +1715,11 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 	}
 	reorderTimeout := func() time.Duration {
 		coldStart := !cs.firstFrameReady.Load() && !cs.startedAt.IsZero() && time.Since(cs.startedAt) < videoWANColdStartWindow
-		return videoReorderTimeoutForPathColdStart(
+		return videoReorderTimeoutForPathMode(
 			cs.videoRelayActive.Load(),
 			cs.wanDirectActive.Load(),
 			coldStart,
+			cs.lowLatencyEnabled(),
 			time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond,
 			time.Duration(cs.measuredJitterMicros.Load())*time.Microsecond,
 		)
@@ -1726,6 +1760,8 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 		if len(framePackets) == 0 {
 			return nil
 		}
+		// P0: a whole access unit is complete and about to enter the decoder.
+		cs.videoTimings.markArrive(time.Now())
 		isKey := isKeyframeFrameWithSeq(codec, framePackets, true)
 		if !seenKeyframe && !isKey {
 			return nil
@@ -2425,6 +2461,9 @@ func parseY4MHeaderFormat(header string) (int, int, bool, bool, error) {
 }
 
 func (cs *controllerSession) queueVideoFrame(frame *decodedVideoFrame) {
+	// P0: the decoder just handed off a finished frame; record the wait it spent
+	// inside the decoder, and start the clock for the queue -> stage hop.
+	cs.videoTimings.markDecode(time.Now())
 	for {
 		select {
 		case cs.videoFrames <- frame:
@@ -2492,6 +2531,8 @@ func (cs *controllerSession) stageVideoFrame(frame *decodedVideoFrame, nextStatu
 		cs.recycleVideoBuffer(frame)
 		return
 	}
+	// P0: the frame reached the presentation stage; close the decode -> stage hop.
+	cs.videoTimings.markStage(time.Now())
 
 	cs.videoPresent.mu.Lock()
 	dropped := cs.videoPresent.pending
@@ -2597,6 +2638,9 @@ func (cs *controllerSession) commitPendingVideoFrame() bool {
 	}
 	cs.videoPresent.mu.Unlock()
 
+	// P0: the UI thread is taking this frame; close the stage -> display hop so the
+	// drawer can report what the user actually waited through.
+	cs.videoTimings.markDisplay(time.Now())
 	if nextStatus != "" && cs.app != nil && cs.app.hasSession(cs) {
 		cs.status = nextStatus
 	}
@@ -2673,6 +2717,7 @@ func (cs *controllerSession) videoDisplayLoop() {
 	lastStatus := ""
 	frameConsumed := cs.videoPresent.consumedCh()
 	var pacer videoPlayoutPacer
+	pacer.lowLatency = cs.lowLatencyEnabled()
 	var rearm videoPresentRearm
 	var paceTimer *time.Timer
 	var paceC <-chan time.Time

@@ -1102,3 +1102,11 @@
 - **正确做法**：CI 的 Go 测试一律显式限时；若某平台长期无法在限时内完成，再考虑拆分/降级该平台的该包用例，并单独记录决策与替代覆盖。
 
 附：L-109 落地时把 macOS 的 `cmd/deskpeer` **UI 包测试**限定在 Windows 运行，macOS 改为 `go vet` + `go build ./cmd/deskpeer`。依据是 2026-12-11 多次 `macos-15-intel` job 在 `test and vet desktop UI package` 内挂死 40+ 分钟且 `timeout-minutes` 未生效，导致 PR #96 的 `CI Gate` 反复红灯；Windows 仍跑完整 UI 行为测试，macOS 仍编译全部控制面代码，darwin-only 编译错误依旧会被拦下。
+
+### L-110 延迟优化必须做成可回退、可度量的“预设 + 分段计时”，禁止直接改常态时序参数
+
+- **规则**：任何降低端到端延迟的时序放宽/收紧（采集相位闸门、RTP 重排兜底超时、播放队列节奏）都必须：(1) 默认关闭、由用户显式开启同一枚「低延迟优先」预设，且预设经协议单字段下发；(2) 先落地分段计时（到达→解码→排队→上屏，均值 + p95）作为唯一验收依据；(3) 只在现场已证实的健康场景（P2P 低 RTT、无抖动）内缩短等待，把历史上修过的危险区间（34.3 ms RTT + 39.26 ms 抖动、WAN 冷启动首帧、relay 窄带）写成显式回归断言。
+- **原因**：本次（2026-12-11）用户反馈“fps 非常不稳、画面拖影”但 RTT 始终 14 ms，网络指标完全正常；真正的等待藏在采集 70–88% 相位闸门（30 fps 会话 22–31 ms）、健康 P2P 的 68 ms 重排兜底与 2 帧播放队列里。直接全局收紧这些参数会在弱网/高抖动链路上重演 0–1 fps 与 NACK 弃包回归，而仓库此前并无任何分段计时可证明改动的收益，只能靠猜测。
+- **证据**：2026-12-11 PR（`feat/low-latency-pipeline`）：`session_low_latency_test.go` 断言低延迟 14 ms RTT 下重排超时 ≤25 ms、且两种模式下 34.3/39.26 ms 抖动场景必须仍 >108.6 ms；`TestReorderTimeoutColdStartFloorSurvivesLowLatency` 锁定 140 ms 冷启动地板与 relay 分支不受预设影响；`TestPlayoutHalfIntervalPresentIsOptIn` 锁定半间隔上屏仅在预设下生效且不得清空 pending；`TestRawFramePacerDamageDrivenReleasesFreshFramesImmediately` 锁定 interval/3 下限与默认闸门不变。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：先加计时再调参；把“省下的毫秒”写成与场景绑定的可证伪断言；默认路径保持字节级不变，用一枚预设开关同时切换 P1/P2/P3，避免半新半旧地混合时序策略。
