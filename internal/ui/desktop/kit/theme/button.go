@@ -20,6 +20,7 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 	surfaceRole := styles.RolePrimary
 	trailingSize := float32(icons.SizeSM)
 	trailingRole := styles.ColorTextOnPrimary
+	defaultRadius := styles.RadiusRoleSM
 
 	switch variant {
 	case ButtonSecondary:
@@ -43,6 +44,29 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 		textRole, weight = styles.TextRoleLabel, 500
 		fgRole = styles.ColorTextMuted
 		surfaceRole = styles.RoleGhost
+	case ButtonTool:
+		h, padX, gap = 26, 9, 0
+		textRole, weight = styles.TextRoleLabel, 500
+		fgRole = styles.ColorTextPrimary
+		surfaceRole = styles.RoleKeycap
+		if opts.Active {
+			surfaceRole = styles.RolePrimary
+			fgRole = styles.ColorAccentText
+		}
+		if opts.Danger {
+			surfaceRole = styles.RoleDanger
+			fgRole = styles.ColorDanger
+		}
+	case ButtonChip:
+		h, padX, gap = 25, 10, 0
+		textRole, weight = styles.TextRoleLabel, 600
+		fgRole = styles.ColorTextMuted
+		surfaceRole = styles.RoleKeycap
+		defaultRadius = styles.RadiusRolePill
+		if opts.Active {
+			surfaceRole = styles.RolePrimary
+			fgRole = styles.ColorAccentText
+		}
 	}
 
 	if opts.Height > 0 {
@@ -53,7 +77,7 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 	}
 	r := opts.Radius
 	if r <= 0 {
-		r = st.Radius(styles.RadiusRoleSM)
+		r = st.Radius(defaultRadius)
 	}
 	fontSize := st.FontSize(textRole)
 	if opts.FontSize > 0 {
@@ -106,10 +130,16 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 		fg = st.Tone(styles.ToneDanger).FG
 	}
 	btn = st.ApplySurface(btn, surfaceRole, styles.SurfaceState{
-		Hovered: btn.Hovered() && !opts.Disabled,
+		Hovered: btn.Hovered() && !opts.Disabled && !opts.NoHoverSurface,
 		Focused: btn.Focused(),
-		Pressed: btn.Pressed() && !opts.Disabled,
+		Pressed: btn.Pressed() && !opts.Disabled && !opts.NoPressedSurface,
 	})
+	if opts.PressedBackground != (ui.Color{}) && btn.Pressed() && !opts.Disabled {
+		btn.Background(opts.PressedBackground)
+	}
+	if opts.BorderWidth > 0 && opts.BorderColor != (ui.Color{}) {
+		btn.Border(opts.BorderWidth, opts.BorderColor)
+	}
 	btn.Children(func() {
 		if opts.IconSVG != nil {
 			ui.Icon(c, opts.IconSVG).Size(iconSize, iconSize).TextColor(fg)

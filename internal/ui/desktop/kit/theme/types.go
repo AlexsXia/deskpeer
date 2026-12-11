@@ -20,6 +20,11 @@ const (
 	ButtonDanger
 	ButtonDangerSolid
 	ButtonGhost
+	// ButtonTool is the compact toolbar/session-panel button. Active and
+	// Danger select the accent or destructive treatment respectively.
+	ButtonTool
+	// ButtonChip is the compact pill filter chip; Active selects the accent fill.
+	ButtonChip
 )
 
 // ButtonOpts customizes height, icon, disabled, and full-width behavior.
@@ -37,10 +42,17 @@ type ButtonOpts struct {
 	IconSize          float32
 	Foreground        ui.Color
 	HoverForeground   ui.Color
+	PressedBackground ui.Color
+	BorderColor       ui.Color
+	BorderWidth       float32
+	Active            bool
+	Danger            bool
 	Disabled          bool
 	FullWidth         bool
 	ReduceMotion      bool
 	NoHoverPose       bool
+	NoHoverSurface    bool
+	NoPressedSurface  bool
 	NoDisabledOpacity bool
 }
 
@@ -84,15 +96,18 @@ const (
 	CardBase CardVariant = iota
 	CardHero
 	CardInset
+	// CardDanger is the destructive/error surface (soft danger fill + border).
+	CardDanger
 )
 
 // CardOpts controls card padding, gaps, radius and direction.
 type CardOpts struct {
-	PadV   float32
-	PadH   float32
-	Gap    float32
-	Radius float32
-	Row    bool
+	PadV       float32
+	PadH       float32
+	Gap        float32
+	Radius     float32
+	Row        bool
+	AlignStart bool
 }
 
 // ToggleRowOpts configures a switch row with title and optional description.

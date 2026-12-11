@@ -22,6 +22,11 @@ func Card(c *ui.Context, st styles.ThemeStyle, variant CardVariant, opts CardOpt
 		if radius <= 0 {
 			radius = st.Radius(styles.RadiusRoleMD)
 		}
+	case CardDanger:
+		role = styles.RoleDanger
+		if radius <= 0 {
+			radius = st.Radius(styles.RadiusRoleSM)
+		}
 	default:
 		if radius <= 0 {
 			radius = st.Radius(styles.RadiusRoleLG)
@@ -30,12 +35,17 @@ func Card(c *ui.Context, st styles.ThemeStyle, variant CardVariant, opts CardOpt
 
 	var el ui.Element
 	if opts.Row {
-		el = ui.Row(c).
+		row := ui.Row(c).
 			WidthPercent(100).
 			Padding(opts.PadV, opts.PadH).
 			Gap(opts.Gap).
-			Radius(radius).
-			AlignItems(ui.Center)
+			Radius(radius)
+		if opts.AlignStart {
+			row.AlignItems(ui.Start)
+		} else {
+			row.AlignItems(ui.Center)
+		}
+		el = row
 	} else {
 		el = ui.Column(c).
 			WidthPercent(100).
