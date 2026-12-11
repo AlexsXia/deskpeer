@@ -16,8 +16,8 @@ struct DeskPeerBarItem: Sendable {
 
 /// Bottom navigation bar. Flat themes render a full-width bar with a divider;
 /// ceramic themes render the floating N4 bar. Page shells own safe-area insets.
-/// The `View` suffix avoids colliding with the legacy private 12T bar type
-/// that lives in DeskPeerApp.swift.
+/// The `View` suffix keeps the legacy 12T bar type name available for its thin
+/// compatibility wrapper.
 struct DeskPeerBottomBarView: View {
     @Environment(\.deskPeerThemeStyle) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -25,6 +25,13 @@ struct DeskPeerBottomBarView: View {
 
     let items: [DeskPeerBarItem]
     let selected: String
+    var selectionAnimation: Animation?
+    var pressAnimation: Animation?
+    var selectedColor: Color?
+    var inactiveColor: Color?
+    var dividerColor: Color?
+    var backgroundColor: Color?
+    var floatingSurfaceStyle: DeskPeerSurfaceStyle?
     let onSelect: (String) -> Void
 
     private var recipe: DeskPeerBarRecipe {
@@ -36,51 +43,68 @@ struct DeskPeerBottomBarView: View {
             barContent
                 .padding(5)
                 .background {
-                    DeskPeerSurface(role: .hero, radius: recipe.radius) {
+                    DeskPeerSurface(
+                        role: .hero,
+                        radius: recipe.radius,
+                        styleOverride: floatingSurfaceStyle
+                    ) {
                         Color.clear
                     }
                 }
         } else {
             VStack(spacing: 0) {
                 Rectangle()
-                    .fill(theme.colors.divider)
+                    .fill(dividerColor ?? theme.colors.border)
                     .frame(height: 1)
                 barContent
                     .padding(.horizontal, recipe.paddingX)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, recipe.paddingY)
             }
-            .background(theme.colors.surface)
+            .background(backgroundColor ?? theme.colors.surface)
         }
     }
 
     private var barContent: some View {
-        HStack(spacing: recipe.kind == .floating ? 4 : theme.spacing.sm) {
+        HStack(spacing: recipe.itemSpacing) {
             ForEach(items, id: \.id) { item in
                 itemView(item)
             }
         }
-        .frame(minHeight: recipe.height)
+        .frame(minHeight: recipe.kind == .floating ? recipe.height : nil)
     }
 
     private func itemView(_ item: DeskPeerBarItem) -> some View {
         let isSelected = item.id == selected
         let foreground = isSelected
-            ? theme.foreground(recipe.selectedForeground)
-            : theme.colors.textMuted
-
-        let iconWeight: Font.Weight = recipe.kind == .floating ? .semibold : .medium
-        let textWeight = recipe.kind == .floating ? 600 : 500
+            ? (selectedColor ?? theme.foreground(recipe.selectedForeground))
+            : (inactiveColor ?? theme.colors.textMuted)
+        let iconWeight = DeskPeerTextStyle(
+            size: recipe.iconSize,
+            weight: isSelected ? recipe.selectedIconWeight : recipe.unselectedIconWeight
+        ).fontWeight
+        let textStyle = DeskPeerTextStyle(
+            size: recipe.textSize,
+            weight: isSelected ? recipe.selectedTextWeight : recipe.unselectedTextWeight
+        )
         return Button {
             guard !isSelected else { return }
-            withAnimation(DeskPeerMotion.selection(reduced: reduceMotion)) {
+            withAnimation(
+                selectionAnimation ?? DeskPeerMotion.selection(reduced: reduceMotion)
+            ) {
                 onSelect(item.id)
             }
         } label: {
             VStack(spacing: 3) {
-                if recipe.kind == .flat {
-                    Capsule()
-                        .fill(isSelected ? theme.colors.accent : Color.clear)
-                        .frame(width: 24, height: 3)
+                if recipe.kind == .flat, recipe.showsIndicator {
+                    ZStack {
+                        Color.clear.frame(width: 24, height: 3)
+                        if isSelected {
+                            Capsule()
+                                .fill(theme.colors.accent)
+                                .frame(width: 24, height: 3)
+                                .matchedGeometryEffect(id: "deskPeerBarIndicator", in: thumbNamespace)
+                        }
+                    }
                 }
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: item.icon)
@@ -97,11 +121,12 @@ struct DeskPeerBottomBarView: View {
                     }
                 }
                 Text(item.label)
-                    .deskPeerFont(theme.text[.caption].weighted(textWeight))
+                    .deskPeerFont(textStyle)
                     .lineLimit(1)
             }
             .foregroundStyle(foreground)
             .frame(maxWidth: .infinity, minHeight: recipe.itemHeight)
+            .padding(.vertical, recipe.itemPaddingV)
             .background {
                 if isSelected && recipe.kind == .floating {
                     DeskPeerSurface(role: .thumb, radius: theme.radii.lg) {
@@ -111,8 +136,20 @@ struct DeskPeerBottomBarView: View {
                 }
             }
             .contentShape(Rectangle())
+            .animation(
+                recipe.showsIndicator ? DeskPeerMotion.feedback(reduced: reduceMotion) : nil,
+                value: isSelected
+            )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(
+            DeskPeerPressButtonStyle(
+                scale: recipe.pressScale,
+                offsetY: recipe.pressOffsetY,
+                pressedOpacity: recipe.pressOpacity,
+                reducedMotion: reduceMotion,
+                animation: pressAnimation
+            )
+        )
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

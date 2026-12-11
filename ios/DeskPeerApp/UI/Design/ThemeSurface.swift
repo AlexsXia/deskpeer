@@ -19,21 +19,33 @@ struct DeskPeerSurface<Content: View>: View {
     let role: DeskPeerSurfaceRole
     let radius: CGFloat
     var state: DeskPeerSurfaceState = []
+    var styleOverride: DeskPeerSurfaceStyle?
+    var decorOpacity: Double = 1
+    var shadowsEnabled: Bool = true
     private let content: () -> Content
 
     init(
         role: DeskPeerSurfaceRole,
         radius: CGFloat,
         state: DeskPeerSurfaceState = [],
+        styleOverride: DeskPeerSurfaceStyle? = nil,
+        decorOpacity: Double = 1,
+        shadowsEnabled: Bool = true,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.role = role
         self.radius = radius
         self.state = state
+        self.styleOverride = styleOverride
+        self.decorOpacity = decorOpacity
+        self.shadowsEnabled = shadowsEnabled
         self.content = content
     }
 
     private var style: DeskPeerSurfaceStyle {
+        if let styleOverride {
+            return styleOverride
+        }
         if state.contains(.selected), role == .listRow {
             return theme.selectedRowSurface
         }
@@ -46,10 +58,10 @@ struct DeskPeerSurface<Content: View>: View {
 
     var body: some View {
         content()
-            .background { background }
-            .overlay { border }
-            .overlay(alignment: .top) { topDecoration }
-            .modifier(DeskPeerShadowModifier(style: style))
+            .background { background.opacity(decorOpacity) }
+            .overlay(alignment: .top) { topDecoration.opacity(decorOpacity) }
+            .overlay { border.opacity(decorOpacity) }
+            .modifier(DeskPeerShadowModifier(style: style, enabled: shadowsEnabled))
     }
 
     @ViewBuilder
@@ -134,9 +146,13 @@ struct DeskPeerSurface<Content: View>: View {
 
 private struct DeskPeerShadowModifier: ViewModifier {
     let style: DeskPeerSurfaceStyle
+    let enabled: Bool
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        if let near = style.shadow {
+        if !enabled {
+            content
+        } else if let near = style.shadow {
             if let far = style.farShadow {
                 content
                     .shadow(color: near.color, radius: near.radius, x: near.x, y: near.y)
