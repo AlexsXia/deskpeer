@@ -826,12 +826,27 @@ ios/DeskPeerApp/UI/
 - 新增 `ColorSwitchKnob`、`RoleSecondary`、`RoleGhost` 语义角色与 `FlatSurfaceStyle.PressedBackground`，生成器同步输出 pressed token；N4 快照仍逐字节一致。
 - 尚未迁移的桌面叶子：`sessionToolButton`、legacy segmented、text/password input、legacy toggle pill、toast/error banner。它们仍有 12T 专用几何与动效，需要按页面声明视觉调整后再迁移。
 
-### 12.4 待完成
+### 12.4 PR 5（Android 组件层，已完成）
 
-- Android `ui/design`、iOS `UI/Design` 组件层与 gallery（进行中）。
-- 12T/极简页面壳与剩余叶子组件迁移。
+- 新增 `android/.../ui/design/`：`ThemeStyle` 语义契约（33 个颜色角色、5 个文字角色、间距/圆角、11 个 surface、5 个 tone、material）、`DeskPeerThemeStyle.resolve(preset, dark, highContrast)`、`LocalThemeStyle` 与 `DeskPeerDesignTheme` 提供器。
+- 三个 token 适配器：`TwelveTThemeStyle`、`MinimalThemeStyle`、`N4ThemeStyle`；N4 复用 `N4TokensGen` 的渐变/倒角/阴影/镜面高光与既有 N4 几何，12T/极简只读生成 token，不写裸色值。
+- 共享组件：`Surface`、`Button`、`Card`、`Field`、`Segmented`、`StatusPill`、`MenuRow`、`ToggleRow`、`ListRow`、`BottomBar`、`Modal`、`Toast`，以及 `ThemeGallery`/`ThemeGalleryPreviews`（6 个 @Preview，覆盖 12T/极简/N4 × 浅/深）。
+- `DeskPeerTheme` 根提供器已注入 `DeskPeerDesignTheme`，现有页面无需改动即可读取 `LocalThemeStyle`；现有 N4/minimal/screens 页面与视觉未迁移、未改变。
+- 验证：`bash gradlew :app:compileDebugKotlin`、`bash gradlew :app:testDebugUnitTest`（307 个测试、0 失败，其中 `ThemeStyleTest` 8 个）。
+
+### 12.5 PR 6（iOS 组件层，已完成）
+
+- 新增 `ios/DeskPeerApp/UI/Design/`：`DeskPeerThemeStyle` 契约（33 个颜色角色、文字/间距/圆角、11 个 surface、5 个 tone、组件 recipe）、`DeskPeerSurface` 统一渲染 flat/ceramic、`ThemeMotion`、`ThemeGalleryView`。
+- 三个 token 适配器：`ThemeStyleTwelveT`、`ThemeStyleMinimal`、`ThemeStyleN4`；N4 复用 `N4TokensGen` 与既有 N4 kit 的 48/44 按钮高度、13/18/24 圆角、46×26 开关、渐变/倒角/镜面高光配方。
+- 11 个共享 SwiftUI 组件：`DeskPeerButton`、`DeskPeerCard`、`DeskPeerField`、`DeskPeerSegmented`、`DeskPeerStatusPill`、`DeskPeerMenuRow`、`DeskPeerToggleRow`、`DeskPeerListRow`、`DeskPeerBottomBarView`、`DeskPeerModal`、`DeskPeerToast`。
+- `RootContentView` 已注入 `\.deskPeerThemeStyle` 环境值；现有页面与视觉未迁移、未改变。
+- 验证：`xcodebuild ... -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build` → `BUILD SUCCEEDED`；token 解析临时可执行程序覆盖 5 种 preset × 浅/深 × 高对比度并通过；`go test ./internal/repoguard` 通过。
+
+### 12.6 待完成
+
+- 12T/极简页面壳与剩余叶子组件迁移：Android/iOS 现有页面尚未改为调用 `ui/design`、`UI/Design` 共享组件；桌面仍有 `sessionToolButton`、legacy segmented、text/password input、legacy toggle pill、toast/error banner。
 - 移动端 N4 包装迁移与共享 section（PR 8+）。
-- 三端 18 组合 gallery 截图验收。
+- 三端 18 组合 gallery 截图验收；移动端暂无持久化 UI 测试目标（iOS 设计层仅做了临时可执行验证）。
 
 ---
 

@@ -1064,3 +1064,14 @@
 - **证据**：2026-12-11 用户 Android 横屏实机截图两张（1024 宽横屏：顶栏 `P2P · 43ms` 与底部快捷键行 + 工具条同时压住画面，远端 Dock 不可点；同设备竖屏可正常操作）。修复后 12T 用 `onSizeChanged` 实测顶/底栏高度内缩舞台，N4 与 iOS（12T/N4）采用同一规则；Android `compileDebugKotlin` + `testDebugUnitTest`、`TestMobileN4DirectoriesCleanWhenPresent`（N4 文件仍 ≤400 行）与 iOS `swiftc -parse` 均通过。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：任何“浮层压在视频上”的会话 HUD，都先在目标视口比例下算一遍是否存在黑边可借；没有黑边就必须内缩舞台并同步 `stageSize`，同时保持“展开才内缩、收起即恢复”。
+
+### L-106 生成器/手写 UI 文件先按 400 行与 150 行门禁拆文件；禁止对整目录执行 `gofmt -w`
+
+- **规则**：
+  1. 新增 UI 代码或生成器逻辑前先做行数预算：单文件 ≤400 行、单函数 ≤150 行。超限时按职责拆文件（例如 `motion_schema.go`、`artifacts.go`），不得靠压缩空行/合并语句规避；移动端 `ui/design`、`UI/Design` 同样受 `internal/repoguard/mobile_design_test.go` 约束。
+  2. 只对本次实际改动的 Go 文件执行 `gofmt -w`；严禁 `gofmt -w internal/... cmd/...` 这类整目录格式化。提交前用 `git diff --stat` 检查是否出现无关文件的纯格式 diff，发现后从 `HEAD^` 恢复这些文件再重新提交/amend。
+  3. 设计层守卫扫描源码前先剥离行注释，避免注释里的主题名（如 `N4`）被当作代码引用误报。
+- **原因**：本次主题组件化中，`internal/uispec/schema.go` 增至 466 行、`emit_mobile.go` 增至 413 行，直接被仓库 UI 行数门禁拦下；同时一次 `gofmt -w internal/ui/desktop cmd/deskpeer` 把 43 个未改动文件的字段对齐全部重排，产生巨大噪声 diff，必须 revert 后 amend 才恢复可评审状态。移动端守卫最初未剥离注释，把组件注释中的“N4”误判为跨主题引用。
+- **证据**：2026-12-11 `feat/theme-componentization-all` 分支：`go test ./internal/repoguard` 报 `schema.go: 466 lines exceeds 400-line UI file limit`、`emit_mobile.go: 413 lines`；`gofmt -w` 后 `git diff --stat` 显示 43 个无关文件，恢复并 amend 为 `05f5aea`；`TestMobileDesignLayerIsolation` 在剥离 `//` 注释后通过。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：行数门禁是设计约束而不是事后补丁信号；格式化只作用于“我改过的文件”，提交前先读 `git diff --stat` 再决定 stage。
