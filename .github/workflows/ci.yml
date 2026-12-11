@@ -179,8 +179,11 @@ jobs:
         run: go vet ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
       - name: test and vet desktop UI package
         if: runner.os == 'macOS' || runner.os == 'Windows'
+        # Explicit -timeout: a wedged MyGo UI/cgo test must fail with a stack dump
+        # in minutes instead of holding the job (and the merge gate) for the whole
+        # job timeout (L-107/L-109).
         run: |
-          go test ./cmd/deskpeer
+          go test -count=1 -timeout 240s ./cmd/deskpeer
           go vet ./cmd/deskpeer
       - name: build control plane
         run: go build ./cmd/deskpeer-server
