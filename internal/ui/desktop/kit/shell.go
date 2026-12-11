@@ -98,20 +98,7 @@ func UserAvatarKeycap(c *ui.Context, tok styles.Tokens, email string, reduceMoti
 
 // BottomDock renders the floating bottom utility dock used on D01/D02 (1160px max width).
 func BottomDock(c *ui.Context, tok styles.Tokens, maxWidth float32, fn func()) {
-	if maxWidth <= 0 {
-		maxWidth = 1160
-	}
-	ui.Row(c).WidthPercent(100).Justify(ui.Center).Padding(0, 20, 14, 20).Shrink(0).Children(func() {
-		dock := ui.Row(c).
-			WidthPercent(100).
-			MaxWidth(maxWidth).
-			Height(54).
-			Padding(0, 14).
-			Gap(12).
-			Radius(styles.RadiusLG).
-			AlignItems(ui.Center)
-		styles.ApplySurface(dock, tok, styles.SurfaceRaised, false, false).Children(fn)
-	})
+	theme.BottomBar(c, styles.N4Theme(tok), theme.BottomBarOpts{MaxWidth: maxWidth}, fn)
 }
 
 // SidebarNavItem renders one category row inside the D04/D05 settings sidebar with a sliding matched-geometry thumb.
