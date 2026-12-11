@@ -867,6 +867,11 @@ ios/DeskPeerApp/UI/
   - 共享 `Card` 的 `theme` 参数默认读取 `LocalThemeStyle.current`，页面不再自行解析 `DeskPeerThemeStyle` 即可直调。
   - 删除 `N4HeroCard`/`N4RaisedCard` 包装；N4 页面与 `MainActivity` 锁屏共 16 处改为 `Card(variant = Hero/Base, padding = ..., gap = 0.dp)` 直调，`animateSize` 站点用 `contentModifier = Modifier.animateContentSize(N4Motion.softSpring(reduced))` 保留展开动画。
   - 验证：`bash gradlew :app:compileDebugKotlin` 通过；完整测试/lint 在批次末尾统一执行。
+- 第六批 Android 页面层直调（N4 按钮与分组标题）：
+  - 新增 Android 组件配方 `ButtonRecipe`/`SectionLabelRecipe`/`ThemeComponentRecipes`，`ThemeStyle` 增加 `components` 字段并给默认空配方；N4 适配器拆出 `N4ThemeComponents.kt`，承载 48/46dp 最小高度、S4/S3 内边距、TextBase SemiBold、18/17 图标、0.42 禁用透明度、0.985 缩放 + 1.5dp 下沉按压缩放、snappy 弹簧、主按钮触感与按压缩影。
+  - 共享 `Button` 的几何/文字/动效参数改为可空并由配方回退，新增配方驱动的按压缩放/位移、轻触反馈、禁用时隐藏阴影与 `LocalThemeStyle` 默认主题；新增共享 `SectionLabel`，配方承载字号/字重与内边距。
+  - 删除 `N4PrimaryButton`/`N4SecondaryButton`/`N4SectionLabel` 包装；19 个文件（含 `MainActivity` 锁屏）约 99 处改为 `DesignButton`/`DesignSectionLabel` 直调，`enabled` 转为 `disabled = !(...)`，`danger = true` 转为 `ButtonVariant.Danger`。
+  - 验证：`bash gradlew :app:compileDebugKotlin` 通过；完整测试/lint 在批次末尾统一执行。
 
 ### 12.5 PR 6（iOS 组件层，已完成）
 
@@ -921,7 +926,8 @@ ios/DeskPeerApp/UI/
 
 - 页面级（screens）迁移：N4、极简与 12T 页面均已直调共享组件并删除主题包装；N4 仅剩 `N4BottomBar` 页面壳与 `N4SessionKindPicker` 页面私有布局，12T/极简仅剩页面私有布局。
 - 桌面通用叶子与绘制件已全部迁移（含 `BrandMark`、`IconWell`）；桌面仅剩页面私有布局，无待迁移的通用组件。
-- 移动端通用叶子已全部迁移（含极简按钮/图标按钮/胶囊/快捷瓦片/输入框/底栏与 N4 滑块/底栏）；剩余为页面私有布局、其余 N4 包装直调与 12T/极简页面包装收敛。
+- Android N4 剩余包装直调：`N4StatusPill`、`N4SegmentedRow`、`N4TextField`、`N4ToggleSwitch`/`N4ToggleRow`、`N4Slider`，以及 `N4Background`/`N4BrandMark`/`N4Stage*` 等页面壳组件；iOS 侧通用叶子已全部直调。
+- 移动端剩余为页面私有布局、Android N4 包装直调与 12T/极简页面包装收敛。
 - 移动端 N4 页面壳与共享 section（PR 8+）。
 - 三端 18 组合 gallery 截图验收；移动端暂无持久化 UI 测试目标（iOS 设计层仅做了临时可执行验证 + `xcodebuild` 编译验证）。
 

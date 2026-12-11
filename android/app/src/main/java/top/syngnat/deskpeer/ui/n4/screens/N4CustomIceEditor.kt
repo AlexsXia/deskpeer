@@ -38,11 +38,12 @@ import top.syngnat.deskpeer.core.session.CUSTOM_TURN_AUTH_KEYS
 import top.syngnat.deskpeer.core.session.CustomTurnNodeDraft
 import top.syngnat.deskpeer.core.session.CustomTurnNodeEditorState
 import top.syngnat.deskpeer.core.session.formatBandwidthBadge
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4TextField
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 @Composable
 internal fun N4CustomTurnNodeRow(
@@ -181,14 +182,21 @@ internal fun N4CustomNodeEditor(
         )
         Row(horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
             if (editor.isEditing) {
-                N4SecondaryButton(stringResource(R.string.custom_ice_cancel_edit), onCancelEdit, Modifier.weight(1f), enabled = !saving)
+                DesignButton(
+                    label = stringResource(R.string.custom_ice_cancel_edit),
+                    onClick = onCancelEdit,
+                    modifier = Modifier.weight(1f),
+                    disabled = saving,
+                    variant = DesignButtonVariant.Secondary,
+                )
             }
-            N4SecondaryButton(
-                text = stringResource(if (editor.isEditing) R.string.custom_ice_update_node else R.string.custom_ice_add_node),
+            DesignButton(
+                label = stringResource(if (editor.isEditing) R.string.custom_ice_update_node else R.string.custom_ice_add_node),
                 onClick = onCommitNode,
                 modifier = Modifier.weight(1f),
-                enabled = !saving && editor.address.isNotBlank(),
+                disabled = !(!saving && editor.address.isNotBlank()),
                 icon = if (editor.isEditing) Icons.Outlined.Check else Icons.Outlined.Add,
+                variant = DesignButtonVariant.Secondary,
             )
         }
     }

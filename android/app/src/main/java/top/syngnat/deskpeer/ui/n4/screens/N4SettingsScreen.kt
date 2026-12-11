@@ -41,9 +41,6 @@ import top.syngnat.deskpeer.ui.components.QrScannerDialog
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SectionLabel
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4Slider
 import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
@@ -51,6 +48,9 @@ import top.syngnat.deskpeer.ui.n4.kit.N4TextField
 import top.syngnat.deskpeer.ui.n4.kit.N4ToggleRow
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 
 /**
  * M01-4 & M07-2: N4 Ceramic Light / Dark Settings screen.
@@ -171,13 +171,19 @@ fun N4SettingsScreen(
                 }
                 if (!uiState.loggedIn) {
                     Spacer(Modifier.height(N4TokensGen.SpaceS3))
-                    N4PrimaryButton(text = stringResource(R.string.settings_sign_in_cta), onClick = onSignIn)
+                    DesignButton(
+                        label = stringResource(R.string.settings_sign_in_cta),
+                        onClick = onSignIn,
+                        variant = DesignButtonVariant.Primary,
+                    )
                 }
             }
 
             // 2. Theme & Color Mode Sync Card
             DesignCard(padding = N4TokensGen.SpaceS4, gap = 0.dp) {
-                N4SectionLabel(stringResource(R.string.settings_theme_sync_title))
+                DesignSectionLabel(
+                    text = stringResource(R.string.settings_theme_sync_title),
+                )
                 val presetKeys = listOf("n4", "12t", "minimal")
                 val presetIndex = presetKeys.indexOf(prefs.themePreset.lowercase()).let { if (it >= 0) it else 1 }
                 N4SegmentedRow(
@@ -209,7 +215,9 @@ fun N4SettingsScreen(
 
             // 3. Pointer, Video Codec & Connection Card
             DesignCard(padding = N4TokensGen.SpaceS4, gap = 0.dp) {
-                N4SectionLabel(stringResource(R.string.settings_touch_title))
+                DesignSectionLabel(
+                    text = stringResource(R.string.settings_touch_title),
+                )
                 Text(
                     text = stringResource(R.string.settings_default_pointer_mode),
                     color = n4.textSecondary,
@@ -281,12 +289,15 @@ fun N4SettingsScreen(
             // 4. Desktop QR Sign-in Approver
             if (uiState.loggedIn) {
                 DesignCard(padding = N4TokensGen.SpaceS4, gap = 0.dp) {
-                    N4SectionLabel(stringResource(R.string.settings_qr_approve_title))
-                    N4PrimaryButton(
-                        text = stringResource(R.string.settings_qr_scan_cta),
-                        enabled = !uiState.busy,
-                        icon = Icons.Outlined.QrCodeScanner,
+                    DesignSectionLabel(
+                        text = stringResource(R.string.settings_qr_approve_title),
+                    )
+                    DesignButton(
+                        label = stringResource(R.string.settings_qr_scan_cta),
                         onClick = { showQrScanner = true },
+                        disabled = uiState.busy,
+                        icon = Icons.Outlined.QrCodeScanner,
+                        variant = DesignButtonVariant.Primary,
                     )
                     Spacer(Modifier.height(N4TokensGen.SpaceS2))
                     N4TextField(
@@ -296,17 +307,20 @@ fun N4SettingsScreen(
                         enabled = !uiState.busy,
                     )
                     Spacer(Modifier.height(N4TokensGen.SpaceS2))
-                    N4SecondaryButton(
-                        text = stringResource(R.string.settings_qr_approve_cta),
-                        enabled = !uiState.busy && qrInput.isNotBlank(),
+                    DesignButton(
+                        label = stringResource(R.string.settings_qr_approve_cta),
                         onClick = { onApproveQrLogin(qrInput) { ok -> if (ok) qrInput = "" } },
+                        disabled = !(!uiState.busy && qrInput.isNotBlank()),
+                        variant = DesignButtonVariant.Secondary,
                     )
                 }
             }
 
             // 5. Server Card
             DesignCard(padding = N4TokensGen.SpaceS4, gap = 0.dp) {
-                N4SectionLabel(stringResource(R.string.settings_server))
+                DesignSectionLabel(
+                    text = stringResource(R.string.settings_server),
+                )
                 N4TextField(
                     value = server,
                     onValueChange = { server = it },
@@ -315,15 +329,17 @@ fun N4SettingsScreen(
                 )
                 Spacer(Modifier.height(N4TokensGen.SpaceS2))
                 Row(horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
-                    N4SecondaryButton(
-                        text = stringResource(R.string.settings_ping_test),
-                        modifier = Modifier.weight(1f),
+                    DesignButton(
+                        label = stringResource(R.string.settings_ping_test),
                         onClick = onPingServer,
+                        modifier = Modifier.weight(1f),
+                        variant = DesignButtonVariant.Secondary,
                     )
-                    N4PrimaryButton(
-                        text = stringResource(R.string.action_save),
-                        modifier = Modifier.weight(1.2f),
+                    DesignButton(
+                        label = stringResource(R.string.action_save),
                         onClick = { onSaveServer(server) },
+                        modifier = Modifier.weight(1.2f),
+                        variant = DesignButtonVariant.Primary,
                     )
                 }
             }
@@ -352,11 +368,11 @@ fun N4SettingsScreen(
             )
 
             if (uiState.loggedIn) {
-                N4SecondaryButton(
-                    text = stringResource(R.string.action_sign_out),
-                    icon = Icons.AutoMirrored.Outlined.Logout,
-                    danger = true,
+                DesignButton(
+                    label = stringResource(R.string.action_sign_out),
                     onClick = onSignOut,
+                    icon = Icons.AutoMirrored.Outlined.Logout,
+                    variant = DesignButtonVariant.Danger,
                 )
             }
         }

@@ -27,14 +27,14 @@ import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.update.UpdateProxyConfig
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SectionLabel
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.kit.N4TextField
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 
 @Composable
 internal fun N4UpdateProxySection(
@@ -67,7 +67,10 @@ internal fun N4UpdateProxySection(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
         ) {
-            N4SectionLabel(stringResource(R.string.update_proxy_title), modifier = Modifier.weight(1f))
+            DesignSectionLabel(
+                text = stringResource(R.string.update_proxy_title),
+                modifier = Modifier.weight(1f),
+            )
             val badgeText = when (savedConfig.mode) {
                 UpdateProxyConfig.MODE_DIRECT -> stringResource(R.string.update_proxy_mode_direct)
                 UpdateProxyConfig.MODE_MANUAL -> savedConfig.displaySummary()
@@ -171,26 +174,29 @@ internal fun N4UpdateProxySection(
 
         Spacer(Modifier.height(N4TokensGen.SpaceS3))
         Row(horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
-            N4SecondaryButton(
-                text = stringResource(if (testing) R.string.update_proxy_testing else R.string.update_proxy_test),
-                enabled = !testing,
-                modifier = Modifier.weight(1f),
+            DesignButton(
+                label = stringResource(if (testing) R.string.update_proxy_testing else R.string.update_proxy_test),
                 onClick = { onTest(draft()) },
+                modifier = Modifier.weight(1f),
+                disabled = testing,
+                variant = DesignButtonVariant.Secondary,
             )
             if (mode == UpdateProxyConfig.MODE_MANUAL) {
-                N4PrimaryButton(
-                    text = stringResource(R.string.update_proxy_save),
-                    enabled = !testing,
-                    modifier = Modifier.weight(1f),
+                DesignButton(
+                    label = stringResource(R.string.update_proxy_save),
                     onClick = { onSave(draft()) },
+                    modifier = Modifier.weight(1f),
+                    disabled = testing,
+                    variant = DesignButtonVariant.Primary,
                 )
             }
             if (mode != UpdateProxyConfig.MODE_SYSTEM || savedConfig.mode != UpdateProxyConfig.MODE_SYSTEM || address.isNotBlank()) {
-                N4SecondaryButton(
-                    text = stringResource(R.string.update_proxy_reset),
-                    enabled = !testing,
-                    modifier = Modifier.weight(0.8f),
+                DesignButton(
+                    label = stringResource(R.string.update_proxy_reset),
                     onClick = onReset,
+                    modifier = Modifier.weight(0.8f),
+                    disabled = testing,
+                    variant = DesignButtonVariant.Secondary,
                 )
             }
         }

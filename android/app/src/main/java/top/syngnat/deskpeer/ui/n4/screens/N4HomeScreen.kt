@@ -54,13 +54,13 @@ import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
 import top.syngnat.deskpeer.ui.n4.kit.N4BrandMark
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.kit.N4TextField
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 @Composable
 fun N4HomeScreen(
@@ -179,15 +179,17 @@ fun N4HomeScreen(
                             )
                             Spacer(Modifier.height(N4TokensGen.SpaceS2))
                             Row(horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
-                                N4SecondaryButton(
-                                    text = stringResource(R.string.action_refresh),
-                                    modifier = Modifier.weight(1f),
+                                DesignButton(
+                                    label = stringResource(R.string.action_refresh),
                                     onClick = onRefresh,
-                                )
-                                N4PrimaryButton(
-                                    text = stringResource(R.string.bottom_code),
                                     modifier = Modifier.weight(1f),
+                                    variant = DesignButtonVariant.Secondary,
+                                )
+                                DesignButton(
+                                    label = stringResource(R.string.bottom_code),
                                     onClick = onOpenGuest,
+                                    modifier = Modifier.weight(1f),
+                                    variant = DesignButtonVariant.Primary,
                                 )
                             }
                         }

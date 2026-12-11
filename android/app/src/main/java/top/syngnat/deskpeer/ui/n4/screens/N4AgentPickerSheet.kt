@@ -48,11 +48,12 @@ import top.syngnat.deskpeer.core.model.AgentDescriptor
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
 import top.syngnat.deskpeer.core.session.AgentSessionState
 import top.syngnat.deskpeer.core.session.pathsEqual
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -211,11 +212,12 @@ private fun N4AgentListTab(
 ) {
     val n4 = LocalN4Palette.current
     Column(verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
-        N4SecondaryButton(
-            text = stringResource(R.string.agent_refresh_catalog),
-            icon = Icons.Outlined.Refresh,
-            enabled = !refreshing,
+        DesignButton(
+            label = stringResource(R.string.agent_refresh_catalog),
             onClick = onRefreshCatalog,
+            disabled = refreshing,
+            icon = Icons.Outlined.Refresh,
+            variant = DesignButtonVariant.Secondary,
         )
         if (agents.isEmpty()) {
             Text(

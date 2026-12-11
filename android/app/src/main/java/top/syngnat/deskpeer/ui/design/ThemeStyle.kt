@@ -187,6 +187,7 @@ data class ThemeStyle(
     val radii: ThemeRadii,
     val surfaces: ThemeSurfaces,
     val tones: ThemeTones,
+    val components: ThemeComponentRecipes = ThemeComponentRecipes(),
 ) {
     fun surface(role: SurfaceRole): SurfaceStyle = when (role) {
         SurfaceRole.Primary -> surfaces.primary
