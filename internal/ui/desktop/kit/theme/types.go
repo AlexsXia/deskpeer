@@ -48,6 +48,8 @@ type ButtonOpts struct {
 	BorderWidth       float32
 	Active            bool
 	Danger            bool
+	IconOnly          bool
+	NoPadding         bool
 	Disabled          bool
 	FullWidth         bool
 	ReduceMotion      bool
