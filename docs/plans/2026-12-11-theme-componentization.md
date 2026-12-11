@@ -799,7 +799,41 @@ ios/DeskPeerApp/UI/
 
 ---
 
-## 12. 附录：术语
+## 12. 实施记录（2026-12-11）
+
+### 12.1 PR 2（已完成）
+
+- 新增桌面 `styles.ThemeStyle` 语义接口，`N4Theme` 委托现有 `ApplySurface`，`NewFlatTheme` 提供数据驱动的 flat 渲染。
+- 新增 `kit/theme` 的 `Button`、`Card`、`Field`、`Segmented`、`StatusPill`、`MenuRow`；N4 旧函数改为薄包装，N4 light/dark 快照逐字节一致。
+
+### 12.2 PR 3（已完成）
+
+- `ui-spec` schema 接受 `schemaVersion` 1/2；`material=flat` 的 preset 使用 `flatSurfaces`，不再要求 `surfaces`/`chamfers`/`brandGinkgo`。
+- 新增 `ui-spec/styles/12t-tokens.json` 与 `minimal-tokens.json`，覆盖语义颜色、字号/字重、间距/圆角、11 个 flat surface 与高对比度颜色。
+- `LoadAndValidate` 扫描 `ui-spec/styles/*-tokens.json`，陶瓷 preset 仍加载为 `Bundle.Styles`，flat preset 按 ID 排序进入 `Bundle.Flat`。
+- 生成器新增：
+  - Go：`internal/ui/desktop/styles/tokens_12t_gen.go`、`tokens_minimal_gen.go`，导出 `TwelveTTheme(dark, highContrast)`、`MinimalTheme(dark, highContrast)`；
+  - Android：`ui/design/tokens/TwelveTTokensGen.kt`、`MinimalTokensGen.kt`；
+  - iOS：`UI/Design/Tokens/TwelveTTokensGen.swift`、`MinimalTokensGen.swift`。
+- 新增 `ColorSwitchKnob` 语义角色；`TestLoadAndEmitAllTargets` 覆盖 12 个生成产物，新增 `TestFlatPresetsCoverSemanticRoles`。
+
+### 12.3 PR 4（桌面部分已完成）
+
+- 第二批共享组件：`ToggleSwitch`、`ToggleRow`、`ListRow`、`BottomBar`、`Modal`、`Toast`；N4 的 `kit.ToggleSwitch`、`ToggleRow`、`ListRow`、`BottomDock`、`ModalOverlay`、`ToastOverlay` 改为薄包装。
+- `kit/theme.BackdropColor` 按 `ThemeStyle.Dark()` 复用 N4 的 0.42/0.68 遮罩透明度；N4 快照仍逐字节一致。
+- 新增 `palette.themeStyle` 适配器与 `app.currentThemeStyle`，12T/极简 palette 可渲染共享组件；`elevatedCard` 已迁移到 `theme.Card`，桌面 `cmd/deskpeer` 测试通过。
+- 尚未迁移的桌面叶子：`primaryButton`/`secondaryButton`/toolbar 按钮、legacy segmented、text/password input、legacy toggle pill、toast/error banner。它们仍有 12T 专用几何与动效，需要按页面声明视觉调整后再迁移。
+
+### 12.4 待完成
+
+- Android `ui/design`、iOS `UI/Design` 组件层与 gallery（进行中）。
+- 12T/极简页面壳与剩余叶子组件迁移。
+- 移动端 N4 包装迁移与共享 section（PR 8+）。
+- 三端 18 组合 gallery 截图验收。
+
+---
+
+## 13. 附录：术语
 
 - **ThemeStyle**：主题样式对象，包含语义 token 与 material 描述。
 - **Material**：`flat`（纯色/边框/轻阴影）或 `ceramic`（渐变/倒角/多层阴影）。
