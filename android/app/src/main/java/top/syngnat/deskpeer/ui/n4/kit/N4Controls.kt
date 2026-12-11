@@ -29,45 +29,10 @@ import top.syngnat.deskpeer.ui.design.SurfaceStyle
 import top.syngnat.deskpeer.ui.design.TextStyleRole
 import top.syngnat.deskpeer.ui.design.components.BottomBar as DesignBottomBar
 import top.syngnat.deskpeer.ui.design.components.BottomBarItem
-import top.syngnat.deskpeer.ui.design.components.SegmentItem
-import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
-
-/**
- * Signature Desktop-grade N4 SegmentedGroove with carved inner shadow and a physically spring-gliding
- * porcelain thumb (matches Desktop SegmentedGroove + ApplyMatchedThumb).
- */
-@Composable
-fun N4SegmentedRow(
-    items: List<String>,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    if (items.isEmpty()) return
-    val n4 = LocalN4Palette.current
-    val reduced = rememberN4ReducedMotion()
-    val haptic = LocalHapticFeedback.current
-    val theme = remember(n4.dark) { DeskPeerThemeStyle.resolve(N4TokensGen.PRESET_ID, n4.dark) }
-
-    DesignSegmented(
-        items = items.map { SegmentItem(label = it) },
-        selectedIndex = selectedIndex,
-        onSelect = { index ->
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onSelect(index)
-        },
-        theme = theme,
-        modifier = modifier,
-        fullWidth = true,
-        height = 44.dp,
-        inactiveColor = n4.textMuted,
-        thumbAnimationSpec = N4Motion.snappySpring(reduced),
-    )
-}
 
 /**
  * Floating N4 ceramic 3-Tab bottom dock with multi-layer drop shadow and a physically spring-gliding active porcelain pill.

@@ -4,6 +4,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.ui.design.ButtonRecipe
 import top.syngnat.deskpeer.ui.design.SectionLabelRecipe
+import top.syngnat.deskpeer.ui.design.SegmentedRecipe
 import top.syngnat.deskpeer.ui.design.ShadowStyle
 import top.syngnat.deskpeer.ui.design.StatusPillRecipe
 import top.syngnat.deskpeer.ui.design.TextStyleRole
@@ -67,6 +68,12 @@ internal fun n4ComponentRecipes(dark: Boolean): ThemeComponentRecipes {
             dotSize = 7.dp,
             labelWeight = FontWeight.SemiBold,
             borderForegroundAlpha = 0.22f,
+        ),
+        segmented = SegmentedRecipe(
+            height = 44.dp,
+            inactiveColor = pick(dark, t.LightTextMuted, t.DarkTextMuted),
+            selectionStiffness = N4MotionTokensGen.SNAPPY_STIFFNESS,
+            hapticOnSelect = true,
         ),
     )
 }

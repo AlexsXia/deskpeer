@@ -54,13 +54,14 @@ import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
 import top.syngnat.deskpeer.ui.n4.kit.N4BrandMark
-import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4TextField
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
+import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
+import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
 @Composable
 fun N4HomeScreen(
@@ -143,11 +144,11 @@ fun N4HomeScreen(
             item {
                 val onlineCount = uiState.devices.count { !it.isWoLRelay && it.online }
                 val favCount = uiState.devices.count { it.favorite }
-                N4SegmentedRow(
+                DesignSegmented(
                     items = listOf(
-                        "${stringResource(R.string.filter_all)} (${uiState.devices.size})",
-                        "${stringResource(R.string.filter_online)} ($onlineCount)",
-                        "${stringResource(R.string.filter_favorites)} ($favCount)",
+                        SegmentItem(label = "${stringResource(R.string.filter_all)} (${uiState.devices.size})"),
+                        SegmentItem(label = "${stringResource(R.string.filter_online)} ($onlineCount)"),
+                        SegmentItem(label = "${stringResource(R.string.filter_favorites)} ($favCount)"),
                     ),
                     selectedIndex = filterTab,
                     onSelect = { filterTab = it },

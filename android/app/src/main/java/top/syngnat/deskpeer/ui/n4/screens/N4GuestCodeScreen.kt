@@ -62,7 +62,6 @@ import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
-import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4TextField
 import top.syngnat.deskpeer.ui.n4.kit.N4ToggleSwitch
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
@@ -73,6 +72,8 @@ import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
+import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
+import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
 /**
  * M01-3: Native OS numeric keyboard input + 3x3 ceramic code slots + 1-tap Paste/Clear +
@@ -143,10 +144,10 @@ fun N4GuestCodeScreen(
                 gap = 0.dp,
                 contentModifier = Modifier.animateContentSize(N4Motion.softSpring(reduced)),
             ) {
-                N4SegmentedRow(
+                DesignSegmented(
                     items = listOf(
-                        stringResource(R.string.guest_mode_manual),
-                        stringResource(R.string.guest_mode_unattended),
+                        SegmentItem(label = stringResource(R.string.guest_mode_manual)),
+                        SegmentItem(label = stringResource(R.string.guest_mode_unattended)),
                     ),
                     selectedIndex = connectMode,
                     onSelect = {
@@ -275,11 +276,11 @@ fun N4GuestCodeScreen(
                 ) {
                     Column {
                         Spacer(Modifier.height(N4TokensGen.SpaceS3))
-                        N4SegmentedRow(
+                        DesignSegmented(
                             items = listOf(
-                                stringResource(R.string.perm_mode_full),
-                                stringResource(R.string.perm_mode_view),
-                                stringResource(R.string.perm_mode_files),
+                                SegmentItem(label = stringResource(R.string.perm_mode_full)),
+                                SegmentItem(label = stringResource(R.string.perm_mode_view)),
+                                SegmentItem(label = stringResource(R.string.perm_mode_files)),
                             ),
                             selectedIndex = permissionMode,
                             onSelect = { permissionMode = it },

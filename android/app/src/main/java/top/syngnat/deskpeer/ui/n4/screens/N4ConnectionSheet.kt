@@ -35,13 +35,14 @@ import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
-import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4TextField
 import top.syngnat.deskpeer.ui.n4.kit.N4ToggleRow
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
+import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -166,10 +167,10 @@ fun N4ConnectionPrepSheet(
                         fontSize = N4TokensGen.TextXs,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    N4SegmentedRow(
+                    DesignSegmented(
                         items = listOf(
-                            stringResource(R.string.control_mode_virtual_mouse),
-                            stringResource(R.string.control_mode_direct),
+                            SegmentItem(label = stringResource(R.string.control_mode_virtual_mouse)),
+                            SegmentItem(label = stringResource(R.string.control_mode_direct)),
                         ),
                         selectedIndex = if (defaultPointerMode == "virtual_mouse") 0 else 1,
                         onSelect = { idx -> onSetDefaultPointerMode(if (idx == 0) "virtual_mouse" else "direct_touch") },

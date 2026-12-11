@@ -59,10 +59,11 @@ import kotlinx.coroutines.withContext
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.AndroidLocalFsProvider
 import top.syngnat.deskpeer.core.session.SessionEngine
-import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
+import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
+import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
 private val DUAL_PANE_MIN_WIDTH = 680.dp
 
@@ -294,8 +295,8 @@ fun N4FileManagerScreen(
                             .background(n4.heroStart)
                             .padding(horizontal = N4TokensGen.SpaceS3, vertical = N4TokensGen.SpaceS2),
                     ) {
-                        N4SegmentedRow(
-                            items = listOf(localTabText, remoteTabText),
+                        DesignSegmented(
+                            items = listOf(SegmentItem(label = localTabText), SegmentItem(label = remoteTabText)),
                             selectedIndex = activeTab,
                             onSelect = { activeTab = it },
                         )

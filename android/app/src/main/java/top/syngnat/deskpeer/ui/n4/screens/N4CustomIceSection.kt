@@ -47,7 +47,6 @@ import top.syngnat.deskpeer.core.session.prepareCustomIceSubmit
 import top.syngnat.deskpeer.core.session.shouldShowCustomIceActions
 import top.syngnat.deskpeer.core.session.shouldShowCustomIceFields
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
-import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4TextField
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
@@ -57,6 +56,8 @@ import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
+import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
+import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
 @Composable
 fun N4CustomIceSection(
@@ -116,11 +117,11 @@ fun N4CustomIceSection(
         Text(stringResource(R.string.custom_ice_subtitle), color = n4.textMuted, fontSize = N4TokensGen.TextXs)
         Spacer(Modifier.height(N4TokensGen.SpaceS2))
 
-        N4SegmentedRow(
+        DesignSegmented(
             items = listOf(
-                stringResource(R.string.custom_ice_mode_off),
-                stringResource(R.string.custom_ice_mode_custom_only),
-                stringResource(R.string.custom_ice_mode_merge),
+                SegmentItem(label = stringResource(R.string.custom_ice_mode_off)),
+                SegmentItem(label = stringResource(R.string.custom_ice_mode_custom_only)),
+                SegmentItem(label = stringResource(R.string.custom_ice_mode_merge)),
             ),
             selectedIndex = CUSTOM_ICE_MODE_KEYS.indexOf(mode).coerceAtLeast(0),
             onSelect = { idx ->

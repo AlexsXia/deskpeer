@@ -41,7 +41,6 @@ import top.syngnat.deskpeer.ui.components.QrScannerDialog
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
-import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4Slider
 import top.syngnat.deskpeer.ui.n4.kit.N4TextField
 import top.syngnat.deskpeer.ui.n4.kit.N4ToggleRow
@@ -51,6 +50,8 @@ import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
+import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
+import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
 /**
  * M01-4 & M07-2: N4 Ceramic Light / Dark Settings screen.
@@ -187,22 +188,22 @@ fun N4SettingsScreen(
                 )
                 val presetKeys = listOf("n4", "12t", "minimal")
                 val presetIndex = presetKeys.indexOf(prefs.themePreset.lowercase()).let { if (it >= 0) it else 1 }
-                N4SegmentedRow(
+                DesignSegmented(
                     items = listOf(
-                        stringResource(R.string.settings_preset_n4),
-                        stringResource(R.string.settings_preset_12t),
-                        stringResource(R.string.settings_preset_minimal),
+                        SegmentItem(label = stringResource(R.string.settings_preset_n4)),
+                        SegmentItem(label = stringResource(R.string.settings_preset_12t)),
+                        SegmentItem(label = stringResource(R.string.settings_preset_minimal)),
                     ),
                     selectedIndex = presetIndex,
                     onSelect = { idx -> onUpdatePreferences(prefs.copy(themePreset = presetKeys[idx])) },
                 )
                 Spacer(Modifier.height(N4TokensGen.SpaceS2))
                 val modeKeys = listOf("light", "dark", "system")
-                N4SegmentedRow(
+                DesignSegmented(
                     items = listOf(
-                        stringResource(R.string.settings_color_light),
-                        stringResource(R.string.settings_color_dark),
-                        stringResource(R.string.settings_color_system),
+                        SegmentItem(label = stringResource(R.string.settings_color_light)),
+                        SegmentItem(label = stringResource(R.string.settings_color_dark)),
+                        SegmentItem(label = stringResource(R.string.settings_color_system)),
                     ),
                     selectedIndex = modeKeys.indexOf(prefs.colorMode.lowercase()).coerceAtLeast(0),
                     onSelect = { idx -> onUpdatePreferences(prefs.copy(colorMode = modeKeys[idx])) },
@@ -226,10 +227,10 @@ fun N4SettingsScreen(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.height(N4TokensGen.SpaceS1))
-                N4SegmentedRow(
+                DesignSegmented(
                     items = listOf(
-                        stringResource(R.string.control_mode_virtual_mouse),
-                        stringResource(R.string.control_mode_direct),
+                        SegmentItem(label = stringResource(R.string.control_mode_virtual_mouse)),
+                        SegmentItem(label = stringResource(R.string.control_mode_direct)),
                     ),
                     selectedIndex = if (uiState.defaultPointerMode == "virtual_mouse") 0 else 1,
                     onSelect = { idx -> onSetDefaultPointerMode(if (idx == 0) "virtual_mouse" else "direct_touch") },
