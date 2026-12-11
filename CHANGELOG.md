@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.9
+
+### 中文
+
+- **修复**：修复 120 fps 会话在 100 Hz 显示器上解码输入队列溢出、反复等待关键帧导致的 0 FPS 停顿；请求帧率会按本机显示器刷新率收敛，解码输入队列由 24 帧扩到 60 帧。
+- **修复**：修复切换 HEVC / H.264 / VP9 / VP8 时请求被降级回当前 SDP 中的 AV1、点击无反应的问题；现在按远端 agent 支持的编码下发并重新协商。
+- **优化**：FPS tooltip 会显示当前 TURN 节点上限，并说明实际帧率受本机显示器刷新率限制。
+
+#### 技术细节
+
+- `ControlVideo` 发送前用 `clampFPSForLocalDisplay` 将 FPS 收敛到主显示器刷新率；UI 仍保留用户选择。
+- `currentVideoCodecPreference` 不再把显式选择降级到当前 SDP；`codecUnavailableReason` 只按本机/agent 能力禁用。
+- `videoIVFFrameQueueCap` 24 → 60，吸收 120 fps 突发并减少“等关键帧”停顿。
+
+### English
+
+- **Fixed**: Fixed 0 FPS stalls on 120 fps sessions over a 100 Hz display: the decoder queue overflowed and waited for keyframes. Requested FPS is now clamped to the display refresh and the queue grew from 24 to 60 frames.
+- **Fixed**: Fixed HEVC / H.264 / VP9 / VP8 switches being downgraded to the currently negotiated AV1, so the codec buttons looked unresponsive. The explicit choice is now sent to the host for renegotiation.
+- **Improved**: The FPS tooltip now shows the active TURN node cap and notes that presented FPS is limited by the local display refresh rate.
+
 ## 0.1.8
 
 ### 中文

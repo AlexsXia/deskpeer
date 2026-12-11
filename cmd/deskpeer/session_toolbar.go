@@ -650,7 +650,7 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 								c, p,
 								[]string{"30", "60", "90", "120"},
 								cs.videoFPSIndex,
-								tr("Up to 120 fps on P2P (60 fps default). TURN supports up to 60 fps on standard relays (<16 Mbps) and up to 120 fps on ≥16 Mbps or uncapped custom relays."),
+								cs.fpsControlTooltip(),
 								func(idx int) {
 									if idx < 0 || idx >= len(protocol.VideoFPSOptions) {
 										idx = protocol.FPSIndex(60)

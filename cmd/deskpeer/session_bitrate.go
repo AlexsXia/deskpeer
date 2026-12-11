@@ -9,6 +9,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/netlink"
+	"syngnat.top/deskpeer/internal/protocol"
 )
 
 func (cs *controllerSession) applyVideoCodecChoice(idx int) {
@@ -80,6 +81,67 @@ func formatTURNBitrateCapLabel(relayCapKbps, maxSliderMbps int) string {
 		return fmt.Sprintf("TURN ≤ %d Mbps", effectiveKbps/1000)
 	}
 	return fmt.Sprintf("TURN ≤ %.1f Mbps", float64(effectiveKbps)/1000.0)
+}
+
+// formatFPSControlTooltip explains the frame-rate ceiling the user can
+// actually expect: the relay node's own cap, and whether this device can
+// hardware-decode the active codec. Without the second half, a 200 Mbps relay
+// plus a 120 fps request looks broken on machines that only software-decode
+// AV1 at 1440p.
+func formatFPSControlTooltip(relayCapKbps int, nodeLabel string, hardwareDecode bool) string {
+	var b string
+	if relayCapKbps > 0 {
+		maxFPS := 120
+		if relayCapKbps < 16000 {
+			maxFPS = 60
+		}
+		node := strings.TrimSpace(nodeLabel)
+		if node == "" {
+			node = tr("TURN relay")
+		}
+		b = trf("Current TURN relay %s (%s Mbps) supports up to %d fps.", node, formatRelayMbps(relayCapKbps), maxFPS)
+	} else {
+		b = tr("Up to 120 fps on P2P (60 fps default).")
+	}
+	if !hardwareDecode {
+		b += " " + tr("This device has no hardware decoder for the active codec, so software decoding may not sustain 120 fps.")
+	}
+	b += " " + tr("Presented FPS is also capped by the local display refresh rate.")
+	return b
+}
+
+func formatRelayMbps(kbps int) string {
+	if kbps <= 0 {
+		return "0"
+	}
+	if kbps%1000 == 0 {
+		return fmt.Sprintf("%d", kbps/1000)
+	}
+	return fmt.Sprintf("%.1f", float64(kbps)/1000)
+}
+
+func (cs *controllerSession) fpsControlTooltip() string {
+	if cs == nil {
+		return tr("Up to 120 fps on P2P (60 fps default).")
+	}
+	relayCapKbps := cs.activeTURNBitrateCapKbps()
+	node := ""
+	if relayCapKbps > 0 && cs.app != nil {
+		node = cs.app.turnNodeDisplayName(cs.turnHost)
+	}
+	return formatFPSControlTooltip(relayCapKbps, node, cs.activeCodecHardwareDecodeAvailable())
+}
+
+func (cs *controllerSession) activeCodecHardwareDecodeAvailable() bool {
+	if cs == nil {
+		return true
+	}
+	codec := cs.effectiveSelectedOrActiveCodec()
+	if codec == protocol.VideoCodecAuto {
+		return true
+	}
+	device, ok := desktopHardwareDecodeDevice(codec)
+	return ok && strings.TrimSpace(device) != ""
 }
 
 func bitratePresetSteps(minMbps, maxSliderMbps int) []int {

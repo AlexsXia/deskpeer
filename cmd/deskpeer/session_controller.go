@@ -1173,6 +1173,29 @@ func (cs *controllerSession) effectiveSharpText444() bool {
 	return on && !disabled
 }
 
+func clampFPSForLocalDisplay(fps, hz int) int {
+	if hz >= 30 && fps > hz {
+		return hz
+	}
+	return fps
+}
+
+// localDisplayRefreshHz reports the refresh rate of the primary display. The
+// session window presents on that display, so requesting more encoded FPS than
+// it can show only makes the decoder drop frames and overflow its stdin queue.
+var localDisplayRefreshHz = func() int {
+	monitors := capture.New().Monitors()
+	for _, mon := range monitors {
+		if mon.Primary && mon.RefreshRate > 0 {
+			return mon.RefreshRate
+		}
+	}
+	if len(monitors) > 0 {
+		return monitors[0].RefreshRate
+	}
+	return 0
+}
+
 func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, bool) {
 	if cs.videoFPSIndex < 0 || cs.videoFPSIndex >= len(protocol.VideoFPSOptions) || cs.videoResolutionIndex < 0 || cs.videoResolutionIndex >= len(cs.resolutionPresets) {
 		return protocol.VideoSettings{}, false
@@ -1216,9 +1239,15 @@ func (cs *controllerSession) currentVideoCodecPreference() protocol.VideoCodec {
 		pref = cs.preferredVideoCodec
 	}
 	pref = normalizePreferredVideoCodec(pref)
-	negotiated := cs.effectiveNegotiatedCodecsLocked()
-	if len(negotiated) > 0 {
-		return selectBestNegotiatedCodec(pref, negotiated)
+	// An explicit user choice must reach the host even when the current SDP
+	// only negotiated the previous codec: ControlVideo reconfigures the host
+	// encoder and triggers a fresh offer. Only fall back when the agent does
+	// not advertise the requested codec at all.
+	if len(cs.agentVideoCodecs) > 0 && !protocol.VideoCodecSupported(pref, cs.agentVideoCodecs) {
+		negotiated := cs.effectiveNegotiatedCodecsLocked()
+		if len(negotiated) > 0 {
+			return selectBestNegotiatedCodec(pref, negotiated)
+		}
 	}
 	return pref
 }
@@ -1245,6 +1274,10 @@ func (cs *controllerSession) sendVideoSettings() {
 	if !ok {
 		return
 	}
+	// The UI keeps the user's 120 fps selection, but the encoder only needs to
+	// produce what this display can present; requesting more overruns the
+	// decoder stdin queue and stalls the stream.
+	settings.FPS = clampFPSForLocalDisplay(settings.FPS, localDisplayRefreshHz())
 	if settings.FPS > 0 {
 		cs.targetVideoFPSAtomic.Store(int32(settings.FPS))
 	}
