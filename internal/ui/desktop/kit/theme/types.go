@@ -5,6 +5,8 @@
 package theme
 
 import (
+	"github.com/egoist/mygo/ui"
+
 	"syngnat.top/deskpeer/internal/ui/desktop/icons"
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
@@ -21,15 +23,22 @@ const (
 
 // ButtonOpts customizes height, icon, disabled, and full-width behavior.
 type ButtonOpts struct {
-	Key          string
-	Tooltip      string
-	Icon         icons.Name
-	TrailingIcon icons.Name
-	Height       float32
-	Radius       float32
-	Disabled     bool
-	FullWidth    bool
-	ReduceMotion bool
+	Key               string
+	Tooltip           string
+	Icon              icons.Name
+	IconSVG           *ui.SVG
+	TrailingIcon      icons.Name
+	Height            float32
+	Width             float32
+	PadX              float32
+	Radius            float32
+	FontSize          float32
+	IconSize          float32
+	Disabled          bool
+	FullWidth         bool
+	ReduceMotion      bool
+	NoHoverPose       bool
+	NoDisabledOpacity bool
 }
 
 // SegmentItem describes a single option inside a Segmented control.

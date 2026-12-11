@@ -90,15 +90,24 @@ func (p palette) themeSurfaces() map[styles.SurfaceRole]styles.FlatSurfaceStyle 
 	}
 	return map[styles.SurfaceRole]styles.FlatSurfaceStyle{
 		styles.RolePrimary: {
-			Background:      p.Accent,
-			HoverBackground: p.AccentHover,
-			Border:          p.Accent,
+			Background:        p.Accent,
+			HoverBackground:   p.AccentHover,
+			PressedBackground: p.AccentPressed,
+			Border:            p.Accent,
 		},
 		styles.RoleKeycap: {
-			Background:      p.FlatButtonBG,
-			HoverBackground: p.FlatButtonHoverBG,
-			Border:          p.Border,
-			BorderWidth:     1,
+			Background:        p.FlatButtonBG,
+			HoverBackground:   p.FlatButtonHoverBG,
+			PressedBackground: p.SurfacePressed,
+			Border:            p.Border,
+			BorderWidth:       1,
+		},
+		styles.RoleSecondary: {
+			Background:        p.secondaryButtonBG(),
+			HoverBackground:   p.FlatButtonHoverBG,
+			PressedBackground: p.SurfacePressed,
+			Border:            p.Border,
+			BorderWidth:       1,
 		},
 		styles.RoleDanger: {
 			Background:  p.DangerSoft,
@@ -150,6 +159,13 @@ func (p palette) themeSurfaces() map[styles.SurfaceRole]styles.FlatSurfaceStyle 
 			Shadows:     cardShadow,
 		},
 	}
+}
+
+func (p palette) secondaryButtonBG() ui.Color {
+	if !p.Dark {
+		return p.CardBG
+	}
+	return p.FlatButtonBG
 }
 
 func (p palette) themeTones() map[styles.Tone]styles.TonePalette {

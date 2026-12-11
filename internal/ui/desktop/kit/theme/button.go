@@ -26,7 +26,7 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 		h, padX, gap = 34, 12, 6
 		textRole, weight = styles.TextRoleLabel, 500
 		fgRole = styles.ColorTextPrimary
-		surfaceRole = styles.RoleKeycap
+		surfaceRole = styles.RoleSecondary
 		trailingSize = float32(icons.SizeXS)
 		trailingRole = styles.ColorTextMuted
 	case ButtonDanger:
@@ -43,9 +43,20 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 	if opts.Height > 0 {
 		h = opts.Height
 	}
+	if opts.PadX > 0 {
+		padX = opts.PadX
+	}
 	r := opts.Radius
 	if r <= 0 {
 		r = st.Radius(styles.RadiusRoleSM)
+	}
+	fontSize := st.FontSize(textRole)
+	if opts.FontSize > 0 {
+		fontSize = opts.FontSize
+	}
+	iconSize := float32(icons.SizeSM)
+	if opts.IconSize > 0 {
+		iconSize = opts.IconSize
 	}
 	if opts.Key != "" {
 		c.Key(opts.Key)
@@ -58,18 +69,24 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 		Radius(r).
 		Center().
 		Disabled(opts.Disabled)
+	if opts.Width > 0 {
+		btn.Width(opts.Width)
+	}
 	if opts.Tooltip != "" {
 		btn.Tooltip(opts.Tooltip)
 	}
 	if opts.FullWidth {
 		btn.WidthPercent(100)
-	} else {
+	} else if opts.Width <= 0 {
 		btn.Shrink(0)
 	}
 	if opts.Disabled {
-		btn.Opacity(motion.DisabledOpacity)
+		if !opts.NoDisabledOpacity {
+			btn.Opacity(motion.DisabledOpacity)
+		}
 	} else {
-		motion.ApplyTactilePose(btn, btn.Hovered(), btn.Pressed(), opts.ReduceMotion)
+		hovered := btn.Hovered() && !opts.NoHoverPose
+		motion.ApplyTactilePose(btn, hovered, btn.Pressed(), opts.ReduceMotion)
 		motion.ApplySurfaceTransition(btn, opts.ReduceMotion)
 	}
 
@@ -80,15 +97,18 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 	btn = st.ApplySurface(btn, surfaceRole, styles.SurfaceState{
 		Hovered: btn.Hovered() && !opts.Disabled,
 		Focused: btn.Focused(),
+		Pressed: btn.Pressed() && !opts.Disabled,
 	})
 	btn.Children(func() {
-		if opts.Icon != 0 {
-			ui.Icon(c, icons.SVG(opts.Icon)).Size(float32(icons.SizeSM), float32(icons.SizeSM)).TextColor(fg)
+		if opts.IconSVG != nil {
+			ui.Icon(c, opts.IconSVG).Size(iconSize, iconSize).TextColor(fg)
+		} else if opts.Icon != 0 {
+			ui.Icon(c, icons.SVG(opts.Icon)).Size(iconSize, iconSize).TextColor(fg)
 		}
 		// Primary/danger always keep their label slot, matching the legacy
 		// buttons even when the label is empty; keycaps only add text when set.
 		if label != "" || variant == ButtonPrimary || variant == ButtonDanger || variant == ButtonDangerSolid {
-			ui.Text(c, label).FontSize(st.FontSize(textRole)).FontWeight(weight).TextColor(fg).SingleLine()
+			ui.Text(c, label).FontSize(fontSize).FontWeight(weight).TextColor(fg).SingleLine()
 		}
 		if opts.TrailingIcon != 0 && (variant == ButtonPrimary || variant == ButtonSecondary) {
 			ui.Icon(c, icons.SVG(opts.TrailingIcon)).Size(trailingSize, trailingSize).TextColor(st.Color(trailingRole))

@@ -93,11 +93,13 @@ const (
 	RoleThumb
 	RoleStage
 	RoleModal
+	RoleSecondary
 )
 
 // SurfaceState carries the interaction state a component wants painted.
 type SurfaceState struct {
 	Hovered  bool
+	Pressed  bool
 	Focused  bool
 	Selected bool
 	Disabled bool

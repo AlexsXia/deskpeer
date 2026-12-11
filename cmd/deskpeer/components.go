@@ -104,86 +104,31 @@ func iconWell(c *ui.Context, p palette, icon *ui.SVG, size float32, accent bool)
 }
 
 func primaryButton(c *ui.Context, p palette, label string, icon *ui.SVG, disabled bool, onClick func()) ui.Element {
-	translated := tr(label)
-	btn := ui.ButtonBase(c).
-		Label(translated).
-		Height(36).
-		PaddingX(16).
-		Radius(8).
-		Gap(7).
-		Center().
-		Shrink(0).
-		Disabled(disabled)
-
-	bg := p.Accent
-	if !disabled {
-		if btn.Pressed() {
-			bg = p.AccentPressed
-		} else if btn.Hovered() {
-			bg = p.AccentHover
-		}
-	}
-
-	btn.Background(bg)
-	apply12TButtonMotion(c, btn, disabled)
-	if c.Preferences().HighContrast {
-		btn.Border(1, p.AccentBorder)
-	}
-	btn.Children(func() {
-		if icon != nil {
-			ui.Icon(c, icon).Size(15, 15).TextColor(p.AccentText)
-		}
-		ui.Text(c, translated).FontSize(12.5).FontWeight(600).TextColor(p.AccentText).SingleLine()
-	})
-
-	if btn.Clicked() && !disabled && onClick != nil {
-		onClick()
-	}
-	return btn
+	return theme.Button(c, p.themeStyle(p.PresetID), tr(label), theme.ButtonPrimary, theme.ButtonOpts{
+		Height:            36,
+		PadX:              16,
+		Radius:            8,
+		FontSize:          12.5,
+		IconSVG:           icon,
+		IconSize:          15,
+		Disabled:          disabled,
+		NoHoverPose:       true,
+		NoDisabledOpacity: true,
+	}, onClick)
 }
 
 func secondaryButton(c *ui.Context, p palette, label string, icon *ui.SVG, disabled bool, onClick func()) ui.Element {
-	translated := tr(label)
-	btn := ui.ButtonBase(c).
-		Label(translated).
-		Height(34).
-		PaddingX(13).
-		Radius(8).
-		Gap(6).
-		Center().
-		Shrink(0).
-		Disabled(disabled)
-
-	bg := p.FlatButtonBG
-	if !p.Dark {
-		bg = p.CardBG
-	}
-	if !disabled {
-		if btn.Pressed() {
-			bg = p.SurfacePressed
-		} else if btn.Hovered() {
-			bg = p.FlatButtonHoverBG
-		}
-	}
-
-	btn.Background(bg)
-	apply12TButtonMotion(c, btn, disabled)
-	border := p.Border
-	if c.Preferences().HighContrast {
-		border = p.ControlBorder
-	}
-	btn.Border(1, border)
-	btn.Children(func() {
-		if icon != nil {
-			ui.Icon(c, icon).Size(15, 15).TextColor(p.TextMuted)
-		}
-		ui.Text(c, translated).FontSize(12.5).FontWeight(500).TextColor(p.Text).SingleLine()
-	})
-
-	if btn.Clicked() && !disabled && onClick != nil {
-		onClick()
-	}
-	return btn
+	return theme.Button(c, p.themeStyle(p.PresetID), tr(label), theme.ButtonSecondary, theme.ButtonOpts{
+		Height:            34,
+		PadX:              13,
+		Radius:            8,
+		FontSize:          12.5,
+		IconSVG:           icon,
+		IconSize:          15,
+		Disabled:          disabled,
+		NoHoverPose:       true,
+		NoDisabledOpacity: true,
+	}, onClick)
 }
 
 func toolbarButton(c *ui.Context, p palette, label string, onClick func()) ui.Element {

@@ -77,6 +77,12 @@ func writeAndroidFlatSurface(sb *bytes.Buffer, prefix string, c FlatSurfaceColor
 	if c.HoverBorder != "" {
 		fmt.Fprintf(sb, "    val %sHoverBorder = Color(%s)\n", prefix, hexToComposeLiteral(c.HoverBorder))
 	}
+	if c.PressedFill != "" {
+		fmt.Fprintf(sb, "    val %sPressedFill = Color(%s)\n", prefix, hexToComposeLiteral(c.PressedFill))
+	}
+	if c.PressedBorder != "" {
+		fmt.Fprintf(sb, "    val %sPressedBorder = Color(%s)\n", prefix, hexToComposeLiteral(c.PressedBorder))
+	}
 }
 
 // EmitIOSFlatTokens emits the SwiftUI counterpart of EmitAndroidFlatTokens.
@@ -145,6 +151,12 @@ func writeSwiftFlatSurface(sb *bytes.Buffer, prefix string, c FlatSurfaceColors)
 	}
 	if c.HoverBorder != "" {
 		writeSwiftColor(sb, prefix+"HoverBorder", c.HoverBorder)
+	}
+	if c.PressedFill != "" {
+		writeSwiftColor(sb, prefix+"PressedFill", c.PressedFill)
+	}
+	if c.PressedBorder != "" {
+		writeSwiftColor(sb, prefix+"PressedBorder", c.PressedBorder)
 	}
 }
 

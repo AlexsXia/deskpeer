@@ -122,8 +122,9 @@ func minimalColors(dark bool) map[ColorRole]ui.Color {
 func minimalSurfaces(dark bool) map[SurfaceRole]FlatSurfaceStyle {
 	if dark {
 		return map[SurfaceRole]FlatSurfaceStyle{
-			RolePrimary:     {Background: ui.Hex("#6E9BFF"), HoverBackground: ui.Hex("#88ADFF"), Border: ui.Hex("#6E9BFF")},
-			RoleKeycap:      {Background: ui.Hex("#242A33"), HoverBackground: ui.Hex("#2C333E"), Border: ui.Hex("#303845"), BorderWidth: 1},
+			RolePrimary:     {Background: ui.Hex("#6E9BFF"), HoverBackground: ui.Hex("#88ADFF"), Border: ui.Hex("#6E9BFF"), PressedBackground: ui.Hex("#5C8AF0")},
+			RoleKeycap:      {Background: ui.Hex("#242A33"), HoverBackground: ui.Hex("#2C333E"), Border: ui.Hex("#303845"), PressedBackground: ui.Hex("#353D49"), BorderWidth: 1},
+			RoleSecondary:   {Background: ui.Hex("#1F232B"), HoverBackground: ui.Hex("#2C333E"), Border: ui.Hex("#343943"), PressedBackground: ui.Hex("#353D49"), BorderWidth: 1},
 			RoleDanger:      {Background: ui.Hex("#3A1F26"), HoverBackground: ui.Hex("#4A2730"), Border: ui.Hex("#5A303B"), BorderWidth: 1},
 			RoleDangerSolid: {Background: ui.Hex("#FB7185"), HoverBackground: ui.Hex("#F45B73"), Border: ui.Hex("#FB7185")},
 			RoleCard:        {Background: ui.Hex("#1A1D23"), HoverBackground: ui.Hex("#22262E"), Border: ui.Hex("#303845"), BorderWidth: 1},
@@ -136,8 +137,9 @@ func minimalSurfaces(dark bool) map[SurfaceRole]FlatSurfaceStyle {
 		}
 	}
 	return map[SurfaceRole]FlatSurfaceStyle{
-		RolePrimary:     {Background: ui.Hex("#2961EC"), HoverBackground: ui.Hex("#1E4FD0"), Border: ui.Hex("#2961EC")},
-		RoleKeycap:      {Background: ui.Hex("#F1F5FA"), HoverBackground: ui.Hex("#E7EDF6"), Border: ui.Hex("#E6EBF2"), BorderWidth: 1},
+		RolePrimary:     {Background: ui.Hex("#2961EC"), HoverBackground: ui.Hex("#1E4FD0"), Border: ui.Hex("#2961EC"), PressedBackground: ui.Hex("#1A43B8")},
+		RoleKeycap:      {Background: ui.Hex("#F1F5FA"), HoverBackground: ui.Hex("#E7EDF6"), Border: ui.Hex("#E6EBF2"), PressedBackground: ui.Hex("#DDE5F1"), BorderWidth: 1},
+		RoleSecondary:   {Background: ui.Hex("#FFFFFF"), HoverBackground: ui.Hex("#E7EDF6"), Border: ui.Hex("#E6EBF2"), PressedBackground: ui.Hex("#DDE5F1"), BorderWidth: 1},
 		RoleDanger:      {Background: ui.Hex("#FDECEF"), HoverBackground: ui.Hex("#F9DCE1"), Border: ui.Hex("#F3C6CE"), BorderWidth: 1},
 		RoleDangerSolid: {Background: ui.Hex("#D92D4A"), HoverBackground: ui.Hex("#C2203C"), Border: ui.Hex("#D92D4A")},
 		RoleCard:        {Background: ui.Hex("#FFFFFF"), HoverBackground: ui.Hex("#F9FBFD"), Border: ui.Hex("#E6EBF2"), BorderWidth: 1},
