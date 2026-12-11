@@ -32,11 +32,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import top.syngnat.deskpeer.ui.design.LocalThemeStyle
 import top.syngnat.deskpeer.ui.design.SurfaceRole
 import top.syngnat.deskpeer.ui.design.ThemeStyle
 
@@ -53,30 +56,37 @@ fun Segmented(
     items: List<SegmentItem>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
-    theme: ThemeStyle,
+    theme: ThemeStyle = LocalThemeStyle.current,
     modifier: Modifier = Modifier,
-    fullWidth: Boolean = true,
-    height: Dp = 44.dp,
+    fullWidth: Boolean? = null,
+    height: Dp? = null,
     disabled: Boolean = false,
     inactiveColor: Color? = null,
     thumbAnimationSpec: FiniteAnimationSpec<Dp>? = null,
 ) {
     if (items.isEmpty()) return
+    val recipe = theme.components.segmented
     val track = theme.surface(SurfaceRole.Groove)
     val thumb = theme.surface(SurfaceRole.Thumb)
     val safeIndex = selectedIndex.coerceIn(0, items.lastIndex)
-    val widthModifier = if (fullWidth) Modifier.fillMaxWidth() else Modifier
+    val resolvedFullWidth = fullWidth ?: recipe.fullWidth
+    val widthModifier = if (resolvedFullWidth) Modifier.fillMaxWidth() else Modifier
+    val reduced = rememberReducedMotion()
+    val haptic = LocalHapticFeedback.current
+    val selectionSpec = thumbAnimationSpec
+        ?: recipe.selectionStiffness?.let { pressSpec<Dp>(it, reduced) }
+    val resolvedInactiveColor = inactiveColor ?: recipe.inactiveColor
     BoxWithConstraints(
         modifier = modifier
             .then(widthModifier)
-            .height(height)
+            .height(height ?: recipe.height ?: 44.dp)
             .themeSurface(style = track, theme = theme, cornerRadius = track.radius)
             .padding(4.dp),
     ) {
         val slotWidth = maxWidth / items.size
         val thumbOffset by animateDpAsState(
             targetValue = slotWidth * safeIndex,
-            animationSpec = thumbAnimationSpec ?: tween(durationMillis = 180),
+            animationSpec = selectionSpec ?: tween(durationMillis = 180),
             label = "segment_thumb",
         )
         Box(
@@ -93,8 +103,15 @@ fun Segmented(
                     selected = index == safeIndex,
                     theme = theme,
                     enabled = !disabled,
-                    inactiveColor = inactiveColor,
-                    onClick = { if (index != safeIndex) onSelect(index) },
+                    inactiveColor = resolvedInactiveColor,
+                    onClick = {
+                        if (index != safeIndex) {
+                            if (recipe.hapticOnSelect) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            onSelect(index)
+                        }
+                    },
                 )
             }
         }

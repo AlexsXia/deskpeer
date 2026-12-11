@@ -38,12 +38,13 @@ import top.syngnat.deskpeer.core.session.CUSTOM_TURN_AUTH_KEYS
 import top.syngnat.deskpeer.core.session.CustomTurnNodeDraft
 import top.syngnat.deskpeer.core.session.CustomTurnNodeEditorState
 import top.syngnat.deskpeer.core.session.formatBandwidthBadge
-import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4TextField
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
+import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
 @Composable
 internal fun N4CustomTurnNodeRow(
@@ -143,8 +144,8 @@ internal fun N4CustomNodeEditor(
             placeholder = stringResource(R.string.custom_ice_label_placeholder),
             enabled = !saving,
         )
-        N4SegmentedRow(
-            items = listOf(stringResource(R.string.custom_ice_auth_secret), stringResource(R.string.custom_ice_auth_static)),
+        DesignSegmented(
+            items = listOf(SegmentItem(label = stringResource(R.string.custom_ice_auth_secret)), SegmentItem(label = stringResource(R.string.custom_ice_auth_static))),
             selectedIndex = CUSTOM_TURN_AUTH_KEYS.indexOf(editor.authType).coerceAtLeast(0),
             onSelect = { idx -> if (!saving) onChange(editor.copy(authType = CUSTOM_TURN_AUTH_KEYS[idx])) },
         )

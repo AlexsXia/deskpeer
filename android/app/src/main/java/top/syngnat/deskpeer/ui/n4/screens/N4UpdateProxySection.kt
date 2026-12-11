@@ -27,7 +27,6 @@ import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.update.UpdateProxyConfig
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
-import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4TextField
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
@@ -35,6 +34,8 @@ import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
+import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
+import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
 @Composable
 internal fun N4UpdateProxySection(
@@ -95,11 +96,11 @@ internal fun N4UpdateProxySection(
             UpdateProxyConfig.MODE_DIRECT,
             UpdateProxyConfig.MODE_MANUAL,
         )
-        N4SegmentedRow(
+        DesignSegmented(
             items = listOf(
-                stringResource(R.string.update_proxy_mode_system),
-                stringResource(R.string.update_proxy_mode_direct),
-                stringResource(R.string.update_proxy_mode_manual),
+                SegmentItem(label = stringResource(R.string.update_proxy_mode_system)),
+                SegmentItem(label = stringResource(R.string.update_proxy_mode_direct)),
+                SegmentItem(label = stringResource(R.string.update_proxy_mode_manual)),
             ),
             selectedIndex = modeKeys.indexOf(mode).coerceAtLeast(0),
             onSelect = { idx ->
@@ -124,10 +125,10 @@ internal fun N4UpdateProxySection(
         if (mode == UpdateProxyConfig.MODE_MANUAL) {
             Spacer(Modifier.height(N4TokensGen.SpaceS3))
             val schemeKeys = listOf(UpdateProxyConfig.SCHEME_HTTP, UpdateProxyConfig.SCHEME_SOCKS5)
-            N4SegmentedRow(
+            DesignSegmented(
                 items = listOf(
-                    stringResource(R.string.update_proxy_protocol_http),
-                    stringResource(R.string.update_proxy_protocol_socks5),
+                    SegmentItem(label = stringResource(R.string.update_proxy_protocol_http)),
+                    SegmentItem(label = stringResource(R.string.update_proxy_protocol_socks5)),
                 ),
                 selectedIndex = schemeKeys.indexOf(scheme).coerceAtLeast(0),
                 onSelect = { idx -> scheme = schemeKeys[idx] },

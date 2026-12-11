@@ -55,7 +55,6 @@ import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
 import top.syngnat.deskpeer.ui.n4.kit.N4BrandMark
-import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.kit.N4TextField
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
@@ -64,6 +63,8 @@ import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
+import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
+import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -174,8 +175,8 @@ fun N4WelcomeScreen(
                 )
                 Spacer(Modifier.height(N4TokensGen.SpaceS4))
 
-                N4SegmentedRow(
-                    items = listOf(stringResource(R.string.login_tab), stringResource(R.string.register_tab)),
+                DesignSegmented(
+                    items = listOf(SegmentItem(label = stringResource(R.string.login_tab)), SegmentItem(label = stringResource(R.string.register_tab))),
                     selectedIndex = modeIndex,
                     onSelect = {
                         modeIndex = it

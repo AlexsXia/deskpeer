@@ -40,12 +40,13 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentReviewFinding
 import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.core.session.AgentSessionState
-import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
+import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
+import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -86,10 +87,10 @@ internal fun N4AgentReviewHandoffSheet(
                 fontSize = N4TokensGen.TextLg,
                 fontWeight = FontWeight.Bold,
             )
-            N4SegmentedRow(
+            DesignSegmented(
                 items = listOf(
-                    stringResource(R.string.agent_collab_tab_handoff),
-                    stringResource(R.string.agent_collab_tab_review),
+                    SegmentItem(label = stringResource(R.string.agent_collab_tab_handoff)),
+                    SegmentItem(label = stringResource(R.string.agent_collab_tab_review)),
                 ),
                 selectedIndex = activeTab,
                 onSelect = { activeTab = it },
