@@ -8,12 +8,14 @@ import top.syngnat.deskpeer.ui.design.FieldRecipe
 import top.syngnat.deskpeer.ui.design.SectionLabelRecipe
 import top.syngnat.deskpeer.ui.design.SegmentedRecipe
 import top.syngnat.deskpeer.ui.design.ShadowStyle
+import top.syngnat.deskpeer.ui.design.SliderRecipe
 import top.syngnat.deskpeer.ui.design.StatusPillRecipe
 import top.syngnat.deskpeer.ui.design.SurfaceStyle
 import top.syngnat.deskpeer.ui.design.TextStyleRole
 import top.syngnat.deskpeer.ui.design.ThemeComponentRecipes
 import top.syngnat.deskpeer.ui.design.ToggleRowRecipe
 import top.syngnat.deskpeer.ui.design.ToggleSwitchRecipe
+import top.syngnat.deskpeer.ui.design.components.SliderStyle
 import top.syngnat.deskpeer.ui.design.components.ToggleVariant
 import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
@@ -129,6 +131,49 @@ internal fun n4ComponentRecipes(dark: Boolean): ThemeComponentRecipes {
         knobOff = if (dark) t.DarkStageText else thumbStart,
         knobBorderOff = if (dark) Color.Transparent else divider,
     )
+    val cardDrop = pick(dark, t.ShadowCardElevation2Light, t.ShadowCardElevation2Dark)
+    fun slider(
+        trackFill: Color,
+        trackBorder: Color,
+        activeFill: Color,
+        notchColor: Color,
+        thumbFill: Color,
+        thumbBorder: Color,
+    ) = SliderRecipe(
+        style = SliderStyle(
+            height = 36.dp,
+            trackHeight = 6.dp,
+            horizontalPadding = 12.dp,
+            trackFill = trackFill,
+            trackBorder = trackBorder,
+            trackBorderWidth = 1.dp,
+            activeFill = activeFill,
+            notchColor = notchColor,
+            thumbFill = thumbFill,
+            thumbBorder = thumbBorder,
+            thumbBorderWidth = 2.dp,
+            thumbShadow = ShadowStyle(color = cardDrop, offsetY = 1.5.dp, spread = 1.5.dp, blur = 0.dp),
+            thumbRestRadius = 9.dp,
+            thumbActiveRadius = 11.dp,
+        ),
+        thumbStiffness = N4MotionTokensGen.SNAPPY_STIFFNESS,
+    )
+    val standardSlider = slider(
+        trackFill = pick(dark, t.SurfaceGrooveRecessedLightStart, t.SurfaceGrooveRecessedDarkStart),
+        trackBorder = divider,
+        activeFill = pick(dark, t.SurfacePrimaryObsidianLightStart, t.SurfacePrimaryObsidianDarkStart),
+        notchColor = pick(dark, t.LightTextMuted, t.DarkTextMuted),
+        thumbFill = thumbStart,
+        thumbBorder = pick(dark, t.LightFocusRingSolid, t.DarkFocusRingSolid),
+    )
+    val stageSlider = slider(
+        trackFill = pick(dark, t.SurfaceGrooveRecessedLightStart, t.DarkStageRaised),
+        trackBorder = pick(dark, t.LightDivider, t.DarkStageBorder),
+        activeFill = pick(dark, t.LightFocusRingSolid, t.DarkStageAccent),
+        notchColor = pick(dark, t.LightTextSecondary, t.DarkStageMuted),
+        thumbFill = if (dark) t.DarkStageText else thumbStart,
+        thumbBorder = pick(dark, t.LightFocusRingSolid, t.DarkStageAccent),
+    )
     return ThemeComponentRecipes(
         buttonPrimary = primary,
         buttonSecondary = secondary,
@@ -170,6 +215,8 @@ internal fun n4ComponentRecipes(dark: Boolean): ThemeComponentRecipes {
             subtitleStyle = TextStyleRole(t.TextXs, FontWeight.Normal),
             switchVariant = ToggleVariant.Standard,
         ),
+        slider = standardSlider,
+        sliderStage = stageSlider,
     )
 }
 

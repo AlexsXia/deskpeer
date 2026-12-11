@@ -889,6 +889,11 @@ ios/DeskPeerApp/UI/
   - N4 适配器下发标准（obsidian/groove）与舞台（stageAccent/stageRaised）两套开关表面、旋钮/边框/thumbDrop 阴影、520 snappy 弹簧、120/90ms 颜色时长、0.42 禁用透明度、关闭焦点环与轻触反馈；`ToggleRowRecipe` 保留无表面、零水平内边距与 TextBase Medium / TextXs Normal 排版。
   - 删除 `N4ToggleSwitch`/`N4ToggleRow`，4 个页面 8 处改为 `DesignToggleSwitch`/`DesignToggleRow` 直调，4 个舞台开关改用 `DesignToggleVariant.Stage`。
   - 验证：`bash gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug` 通过（307 个测试、0 失败）；`go test ./internal/repoguard -count=1`、`go test ./...`、`go vet ./...`、`go run ./tools/gen-ui-spec -target all -check` 全部通过。
+- 第十一批 Android 页面层直调（N4 滑块）：
+  - 新增 `SliderRecipe`（`SliderStyle` + 拇指弹簧）与 `SliderVariant.Standard`/`Stage`；共享 `Slider` 的 `theme` 默认读取 `LocalThemeStyle.current`，`style` 改为可空并按配方回退，拇指弹簧按配方走 `pressSpec`（减弱动效下 snap），无配方时保持原 `StiffnessMedium`。
+  - N4 适配器下发标准/舞台两套 36dp 高度、6dp 轨道、12dp 内边距、9/11dp 拇指、2dp 拇指环、cardDrop 阴影，以及各自轨道/活动段/刻度/拇指颜色。
+  - 删除 `N4Slider` 与整个 `N4Inputs.kt`，2 个页面 2 处改为 `DesignSlider` 直调，舞台滑块改用 `DesignSliderVariant.Stage`。
+  - 验证：`bash gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug` 通过（307 个测试、0 失败）；`go test ./internal/repoguard -count=1`、`go test ./...`、`go vet ./...`、`go run ./tools/gen-ui-spec -target all -check` 全部通过。
 
 ### 12.5 PR 6（iOS 组件层，已完成）
 
@@ -943,7 +948,7 @@ ios/DeskPeerApp/UI/
 
 - 页面级（screens）迁移：N4、极简与 12T 页面均已直调共享组件并删除主题包装；N4 仅剩 `N4BottomBar` 页面壳与 `N4SessionKindPicker` 页面私有布局，12T/极简仅剩页面私有布局。
 - 桌面通用叶子与绘制件已全部迁移（含 `BrandMark`、`IconWell`）；桌面仅剩页面私有布局，无待迁移的通用组件。
-- Android N4 剩余包装直调：`N4Slider`，以及 `N4Background`/`N4BrandMark`/`N4Stage*` 等页面壳组件；iOS 侧通用叶子已全部直调。
+- Android N4 通用输入与控件包装已全部直调（含 `N4Slider`，`N4Inputs.kt` 已删除）；剩余 `N4Background`/`N4BrandMark`/`N4Stage*` 等页面壳组件；iOS 侧通用叶子已全部直调。
 - 移动端剩余为页面私有布局、Android N4 包装直调与 12T/极简页面包装收敛。
 - 移动端 N4 页面壳与共享 section（PR 8+）。
 - 三端 18 组合 gallery 截图验收；移动端暂无持久化 UI 测试目标（iOS 设计层仅做了临时可执行验证 + `xcodebuild` 编译验证）。

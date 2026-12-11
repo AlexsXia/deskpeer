@@ -41,7 +41,7 @@ import top.syngnat.deskpeer.ui.components.QrScannerDialog
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
-import top.syngnat.deskpeer.ui.n4.kit.N4Slider
+import top.syngnat.deskpeer.ui.design.components.Slider as DesignSlider
 import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.design.components.ToggleRow as DesignToggleRow
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
@@ -244,7 +244,7 @@ fun N4SettingsScreen(
                     fontSize = N4TokensGen.TextSm,
                     fontWeight = FontWeight.Medium,
                 )
-                N4Slider(
+                DesignSlider(
                     value = sliderValue,
                     onValueChange = { sliderValue = it },
                     onValueChangeFinished = {

@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import top.syngnat.deskpeer.ui.design.LocalThemeStyle
 import top.syngnat.deskpeer.ui.design.ShadowStyle
 import top.syngnat.deskpeer.ui.design.SurfaceRole
 import top.syngnat.deskpeer.ui.design.ThemeStyle
@@ -70,6 +71,9 @@ data class SliderStyle(
     val thumbRadiusAnimationSpec: FiniteAnimationSpec<Dp>? = null,
 )
 
+/** Track and thumb palette resolved from the active theme's slider recipe. */
+enum class SliderVariant { Standard, Stage }
+
 /** Default slider recipe derived from semantic theme roles. */
 fun sliderStyle(theme: ThemeStyle): SliderStyle {
     val groove = theme.surface(SurfaceRole.Groove)
@@ -99,14 +103,23 @@ fun Slider(
     value: Float,
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit,
-    theme: ThemeStyle,
+    theme: ThemeStyle = LocalThemeStyle.current,
+    variant: SliderVariant = SliderVariant.Standard,
     modifier: Modifier = Modifier,
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
     midValue: Float? = null,
     step: Float = 0f,
-    style: SliderStyle = sliderStyle(theme),
+    style: SliderStyle? = null,
     contentDescription: String? = null,
 ) {
+    val recipe = theme.components.slider(variant)
+    val resolvedStyle = style ?: recipe.style ?: sliderStyle(theme)
+    val reduced = rememberReducedMotion()
+    val recipeThumbSpec = if (style == null) {
+        recipe.thumbStiffness?.let { pressSpec<Dp>(it, reduced) }
+    } else {
+        null
+    }
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.001f)
     val ratio = ((value - valueRange.start) / span).coerceIn(0f, 1f)
     val midRatio = midValue?.let { ((it - valueRange.start) / span).coerceIn(0f, 1f) }
@@ -115,8 +128,10 @@ fun Slider(
     val currentOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
     var dragging by remember { mutableStateOf(false) }
     val thumbRadius by animateDpAsState(
-        targetValue = if (dragging) style.thumbActiveRadius else style.thumbRestRadius,
-        animationSpec = style.thumbRadiusAnimationSpec ?: spring(stiffness = Spring.StiffnessMedium),
+        targetValue = if (dragging) resolvedStyle.thumbActiveRadius else resolvedStyle.thumbRestRadius,
+        animationSpec = resolvedStyle.thumbRadiusAnimationSpec
+            ?: recipeThumbSpec
+            ?: spring(stiffness = Spring.StiffnessMedium),
         label = "slider_thumb_radius",
     )
 
@@ -140,17 +155,17 @@ fun Slider(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(style.height)
+            .height(resolvedStyle.height)
             .then(semanticsModifier)
-            .pointerInput(valueRange, safeStep, style.horizontalPadding) {
-                val padPx = style.horizontalPadding.toPx()
+            .pointerInput(valueRange, safeStep, resolvedStyle.horizontalPadding) {
+                val padPx = resolvedStyle.horizontalPadding.toPx()
                 detectTapGestures { offset ->
                     updateAt(offset.x, size.width.toFloat(), padPx)
                     currentOnValueChangeFinished()
                 }
             }
-            .pointerInput(valueRange, safeStep, style.horizontalPadding) {
-                val padPx = style.horizontalPadding.toPx()
+            .pointerInput(valueRange, safeStep, resolvedStyle.horizontalPadding) {
+                val padPx = resolvedStyle.horizontalPadding.toPx()
                 detectHorizontalDragGestures(
                     onDragStart = { dragging = true },
                     onDragEnd = { dragging = false; currentOnValueChangeFinished() },
@@ -165,37 +180,37 @@ fun Slider(
     ) {
         val currentRatio = ratio
         val currentMidRatio = midRatio
-        androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(style.height)) {
-            val padX = style.horizontalPadding.toPx()
+        androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(resolvedStyle.height)) {
+            val padX = resolvedStyle.horizontalPadding.toPx()
             val trackW = (size.width - padX * 2f).coerceAtLeast(1f)
-            val trackH = style.trackHeight.toPx()
+            val trackH = resolvedStyle.trackHeight.toPx()
             val cy = size.height * 0.5f
             val trackTop = cy - trackH * 0.5f
             val cr = CornerRadius(trackH * 0.5f, trackH * 0.5f)
             val thumbX = padX + trackW * currentRatio
 
             drawRoundRect(
-                brush = style.trackGradient.takeIf { it.size >= 2 }?.let { Brush.linearGradient(it) }
-                    ?: Brush.linearGradient(listOf(style.trackFill, style.trackFill)),
+                brush = resolvedStyle.trackGradient.takeIf { it.size >= 2 }?.let { Brush.linearGradient(it) }
+                    ?: Brush.linearGradient(listOf(resolvedStyle.trackFill, resolvedStyle.trackFill)),
                 topLeft = Offset(padX, trackTop),
                 size = Size(trackW, trackH),
                 cornerRadius = cr,
             )
-            if (style.trackBorderWidth > 0.dp && style.trackBorder.alpha > 0f) {
+            if (resolvedStyle.trackBorderWidth > 0.dp && resolvedStyle.trackBorder.alpha > 0f) {
                 drawRoundRect(
-                    color = style.trackBorder,
+                    color = resolvedStyle.trackBorder,
                     topLeft = Offset(padX, trackTop),
                     size = Size(trackW, trackH),
                     cornerRadius = cr,
-                    style = Stroke(style.trackBorderWidth.toPx()),
+                    style = Stroke(resolvedStyle.trackBorderWidth.toPx()),
                 )
             }
 
             val fillW = (thumbX - padX).coerceAtLeast(0f)
             if (fillW > 0f) {
                 drawRoundRect(
-                    brush = style.activeGradient.takeIf { it.size >= 2 }?.let { Brush.linearGradient(it) }
-                        ?: Brush.linearGradient(listOf(style.activeFill, style.activeFill)),
+                    brush = resolvedStyle.activeGradient.takeIf { it.size >= 2 }?.let { Brush.linearGradient(it) }
+                        ?: Brush.linearGradient(listOf(resolvedStyle.activeFill, resolvedStyle.activeFill)),
                     topLeft = Offset(padX, trackTop),
                     size = Size(fillW, trackH),
                     cornerRadius = cr,
@@ -205,29 +220,29 @@ fun Slider(
             if (currentMidRatio != null) {
                 val midX = padX + trackW * currentMidRatio
                 drawRoundRect(
-                    color = style.notchColor,
-                    topLeft = Offset(midX - style.notchWidth.toPx() / 2f, cy - style.notchHeight.toPx() / 2f),
-                    size = Size(style.notchWidth.toPx(), style.notchHeight.toPx()),
-                    cornerRadius = CornerRadius(style.notchWidth.toPx() / 2f),
+                    color = resolvedStyle.notchColor,
+                    topLeft = Offset(midX - resolvedStyle.notchWidth.toPx() / 2f, cy - resolvedStyle.notchHeight.toPx() / 2f),
+                    size = Size(resolvedStyle.notchWidth.toPx(), resolvedStyle.notchHeight.toPx()),
+                    cornerRadius = CornerRadius(resolvedStyle.notchWidth.toPx() / 2f),
                 )
             }
 
             val rPx = thumbRadius.toPx()
-            style.thumbShadow?.let { shadow ->
+            resolvedStyle.thumbShadow?.let { shadow ->
                 drawThumbShadow(shadow, radius = rPx, center = Offset(thumbX, cy))
             }
             drawCircle(
-                brush = style.thumbGradient.takeIf { it.size >= 2 }?.let { Brush.linearGradient(it) }
-                    ?: Brush.linearGradient(listOf(style.thumbFill, style.thumbFill)),
+                brush = resolvedStyle.thumbGradient.takeIf { it.size >= 2 }?.let { Brush.linearGradient(it) }
+                    ?: Brush.linearGradient(listOf(resolvedStyle.thumbFill, resolvedStyle.thumbFill)),
                 radius = rPx,
                 center = Offset(thumbX, cy),
             )
-            if (style.thumbBorderWidth > 0.dp && style.thumbBorder.alpha > 0f) {
+            if (resolvedStyle.thumbBorderWidth > 0.dp && resolvedStyle.thumbBorder.alpha > 0f) {
                 drawCircle(
-                    color = style.thumbBorder,
+                    color = resolvedStyle.thumbBorder,
                     radius = rPx,
                     center = Offset(thumbX, cy),
-                    style = Stroke(style.thumbBorderWidth.toPx()),
+                    style = Stroke(resolvedStyle.thumbBorderWidth.toPx()),
                 )
             }
         }
