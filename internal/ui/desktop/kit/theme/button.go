@@ -38,6 +38,11 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 		textRole, weight = styles.TextRoleLabel, 600
 		fgRole = styles.ColorStageText
 		surfaceRole = styles.RoleDangerSolid
+	case ButtonGhost:
+		h, padX, gap = 28, 10, 5
+		textRole, weight = styles.TextRoleLabel, 500
+		fgRole = styles.ColorTextMuted
+		surfaceRole = styles.RoleGhost
 	}
 
 	if opts.Height > 0 {
@@ -91,6 +96,12 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 	}
 
 	fg := st.Color(fgRole)
+	if opts.Foreground != (ui.Color{}) {
+		fg = opts.Foreground
+	}
+	if opts.HoverForeground != (ui.Color{}) && (btn.Hovered() || btn.Pressed()) && !opts.Disabled {
+		fg = opts.HoverForeground
+	}
 	if variant == ButtonDanger {
 		fg = st.Tone(styles.ToneDanger).FG
 	}

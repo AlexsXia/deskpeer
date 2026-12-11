@@ -85,6 +85,12 @@
       "borderWidth": 1,
       "radius": "sm"
     },
+    "ghost": {
+      "light": { "fill": "", "hoverFill": "#E5DCF0", "pressedFill": "#DFD5EA", "border": "", "content": "#141117" },
+      "dark": { "fill": "", "hoverFill": "#2C2533", "pressedFill": "#352C3D", "border": "", "content": "#F6EFFA" },
+      "borderWidth": 0,
+      "radius": "sm"
+    },
     "danger": {
       "light": { "fill": "#FCE8EC", "hoverFill": "#F9D8DF", "border": "#F3C3CD", "content": "#B4233C" },
       "dark": { "fill": "#381922", "hoverFill": "#47202B", "border": "#5A2834", "content": "#FB7185" },

@@ -64,7 +64,9 @@ func EmitAndroidFlatTokens(s *StyleSpec) []byte {
 }
 
 func writeAndroidFlatSurface(sb *bytes.Buffer, prefix string, c FlatSurfaceColors) {
-	fmt.Fprintf(sb, "    val %sFill = Color(%s)\n", prefix, hexToComposeLiteral(c.Fill))
+	if c.Fill != "" {
+		fmt.Fprintf(sb, "    val %sFill = Color(%s)\n", prefix, hexToComposeLiteral(c.Fill))
+	}
 	if c.Border != "" {
 		fmt.Fprintf(sb, "    val %sBorder = Color(%s)\n", prefix, hexToComposeLiteral(c.Border))
 	}
@@ -139,7 +141,9 @@ func EmitIOSFlatTokens(s *StyleSpec) []byte {
 }
 
 func writeSwiftFlatSurface(sb *bytes.Buffer, prefix string, c FlatSurfaceColors) {
-	writeSwiftColor(sb, prefix+"Fill", c.Fill)
+	if c.Fill != "" {
+		writeSwiftColor(sb, prefix+"Fill", c.Fill)
+	}
 	if c.Border != "" {
 		writeSwiftColor(sb, prefix+"Border", c.Border)
 	}
