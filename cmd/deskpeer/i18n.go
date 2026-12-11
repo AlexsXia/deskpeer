@@ -769,7 +769,7 @@ var zhHansMessages = map[string]string{
 	"Send Ctrl+Alt+Del":               "发送 Ctrl+Alt+Del",
 	"Export Markdown Diagnostics":     "导出 Markdown 诊断报告",
 	"Diagnostics copied to clipboard": "已复制 Markdown 诊断报告到剪贴板",
-	"Live 60s RTT Sparkline":          "60 秒实时 RTT 波动",
+	"Live 60s RTT Sparkline":          "60 秒实时延迟波动",
 	"Full Control":                    "完整控制",
 	"Files Only":                      "仅文件传输",
 	"Recent Dial History":             "最近拨号记录",

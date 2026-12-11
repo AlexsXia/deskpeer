@@ -276,7 +276,7 @@ func sessionCompactPillButton(
 			if main != "" {
 				ui.Text(c, "·").FontSize(11.5).FontWeight(500).TextColor(fg).SingleLine()
 			}
-			ui.Text(c, rtt).FontSize(11.5).FontWeight(600).TextColor(rttToneColor(p, parseCompactRTTMillis(rtt))).SingleLine()
+			ui.Text(c, localizedRTTLabel(rtt)).FontSize(11.5).FontWeight(600).TextColor(rttToneColor(p, parseCompactRTTMillis(rtt))).SingleLine()
 		}
 		if chevron {
 			ui.Icon(c, chevronDownSVG).Size(10, 10).TextColor(fg)

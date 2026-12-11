@@ -38,6 +38,18 @@ func parseCompactRTTMillis(rtt string) int {
 	return ms
 }
 
+// localizedRTTLabel renders the ASCII "RTT 14ms" segment with the localized
+// latency word (zh: "延迟 14ms"). The wire/meta string stays ASCII so
+// splitCompactRTT and parseCompactRTTMillis keep working in every locale.
+func localizedRTTLabel(segment string) string {
+	trimmed := strings.TrimSpace(segment)
+	value := strings.TrimSpace(strings.TrimPrefix(trimmed, "RTT"))
+	if value == "" {
+		return tr("RTT")
+	}
+	return tr("RTT") + " " + value
+}
+
 // rttToneColor maps latency to a legibility-safe semantic color: <=60 ms is
 // "direct and healthy", <=120 ms is usable but worth noticing, above that is a
 // degraded path (usually a relay detour or a congested uplink).
