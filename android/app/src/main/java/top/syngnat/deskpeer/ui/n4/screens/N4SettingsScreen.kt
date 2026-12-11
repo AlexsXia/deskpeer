@@ -43,7 +43,7 @@ import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVarian
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
 import top.syngnat.deskpeer.ui.n4.kit.N4Slider
 import top.syngnat.deskpeer.ui.design.components.Field as DesignField
-import top.syngnat.deskpeer.ui.n4.kit.N4ToggleRow
+import top.syngnat.deskpeer.ui.design.components.ToggleRow as DesignToggleRow
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
@@ -262,13 +262,13 @@ fun N4SettingsScreen(
                 Spacer(Modifier.height(N4TokensGen.SpaceS3))
                 N4DecoderModeSection(uiState = uiState, onSelect = onSetDecoderMode)
                 Spacer(Modifier.height(N4TokensGen.SpaceS2))
-                N4ToggleRow(
+                DesignToggleRow(
                     title = stringResource(R.string.settings_haptic_feedback),
                     subtitle = stringResource(R.string.settings_haptic_feedback_hint),
                     checked = uiState.hapticFeedback,
                     onCheckedChange = { onUpdateTouchSettings(uiState.trackpadSensitivity, it, uiState.biometricLock) },
                 )
-                N4ToggleRow(
+                DesignToggleRow(
                     title = stringResource(R.string.settings_biometric_lock),
                     subtitle = stringResource(R.string.settings_biometric_lock_hint),
                     checked = uiState.biometricLock,

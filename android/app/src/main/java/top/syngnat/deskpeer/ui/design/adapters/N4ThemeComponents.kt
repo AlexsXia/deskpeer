@@ -1,5 +1,6 @@
 package top.syngnat.deskpeer.ui.design.adapters
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.ui.design.ButtonRecipe
@@ -8,8 +9,12 @@ import top.syngnat.deskpeer.ui.design.SectionLabelRecipe
 import top.syngnat.deskpeer.ui.design.SegmentedRecipe
 import top.syngnat.deskpeer.ui.design.ShadowStyle
 import top.syngnat.deskpeer.ui.design.StatusPillRecipe
+import top.syngnat.deskpeer.ui.design.SurfaceStyle
 import top.syngnat.deskpeer.ui.design.TextStyleRole
 import top.syngnat.deskpeer.ui.design.ThemeComponentRecipes
+import top.syngnat.deskpeer.ui.design.ToggleRowRecipe
+import top.syngnat.deskpeer.ui.design.ToggleSwitchRecipe
+import top.syngnat.deskpeer.ui.design.components.ToggleVariant
 import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 
@@ -55,6 +60,75 @@ internal fun n4ComponentRecipes(dark: Boolean): ThemeComponentRecipes {
         pressDip = 1.5.dp,
         pressStiffness = N4MotionTokensGen.SNAPPY_STIFFNESS,
     )
+    val divider = pick(dark, t.LightDivider, t.DarkDivider)
+    val textOnPrimary = pick(dark, t.LightTextOnPrimary, t.DarkTextOnPrimary)
+    val textPrimary = pick(dark, t.LightTextPrimary, t.DarkTextPrimary)
+    val thumbStart = pick(dark, t.SurfaceActiveThumbLightStart, t.SurfaceActiveThumbDarkStart)
+    val toggleKnobShadow = ShadowStyle(
+        color = pick(dark, t.ShadowThumbElevation2Light, t.ShadowThumbElevation2Dark),
+        offsetY = 1.dp,
+        blur = 3.dp,
+    )
+    fun toggle(
+        on: SurfaceStyle,
+        off: SurfaceStyle,
+        knobOn: Color,
+        knobOff: Color,
+        knobBorderOff: Color,
+    ) = ToggleSwitchRecipe(
+        onSurface = on,
+        offSurface = off,
+        knobOnColor = knobOn,
+        knobOffColor = knobOff,
+        knobBorderOnColor = Color.Transparent,
+        knobBorderOffColor = knobBorderOff,
+        knobShadow = toggleKnobShadow,
+        trackStiffness = N4MotionTokensGen.SNAPPY_STIFFNESS,
+        colorDurationMillis = N4MotionTokensGen.FEEDBACK_MS,
+        reducedColorDurationMillis = N4MotionTokensGen.REDUCED_FADE_MS,
+        disabledAlpha = N4MotionTokensGen.DISABLED_OPACITY,
+        focusRing = false,
+        hapticOnToggle = true,
+    )
+    val standardToggle = toggle(
+        on = SurfaceStyle(
+            fill = pick(dark, t.SurfacePrimaryObsidianLightStart, t.SurfacePrimaryObsidianDarkStart),
+            border = pick(dark, t.ChamferDarkMetallicLightStart, t.ChamferDarkMetallicDarkStart),
+            borderWidth = 1.dp,
+            content = textOnPrimary,
+            radius = t.RadiusPill,
+        ),
+        off = SurfaceStyle(
+            fill = pick(dark, t.SurfaceGrooveRecessedLightStart, t.SurfaceGrooveRecessedDarkStart),
+            border = divider,
+            borderWidth = 1.dp,
+            content = textPrimary,
+            radius = t.RadiusPill,
+            insetShadow = pick(dark, t.ShadowGrooveInset1Light, t.ShadowGrooveInset1Dark),
+        ),
+        knobOn = textOnPrimary,
+        knobOff = thumbStart,
+        knobBorderOff = divider,
+    )
+    val stageToggle = toggle(
+        on = SurfaceStyle(
+            fill = pick(dark, t.LightFocusRingSolid, t.DarkStageAccent),
+            border = pick(dark, t.LightFocusRingSolid, t.DarkStageAccent),
+            borderWidth = 1.dp,
+            content = textOnPrimary,
+            radius = t.RadiusPill,
+        ),
+        off = SurfaceStyle(
+            fill = pick(dark, t.SurfaceGrooveRecessedLightStart, t.DarkStageRaised),
+            border = pick(dark, t.LightDivider, t.DarkStageBorder),
+            borderWidth = 1.dp,
+            content = textPrimary,
+            radius = t.RadiusPill,
+        ),
+        knobOn = pick(dark, t.LightTextOnPrimary, t.DarkStageBg),
+        knobOff = if (dark) t.DarkStageText else thumbStart,
+        knobBorderOff = if (dark) Color.Transparent else divider,
+    )
     return ThemeComponentRecipes(
         buttonPrimary = primary,
         buttonSecondary = secondary,
@@ -86,6 +160,15 @@ internal fun n4ComponentRecipes(dark: Boolean): ThemeComponentRecipes {
             focusedSurface = N4ThemeStyle.focusedGrooveSurface(dark),
             placeholderFromLabel = true,
             blankLabelAsNull = true,
+        ),
+        toggleSwitch = standardToggle,
+        toggleSwitchStage = stageToggle,
+        toggleRow = ToggleRowRecipe(
+            showSurface = false,
+            paddingHorizontal = 0.dp,
+            titleStyle = TextStyleRole(t.TextBase, FontWeight.Medium),
+            subtitleStyle = TextStyleRole(t.TextXs, FontWeight.Normal),
+            switchVariant = ToggleVariant.Standard,
         ),
     )
 }

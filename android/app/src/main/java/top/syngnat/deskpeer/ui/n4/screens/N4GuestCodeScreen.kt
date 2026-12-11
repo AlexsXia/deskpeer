@@ -63,7 +63,7 @@ import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4Background
 import top.syngnat.deskpeer.ui.design.components.Field as DesignField
-import top.syngnat.deskpeer.ui.n4.kit.N4ToggleSwitch
+import top.syngnat.deskpeer.ui.design.components.ToggleSwitch as DesignToggleSwitch
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
@@ -300,7 +300,7 @@ fun N4GuestCodeScreen(
                         fontSize = N4TokensGen.TextBase,
                         fontWeight = FontWeight.Medium,
                     )
-                    N4ToggleSwitch(checked = uiState.forceTurn, onCheckedChange = onSetForceTurn)
+                    DesignToggleSwitch(checked = uiState.forceTurn, onCheckedChange = onSetForceTurn)
                 }
 
                 Spacer(Modifier.height(N4TokensGen.SpaceS3))
